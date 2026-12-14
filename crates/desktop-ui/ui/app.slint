@@ -2761,6 +2761,8 @@ component SlidingRow inherits Rectangle {
 // beside it, and the play button at its end.
 component CardView inherits Moving {
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent.
+    in property <bool> picked;
     in property <bool> round;
     in property <bool> playable: !root.round;
     in property <length> side: 176px;
@@ -2794,6 +2796,8 @@ component CardView inherits Moving {
             // Pressed, a wash of ink, as Android's ripple; under the pointer, a veil of the page.
             background: root.tile ? transparent : touch.pressed ? Theme.press : root.hovered ? Theme.ground.with-alpha(0.25) : transparent;
             animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+            border-width: root.picked ? 2px : 0;
+            border-color: Theme.accent;
         }
     }
     property <bool> marked: root.card.remote || root.card.pinned;
@@ -3088,6 +3092,28 @@ component ListBar inherits HorizontalLayout {
 // Cards in rows filling the page width; only nearby rows keep components and images.
 // Where the page shown is scrolled: `at` as it scrolls, `want` where the next page shown starts, and `asked`
 // counts the pages shown, so a page view that stays (an album opened from an artist) starts again too.
+// The row or card of the page's list chosen with the keys (app.rs moves it, -1 for none), and what is asked
+// of it: its menu, or a card opened (a song plays from app.rs).
+export global KeyPick {
+    in-out property <int> at: -1;
+    in-out property <int> menu-asked;
+    in-out property <int> open-asked;
+    // The columns of the grid the keys move in, for their up and down.
+    in-out property <int> columns: 1;
+    // Where a list scrolled to `y` (its content-y), `seen` high with `content` in it, scrolls for its stretch
+    // `h` high at `top` to show whole: as little as it takes, clear of `over` at its top and `under` at its foot,
+    // where the pills or a page's head lie over it.
+    public pure function shown-at(y: length, seen: length, content: length, top: length, h: length, over: length, under: length) -> length {
+        if top + y < over {
+            return min(0px, over - top);
+        }
+        if top + h + y > seen - under {
+            return max(min(0px, seen - content), seen - under - top - h);
+        }
+        return y;
+    }
+}
+
 export global Scroll {
     in-out property <length> at;
     in property <length> want;
@@ -3186,6 +3212,12 @@ component Remembered inherits Flickable {
     flicked => {
         root.placed = true;
     }
+    // Scrolls as little as it takes for the stretch of its content `h` high at `top` to show whole, clear of
+    // `over` at its top (the top pill, or a page's head that stays) and the player pill.
+    public function reveal(top: length, h: length, over: length) {
+        root.content-y = KeyPick.shown-at(root.content-y, root.height, root.content-height, top, h, over, Chrome.bottom-room);
+        root.placed = true;
+    }
 }
 
 component Grid inherits Remembered {
@@ -3242,6 +3274,32 @@ component Grid inherits Remembered {
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
+    // The page's list the keys move in (`KeyPick`): its card chosen shows, comes into view, opens or opens its
+    // menu as asked.
+    in property <bool> keyed;
+    property <int> picked: root.keyed ? KeyPick.at : -1;
+    property <int> menu-asked: KeyPick.menu-asked;
+    property <int> open-asked: KeyPick.open-asked;
+    changed columns => {
+        if root.keyed { KeyPick.columns = root.columns; }
+    }
+    changed picked => {
+        if root.picked >= 0 {
+            root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.head-end);
+        }
+    }
+    changed open-asked => {
+        if root.picked >= 0 && root.picked < root.cards.length {
+            root.open(root.cards[root.picked]);
+        }
+    }
+    changed menu-asked => {
+        if root.picked >= 0 && root.picked < root.cards.length {
+            Go.card-menu(root.cards[root.picked], root.art(root.cards[root.picked].art, 0, root.rev),
+                root.absolute-position.x + root.pad-now + mod(root.picked, root.columns) * root.step + root.side / 2,
+                root.absolute-position.y + root.content-y + root.head + floor(root.picked / root.columns) * root.row-step + root.side / 2);
+        }
+    }
     property <length> gap: Frame.gap;
     // While the sidebar slides (the window's `slide-flow`, 0 as it starts to 1 once it is still), the cards lay
     // out for the width the page is going to (`lag` narrower or wider than now), and flow there from the layout
@@ -3310,7 +3368,10 @@ component Grid inherits Remembered {
     // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
     // room to spare, each card keeping its slot while it is drawn (card `i` in slot `i` mod `slots`).
     property <int> slots;
-    init => { root.slots = root.visible-count * 2; }
+    init => {
+        root.slots = root.visible-count * 2;
+        if root.keyed { KeyPick.columns = root.columns; }
+    }
     changed visible-count => { root.slots = max(root.slots, root.visible-count * 2); }
     Rectangle {
         opacity: root.answer;
@@ -3342,6 +3403,7 @@ component Grid inherits Remembered {
             dimmed: root.library-only && self.c.remote;
             round: root.round || self.c.kind == 1;
             picture: root.art(self.c.art, 0, root.rev);
+            picked: self.i == root.picked;
             open => { root.open(self.c); }
             play => { root.play(self.c); }
         }
@@ -4209,6 +4271,9 @@ component SongPopup inherits PopupWindow {
 
 component SongLine inherits ResultFace {
     in property <SongRow> song;
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
     in property <int> number;
     in property <bool> show-album: true;
     in property <bool> thumb;
@@ -4227,8 +4292,20 @@ component SongLine inherits ResultFace {
     property <[SongGo]> lines;
     height: root.thumb ? 56px : 44px;
     border-radius: 7px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu-x = 44px;
+            root.lines = root.menu();
+            root.menu-y = root.height;
+            root.menu-at = self.absolute-position.y + root.height;
+            song-menu.show();
+        }
+    }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
         clicked => { root.play(); }
@@ -10465,7 +10542,10 @@ export component AppWindow inherits Window {
     changed view => {
         root.search-preview-open = false;
         root.player-changed();
+        KeyPick.at = -1;
     }
+    // A new page's list starts with nothing chosen.
+    changed page-id => { KeyPick.at = -1; }
     // The lyrics of the song playing: the lines, the one sung (-1 for none), and a line about them.
     in property <[SungLine]> lyrics-lines;
     // A duet's lane: each voice leaves this clear on the far side.
@@ -11950,7 +12030,7 @@ export component AppWindow inherits Window {
                     }
                     VerticalLayout {
                         opacity: search-wait.answer;
-                        Remembered {
+                        search-flick := Remembered {
                             vertical-stretch: 1;
                             content-height: found.preferred-height;
                             found := VerticalLayout {
@@ -12207,10 +12287,19 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     // Songs picked: every song, as the library's lists have them.
-                                    if root.search-picked == 0: VerticalLayout {
+                                    if root.search-picked == 0: search-songs := VerticalLayout {
                                         padding-left: -8px;
                                         padding-right: -8px;
+                                        // The row the keys chose comes into view: where the songs start in the page's
+                                        // content, from where they stand in the window.
+                                        property <int> picked: KeyPick.at;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + self.picked * 56px, 56px, Chrome.top-room);
+                                            }
+                                        }
                                         for s[i] in root.search-songs: SongLine {
+                                            picked: KeyPick.at == i;
                                             dimmed: root.search-library-only && s.remote;
                                             song: s;
                                             number: i + 1;
@@ -12333,6 +12422,7 @@ export component AppWindow inherits Window {
                 if root.view == View.all || (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     cards-grid := Grid {
+                        keyed: true;
                         flow: root.slide-flow;
                         lag: root.page-lag;
                         swing: root.slide-swing;
@@ -12730,6 +12820,13 @@ export component AppWindow inherits Window {
                                 opacity: waiting.sketch;
                             }
                             songs-list := ListView {
+                                // The row the keys chose comes into view.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 width: parent.width;
                                 height: parent.height;
                                 vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -12755,6 +12852,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -12875,6 +12973,13 @@ export component AppWindow inherits Window {
                             liked-songs := Rectangle {
                                 opacity: waiting.answer;
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
+                                // The row the keys chose comes into view, under the page's head that stays.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        favorites-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                    }
+                                }
                                 property <length> seen-from: -favorites-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -favorites-flick.content-y - self.y - self.head + favorites-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
@@ -12895,6 +13000,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -13203,6 +13309,13 @@ export component AppWindow inherits Window {
                                 opacity: waiting.sketch;
                             }
                             history-list := ListView {
+                                // The row the keys chose comes into view.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 opacity: waiting.answer;
                                 width: parent.width;
                                 height: parent.height;
@@ -13226,6 +13339,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -13650,6 +13764,13 @@ export component AppWindow inherits Window {
                             if root.downloads-picked < 0 || root.downloads-picked == 2: kept-songs := Rectangle {
                                 opacity: waiting.answer;
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
+                                // The row the keys chose comes into view, under the page's head that stays.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        downloads-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                    }
+                                }
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -downloads-flick.content-y - self.y - self.head + downloads-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
@@ -13670,6 +13791,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -14001,6 +14123,13 @@ export component AppWindow inherits Window {
                                     property <length> row-h: self.mixed ? 56px : 44px;
                                     // Their column heads, right over the rows.
                                     property <length> head: self.mixed && root.page-songs.length > 0 ? 28px : 0;
+                                    // The row the keys chose comes into view.
+                                    property <int> picked: KeyPick.at;
+                                    changed picked => {
+                                        if self.picked >= 0 {
+                                            page-flick.reveal(self.y + self.head + self.picked * self.row-h, self.row-h, Chrome.top-room);
+                                        }
+                                    }
                                     property <length> seen-from: -page-flick.content-y - self.y - self.head - 400px;
                                     property <length> seen-to: -page-flick.content-y - self.y - self.head + page-flick.height + 400px;
                                     height: self.head + root.page-songs.length * self.row-h;
@@ -14022,6 +14151,7 @@ export component AppWindow inherits Window {
                                             thumb: song-rows.mixed;
                                             picture: song-rows.mixed ? root.art(s.art, 0, root.covers-rev) : root.art("", 0, 0);
                                             menu-picture: root.art(s.art, 0, root.covers-rev);
+                                            picked: KeyPick.at == i;
                                             play => { root.song(0, s.index, s.id, -1); }
                                             menu => { return root.song-menu(0, s.index, s.id); }
                                             act(kind, id) => { root.song(0, s.index, s.id, kind); }

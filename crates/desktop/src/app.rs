@@ -1761,7 +1761,109 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
         Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
         NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
         NowPlaying | Shortcuts => return false,
+        Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | Star | Unpick => return list_key(m, action),
         Quit => unreachable!(),
+    }
+    true
+}
+
+/// The page's list the keys move in: the main list of what the page shows.
+enum Keyed {
+    /// Songs, and the list `song` knows them by: 0 a page's (each row by its own index), 1 the songs' views, 2
+    /// the search's.
+    Songs(i32, ModelRc<crate::SongRow>),
+    Cards(ModelRc<crate::Card>),
+}
+
+impl Keyed {
+    fn of(m: &AppWindow) -> Option<Keyed> {
+        if m.get_full_player() || !m.get_pages_shown() {
+            return None;
+        }
+        Some(match m.get_view() {
+            View::Songs | View::Favorites | View::History => Keyed::Songs(1, m.get_songs()),
+            View::Downloads if m.get_downloads_picked() < 0 || m.get_downloads_picked() == 2 => Keyed::Songs(1, m.get_songs()),
+            View::Page => Keyed::Songs(0, m.get_page_songs()),
+            View::Search if m.get_search_picked() == 0 => Keyed::Songs(2, m.get_search_songs()),
+            View::All => Keyed::Cards(m.get_library_cards()),
+            View::Shelf => Keyed::Cards(m.get_shelf_cards()),
+            View::Albums if !m.get_albums_in_rows() => Keyed::Cards(m.get_albums()),
+            View::Playlists if m.get_shared_playlists().row_count() == 0 => Keyed::Cards(m.get_playlists()),
+            _ => return None,
+        })
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Keyed::Songs(_, rows) => rows.row_count(),
+            Keyed::Cards(cards) => cards.row_count(),
+        }
+    }
+}
+
+/// A key of the page's list (keys.rs's `Group::List`): moves what is chosen, or acts on it. False where it
+/// has nothing to do, so the key does what it does elsewhere: an arrow seeks, Escape goes back.
+fn list_key(m: &AppWindow, action: keys::Action) -> bool {
+    use keys::Action::*;
+    let pick = m.global::<crate::KeyPick>();
+    let keyed = Keyed::of(m);
+    let len = keyed.as_ref().map_or(0, Keyed::len);
+    // A list that changed under it (a filter, a new order) may have fewer rows than the one chosen.
+    let at = Some(pick.get_at()).filter(|&at| at >= 0 && (at as usize) < len);
+    match (action, &keyed, at) {
+        // With nothing chosen, f favorites the song playing and m opens its menu, as the player's do.
+        (Star, _, None) if m.get_has_song() => m.invoke_star(),
+        (Menu, _, None) if m.get_has_song() => {
+            let (x, y) = over_pill(m, 60.0);
+            m.invoke_song_menu_at(x, y);
+        }
+        (Unpick, _, Some(_)) => pick.set_at(-1),
+        (_, None, _) | (Star | Menu | Unpick | Open | Enqueue | PlayNext, _, None) => return false,
+        // Left and right move along a grid's row once a card is chosen; in a list of songs they seek.
+        (Left | Right, Some(Keyed::Songs(..)), _) | (Left | Right, _, None) => return false,
+        (Up | Down | Left | Right | PageUp | PageDown | Top | Bottom, Some(keyed), at) => {
+            if len == 0 {
+                return false;
+            }
+            let columns = match keyed {
+                Keyed::Cards(_) => pick.get_columns().max(1),
+                Keyed::Songs(..) => 1,
+            };
+            // A page: the rows the window shows, less one to keep the place.
+            let chrome = m.global::<crate::Chrome>();
+            let seen = chrome.get_window_height() - chrome.get_top_room() - chrome.get_bottom_room();
+            let row = if columns > 1 { chrome.get_window_width() / columns as f32 + 70.0 } else { 56.0 };
+            let page = columns * ((seen / row) as i32 - 1).max(1);
+            let to = match (action, at) {
+                // The first key chooses the first row (End the last).
+                (Bottom, _) => len as i32 - 1,
+                (_, None) | (Top, _) => 0,
+                (Up, Some(at)) => at - columns,
+                (Down, Some(at)) => at + columns,
+                (Left, Some(at)) => at - 1,
+                (Right, Some(at)) => at + 1,
+                (PageUp, Some(at)) => at - page,
+                (PageDown, Some(at)) => at + page,
+                _ => unreachable!(),
+            };
+            // A grid's row that the step would leave stays where it is.
+            let to = if matches!(action, Up | Down) && (to < 0 || to >= len as i32) { at.unwrap_or(0) } else { to.clamp(0, len as i32 - 1) };
+            pick.set_at(to);
+        }
+        (Menu, _, Some(_)) => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
+        (Open, Some(Keyed::Cards(_)), Some(_)) => pick.set_open_asked(pick.get_open_asked().wrapping_add(1)),
+        (Open | Enqueue | PlayNext | Star, Some(Keyed::Songs(list, rows)), Some(at)) => {
+            let Some(row) = rows.row_data(at as usize) else { return false };
+            // The song menu's kinds (`menu_lines`): -1 plays from the row.
+            let how = match action {
+                Open => -1,
+                PlayNext => 5,
+                Enqueue => 6,
+                _ => 0,
+            };
+            m.invoke_song(*list, if *list == 0 { row.index } else { at }, row.id, how);
+        }
+        _ => return false,
     }
     true
 }
@@ -1782,7 +1884,7 @@ fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
     compositor.on_shortcut(move |text, mods| {
         let Some(m) = main.upgrade() else { return false };
         take_lost_keys(&m);
-        keys::action(text, mods, true).is_some_and(|a| shortcut(&m, a))
+        keys::actions(text, mods, true).any(|a| shortcut(&m, a))
     });
     page_shortcuts(ui);
     for b in keys::BINDINGS.iter().filter(|b| keys::in_mac_menu(b.action)) {
@@ -1811,7 +1913,7 @@ fn page_shortcuts(ui: &AppWindow) {
     let main = ui.as_weak();
     ui.on_shortcut(move |text, primary, shift, alt, in_field| {
         let Some(m) = main.upgrade() else { return false };
-        keys::action(&text, keys::Mods { primary, shift, alt }, in_field).is_some_and(|a| shortcut(&m, a))
+        keys::actions(&text, keys::Mods { primary, shift, alt }, in_field).any(|a| shortcut(&m, a))
     });
 }
 
@@ -9952,7 +10054,7 @@ pub(crate) mod tests {
         let shot = settled(&ui);
         assert!(ui.get_shortcuts_open() && ui.get_dialog_open());
         let titles: Vec<String> = ui.get_shortcut_groups().iter().map(|g| g.title.to_string()).collect();
-        assert_eq!(titles, ["Controls", "View"]);
+        assert_eq!(titles, ["Controls", "View", "Lists and pages"]);
         assert!(middle(&ui, "Back or forward 5 seconds").is_some(), "its rows show");
         keep_shot(&shot, "keyboard-shortcuts");
         chord(&ui, &[], Key::F1);
@@ -10054,6 +10156,101 @@ pub(crate) mod tests {
             settled(&ui);
         }
         assert_eq!(*typed.borrow(), ["p", "pp"], "the field typed until it let go");
+    }
+
+    /// A list's keys: Down chooses the first song and moves on, Enter plays from it, a and A queue it, f
+    /// favorites it, End reaches the last, which comes into view, and the Menu key opens its menu; the arrows
+    /// still seek. Escape lets go of it, and again goes back.
+    #[test]
+    fn the_keys_move_in_a_list_of_songs() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        let titles: Vec<String> = (1..=60).map(|n| format!("Track {n}")).collect();
+        let rows: Vec<SongRow> = titles.iter().enumerate().map(|(i, t)| SongRow { title: t.into(), id: format!("s{i}").into(), index: i as i32, ..Default::default() }).collect();
+        ui.set_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_view(View::Songs);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "j");
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 1);
+        keep_shot(&settled(&ui), "keys-song-chosen");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "a");
+        chord(&ui, &[Key::Shift], "A");
+        chord(&ui, &[], "f");
+        chord(&ui, &[], Key::RightArrow);
+        assert_eq!(*heard.borrow(), ["song 1 1 s1 -1", "song 1 1 s1 6", "song 1 1 s1 5", "song 1 1 s1 0", "seek 5000"]);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 59);
+        // The list draws only the rows in view: the last is drawn once the list scrolled to it.
+        let last = middle(&ui, "Track 60").expect("the last row is drawn");
+        assert!(last.1 > 0.0 && last.1 < 820.0, "and in the window: {last:?}");
+        assert!(middle(&ui, "Track 1").is_none(), "the first went out of view");
+        chord(&ui, &[], Key::Menu);
+        settled(&ui);
+        assert_eq!(i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len(), 1, "its menu");
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        heard.borrow_mut().clear();
+        chord(&ui, &[], Key::Escape);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), -1, "let go");
+        assert!(heard.borrow().is_empty());
+        chord(&ui, &[], Key::Escape);
+        assert_eq!(*heard.borrow(), ["back"]);
+
+        // A page's songs, each played by its own index.
+        heard.borrow_mut().clear();
+        let rows: Vec<SongRow> = titles.iter().enumerate().map(|(i, t)| SongRow { title: t.into(), id: format!("s{i}").into(), index: i as i32 + 100, ..Default::default() }).collect();
+        ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_view(View::Page);
+        settled(&ui);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let last = middle(&ui, "Track 60").expect("the page's last row is drawn");
+        assert!(last.1 > 76.0 && last.1 < 820.0 - 96.0, "clear of the pills: {last:?}");
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["song 0 159 s59 -1"]);
+    }
+
+    /// In a grid of cards the arrows move by a card and by a row once one is chosen (before that, left and
+    /// right seek), and Enter opens it as a click does.
+    #[test]
+    fn the_keys_move_in_a_grid_of_cards() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        ui.set_albums(cards((1..=30).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        let columns = ui.global::<crate::KeyPick>().get_columns();
+        assert!(columns > 2, "{columns} columns");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 1 + columns);
+        keep_shot(&settled(&ui), "keys-card-chosen");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::UpArrow);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "the first row stays");
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*heard.borrow(), ["seek -5000", "open Album 1"]);
+        ui.set_view(View::Artists);
+        settled(&ui);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), -1, "another page starts with nothing chosen");
     }
 
     #[test]

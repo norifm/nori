@@ -38,6 +38,26 @@ pub enum Action {
     /// The shortcuts sheet, or closed again.
     Shortcuts,
     Quit,
+    // The page's list (app.rs's `Keyed`): the row or card chosen with the keys, and what is done to it.
+    Up,
+    Down,
+    /// In a grid, once a card is chosen; otherwise the arrows seek.
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+    /// Plays the song from there, or opens the card.
+    Open,
+    /// The menu of what is chosen, or of the song playing.
+    Menu,
+    Enqueue,
+    PlayNext,
+    /// Favorites what is chosen, or the song playing.
+    Star,
+    /// Lets go of what is chosen; with nothing chosen, Escape goes back.
+    Unpick,
 }
 
 /// The sections [`Action::Go`] reaches, in the terminal's order.
@@ -175,15 +195,17 @@ fn key_name(k: Key) -> &'static str {
 pub enum Group {
     Controls,
     View,
+    List,
 }
 
 impl Group {
-    pub const ALL: [Group; 2] = [Group::Controls, Group::View];
+    pub const ALL: [Group; 3] = [Group::Controls, Group::View, Group::List];
 
     pub fn title(self) -> &'static str {
         match self {
             Group::Controls => tr("Controls"),
             Group::View => tr("View"),
+            Group::List => tr("Lists and pages"),
         }
     }
 }
@@ -244,18 +266,36 @@ pub const BINDINGS: &[Binding] = &[
     b(View, NowPlaying, true, keys![Chord { key: Press::Char("f"), mods: PRIMARY_SHIFT }, bare("F")]),
     b(View, Shortcuts, true, keys![named(Key::F1, NONE), primary("/"), bare("?")]),
     b(View, Quit, true, keys![primary("q")]),
+    b(List, Up, true, keys![named(Key::UpArrow, NONE), bare("k")]),
+    b(List, Down, false, keys![named(Key::DownArrow, NONE), bare("j")]),
+    b(List, Left, true, keys![named(Key::LeftArrow, NONE)]),
+    b(List, Right, false, keys![named(Key::RightArrow, NONE)]),
+    b(List, Top, true, keys![named(Key::Home, NONE), bare("g")]),
+    b(List, Bottom, false, keys![named(Key::End, NONE), bare("G")]),
+    b(List, PageUp, true, keys![named(Key::PageUp, NONE)]),
+    b(List, PageDown, false, keys![named(Key::PageDown, NONE)]),
+    b(List, Open, true, keys![named(Key::Return, NONE)]),
+    b(List, Enqueue, true, keys![bare("a")]),
+    b(List, PlayNext, false, keys![bare("A")]),
+    b(List, Star, true, keys![bare("f")]),
+    b(List, Menu, true, keys![named(Key::Menu, NONE), named(Key::F10, SHIFT), bare("m")]),
+    b(List, Unpick, true, keys![named(Key::Escape, NONE)]),
 ];
 
 /// The actions whose chord a macOS menu bar item has (menu.rs): there the menu answers them, not the window.
 /// Settings is the app menu's, so the View menu has no item for its section; Quit is the app menu's own.
 pub fn in_mac_menu(a: Action) -> bool {
-    !matches!(a, SeekBack | SeekForward | SeekBackLong | SeekForwardLong | TogglePlay | Shuffle | Repeat | Go(8))
+    matches!(a, Next | Previous | VolumeUp | VolumeDown | Search | Go(0..=7) | Settings | Back | Forward | Queue | Lyrics | NowPlaying | Shortcuts | Quit)
 }
 
-/// The action `text` pressed with `mods` has. From a text field (`in_field`), only chords that edit no
-/// text answer. On macOS the menu bar answers its items' chords itself, so they are left to it.
-pub fn action(text: &str, mods: Mods, in_field: bool) -> Option<Action> {
-    BINDINGS.iter().find_map(|b| {
+/// The actions `text` pressed with `mods` may have, to be tried in turn until one does something: a key of
+/// the page's list (an arrow in a grid, Escape) comes before what it does elsewhere. From a text field
+/// (`in_field`), only chords that edit no text answer. On macOS the menu bar answers its items' chords
+/// itself, so they are left to it.
+pub fn actions(text: &str, mods: Mods, in_field: bool) -> impl Iterator<Item = Action> + '_ {
+    let list = BINDINGS.iter().filter(|b| b.group == List);
+    let rest = BINDINGS.iter().filter(|b| b.group != List);
+    list.chain(rest).filter_map(move |b| {
         let chord = b.chords.iter().find(|c| c.matches(text, mods))?;
         if in_field && !chord.works_in_fields() {
             return None;
@@ -291,6 +331,15 @@ pub fn words(a: Action) -> &'static str {
         NowPlaying => tr("Now Playing"),
         Shortcuts => tr("Keyboard shortcuts"),
         Quit => tr("Quit"),
+        Up | Down => tr("Move"),
+        Left | Right => tr("Move in a grid, once a card is chosen"),
+        Top | Bottom => tr("First or last"),
+        PageUp | PageDown => tr("A page up or down"),
+        Open => tr("Open, or play from here"),
+        Enqueue | PlayNext => tr("Add to the queue, or play next"),
+        Star => tr("Favorite or not"),
+        Menu => tr("The menu of what is selected, or of the song playing in the player"),
+        Unpick => tr("Let go of what is chosen"),
     }
 }
 
@@ -332,6 +381,10 @@ fn row_keys(row: &[&Binding]) -> String {
 mod tests {
     use super::*;
 
+    fn action(text: &str, mods: Mods, in_field: bool) -> Option<Action> {
+        actions(text, mods, in_field).find(|a| !matches!(a, Up | Down | Left | Right | Top | Bottom | PageUp | PageDown | Open | Menu | Enqueue | PlayNext | Star | Unpick))
+    }
+
     fn text(k: Key) -> SharedString {
         k.into()
     }
@@ -369,14 +422,18 @@ mod tests {
                 }
             }
         }
-        // No two bindings share a chord.
+        // No two bindings share a chord, but for a list's key (tried first) and what it does elsewhere.
         for (i, a) in BINDINGS.iter().enumerate() {
-            for b in &BINDINGS[i + 1..] {
+            for b in BINDINGS[i + 1..].iter().filter(|b| (a.group == List) == (b.group == List)) {
                 for c in a.chords {
                     assert!(!b.chords.contains(c), "{c:?} for {:?} and {:?}", a.action, b.action);
                 }
             }
         }
+        let left: Vec<Action> = actions(&text(Key::LeftArrow), NONE, false).collect();
+        assert_eq!(left, [Left, SeekBack], "a grid's card first");
+        let escape: Vec<Action> = actions(&text(Key::Escape), NONE, false).collect();
+        assert_eq!(escape, [Unpick, Back]);
     }
 
     #[test]
