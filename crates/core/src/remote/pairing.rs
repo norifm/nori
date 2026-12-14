@@ -284,7 +284,8 @@ mod native {
     impl Remote {
         /// Whether this profile pairs device by device: one without a server account, not a jam guest's.
         fn pairs(&self) -> bool {
-            self.me.kind != DeviceKind::Guest && shared_key(&self.client).is_none() && self.client.core.lan_only()
+            let speaker = crate::remote::speaker(&self.client);
+            self.me.kind != DeviceKind::Guest && shared_key(&speaker).is_none() && speaker.core.lan_only()
         }
 
         /// Keeps a device paired now, shows it, and looks for doors again: the paired device's door, seen
@@ -320,7 +321,7 @@ mod native {
 
         /// The door admits what the paired list says now.
         fn reopen_access(&self) {
-                if let (Some(door), Some(access)) = (&self.inner.lock().door, door_access(&self.client)) {
+            if let (Some(door), Some(access)) = (&self.inner.lock().door, door_access(&crate::remote::speaker(&self.client))) {
                 door.set_access(access);
             }
         }
@@ -376,6 +377,107 @@ mod native {
                 let said = format!("{got:?}");
                 assert_eq!(answered(got), want, "{said}");
             }
+        }
+
+        fn poll_door(port: u16, secret: &str, now_ms: i64) -> String {
+            use std::io::{BufRead, BufReader, Write};
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to door");
+            let target = lan::signed(secret, "GET", "/rest/noriRemote.poll?dev=phone", b"", now_ms);
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+            let mut status = String::new();
+            BufReader::new(stream).read_line(&mut status).unwrap();
+            status
+        }
+
+        /// A group with an account member does not pair device by device, and forgetting a previously
+        /// paired device keeps its door in account mode rather than switching it to paired mode.
+        #[test]
+        fn a_server_group_does_not_pair_and_keeps_account_door_access() {
+            use crate::remote::{RemoteMe, RemotePlayer, RemoteShown};
+            struct Quiet;
+            impl RemotePlayer for Quiet { fn apply(&self, _: nori_remote::wire::Op) {} }
+            impl RemoteShown for Quiet {
+                fn changed(&self) {}
+                fn marks_changed(&self) {}
+                fn jam_ended(&self, _: Option<String>) {}
+            }
+
+            let (dir, g, _a, _b) = crate::sources::tests::saved_group();
+            let mut prefs = g.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+            prefs.remote_control = true;
+            g.core.session.settings.put(prefs);
+
+            let laptop = Remote::new(g.clone(), RemoteMe { name: "Laptop".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+            laptop.clone().serve(true);
+            let port = laptop.inner.lock().door.as_ref().expect("door open").port();
+            let proof = shared_key(&crate::remote::speaker(&g)).expect("account proof");
+
+            assert!(!laptop.pairs(), "a group with an account member does not pair");
+            assert_eq!(laptop.pairing_link(), None, "no pairing code while speaking as an account");
+            let code = lan::pairing_link(&lan::PairCode {
+                invite: "ab".repeat(32),
+                id: "other".into(),
+                name: "Other".into(),
+                doors: vec!["127.0.0.1:41234".parse().unwrap()],
+            });
+            assert_eq!(crate::transport::block_on(laptop.clone().pair(code)), Err(PairError::Unavailable));
+
+            assert!(poll_door(port, &proof, laptop.tasks.unix_ms()).starts_with("HTTP/1.1 200 "), "door admits the account before forget");
+
+            edit_kept(&g.core.session.settings, |list| {
+                list.push(Kept { id: "old-phone".into(), name: "Old Phone".into(), kind: DeviceKind::Phone, key: "cd".repeat(32), seen_ms: 0 });
+            });
+            laptop.clone().forget("old-phone".into());
+
+            assert!(poll_door(port, &proof, laptop.tasks.unix_ms()).starts_with("HTTP/1.1 200 "), "forgetting a paired device keeps account door access");
+            laptop.stop();
+        }
+
+        /// A group without an account member and a plain local profile still pair device by device.
+        #[test]
+        fn a_local_group_and_local_profile_still_pair() {
+            use crate::remote::{RemoteMe, RemotePlayer, RemoteShown};
+            use crate::settings::{SavedServer, ServerKind};
+            struct Quiet;
+            impl RemotePlayer for Quiet { fn apply(&self, _: nori_remote::wire::Op) {} }
+            impl RemoteShown for Quiet {
+                fn changed(&self) {}
+                fn marks_changed(&self) {}
+                fn jam_ended(&self, _: Option<String>) {}
+            }
+
+            let dir = nori_testdir::TempDir::new("pairing-local-group");
+            let kinds = || {
+                let k = crate::providers::Kinds::builtin();
+                k.set_files(Arc::new(nori_local::Disk::folders()));
+                k
+            };
+
+            let (local_profile, _) = crate::client::tests::client(crate::client::NetProfile::default());
+            local_profile.core.use_kinds(kinds());
+            local_profile.core.configure_profile(SavedServer { id: "local".into(), kind: ServerKind::Local, ..Default::default() }).unwrap();
+            local_profile.core.session.settings.open(&dir.join("local.db").to_string_lossy()).unwrap();
+            let local_remote = Remote::new(local_profile.clone(), RemoteMe { name: "Local".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+            assert!(local_remote.pairs(), "a plain local profile pairs");
+            assert!(matches!(door_access(&crate::remote::speaker(&local_profile)), Some(lan::Access::Paired { .. })));
+            local_remote.stop();
+
+            let (group, _) = crate::client::tests::client(crate::client::NetProfile::default());
+            group.core.use_kinds(kinds());
+            group.core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["local".into()], ..Default::default() }).unwrap();
+            let (member, _) = crate::client::tests::client(crate::client::NetProfile::default());
+            member.core.use_kinds(kinds());
+            member.core.configure_profile(SavedServer { id: "local".into(), kind: ServerKind::Local, ..Default::default() }).unwrap();
+            group.core.source_added("local".into(), member).unwrap();
+            group.core.session.settings.open(&dir.join("group.db").to_string_lossy()).unwrap();
+            let group_remote = Remote::new(group.clone(), RemoteMe { name: "Local Group".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+            assert!(group_remote.pairs(), "a group without an account member pairs");
+            assert!(matches!(door_access(&crate::remote::speaker(&group)), Some(lan::Access::Paired { .. })));
+            group_remote.clone().serve(true);
+            if !crate::remote::door_ips().is_empty() {
+                assert!(group_remote.pairing_link().is_some(), "a local group offers a pairing code while its door is open");
+            }
+            group_remote.stop();
         }
     }
 }
