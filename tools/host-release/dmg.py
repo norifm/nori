@@ -19,7 +19,7 @@ def package(binary, output, version, arch):
     artifact = output / f"nori-desktop-{version}-macos-{arch}.dmg"
     with tempfile.TemporaryDirectory(prefix="nori-dmg-") as temporary:
         stage = Path(temporary) / "stage"
-        bundle(binary.resolve(), stage, version)
+        bundle(binary.resolve(), stage, version, arch)
         if platform.system() != "Darwin":
             subprocess.run([sys.executable, str(ROOT / "tools/host-release/dmg-layout.py"), "build-linux", str(stage), str(artifact)], check=True)
             return artifact
@@ -42,8 +42,15 @@ def verify(artifact):
         try:
             root = Path(temporary)
             assert (root / "Applications").readlink() == Path("/Applications")
-            subprocess.run(["codesign", "--verify", "--strict", str(root / "nori.app")], check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(root / "nori.app")], check=True)
             binary = root / "nori.app/Contents/MacOS/nori"
+            appex_bin = root / "nori.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets"
+            bridge = root / "nori.app/Contents/Frameworks/libNoriWidgetBridge.dylib"
+            if appex_bin.is_file():
+                want = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).split()
+                for nested in (appex_bin, bridge):
+                    got = subprocess.check_output(["lipo", "-archs", str(nested)], text=True).split()
+                    assert got == want, f"{nested.name} arch {got} != {want}"
             if runs_here(binary):
                 result = subprocess.run([str(binary), "--help"], capture_output=True, text=True)
                 assert "usage: nori-desktop" in result.stdout + result.stderr, result.stderr

@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SOURCES_DIR = HERE / "Sources"
 BRIDGE_SRC = HERE / "Bridge" / "WidgetBridge.swift"
-FONTS_DIR = ROOT / "web" / "src" / "fonts"
+FONTS_DIR = ROOT / "android" / "app" / "src" / "main" / "res" / "font"
 
 
 def find_developer_dir() -> Path:
@@ -151,8 +151,8 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
     # Copy Nori Seasons fonts (Literata + Inter).
     for font_name in ("literata.ttf", "inter.ttf"):
         src_font = FONTS_DIR / font_name
-        if src_font.is_file():
-            shutil.copy2(src_font, fonts_dst / font_name)
+        assert src_font.is_file(), f"missing widget font: {src_font}"
+        shutil.copy2(src_font, fonts_dst / font_name)
 
     # Stamp Info.plist with matching version.
     info = plistlib.loads((HERE / "Info.plist").read_bytes())

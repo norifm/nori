@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import subprocess
 import struct
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +61,23 @@ def sign(path):
         verify_signature(binary, path if path.is_dir() else None)
 
 
-def bundle(binary, directory, version):
+def macho_arch(binary):
+    data = binary.read_bytes()
+    if len(data) < 8:
+        return None
+    magic, cpu = struct.unpack_from("<2I", data)
+    if magic != 0xFEEDFACF:
+        return None
+    return {0x1000007: "x86_64", 0x100000C: "arm64"}.get(cpu)
+
+
+def widget_arch(binary, arch=None):
+    if arch is None:
+        arch = macho_arch(binary) or platform.machine()
+    return {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x86_64"}[arch]
+
+
+def bundle(binary, directory, version, arch=None):
     app = directory / "nori.app"
     if app.exists():
         shutil.rmtree(app)
@@ -101,17 +118,16 @@ def bundle(binary, directory, version):
             import tempfile
             with tempfile.TemporaryDirectory(prefix="nori-widgets-bundle-") as wtmp:
                 wout = Path(wtmp)
-                res = subprocess.run(
-                    ["python3", str(widget_builder), "--output", str(wout), "--version", version],
-                    check=False,
+                subprocess.run(
+                    [sys.executable, str(widget_builder), "--output", str(wout), "--version", version, "--arch", widget_arch(binary, arch)],
+                    check=True,
                 )
-                if res.returncode == 0:
-                    plugins = app / "Contents/PlugIns"
-                    frameworks = app / "Contents/Frameworks"
-                    plugins.mkdir(exist_ok=True)
-                    frameworks.mkdir(exist_ok=True)
-                    shutil.copytree(wout / "NoriWidgets.appex", plugins / "NoriWidgets.appex")
-                    shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
+                plugins = app / "Contents/PlugIns"
+                frameworks = app / "Contents/Frameworks"
+                plugins.mkdir(exist_ok=True)
+                frameworks.mkdir(exist_ok=True)
+                shutil.copytree(wout / "NoriWidgets.appex", plugins / "NoriWidgets.appex")
+                shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     sign(app)
     return app
 
@@ -121,5 +137,6 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--arch", choices=("aarch64", "arm64", "x86_64"))
     args = parser.parse_args()
-    print(bundle(args.binary, args.directory, args.version))
+    print(bundle(args.binary, args.directory, args.version, args.arch))
