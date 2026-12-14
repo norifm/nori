@@ -4,8 +4,9 @@
 //! fetched ahead. The server's copy is what shows, so its favorites, playlists and plays stay the
 //! server's.
 //!
-//! A file is a server's song when the two are one ([`OneItem::same`]): the file has the song's name, size
-//! and format, or its tags name the song. Of several files, the one whose path ends in most of the
+//! A file is a server's song when the two are one ([`OneItem::same`], as a group's lists merge them): they
+//! name one MusicBrainz recording, never two; naming none, the file has the song's name, size and format,
+//! or its tags name the song. Of several files, the one whose path ends in most of the
 //! song's folders is its; a song that could still be several files, or a file that could be several
 //! songs, is none's, and it streams. The songs are matched from the sources' indexes after each sync, on
 //! its thread, and the matches kept in `copy_matches`: a song plays from its file from the moment the
@@ -13,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use nori_library::merged::{file_ending, OneItem, SourceKind};
+use nori_library::merged::{brainz_id, file_ending, OneItem, SourceKind};
 use rusqlite::{params, OptionalExtension};
 
 use crate::client::Client;
@@ -108,17 +109,25 @@ fn source_of(stored: String) -> Option<String> {
 /// pair counts where neither shares more of its path's end with another (B/A/01.flac is B/A/01.flac's,
 /// not A/01.flac's); a song or file that could still be several is none's.
 fn copies(files: &[Song], songs: &[Song]) -> HashMap<ItemKey, ItemKey> {
+    // A file that is one with a song ([`OneItem::same`]) has its recording, its title and artist (its
+    // tags), or its size (one file): each finds the candidates, so a song matches as a group's lists
+    // merge it.
     let mut by_likeness: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut by_recording: HashMap<String, Vec<usize>> = HashMap::new();
     for (at, f) in files.iter().enumerate() {
         by_likeness.entry(f.likeness()).or_default().push(at);
         by_size.entry(f.size).or_default().push(at);
+        if let Some(id) = brainz_id(&f.music_brainz_id) {
+            by_recording.entry(id).or_default().push(at);
+        }
     }
     // Each song's files, with how much of their paths are one, and the most each file shares with any song.
     let mut most = vec![0usize; files.len()];
     let mut found: Vec<(&Song, Vec<(usize, usize)>)> = Vec::new();
     for song in songs.iter().filter(|s| !s.is_provider()) {
-        let mut candidates: Vec<usize> = by_likeness.get(&song.likeness()).into_iter().chain(by_size.get(&song.size).filter(|_| song.size > 0)).flatten().copied().collect();
+        let recording = brainz_id(&song.music_brainz_id).and_then(|id| by_recording.get(&id));
+        let mut candidates: Vec<usize> = by_likeness.get(&song.likeness()).into_iter().chain(by_size.get(&song.size).filter(|_| song.size > 0)).chain(recording).flatten().copied().collect();
         candidates.sort_unstable();
         candidates.dedup();
         let same: Vec<(usize, usize)> = candidates.into_iter().filter(|&at| files[at].same(song)).map(|at| (at, file_ending(&files[at], song))).collect();
@@ -180,6 +189,19 @@ mod tests {
         let files = [tagged(song("local", "f1", "/elsewhere/teardrop.flac", 11))];
         let songs = [tagged(song("nd", "s1", "Massive Attack/Mezzanine/01.flac", 10))];
         assert_eq!(pairs(&files, &songs), [("s1".into(), "f1".into())]);
+    }
+
+    /// A song and a file are one where a group's lists show them as one: by their recording, whatever else
+    /// they say; never where they name two recordings.
+    #[test]
+    fn a_file_is_known_by_its_recording_and_never_by_another() {
+        let recording = |id: &str, s: Song| Song { music_brainz_id: Some(id.into()), ..s };
+        let files = [recording("R1", song("local", "f1", "/m/A/01 Teardrop.flac", 11)), recording("r2", song("local", "f2", "/m/A/02 Angel.flac", 20))];
+        let songs = [recording("r1", song("nd", "s1", "B/teardrop (remaster).flac", 10)), recording("r3", song("nd", "s2", "A/02 Angel.flac", 20))];
+        assert_eq!(pairs(&files, &songs), [("s1".into(), "f1".into())], "s2 is another recording, though the same file");
+        for (file, song) in files.iter().zip(&songs) {
+            assert_eq!(file.same(song), pairs(std::slice::from_ref(file), std::slice::from_ref(song)).len() == 1, "matched as merged");
+        }
     }
 
     #[test]

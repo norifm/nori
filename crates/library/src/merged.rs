@@ -65,8 +65,12 @@ fn alike(a: &str, b: &str) -> bool {
 
 /// Both MusicBrainz ids where both items have one: their match settles it.
 fn brainz(a: &Option<String>, b: &Option<String>) -> Option<bool> {
-    let id = |i: &Option<String>| i.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_ascii_lowercase);
-    Some(id(a)? == id(b)?)
+    Some(brainz_id(a)? == brainz_id(b)?)
+}
+
+/// A MusicBrainz id as [`OneItem::same`] compares it; None where there is none.
+pub fn brainz_id(id: &Option<String>) -> Option<String> {
+    id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_ascii_lowercase)
 }
 
 impl OneItem for Song {
@@ -74,16 +78,17 @@ impl OneItem for Song {
         if self.is_provider() { SourceKind::Service } else { source }
     }
 
-    /// One file ([`file_ending`]); else the same MusicBrainz recording; without one on both, the same
-    /// title, artist and album, each given, with lengths known and at most [`SAME_LENGTH_S`] apart.
+    /// The same MusicBrainz recording, and never two; without one on both, one file ([`file_ending`]), or
+    /// the same title, artist and album, each given, with lengths known and at most [`SAME_LENGTH_S`] apart.
     fn same(&self, other: &Song) -> bool {
-        file_ending(self, other) > 0 || brainz(&self.music_brainz_id, &other.music_brainz_id).unwrap_or_else(|| {
-            alike(&self.title, &other.title)
+        brainz(&self.music_brainz_id, &other.music_brainz_id).unwrap_or_else(|| {
+            let tags = alike(&self.title, &other.title)
                 && alike(&self.artist, &other.artist)
                 && alike(&self.album, &other.album)
                 && self.duration > 0
                 && other.duration > 0
-                && self.duration.abs_diff(other.duration) <= SAME_LENGTH_S
+                && self.duration.abs_diff(other.duration) <= SAME_LENGTH_S;
+            tags || file_ending(self, other) > 0
         })
     }
 
@@ -400,6 +405,10 @@ mod tests {
         // gonic names a library's folder its own way: "aleph" for the folder "musica".
         let gonic = Song { path: Some("aleph/unsorted/2019/Arca/08 Mother.mp3".into()), suffix: "mp3".into(), ..server.clone() };
         assert_eq!(file_ending(&gonic, &file("/home/u/sync/aleph/musica/unsorted/2019/Arca/08 Mother.mp3", 1000, "mp3")), 4);
+        let recording = |id: &str, s: &Song| Song { music_brainz_id: Some(id.into()), ..s.clone() };
+        let whole = file("/home/u/Music/Massive Attack/Mezzanine/01 Angel.flac", 1000, "flac");
+        assert!(!recording("r1", &server).same(&recording("r2", &whole)), "two recordings, though one file");
+        assert!(recording("r1", &server).same(&whole), "one file, one recording said");
         let track = |id: &str| Song { id: id.into(), ..server.clone() };
         assert!(!track("t1").same(&track("t2")), "two tracks of one source's CUE sheet");
         assert_eq!(file_ending(&Song { source: Some("nd".into()), ..file("a.flac", 0, "flac") }, &file("a.flac", 0, "flac")), 0, "a size not known");
