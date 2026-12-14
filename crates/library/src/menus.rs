@@ -304,17 +304,21 @@ pub enum DownloadAct {
     All,
     /// Download the songs that are not here yet.
     Missing,
+    /// Songs of the page are downloading or waiting: stop them.
+    Stop,
     /// Everything is here: give the space back.
     Remove,
 }
 
-/// A page's download entry for `songs` songs of which `missing` are not downloaded.
+/// A page's download entry for `songs` songs of which `missing` are not downloaded and `pending` are
+/// currently downloading or waiting.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn download_entry(songs: u32, missing: u32) -> DownloadAct {
-    match (songs, missing) {
-        (0, _) => DownloadAct::All,
-        (_, 0) => DownloadAct::Remove,
-        (s, m) if s == m => DownloadAct::All,
+pub fn download_entry(songs: u32, missing: u32, pending: u32) -> DownloadAct {
+    match (songs, missing, pending) {
+        (0, _, _) => DownloadAct::All,
+        (_, 0, _) => DownloadAct::Remove,
+        (_, _, p) if p > 0 => DownloadAct::Stop,
+        (s, m, _) if s == m => DownloadAct::All,
         _ => DownloadAct::Missing,
     }
 }
@@ -326,12 +330,13 @@ pub fn stop_all_asks(unfinished: u32) -> bool {
     unfinished > 1
 }
 
-/// Every download entry a page's menu offers for `songs` songs of which `missing` are not downloaded:
-/// a partly downloaded page can fetch the rest or give back what it holds. [`DownloadAct::Remove`] then
-/// removes only the songs that are downloaded.
-pub fn download_entries(songs: u32, missing: u32) -> Vec<DownloadAct> {
-    match download_entry(songs, missing) {
+/// Every download entry a page's menu offers for `songs` songs of which `missing` are not downloaded and
+/// `pending` are downloading or waiting: a partly downloaded page can stop or fetch the rest and also
+/// give back what it already holds. [`DownloadAct::Remove`] then removes only the songs that are downloaded.
+pub fn download_entries(songs: u32, missing: u32, pending: u32) -> Vec<DownloadAct> {
+    match download_entry(songs, missing, pending) {
         DownloadAct::Missing => vec![DownloadAct::Missing, DownloadAct::Remove],
+        DownloadAct::Stop if missing < songs => vec![DownloadAct::Stop, DownloadAct::Remove],
         one => vec![one],
     }
 }
@@ -383,13 +388,13 @@ pub enum PageAction {
     Share,
 }
 
-/// The actions a page's head offers, in order, for `songs` songs of which `missing` are not downloaded:
-/// what acts on its songs (nothing for a page with none, though an artist's are not counted), then the
-/// page's own. Downloads are offered where the profile keeps them ([`crate::browse::ProfileRules::downloads`]);
-/// an artist's instant mix where `mix` ([`artist_mix_offered`]); an album's or a server playlist's link
-/// where it `shares` ([`crate::browse::ProfileRules::share_pages`]).
+/// The actions a page's head offers, in order, for `songs` songs of which `missing` are not downloaded and
+/// `pending` are downloading or waiting: what acts on its songs (nothing for a page with none, though an
+/// artist's are not counted), then the page's own. Downloads are offered where the profile keeps them
+/// ([`crate::browse::ProfileRules::downloads`]); an artist's instant mix where `mix` ([`artist_mix_offered`]);
+/// an album's or a server playlist's link where it `shares` ([`crate::browse::ProfileRules::share_pages`]).
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, mix: bool, shares: bool) -> Vec<PageAction> {
+pub fn page_actions(kind: PageKind, songs: u32, missing: u32, pending: u32, downloads: bool, mix: bool, shares: bool) -> Vec<PageAction> {
     let mut out = Vec::with_capacity(5);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
@@ -406,7 +411,7 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool, m
         }
     } else if songs > 0 {
         if downloads {
-            out.push(PageAction::Download { act: download_entry(songs, missing) });
+            out.push(PageAction::Download { act: download_entry(songs, missing, pending) });
         }
         out.push(PageAction::AddToQueue);
     }
@@ -637,8 +642,15 @@ mod tests {
     #[test]
     fn a_partly_downloaded_page_offers_the_rest_and_removal() {
         use DownloadAct::*;
-        for (songs, missing, want) in [(12, 12, vec![All]), (12, 0, vec![Remove]), (12, 5, vec![Missing, Remove]), (0, 0, vec![All])] {
-            assert_eq!(download_entries(songs, missing), want, "{songs} songs, {missing} missing");
+        for (songs, missing, pending, want) in [
+            (12, 12, 0, vec![All]),
+            (12, 12, 12, vec![Stop]),
+            (12, 5, 3, vec![Stop, Remove]),
+            (12, 0, 0, vec![Remove]),
+            (12, 5, 0, vec![Missing, Remove]),
+            (0, 0, 0, vec![All]),
+        ] {
+            assert_eq!(download_entries(songs, missing, pending), want, "{songs} songs, {missing} missing, {pending} pending");
         }
     }
 
@@ -668,39 +680,41 @@ mod tests {
 
     #[test]
     fn page_heads() {
-        use DownloadAct::{All, Missing, Remove};
+        use DownloadAct::{All, Missing, Remove, Stop};
         use PageAction::*;
         let mix = |refreshable| PageKind::Mix { refreshable };
         let playlist = |imported| PageKind::Playlist { imported };
-        // Kind, songs, missing, downloads (off for a jam guest and a profile that keeps none), instant mix, shares.
+        // Kind, songs, missing, pending, downloads (off for a jam guest and a profile that keeps none), instant mix, shares.
         let cases = [
-            (PageKind::Album, 8, 8, true, true, false, vec![Download { act: All }, AddToQueue]),
-            (PageKind::Album, 8, 3, true, false, false, vec![Download { act: Missing }, AddToQueue]),
-            (PageKind::Album, 8, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
-            (PageKind::Album, 8, 8, false, false, false, vec![AddToQueue]),
-            (PageKind::Album, 0, 0, true, false, false, vec![]),
-            (PageKind::Artist, 0, 0, true, true, false, vec![DownloadEverything, AddToQueue, InstantMix]),
-            (PageKind::Artist, 0, 0, true, false, false, vec![DownloadEverything, AddToQueue]),
-            (PageKind::Artist, 0, 0, false, true, false, vec![AddToQueue, InstantMix]),
-            (playlist(false), 12, 12, true, true, false, vec![Download { act: All }, AddToQueue]),
-            (playlist(false), 12, 12, false, false, false, vec![AddToQueue]),
-            (playlist(false), 0, 0, true, false, false, vec![]),
-            (playlist(true), 12, 0, true, false, false, vec![Update, Download { act: Remove }, AddToQueue]),
-            (playlist(true), 0, 0, true, false, false, vec![Update]),
-            (mix(true), 50, 50, true, true, false, vec![Refresh, Download { act: All }, AddToQueue]),
-            (mix(false), 50, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
-            (mix(true), 0, 0, false, false, false, vec![Refresh]),
-            (PageKind::Smart, 30, 30, false, true, false, vec![AddToQueue, Edit]),
-            (PageKind::Smart, 0, 0, true, false, false, vec![Edit]),
-            (PageKind::Album, 8, 8, true, false, true, vec![Download { act: All }, AddToQueue, Share]),
-            (playlist(false), 0, 0, true, false, true, vec![Share]),
-            (playlist(true), 0, 0, true, false, true, vec![Update, Share]),
-            (PageKind::Artist, 0, 0, false, false, true, vec![AddToQueue]),
-            (mix(false), 5, 5, false, false, true, vec![AddToQueue]),
-            (PageKind::Smart, 0, 0, false, false, true, vec![Edit]),
+            (PageKind::Album, 8, 8, 0, true, true, false, vec![Download { act: All }, AddToQueue]),
+            (PageKind::Album, 8, 8, 8, true, true, false, vec![Download { act: Stop }, AddToQueue]),
+            (PageKind::Album, 8, 3, 2, true, false, false, vec![Download { act: Stop }, AddToQueue]),
+            (PageKind::Album, 8, 3, 0, true, false, false, vec![Download { act: Missing }, AddToQueue]),
+            (PageKind::Album, 8, 0, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
+            (PageKind::Album, 8, 8, 0, false, false, false, vec![AddToQueue]),
+            (PageKind::Album, 0, 0, 0, true, false, false, vec![]),
+            (PageKind::Artist, 0, 0, 0, true, true, false, vec![DownloadEverything, AddToQueue, InstantMix]),
+            (PageKind::Artist, 0, 0, 0, true, false, false, vec![DownloadEverything, AddToQueue]),
+            (PageKind::Artist, 0, 0, 0, false, true, false, vec![AddToQueue, InstantMix]),
+            (playlist(false), 12, 12, 0, true, true, false, vec![Download { act: All }, AddToQueue]),
+            (playlist(false), 12, 12, 0, false, false, false, vec![AddToQueue]),
+            (playlist(false), 0, 0, 0, true, false, false, vec![]),
+            (playlist(true), 12, 0, 0, true, false, false, vec![Update, Download { act: Remove }, AddToQueue]),
+            (playlist(true), 0, 0, 0, true, false, false, vec![Update]),
+            (mix(true), 50, 50, 0, true, true, false, vec![Refresh, Download { act: All }, AddToQueue]),
+            (mix(false), 50, 0, 0, true, false, false, vec![Download { act: Remove }, AddToQueue]),
+            (mix(true), 0, 0, 0, false, false, false, vec![Refresh]),
+            (PageKind::Smart, 30, 30, 0, false, true, false, vec![AddToQueue, Edit]),
+            (PageKind::Smart, 0, 0, 0, true, false, false, vec![Edit]),
+            (PageKind::Album, 8, 8, 0, true, false, true, vec![Download { act: All }, AddToQueue, Share]),
+            (playlist(false), 0, 0, 0, true, false, true, vec![Share]),
+            (playlist(true), 0, 0, 0, true, false, true, vec![Update, Share]),
+            (PageKind::Artist, 0, 0, 0, false, false, true, vec![AddToQueue]),
+            (mix(false), 5, 5, 0, false, false, true, vec![AddToQueue]),
+            (PageKind::Smart, 0, 0, 0, false, false, true, vec![Edit]),
         ];
-        for (kind, songs, missing, downloads, mix, shares, want) in cases {
-            assert_eq!(page_actions(kind, songs, missing, downloads, mix, shares), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}, mix {mix}, shares {shares}");
+        for (kind, songs, missing, pending, downloads, mix, shares, want) in cases {
+            assert_eq!(page_actions(kind, songs, missing, pending, downloads, mix, shares), want, "{kind:?}, {songs} songs, {missing} missing, {pending} pending, downloads {downloads}, mix {mix}, shares {shares}");
         }
     }
 

@@ -112,16 +112,44 @@ internal fun PageActionGlyphs(
     val rules = LocalRules.current
     val downloads = rules.downloads
     val missing = remember(songs, done) { songs.filterNot { it.key in done } }
+    val dl = LocalDownloadMarks.current
+    val dlState = dl?.state?.value
+    val dlMarks = dl?.marks?.value
+    val pending = remember(missing, dlState, dlMarks) {
+        if (dlState == null && dlMarks == null) emptyList()
+        else missing.filter { song ->
+            when (dlMarks?.get(song.key)?.phase) {
+                dev.nori.music.downloads.DownloadPhase.DOWNLOADING,
+                dev.nori.music.downloads.DownloadPhase.QUEUED -> true
+                null -> dlState != null && song.key in dlState.pendingIds
+                else -> false
+            }
+        }
+    }
     val mix = remember(rules, artist?.id) { artist != null && dev.nori.music.ffi.library.artistMixOffered(rules, artist.id) }
     val shares = rules.sharePages && share != null
-    val offered = remember(kind, songs.size, missing.size, downloads, mix, shares) {
-        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), downloads, mix, shares)
+    val offered = remember(kind, songs.size, missing.size, pending.size, downloads, mix, shares) {
+        dev.nori.music.ffi.library.pageActions(kind, songs.size.toUInt(), missing.size.toUInt(), pending.size.toUInt(), downloads, mix, shares)
     }
     for (a in offered) when (a) {
-        is PageAction.Download -> GlyphButton(
-            if (a.act == DownloadAct.REMOVE) Iconoir.CheckCircle else Iconoir.Download,
-            say.downloadEntry(a.act, missing.size), quiet = true, onClick = downloadAction(a.act, songs, missing, actions, playlistId),
-        )
+        is PageAction.Download -> androidx.compose.animation.Crossfade(a.act, animationSpec = AppMotion.fadeIn(), label = "page-download") { act ->
+            if (act == DownloadAct.STOP) {
+                PageStopButton(
+                    total = songs.size,
+                    doneCount = songs.size - missing.size,
+                    pending = pending,
+                    onStop = { actions.cancelDownloads(pending) },
+                    modifier = Modifier.testTag("page-download-stop"),
+                )
+            } else {
+                GlyphButton(
+                    if (act == DownloadAct.REMOVE) Iconoir.CheckCircle else Iconoir.Download,
+                    say.downloadEntry(act, missing.size), quiet = true,
+                    modifier = Modifier.testTag("page-download"),
+                    onClick = downloadAction(act, songs, missing, pending, actions, playlistId),
+                )
+            }
+        }
         PageAction.DownloadEverything -> GlyphButton(Iconoir.Download, say.downloadEverything, quiet = true) { artist?.let { actions.downloadArtist(it) } }
         PageAction.AddToQueue -> GlyphButton(Iconoir.Playlist, say.addToQueue, quiet = true) {
             if (artist != null) actions.queueArtist(artist) else actions.enqueue(songs)
@@ -134,10 +162,11 @@ internal fun PageActionGlyphs(
     }
 }
 
-/** What a download [act] on [songs] does, [missing] being those not yet here; those of [playlist] are downloaded whole. */
-private fun downloadAction(act: DownloadAct, songs: List<Song>, missing: List<Song>, actions: ActionsViewModel, playlist: String?): () -> Unit = when (act) {
+/** What a download [act] on [songs] does, [missing] being those not yet here and [pending] those in flight; those of [playlist] are downloaded whole. */
+private fun downloadAction(act: DownloadAct, songs: List<Song>, missing: List<Song>, pending: List<Song>, actions: ActionsViewModel, playlist: String?): () -> Unit = when (act) {
     DownloadAct.ALL -> { { actions.download(songs, playlist) } }
     DownloadAct.MISSING -> if (playlist != null) { { actions.download(songs, playlist) } } else { { actions.download(missing) } }
+    DownloadAct.STOP -> { { actions.cancelDownloads(pending) } }
     DownloadAct.REMOVE -> { { actions.undownload(songs) } }
 }
 

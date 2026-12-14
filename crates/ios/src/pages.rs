@@ -1618,37 +1618,34 @@ fn act_code(a: DownloadAct) -> i32 {
         DownloadAct::All => 0,
         DownloadAct::Missing => 1,
         DownloadAct::Remove => 2,
+        DownloadAct::Stop => 3,
     }
 }
 
-/// Each song of `songs` with whether it is downloaded or on its way, and whether it is downloaded.
-fn download_states(s: &nori_host::session::Session, songs: &[Song]) -> Vec<(bool, bool)> {
+/// Where each song of `songs` stands in the downloads table and queue.
+fn download_states(s: &nori_host::session::Session, songs: &[Song]) -> Vec<SongDownload> {
     let ids: Vec<nori_core::ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
     s.download_states(&ids)
-        .into_iter()
-        .map(|state| match state {
-            SongDownload::Done => (true, true),
-            SongDownload::Pending => (true, false),
-            SongDownload::None => (false, false),
-        })
-        .collect()
 }
 
 /// `songs`' download entries (`menus::download_entries`): `[{act, n}]`, `act` 0 download all, 1 download
-/// the `n` missing, 2 remove the `n` downloaded. None where downloads are not the profile's (a jam guest's).
+/// the `n` missing, 2 remove the `n` downloaded, 3 stop the `n` pending. None where downloads are not the
+/// profile's (a jam guest's).
 fn entries_of(s: &nori_host::session::Session, songs: &[Song]) -> Value {
     if !s.rules().downloads {
         return json!([]);
     }
     let states = download_states(s, songs);
-    let missing = states.iter().filter(|(here, _)| !here).count();
-    let done = states.iter().filter(|(_, done)| *done).count();
-    let entries: Vec<Value> = download_entries(songs.len() as u32, missing as u32)
+    let done = states.iter().filter(|st| **st == SongDownload::Done).count();
+    let pending = states.iter().filter(|st| **st == SongDownload::Pending).count();
+    let missing = songs.len() - done;
+    let entries: Vec<Value> = download_entries(songs.len() as u32, missing as u32, pending as u32)
         .into_iter()
         .map(|a| {
             let n = match a {
                 DownloadAct::All => songs.len(),
                 DownloadAct::Missing => missing,
+                DownloadAct::Stop => pending,
                 DownloadAct::Remove => done,
             };
             json!({ "act": act_code(a), "n": n })
@@ -1658,20 +1655,25 @@ fn entries_of(s: &nori_host::session::Session, songs: &[Song]) -> Value {
 }
 
 /// Runs download entry `act` (as [`entries_of`] codes it) on `songs`, those of `playlist` when they are
-/// one's: the songs downloaded, or removed for 2. A playlist is downloaded whole, so it is kept
-/// downloaded as it changes.
+/// one's: the songs downloaded, removed for 2, or stopped for 3. A playlist is downloaded whole, so it is
+/// kept downloaded as it changes.
 fn act_on(s: &nori_host::session::Session, songs: Vec<Song>, act: i32, playlist: Option<String>) -> i32 {
     let states = download_states(s, &songs);
-    let picked = |want: fn(&(bool, bool)) -> bool| -> Vec<Song> {
+    let picked = |want: fn(&SongDownload) -> bool| -> Vec<Song> {
         songs.iter().zip(&states).filter(|(_, st)| want(st)).map(|(song, _)| song.clone()).collect()
     };
     let to_get = match act {
         0 => songs.clone(),
-        1 => picked(|(here, _)| !here),
+        1 => picked(|st| *st == SongDownload::None),
         2 => {
-            let done = picked(|(_, done)| *done);
+            let done = picked(|st| *st == SongDownload::Done);
             s.downloads_remove(&done.iter().map(nori_core::Keyed::key).collect::<Vec<_>>());
             return done.len() as i32;
+        }
+        3 => {
+            let pending = picked(|st| *st == SongDownload::Pending);
+            s.downloads_stop(&pending.iter().map(nori_core::Keyed::key).collect::<Vec<_>>());
+            return pending.len() as i32;
         }
         _ => return 0,
     };
@@ -1798,11 +1800,12 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
         let songs = list_songs(list).map(|(songs, _)| songs).unwrap_or_default();
         with_session(|s| {
             let states = download_states(s, &songs);
-            let missing = states.iter().filter(|(here, _)| !here).count();
-            let done = states.iter().filter(|(_, done)| *done).count();
+            let done = states.iter().filter(|st| **st == SongDownload::Done).count();
+            let pending = states.iter().filter(|st| **st == SongDownload::Pending).count();
+            let missing = songs.len() - done;
             let rules = s.rules();
             let mix = artist.is_some_and(|id| nori_core::menus::artist_mix_offered(&rules, &id));
-            owned(&Value::from(head_actions(kind, songs.len(), missing, done, rules.downloads, mix, rules.share_pages && shared)))
+            owned(&Value::from(head_actions(kind, songs.len(), missing, pending, rules.downloads, mix, rules.share_pages && shared)))
         })
         .unwrap_or(std::ptr::null_mut())
     })
@@ -1844,15 +1847,17 @@ pub extern "C" fn nori_ios_download_answer(yes: i32) {
     })
 }
 
-/// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded and `done` downloaded.
-fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downloads: bool, mix: bool, shares: bool) -> Vec<Value> {
-    page_actions(kind, songs as u32, missing as u32, downloads, mix, shares)
+/// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded, and `pending` in flight.
+fn head_actions(kind: PageKind, songs: usize, missing: usize, pending: usize, downloads: bool, mix: bool, shares: bool) -> Vec<Value> {
+    let done = songs.saturating_sub(missing);
+    page_actions(kind, songs as u32, missing as u32, pending as u32, downloads, mix, shares)
         .into_iter()
         .map(|a| match a {
             PageAction::Download { act } => {
                 let n = match act {
                     DownloadAct::All => songs,
                     DownloadAct::Missing => missing,
+                    DownloadAct::Stop => pending,
                     DownloadAct::Remove => done,
                 };
                 json!({ "a": 0, "act": act_code(act), "n": n })
@@ -3119,9 +3124,11 @@ mod tests {
 
     #[test]
     fn a_pages_head_offers_its_glyphs_with_what_each_takes() {
-        let lines = head_actions(PageKind::Album, 8, 3, 5, true, false, true);
+        let lines = head_actions(PageKind::Album, 8, 3, 0, true, false, true);
         assert_eq!(lines, [json!({ "a": 0, "act": 1, "n": 3 }), json!({ "a": 2 }), json!({ "a": 7 })]);
-        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 4, true, false, false);
+        let stopping = head_actions(PageKind::Album, 8, 3, 2, true, false, false);
+        assert_eq!(stopping, [json!({ "a": 0, "act": 3, "n": 2 }), json!({ "a": 2 })]);
+        let mix = head_actions(PageKind::Mix { refreshable: true }, 4, 0, 0, true, false, false);
         assert_eq!(mix, [json!({ "a": 3 }), json!({ "a": 0, "act": 2, "n": 4 }), json!({ "a": 2 })]);
         assert_eq!(head_actions(PageKind::Artist, 0, 0, 0, false, false, false), [json!({ "a": 2 })]);
         assert_eq!(head_actions(PageKind::Artist, 3, 3, 0, false, true, false), [json!({ "a": 2 }), json!({ "a": 5 })]);

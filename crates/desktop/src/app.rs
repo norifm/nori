@@ -3343,11 +3343,13 @@ impl App {
         use nori_core::menus::{artist_mix_offered, page_actions, DownloadAct, PageAction, SongDownload};
         let Some(s) = &self.session else { return };
         let ids: Vec<nori_core::ItemKey> = self.page_songs.iter().map(nori_core::Keyed::key).collect();
-        let missing = s.download_states(&ids).iter().filter(|d| **d != SongDownload::Done).count();
+        let states = s.download_states(&ids);
+        let missing = states.iter().filter(|d| **d != SongDownload::Done).count();
+        let pending = states.iter().filter(|d| **d == SongDownload::Pending).count();
         let rules = s.rules();
         let mix = matches!(&self.page_fetch, Some(Fetch::Artist(id, _)) if artist_mix_offered(&rules, id));
         let shares = rules.share_pages && self.page_shared().is_some();
-        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, rules.downloads, mix, shares)
+        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, pending as u32, rules.downloads, mix, shares)
             .into_iter()
             .filter_map(|a| match a {
                 PageAction::Download { act: DownloadAct::All } => Some(0),
@@ -3359,6 +3361,7 @@ impl App {
                 PageAction::InstantMix => Some(6),
                 PageAction::Update => Some(7),
                 PageAction::Share => Some(8),
+                PageAction::Download { act: DownloadAct::Stop } => Some(9),
                 PageAction::Edit => None,
             })
             .collect();
@@ -3380,6 +3383,15 @@ impl App {
                 s.download(missing);
             }
             2 => return self.ask_remove(self.page_songs.iter().map(nori_core::Keyed::key).collect()),
+            9 => {
+                let Some(s) = &self.session else { return };
+                let ids: Vec<nori_core::ItemKey> = self.page_songs.iter().map(nori_core::Keyed::key).collect();
+                let states = s.download_states(&ids);
+                let pending: Vec<nori_core::ItemKey> = ids.into_iter().zip(states).filter(|(_, d)| *d == nori_core::menus::SongDownload::Pending).map(|(id, _)| id).collect();
+                if !pending.is_empty() {
+                    s.downloads_stop(&pending);
+                }
+            }
             4 if matches!(fetch, Fetch::Artist(..)) => self.on_session(|s| s.enqueue_later(fetch, false)),
             4 => self.enqueue_page(),
             5 => self.redraw_mix(),
@@ -6343,10 +6355,14 @@ impl App {
         ui.set_downloads_pace(pace.into());
         ui.set_downloads_permille(permille);
         // The Downloads page follows them, read from this computer's store: what is downloaded only once
-        // more is.
+        // more is. An open album/playlist/mix page also refreshes its head glyph and row marks as songs
+        // start, finish, or are cancelled.
         if ui.get_view() == View::Downloads {
             let ask = self.downloads_finished.map_or(PageAsk::Downloads, |finished| PageAsk::DownloadProgress { finished });
             self.on_session(|s| s.load(Req::Page(ask)));
+        } else if ui.get_view() == View::Page && self.page.is_some() && !self.page_songs.is_empty() {
+            self.page_head();
+            self.mark_playing();
         }
     }
 
@@ -14685,6 +14701,20 @@ pub(crate) mod tests {
         press(ui.window(), album.0, album.1 - 60.0, slint::platform::PointerEventButton::Left);
         settled(&ui);
         assert_eq!(*did.borrow(), ["genre Rock", "clear", "album al"]);
+
+        // An active downloads card stays visible above the kind chips when filtered to Albums.
+        ui.set_downloads_unfinished(true);
+        ui.set_downloads_waiting(true);
+        ui.set_downloads_done_of("3 of 12".into());
+        ui.set_downloads_pace("2.1 MB/s · 2m left".into());
+        ui.set_downloads_permille(380);
+        ui.set_downloads_chips(ModelRc::new(VecModel::from(vec![SharedString::from("All"), SharedString::from("Albums"), SharedString::from("Artists"), SharedString::from("Songs")])));
+        ui.set_downloads_chip(1);
+        ui.set_downloads_picked(0);
+        settled(&ui);
+        let card = middle(&ui, "3 of 12").expect("active downloads card stays visible on Albums chip");
+        let albums_chip = middle(&ui, "Albums").expect("Albums chip visible");
+        assert!(card.1 < albums_chip.1, "downloads card stands above the kind chips");
     }
 
     /// A year of listening, as the core counts it.

@@ -1128,6 +1128,7 @@ class Say(private val r: Resources) {
     /** A page's download entry: "Download", "Remove downloads", or "Download the other 3" for the [missing]. */
     fun downloadEntry(act: DownloadAct, missing: Int): String = when (act) {
         DownloadAct.ALL -> menuDownload
+        DownloadAct.STOP -> stopDownload
         DownloadAct.REMOVE -> r.getString(R.string.entry_remove_downloads)
         DownloadAct.MISSING -> r.getString(R.string.entry_download_other, missing)
     }

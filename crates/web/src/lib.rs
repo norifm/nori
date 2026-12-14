@@ -1407,7 +1407,7 @@ impl Nori {
         let rules = self.rules();
         let mix = artist.is_some_and(|id| artist_mix_offered(&rules, &id));
         let shares = rules.share_pages && shareable.unwrap_or(false);
-        Ok(Value::from(page_actions(kind, songs, 0, false, mix, shares).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
+        Ok(Value::from(page_actions(kind, songs, 0, 0, false, mix, shares).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
     /// The core's motion (`stage::stage`): `{ quickLoadMs, sheenMs, moveMs, moveEase, fadeMs, fadeOutMs,

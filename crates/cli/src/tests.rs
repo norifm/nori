@@ -2880,9 +2880,15 @@ fn page_heads_offer_what_the_core_says() {
     assert!(lines[at + 1].starts_with("Someone") && lines[at + 1].ends_with("Play   Shuffle"), "{s}");
     assert!(lines[at + 2].starts_with("2001 · 3 songs") && lines[at + 2].ends_with("Download   Add to queue   Share link"), "{s}");
     assert!(!s.contains("ALBUM"), "no caption over the title:\n{s}");
-    // One of three downloaded: the others; all three: their removal.
+    // One of three downloaded: the others; two pending: stop them; all three: their removal.
     a.knows_downloads(vec![ItemKey::own("1")], vec![SongDownload::Done]);
     assert!(draw(&mut a, 120, 30).contains("Download the other 2   Add to queue"));
+    a.knows_downloads(vec![ItemKey::own("2"), ItemKey::own("3")], vec![SongDownload::Pending, SongDownload::Pending]);
+    assert!(draw(&mut a, 120, 30).contains("Stop download   Add to queue"));
+    let stop = hit_rect(&a, Hit::Button(Button::Page(PageAction::Download { act: DownloadAct::Stop })));
+    a.cmds.clear();
+    click(&mut a, stop.x, stop.y);
+    assert_eq!(a.cmds, vec![Cmd::DownloadStop(vec![ItemKey::own("2"), ItemKey::own("3")])]);
     a.knows_downloads(vec![ItemKey::own("2"), ItemKey::own("3")], vec![SongDownload::Done, SongDownload::Done]);
     assert!(draw(&mut a, 120, 30).contains("Remove downloads   Add to queue"));
     let remove = hit_rect(&a, Hit::Button(Button::Page(PageAction::Download { act: DownloadAct::Remove })));

@@ -1216,6 +1216,37 @@ component IconButton inherits Rectangle {
     }
 }
 
+// A page head's stop control while songs from the page are downloading or waiting: a 24 px ring with a
+// stop square inside, matching Android's `PageStopButton` and IconButton's 44 px target.
+component PageStopButton inherits Rectangle {
+    callback clicked;
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    Rectangle {
+        width: 24px;
+        height: 24px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        border-width: 1.5px;
+        border-color: Theme.text;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 1.5px;
+            background: Theme.text;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Small capitals over a list, in the quiet ink: the page's captions. Give it the words in capitals.
 component Caption inherits Text {
     color: Theme.dim;
@@ -10117,7 +10148,8 @@ export component AppWindow inherits Window {
     // A mix's covers, two by two in the cover's place.
     in property <[string]> page-covers;
     // The list head's glyphs, the core's `page_actions` in their order: 0 download, 1 download the rest, 2
-    // remove the download, 3 download everything, 4 add to queue, 5 a new draw.
+    // remove the download, 3 download everything, 4 add to queue, 5 a new draw, 6 instant mix, 7 sync,
+    // 8 share, 9 stop download.
     in property <[int]> page-acts;
     callback page-act(int);
     // The page's Shuffle and Play for the queue it started (the core's `hero_buttons`).
@@ -12981,66 +13013,76 @@ export component AppWindow inherits Window {
                                     font-size: 13px;
                                 }
                             }
-                            // How far the queue is, and Stop all and Retry all.
-                            if root.downloads-picked < 0 && root.downloads-unfinished: VerticalLayout {
+                            // How far the queue is, and Stop all and Retry all: a raised card above the chips that
+                            // stays visible across every kind filter while anything is unfinished or failed.
+                            if root.downloads-unfinished: VerticalLayout {
                                 opacity: waiting.answer;
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
-                                padding-bottom: 20px;
-                                spacing: 10px;
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: root.downloads-done-of != "" ? root.downloads-done-of : root.downloads-line;
-                                        color: Theme.text;
-                                        font-size: 15px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: root.downloads-pace;
-                                        color: Theme.dim;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                // The seek bar's track and fill.
-                                if root.downloads-permille >= 0: Rectangle {
-                                    height: 4px;
-                                    border-radius: 2px;
-                                    background: Theme.text.with-alpha(0.22);
-                                    Rectangle {
-                                        x: 0;
-                                        width: parent.width * clamp(root.downloads-permille / 1000, 0, 1);
-                                        border-radius: 2px;
-                                        background: Theme.text;
-                                        animate width { duration: Motion.reduced ? 0ms : 900ms; }
-                                    }
-                                }
-                                if root.downloads-done-of != "" && root.downloads-failed: Text {
-                                    text: root.downloads-line;
-                                    color: Theme.dim;
-                                    font-size: 12px;
-                                }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    spacing: 8px;
-                                    padding-top: 4px;
-                                    // Stopping is for songs still to arrive, not for the work on saved ones.
-                                    if root.downloads-waiting && !root.downloads-working: Capsule {
-                                        text: L10n.t("Stop all");
-                                        icon: Icons.xmark;
-                                        ink: Theme.plate;
-                                        label: Theme.plate-ink;
-                                        clicked => { root.downloads-stop-all(); }
-                                    }
-                                    if root.downloads-failed: Capsule {
-                                        text: L10n.t("Retry all");
-                                        icon: Icons.refresh;
-                                        ink: Theme.plate;
-                                        label: Theme.plate-ink;
-                                        clicked => { root.downloads-retry-all(); }
+                                padding-bottom: 18px;
+                                Rectangle {
+                                    border-radius: 14px;
+                                    background: Theme.panel;
+                                    border-width: 1px;
+                                    border-color: Theme.hairline;
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        HorizontalLayout {
+                                            spacing: 12px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: root.downloads-done-of != "" ? root.downloads-done-of : root.downloads-line;
+                                                color: Theme.text;
+                                                font-size: 15px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: root.downloads-pace;
+                                                color: Theme.dim;
+                                                font-size: 13px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        // The seek bar's track and fill.
+                                        if root.downloads-permille >= 0: Rectangle {
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            background: Theme.text.with-alpha(0.22);
+                                            Rectangle {
+                                                x: 0;
+                                                width: parent.width * clamp(root.downloads-permille / 1000, 0, 1);
+                                                border-radius: 2px;
+                                                background: Theme.text;
+                                                animate width { duration: Motion.reduced ? 0ms : 900ms; }
+                                            }
+                                        }
+                                        if root.downloads-done-of != "" && root.downloads-failed: Text {
+                                            text: root.downloads-line;
+                                            color: Theme.dim;
+                                            font-size: 12px;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 8px;
+                                            padding-top: 2px;
+                                            // Stopping is for songs still to arrive, not for the work on saved ones.
+                                            if root.downloads-waiting && !root.downloads-working: Capsule {
+                                                text: L10n.t("Stop all");
+                                                icon: Icons.xmark;
+                                                ink: Theme.plate;
+                                                label: Theme.plate-ink;
+                                                clicked => { root.downloads-stop-all(); }
+                                            }
+                                            if root.downloads-failed: Capsule {
+                                                text: L10n.t("Retry all");
+                                                icon: Icons.refresh;
+                                                ink: Theme.plate;
+                                                label: Theme.plate-ink;
+                                                clicked => { root.downloads-retry-all(); }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -13403,13 +13445,20 @@ export component AppWindow inherits Window {
                                                 Rectangle {
                                                     horizontal-stretch: 1;
                                                 }
-                                                for a in root.page-acts: IconButton {
+                                                for a in root.page-acts: Rectangle {
+                                                    width: 44px;
+                                                    height: 44px;
                                                     y: (parent.height - self.height) / 2;
-                                                    glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
-                                                    quiet: true;
-                                                    size: 44px;
-                                                    icon: 24px;
-                                                    clicked => { root.page-act(a); }
+                                                    if a == 9: PageStopButton {
+                                                        clicked => { root.page-act(a); }
+                                                    }
+                                                    if a != 9: IconButton {
+                                                        glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                                        quiet: true;
+                                                        size: 44px;
+                                                        icon: 24px;
+                                                        clicked => { root.page-act(a); }
+                                                    }
                                                 }
                                                 if root.page-editable: IconButton {
                                                     y: (parent.height - self.height) / 2;
@@ -13453,13 +13502,20 @@ export component AppWindow inherits Window {
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
-                                        for a in root.page-acts: IconButton {
+                                        for a in root.page-acts: Rectangle {
+                                            width: 44px;
+                                            height: 44px;
                                             y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
-                                            quiet: true;
-                                            size: 44px;
-                                            icon: 24px;
-                                            clicked => { root.page-act(a); }
+                                            if a == 9: PageStopButton {
+                                                clicked => { root.page-act(a); }
+                                            }
+                                            if a != 9: IconButton {
+                                                glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                                quiet: true;
+                                                size: 44px;
+                                                icon: 24px;
+                                                clicked => { root.page-act(a); }
+                                            }
                                         }
                                     }
                                     Rectangle {
