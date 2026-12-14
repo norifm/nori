@@ -5,6 +5,70 @@ of change. [How release notes are prepared](docs/developers/building.md#short-re
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-14
+
+### Highlights
+
+- **Reorder shuffled queue.** Hold and drag an upcoming song; turning shuffle off restores the original order.
+- **Add albums to playlists.** Choose Add to playlist from an album's menu to add missing tracks or create a playlist.
+- **Search playlist choices.** Filter the picker and find recently edited playlists first; a new playlist can use your search as its name.
+- **Play local copies.** In a group with a server and Local profile, matching server songs play from local files instead of streaming.
+- **Browse server playlists offline.** Syncing refreshes saved playlist pages, so they can open when the server is unreachable.
+
+**Plus 24 more bug fixes and performance improvements.**
+
+### Added
+
+- Search plugin choices and refresh home when they change
+- Edit playlist covers and scroll volume and seek bars (fixes #273) (#274)
+- Buttons, cards and rows show when they are pressed (#276)
+- Search playlists and show recent edits first (#294)
+- Hold and move queued songs even with shuffle on (#295)
+- Add an album to a playlist from its menu (#296)
+- **desktop:** Add a local api for launchers and scripts (#302)
+- **i18n:** Natural Polish and Spanish near English length, plus Chinese (#314)
+- Save others' playlists from their heart and leave an unknown song count unsaid (#320)
+- An unreachable server's albums and artists open from the index (#305)
+- A group plays its server's songs from its local profile's files (#308)
+- A server's playlists open offline from the index (#306)
+- A phone on the server profile controls a computer playing a group (#310)
+- Settings show how far the library's sync is (#307)
+- **desktop:** Add macOS WidgetKit widgets for now playing, queue and stats (#328)
+
+### Changed
+
+- Keep the favorite songs mix on home
+
+### Fixed
+
+- Make selected controls easier to see across seasons
+- Simplify the follow the seasons switch and remove its date
+- Center desktop settings content within each row
+- Restore sorting in all and keep controls readable and stable
+- Open queue pickers on every tap and keep shuffle in place
+- Smooth desktop playing bars and lyric transitions
+- Keep cloud icons and remove the library switch from search
+- Keep desktop controls in place as pages and panels change (#272)
+- Group desktop favorites with downloads and history
+- Reverse album sorting when the same order is picked again
+- Center icons in compact desktop search and toolbar pills
+- Touchpad flings on the linux desktop glide again (#277)
+- Keep audio continuous when shuffling just before a mix (#282)
+- Use origin for GitHub release commands (#297)
+- Keep queue rows in place after a drop and preserve history on shuffle (#298)
+- Smooth the automix marker and keep playback controls in sync (#309)
+- Prevent plugin install deadlocks and test crossplay seeks (#311)
+- Keep player controls readable over scrolling artwork (#316)
+- Align card icons with the title or subtitle (#318)
+- Keep the playing album row marked after a provider download (#317)
+- Keep plugin library lists in step with favorites and say player waits once (#315)
+- Update a plugin installed from a file when it was built for an older API (#321)
+
+### Performance
+
+- Make automix beat detection faster and available offline (#287)
+- Speed up resampling while preserving output samples (#304)
+
 ## [1.3.4] - 2026-12-12
 
 ### Added

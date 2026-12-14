@@ -57,19 +57,31 @@
   <screenshots>
     <screenshot type="default">
       <caption>Album page with cover-tinted paper and floating navigation and player pills</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.4/docs/screenshots/desktop-album-page.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.5/docs/screenshots/desktop-album-page.png</image>
     </screenshot>
     <screenshot>
       <caption>Now playing view with album art wash and playback queue</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.4/docs/screenshots/desktop-now-playing.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.5/docs/screenshots/desktop-now-playing.png</image>
     </screenshot>
     <screenshot>
       <caption>Parametric equalizer with live response curve and auto pre-amp</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.4/docs/screenshots/desktop-equalizer.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.5/docs/screenshots/desktop-equalizer.png</image>
     </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.3.5" date="2026-12-14">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.5</url>
+      <description>
+        <ul>
+          <li>Reorder shuffled queue. Hold and drag an upcoming song; turning shuffle off restores the original order.</li>
+          <li>Add albums to playlists. Choose Add to playlist from an album's menu to add missing tracks or create a playlist.</li>
+          <li>Search playlist choices. Filter the picker and find recently edited playlists first; a new playlist can use your search as its name.</li>
+          <li>Play local copies. In a group with a server and Local profile, matching server songs play from local files instead of streaming.</li>
+          <li>Browse server playlists offline. Syncing refreshes saved playlist pages, so they can open when the server is unreachable.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.4" date="2026-12-12">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.4</url>
       <description>
@@ -198,21 +210,6 @@
           <li>The desktop's full player and mix cards follow a theme switch</li>
           <li>The iPod player wears the new theme's colors after a theme change</li>
           <li>Desktop profile Edit opens, with scrobbling; long text grows rows</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.0.0" date="2026-11-23">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v1.0.0</url>
-      <description>
-        <ul>
-          <li>Battery-first playback with hardware offload on Android and nothing polling while the screen is off</li>
-          <li>Gapless albums, beat-matched AutoMix (Smooth and DJ), an equalizer with AutoEQ curves, and per-output sound profiles</li>
-          <li>Synced lyrics from your server and online services, timed against the singing</li>
-          <li>Remote control between your devices, shared jams via link or QR code, offline downloads, and scrobbling to ListenBrainz, Libre.fm, and Last.fm</li>
-          <li>Plugins for music sources, headphone controls, extra sounds, and AutoMix tuning, with no account and no analytics</li>
-          <li>First-run setup walks you through picking your music sources (or restoring a backup), AutoMix behavior, mobile data quality, and appearance and season (#171)</li>
-          <li>Support nori voluntarily with a one-time or monthly payment in Settings › Support nori or at support.norifm.com, collecting a seal in your stamp book for each payment. Monthly support can be stopped or resumed in the app or on the site (#166, #168, #169, #172)</li>
-          <li>Get plugins groups plugins into category pages (Services, Devices, Playback, More) (#170)</li>
         </ul>
       </description>
     </release>
