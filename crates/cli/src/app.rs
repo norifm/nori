@@ -2448,6 +2448,9 @@ impl App {
     pub fn go(&mut self, view: View) {
         self.end_sketch();
         self.view = view;
+        if view != View::Settings {
+            self.sync_at = None;
+        }
         self.device_under = None;
         if crate::chrome::tab_name(view) == crate::chrome::tab_name(View::Albums) {
             self.section = view;
@@ -2527,13 +2530,16 @@ impl App {
                 self.stats = Stats { page: Load::Loading, ..Stats::default() };
                 self.cmds.push(Cmd::Load(self.stats.req()));
             }
-            View::Settings if !self.settings.facts_asked => {
-                self.settings.facts_asked = true;
-                self.cmds.push(Cmd::Load(Req::Facts));
-                self.cmds.push(Cmd::Plugin(PluginCmd::Read));
-                // Updates waiting show on the plugins' list.
-                if !self.settings.own.plugins.is_empty() && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
-                    self.cmds.push(Cmd::Plugin(PluginCmd::Look));
+            View::Settings => {
+                self.cmds.push(Cmd::Load(Req::Sync));
+                if !self.settings.facts_asked {
+                    self.settings.facts_asked = true;
+                    self.cmds.push(Cmd::Load(Req::Facts));
+                    self.cmds.push(Cmd::Plugin(PluginCmd::Read));
+                    // Updates waiting show on the plugins' list.
+                    if !self.settings.own.plugins.is_empty() && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
+                        self.cmds.push(Cmd::Plugin(PluginCmd::Look));
+                    }
                 }
             }
             View::Search => {
@@ -2955,6 +2961,9 @@ impl App {
             Msg::Indexed(text) => {
                 self.say(text, false);
                 self.library_changed();
+                if self.settings.facts_asked {
+                    self.cmds.push(Cmd::Load(Req::Facts));
+                }
             }
             Msg::ImportRead(serial, read) => self.import_read(serial, read),
             Msg::Synced(playlist, done) => self.synced(playlist, done),
@@ -2975,7 +2984,12 @@ impl App {
             }
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => self.cmds.push(Cmd::Load(Req::Work)),
-            Msg::Reload(Req::Sync) => self.cmds.push(Cmd::Load(Req::Sync)),
+            Msg::Reload(Req::Sync) => {
+                self.cmds.push(Cmd::Load(Req::Sync));
+                if self.view != View::Settings || self.full {
+                    self.dirty = false;
+                }
+            }
             Msg::Reload(Req::Playlists) => {
                 if self.view == View::All {
                     self.read_rows(View::All);
@@ -3425,13 +3439,17 @@ impl App {
                 self.work_at = w.is_some().then(|| Instant::now() + WORK_EVERY);
                 self.work = w;
             }
-            // Followed while it runs; once it ends, the index's counts read again.
+            // Followed while it runs on Settings; once it ends, the index's counts read again.
             (Req::Sync, Ok(Data::Sync(syncing, sync))) => {
-                self.sync_at = syncing.then(|| Instant::now() + WORK_EVERY);
-                if !syncing {
+                let ended = self.settings.facts.syncing && !syncing;
+                self.sync_at = (syncing && self.view == View::Settings).then(|| Instant::now() + WORK_EVERY);
+                if ended && self.settings.facts_asked {
                     self.cmds.push(Cmd::Load(Req::Facts));
                 }
-                self.settings.synced(syncing, sync);
+                let changed = self.settings.synced(syncing, sync);
+                if !changed || self.view != View::Settings || self.full {
+                    self.dirty = false;
+                }
             }
             (Req::Facts, Ok(Data::Facts(f))) => self.settings.set_facts(*f),
             (Req::Facts, Err(_)) => {}
@@ -3544,7 +3562,7 @@ impl App {
         if let Some(t) = self.work_at.filter(|_| self.in_sight) {
             sooner(t);
         }
-        if let Some(t) = self.sync_at.filter(|_| self.in_sight) {
+        if let Some(t) = self.sync_at.filter(|_| self.in_sight && self.view == View::Settings && !self.full) {
             sooner(t);
         }
         if let Some((_, since)) = self.flash {
@@ -3587,7 +3605,7 @@ impl App {
             self.work_at = None;
             self.cmds.push(Cmd::Load(Req::Work));
         }
-        if self.sync_at.is_some_and(|t| t <= now) {
+        if self.view == View::Settings && !self.full && self.sync_at.is_some_and(|t| t <= now) {
             self.sync_at = None;
             self.cmds.push(Cmd::Load(Req::Sync));
         }
@@ -5145,7 +5163,8 @@ impl App {
 
     /// The session closed: nothing plays any more, and signing in is what is left.
     pub fn session_ended(&mut self) {
-        (self.now, self.lyrics_wake, self.setup, self.seals) = (Now::default(), None, None, Seals::default());
+        (self.now, self.lyrics_wake, self.setup, self.seals, self.sync_at) = (Now::default(), None, None, Seals::default(), None);
+        self.settings.synced(false, None);
         self.ratings.clear();
         self.go(View::Login);
         self.choose_provider();

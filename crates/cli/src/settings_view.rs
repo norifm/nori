@@ -465,12 +465,14 @@ impl SettingsView {
         self.invalidate();
     }
 
-    /// Whether the library's sync runs and how far it is now ([`Facts::syncing`]).
-    pub fn synced(&mut self, syncing: bool, sync: Option<nori_core::providers::local::SyncProgress>) {
+    /// Whether the library's sync runs and how far it is now ([`Facts::syncing`]); returns whether it changed.
+    pub fn synced(&mut self, syncing: bool, sync: Option<nori_core::providers::local::SyncProgress>) -> bool {
         if (self.facts.syncing, self.facts.sync) != (syncing, sync) {
             (self.facts.syncing, self.facts.sync) = (syncing, sync);
             self.invalidate();
+            return true;
         }
+        false
     }
 
     /// Every group's page, built if not cached.

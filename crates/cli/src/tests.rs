@@ -5984,3 +5984,56 @@ fn a_share_link_is_made_as_the_sheet_sets_it() {
     a.handle(Msg::Shared(Some("https://music.example/share/x".into())));
     assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://music.example/share/x"));
 }
+
+/// Sync progress wakes the loop only while Settings is shown in sight; leaving Settings or ending
+/// the session stops polling and drops stale sync state.
+#[test]
+fn sync_progress_polls_only_on_settings() {
+    use nori_core::providers::local::{SyncProgress, SyncUnit};
+    let mut a = app();
+    let p = SyncProgress { read: 42, of: Some(100), unit: SyncUnit::Files };
+
+    // On Home, a sync update records state without arming a wake timer or marking dirty.
+    a.view = View::Home;
+    a.dirty = false;
+    a.handle(Msg::Data(Req::Sync, Ok(Data::Sync(true, Some(p)))));
+    assert!(a.settings.facts.syncing);
+    assert_eq!(a.settings.facts.sync, Some(p));
+    assert!(a.sync_at.is_none());
+    assert!(a.next_wake(Instant::now()).is_none());
+    assert!(!a.dirty);
+
+    // Entering Settings asks for fresh sync progress; once answered, it arms the 1s poll.
+    a.cmds.clear();
+    a.go(View::Settings);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Sync)), "{:?}", a.cmds);
+    a.cmds.clear();
+    a.handle(Msg::Data(Req::Sync, Ok(Data::Sync(true, Some(p)))));
+    let due = a.sync_at.expect("polling armed on Settings");
+    assert!(a.next_wake(Instant::now()).is_some());
+
+    // Hidden under the full player or out of focus: no wakeups and tick does not poll.
+    a.full = true;
+    assert!(a.next_wake(Instant::now()).is_none());
+    a.tick(due + Duration::from_secs(1));
+    assert!(!a.cmds.contains(&Cmd::Load(Req::Sync)));
+    a.full = false;
+    a.in_sight = false;
+    assert!(a.next_wake(Instant::now()).is_none());
+    a.in_sight = true;
+    assert!(a.next_wake(Instant::now()).is_some());
+    a.tick(due + Duration::from_secs(1));
+    assert!(a.cmds.contains(&Cmd::Load(Req::Sync)));
+
+    // Leaving Settings stops polling; ending the session also clears sync state.
+    a.handle(Msg::Data(Req::Sync, Ok(Data::Sync(true, Some(p)))));
+    assert!(a.sync_at.is_some());
+    a.go(View::Home);
+    assert!(a.sync_at.is_none());
+    a.go(View::Settings);
+    a.handle(Msg::Data(Req::Sync, Ok(Data::Sync(true, Some(p)))));
+    a.session_ended();
+    assert!(a.sync_at.is_none());
+    assert!(!a.settings.facts.syncing);
+    assert_eq!(a.settings.facts.sync, None);
+}

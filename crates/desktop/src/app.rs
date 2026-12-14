@@ -2337,6 +2337,7 @@ impl App {
         if let Some(s) = self.session.take() {
             s.close_for(Some(&profile));
         }
+        self.follow_sync();
         self.profiles_shown();
         self.waiting = self.kinds().waits(profile.clone()).map(|_| profile.clone());
         if self.waiting.is_some() {
@@ -2411,6 +2412,7 @@ impl App {
                 self.follow();
                 self.jam_shown();
                 self.go(View::Home);
+                self.follow_sync();
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
                     Some(SignInEvent::Code) => {
@@ -2594,6 +2596,7 @@ impl App {
         if view == View::Login {
             ui.set_can_cancel_login(self.session.is_some());
             ui.set_view(View::Login);
+            self.sync.stop();
             return;
         }
         if view == View::Search && ui.get_view() != View::Search {
@@ -2604,6 +2607,9 @@ impl App {
             };
         }
         ui.set_view(view);
+        if view != View::Settings {
+            self.sync.stop();
+        }
         nori_host::page_shown(&format!("{view:?}"));
         // The search page's field is the top pill's.
         if let Some(top) = &self.top {
@@ -2690,6 +2696,7 @@ impl App {
                 Some(self.stats_req())
             }
             View::Settings => {
+                self.refresh_sync();
                 self.settings_shown();
                 self.on_session(|s| s.facts());
                 None
@@ -2882,6 +2889,7 @@ impl App {
         }
         self.follow_sound_page(View::Page);
         ui.set_view(View::Page);
+        self.sync.stop();
         ui.set_failed("".into());
         self.mirror();
         let about = match &ask {
@@ -6260,21 +6268,30 @@ impl App {
     }
 
     /// A sync of the library started or ended ([`Msg::Syncing`]): followed, and once it ends the index's
-    /// counts read again.
+    /// counts read again while Settings is open.
     fn sync_said(&mut self) {
         self.follow_sync();
-        if !self.facts.syncing {
+        if !self.facts.syncing && self.ui().get_view() == View::Settings {
             self.on_session(|s| s.facts());
         }
     }
 
-    /// Whether the library's sync runs and how far it is, on Settings, each second while it runs.
-    fn follow_sync(&mut self) {
+    /// Reads whether the library's sync runs and how far it is, and starts or stops Settings' polling timer.
+    fn refresh_sync(&mut self) -> bool {
+        let on_settings = self.ui().get_view() == View::Settings;
         let (syncing, sync) = self.session.as_ref().map_or((false, None), |s| (s.syncing(), s.sync_progress()));
         let me = self.me.clone();
-        progress_timer(&self.sync, !self.hidden, syncing, move || me.with(App::follow_sync));
-        if (self.facts.syncing, self.facts.sync) != (syncing, sync) {
+        progress_timer(&self.sync, !self.hidden && on_settings, syncing, move || me.with(App::follow_sync));
+        let changed = (self.facts.syncing, self.facts.sync) != (syncing, sync);
+        if changed {
             (self.facts.syncing, self.facts.sync) = (syncing, sync);
+        }
+        changed
+    }
+
+    /// Whether the library's sync runs and how far it is, on Settings, each second while it runs.
+    fn follow_sync(&mut self) {
+        if self.refresh_sync() && self.ui().get_view() == View::Settings {
             self.settings_shown();
         }
     }
