@@ -30,9 +30,10 @@ pub enum Action {
     /// A step out of what is shown, as the mouse's back button.
     Back,
     Forward,
-    /// The side panel on Playing Next or the lyrics; the same again closes it.
+    /// The side panel on Playing Next, the lyrics or the other devices; the same again closes it.
     Queue,
     Lyrics,
+    Devices,
     /// Now Playing over the window, or back from it.
     NowPlaying,
     /// The shortcuts sheet, or closed again.
@@ -263,6 +264,8 @@ pub const BINDINGS: &[Binding] = &[
     b(View, Forward, false, if MAC { keys![primary("]")] } else { keys![named(Key::RightArrow, ALT)] }),
     b(View, Queue, true, keys![primary("u"), bare("Q")]),
     b(View, Lyrics, true, keys![primary("l"), bare("L")]),
+    // The terminal's key for its devices panel is C too.
+    b(View, Devices, true, keys![primary("d"), bare("C")]),
     b(View, NowPlaying, true, keys![Chord { key: Press::Char("f"), mods: PRIMARY_SHIFT }, bare("F")]),
     b(View, Shortcuts, true, keys![named(Key::F1, NONE), primary("/"), bare("?")]),
     b(View, Quit, true, keys![primary("q")]),
@@ -285,7 +288,7 @@ pub const BINDINGS: &[Binding] = &[
 /// The actions whose chord a macOS menu bar item has (menu.rs): there the menu answers them, not the window.
 /// Settings is the app menu's, so the View menu has no item for its section; Quit is the app menu's own.
 pub fn in_mac_menu(a: Action) -> bool {
-    matches!(a, Next | Previous | VolumeUp | VolumeDown | Search | Go(0..=7) | Settings | Back | Forward | Queue | Lyrics | NowPlaying | Shortcuts | Quit)
+    matches!(a, Next | Previous | VolumeUp | VolumeDown | Search | Go(0..=7) | Settings | Back | Forward | Queue | Lyrics | Devices | NowPlaying | Shortcuts | Quit)
 }
 
 /// The actions `text` pressed with `mods` may have, to be tried in turn until one does something: a key of
@@ -328,6 +331,7 @@ pub fn words(a: Action) -> &'static str {
         Back | Forward => tr("Back or forward"),
         Queue => tr("Playing Next"),
         Lyrics => tr("Lyrics"),
+        Devices => tr("Devices"),
         NowPlaying => tr("Now Playing"),
         Shortcuts => tr("Keyboard shortcuts"),
         Quit => tr("Quit"),
@@ -405,6 +409,9 @@ mod tests {
         assert_eq!(action("n", NONE, true), None, "typed into a field");
         assert_eq!(action("?", SHIFT, false), Some(Shortcuts));
         assert_eq!(action("F", SHIFT, false), Some(NowPlaying));
+        assert_eq!(action("C", SHIFT, false), Some(Devices));
+        assert_eq!(action("c", NONE, false), None);
+        assert_eq!(action("d", PRIMARY, true), (!MAC).then_some(Devices));
         assert_eq!(action("f", NONE, false), None);
         assert_eq!(action("+", SHIFT, false), Some(VolumeUp));
         assert_eq!(action(&text(Key::Escape), NONE, false), Some(Back));

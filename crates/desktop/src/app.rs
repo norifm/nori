@@ -1759,6 +1759,10 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
         }
         Queue => m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }),
         Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
+        // The panel is there only with something to play on (as its button in the player bar).
+        Devices if m.get_inspector() == Panel::Devices => m.set_inspector(Panel::None),
+        Devices if m.get_devices_on() => m.set_inspector(Panel::Devices),
+        Devices => return false,
         NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
         NowPlaying | Shortcuts => return false,
         Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | Star | Unpick => return list_key(m, action),
@@ -10037,6 +10041,26 @@ pub(crate) mod tests {
         chord(&ui, &[], " ");
         chord(&ui, &[Key::Control], "1");
         assert!(heard.borrow().is_empty(), "the sign-in: {:?}", heard.borrow());
+    }
+
+    #[test]
+    fn c_shows_the_devices_when_there_are_any() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        ui.set_view(View::Home);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::None, "nothing to play on");
+        ui.set_devices_on(true);
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::Devices);
+        chord(&ui, &[Key::Shift], "Q");
+        assert_eq!(ui.get_inspector(), Panel::Queue, "from one panel to another");
+        chord(&ui, &[Key::Shift], "C");
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::None, "again closes it");
     }
 
     /// F1 opens the shortcuts sheet, its groups as the table has them, over the page; F1 or Escape closes it,

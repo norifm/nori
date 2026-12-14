@@ -80,9 +80,10 @@ impl MenuBar {
         let sections: Vec<MenuItem> = sections.iter().enumerate().map(|(i, title)| shortcut(Action::Go(i as u8), title)).collect();
         let mut view: Vec<&dyn muda::IsMenuItem> = sections.iter().map(|i| i as &dyn muda::IsMenuItem).collect();
         let (search, back, forward) = (shortcut(Action::Search, tr("Search")), shortcut(Action::Back, tr("Back")), shortcut(Action::Forward, tr("Forward")));
-        let (queue, lyrics, full) = (shortcut(Action::Queue, tr("Playing Next")), shortcut(Action::Lyrics, tr("Lyrics")), shortcut(Action::NowPlaying, tr("Now Playing")));
+        let (queue, lyrics, devices) = (shortcut(Action::Queue, tr("Playing Next")), shortcut(Action::Lyrics, tr("Lyrics")), shortcut(Action::Devices, tr("Devices")));
+        let full = shortcut(Action::NowPlaying, tr("Now Playing"));
         let (gap, gap2, gap3) = (PredefinedMenuItem::separator(), PredefinedMenuItem::separator(), PredefinedMenuItem::separator());
-        view.extend([&search as &dyn muda::IsMenuItem, &gap, &back, &forward, &gap2, &queue, &lyrics, &full, &gap3]);
+        view.extend([&search as &dyn muda::IsMenuItem, &gap, &back, &forward, &gap2, &queue, &lyrics, &devices, &full, &gap3]);
         let view = Submenu::with_items(tr("View"), true, &view);
         let help = Submenu::with_items(tr("Help"), true, &[&shortcut(Action::Shortcuts, tr("Keyboard shortcuts"))]);
         let window = Submenu::with_items(tr("Window"), true, &[&PredefinedMenuItem::minimize(None), &PredefinedMenuItem::maximize(None), &PredefinedMenuItem::close_window(None)]);
