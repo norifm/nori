@@ -3213,8 +3213,12 @@ component Remembered inherits Flickable {
         root.placed = true;
     }
     // Scrolls as little as it takes for the stretch of its content `h` high at `top` to show whole, clear of
-    // `over` at its top (the top pill, or a page's head that stays) and the player pill.
+    // `over` at its top (the top pill, or a page's head that stays) and the player pill. Not before that stretch
+    // is there: a page Back returns to fills in after it opens, and is scrolled where it was left meanwhile.
     public function reveal(top: length, h: length, over: length) {
+        if top + h > root.content-height {
+            return;
+        }
         root.content-y = KeyPick.shown-at(root.content-y, root.height, root.content-height, top, h, over, Chrome.bottom-room);
         root.placed = true;
     }
@@ -10542,10 +10546,7 @@ export component AppWindow inherits Window {
     changed view => {
         root.search-preview-open = false;
         root.player-changed();
-        KeyPick.at = -1;
     }
-    // A new page's list starts with nothing chosen.
-    changed page-id => { KeyPick.at = -1; }
     // The lyrics of the song playing: the lines, the one sung (-1 for none), and a line about them.
     in property <[SungLine]> lyrics-lines;
     // A duet's lane: each voice leaves this clear on the far side.

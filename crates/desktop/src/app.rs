@@ -55,17 +55,42 @@ const GONE: Duration = Duration::from_millis(1500);
 /// How long a row leaving the queue takes to fold away (app.slint's QueueView).
 const QUEUE_FOLD_MS: u64 = 180;
 
+/// Where a page or tab was left, for Back and Forward to return to: its scroll ([`crate::Scroll`]) and the
+/// row or card of its list chosen with the keys ([`crate::KeyPick`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Spot {
+    scroll: f32,
+    chosen: Option<usize>,
+}
+
+impl Spot {
+    /// Where `ui` shows its page now.
+    fn of(ui: &AppWindow) -> Self {
+        let chosen = usize::try_from(ui.global::<crate::KeyPick>().get_at()).ok();
+        Spot { scroll: ui.global::<crate::Scroll>().get_at(), chosen }
+    }
+
+    /// The next page or tab `ui` shows starts here.
+    fn start(self, ui: &AppWindow) {
+        let scroll = ui.global::<crate::Scroll>();
+        scroll.set_want(self.scroll);
+        scroll.set_at(self.scroll);
+        scroll.set_asked(scroll.get_asked().wrapping_add(1));
+        ui.global::<crate::KeyPick>().set_at(self.chosen.map_or(-1, |at| at as i32));
+    }
+}
+
 /// The way back from the page shown: the pages opened from one another before it, and the tab the first
-/// of them was opened from, each with where it was scrolled; and the pages Back left, for Forward.
+/// of them was opened from, each with where it was left; and the pages Back left, for Forward.
 #[derive(Default)]
 struct PageTrail {
     /// The page shown, and those before it, oldest first.
     shown: Option<PageAsk>,
-    before: Vec<(PageAsk, f32)>,
+    before: Vec<(PageAsk, Spot)>,
     tab: View,
-    tab_at: f32,
+    tab_at: Spot,
     /// The pages Back left, the nearest last.
-    ahead: Vec<(PageAsk, f32)>,
+    ahead: Vec<(PageAsk, Spot)>,
 }
 
 /// Where Back leads.
@@ -76,9 +101,9 @@ enum Back {
 }
 
 impl PageTrail {
-    /// `ask` is shown, opened from tab `from` (or from the page shown, when `from` is the page view) scrolled
-    /// to `at`.
-    fn opened(&mut self, ask: PageAsk, from: View, at: f32) {
+    /// `ask` is shown, opened from tab `from` (or from the page shown, when `from` is the page view) left at
+    /// `at`.
+    fn opened(&mut self, ask: PageAsk, from: View, at: Spot) {
         if from == View::Page {
             self.before.extend(self.shown.take().map(|page| (page, at)));
         } else {
@@ -90,9 +115,9 @@ impl PageTrail {
         self.shown = Some(ask);
     }
 
-    /// Back from the page shown, scrolled to `at`: the page before it (now shown), else the tab it was opened
-    /// from, and where that was scrolled.
-    fn back(&mut self, at: f32) -> (Back, f32) {
+    /// Back from the page shown, left at `at`: the page before it (now shown), else the tab it was opened
+    /// from, and where that was left.
+    fn back(&mut self, at: Spot) -> (Back, Spot) {
         self.ahead.extend(self.shown.take().map(|page| (page, at)));
         match self.before.pop() {
             Some((page, was)) => {
@@ -103,8 +128,8 @@ impl PageTrail {
         }
     }
 
-    /// Forward from what is shown, scrolled to `at`: the page Back last left, and where it was scrolled.
-    fn forward(&mut self, at: f32) -> Option<(PageAsk, f32)> {
+    /// Forward from what is shown, left at `at`: the page Back last left, and where it was left.
+    fn forward(&mut self, at: Spot) -> Option<(PageAsk, Spot)> {
         let (page, was) = self.ahead.pop()?;
         match self.shown.replace(page.clone()) {
             Some(left) => self.before.push((left, at)),
@@ -2982,11 +3007,11 @@ impl App {
     }
 
     fn go(&mut self, view: View) {
-        self.go_at(view, 0.0);
+        self.go_at(view, Spot::default());
     }
 
-    /// Shows tab `view` scrolled to `at`.
-    fn go_at(&mut self, view: View, at: f32) {
+    /// Shows tab `view` as it was left at `at`.
+    fn go_at(&mut self, view: View, at: Spot) {
         if view != self.ui().get_view() {
             self.page_left();
         }
@@ -3222,13 +3247,13 @@ impl App {
     }
 
     fn open_page(&mut self, ask: PageAsk) {
-        let at = self.ui().global::<crate::Scroll>().get_at();
+        let at = Spot::of(&self.ui());
         let from = self.ui().get_view();
         if from == View::Search {
             self.search_used();
         }
         self.trail.opened(ask.clone(), opened_from(from), at);
-        self.show_page(ask, 0.0);
+        self.show_page(ask, Spot::default());
     }
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
@@ -3246,17 +3271,13 @@ impl App {
         }
     }
 
-    /// The next page or tab shown starts scrolled to `at` ([`crate::Scroll`]).
-    fn start_at(&self, at: f32) {
-        let ui = self.ui();
-        let scroll = ui.global::<crate::Scroll>();
-        scroll.set_want(at);
-        scroll.set_at(at);
-        scroll.set_asked(scroll.get_asked().wrapping_add(1));
+    /// The next page or tab shown starts at `at`: a new one at the top with nothing chosen.
+    fn start_at(&self, at: Spot) {
+        at.start(&self.ui());
     }
 
-    /// Shows page `ask` scrolled to `at`, the way back already kept ([`PageTrail`]).
-    fn show_page(&mut self, ask: PageAsk, at: f32) {
+    /// Shows page `ask` as it was left at `at`, the way back already kept ([`PageTrail`]).
+    fn show_page(&mut self, ask: PageAsk, at: Spot) {
         self.page_left();
         self.start_at(at);
         if !self.find.is_empty() {
@@ -4859,7 +4880,7 @@ impl App {
         let kind = i.checked_sub(1).and_then(|k| self.search_kinds.get(k).copied());
         let Some(s) = &self.session else { return };
         let v = s.search_pick(kind);
-        self.start_at(0.0);
+        self.start_at(Spot::default());
         self.show_search(v);
     }
 
@@ -4867,7 +4888,7 @@ impl App {
     fn downloads_chip_picked(&mut self, i: usize) {
         let picked = i.checked_sub(1).and_then(|at| self.downloads_kinds.get(at).copied());
         self.downloads_kind = if picked == self.downloads_kind { None } else { picked };
-        self.start_at(0.0);
+        self.start_at(Spot::default());
         self.show_downloads();
     }
 
@@ -9216,7 +9237,7 @@ impl App {
     fn back(&mut self) {
         match back_from(self.ui().get_view(), !self.plugged.stack.is_empty(), self.place_from, self.browse_from_search) {
             BackTo::PluginPage => self.plugin_act(crate::settings::PluginAct::Back),
-            BackTo::Trail => match self.trail.back(self.ui().global::<crate::Scroll>().get_at()) {
+            BackTo::Trail => match self.trail.back(Spot::of(&self.ui())) {
                 (Back::Page(page), at) => self.show_page(page, at),
                 (Back::Tab(tab), at) => self.go_at(tab, at),
             },
@@ -9227,9 +9248,9 @@ impl App {
         }
     }
 
-    /// Forward: the page Back last left, scrolled where it was.
+    /// Forward: the page Back last left, as it was left.
     fn forward(&mut self) {
-        if let Some((page, at)) = self.trail.forward(self.ui().global::<crate::Scroll>().get_at()) {
+        if let Some((page, at)) = self.trail.forward(Spot::of(&self.ui())) {
             self.show_page(page, at);
         }
     }
@@ -10272,9 +10293,21 @@ pub(crate) mod tests {
         chord(&ui, &[], Key::Return);
         settled(&ui);
         assert_eq!(*heard.borrow(), ["seek -5000", "open Album 1"]);
+
+        // Away and Back again, as the app's Back does it (`PageTrail`): the last card is chosen still, and the
+        // grid is scrolled where it was.
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let left = Spot::of(&ui);
+        assert!(left.scroll > 0.0 && left.chosen == Some(29), "{left:?}");
         ui.set_view(View::Artists);
+        Spot::default().start(&ui);
         settled(&ui);
         assert_eq!(ui.global::<crate::KeyPick>().get_at(), -1, "another page starts with nothing chosen");
+        ui.set_view(View::Albums);
+        left.start(&ui);
+        settled(&ui);
+        assert_eq!(Spot::of(&ui), left, "back where it was left");
     }
 
     #[test]
@@ -10511,30 +10544,32 @@ pub(crate) mod tests {
     fn back_retraces_pages_then_the_tab() {
         let (artist, album) = (PageAsk::Artist("ar".into(), None), PageAsk::Album("al".into(), None));
         let mut trail = PageTrail::default();
-        trail.opened(artist.clone(), View::Favorites, 300.0);
-        trail.opened(album.clone(), View::Page, 120.0);
-        assert_eq!(trail.back(40.0), (Back::Page(artist.clone()), 120.0), "the album opened from the artist goes back to it, scrolled as it was");
-        assert_eq!(trail.back(0.0), (Back::Tab(View::Favorites), 300.0), "then where the artist was opened from");
-        assert_eq!(trail.forward(10.0), Some((artist, 0.0)), "forward retraces the pages back left");
-        assert_eq!(trail.forward(0.0), Some((album, 40.0)));
-        assert_eq!(trail.forward(0.0), None);
-        trail.opened(PageAsk::Album("x".into(), None), View::Home, 0.0);
-        assert_eq!(trail.back(0.0).0, Back::Tab(View::Home), "a page opened from a tab forgets the pages before");
+        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen };
+        let top = Spot::default();
+        trail.opened(artist.clone(), View::Favorites, at(300.0, Some(7)));
+        trail.opened(album.clone(), View::Page, at(120.0, None));
+        assert_eq!(trail.back(at(40.0, Some(3))), (Back::Page(artist.clone()), at(120.0, None)), "the album opened from the artist goes back to it, scrolled as it was");
+        assert_eq!(trail.back(top), (Back::Tab(View::Favorites), at(300.0, Some(7))), "then where the artist was opened from, its song chosen still");
+        assert_eq!(trail.forward(at(10.0, None)), Some((artist, top)), "forward retraces the pages back left");
+        assert_eq!(trail.forward(top), Some((album, at(40.0, Some(3)))));
+        assert_eq!(trail.forward(top), None);
+        trail.opened(PageAsk::Album("x".into(), None), View::Home, top);
+        assert_eq!(trail.back(top).0, Back::Tab(View::Home), "a page opened from a tab forgets the pages before");
         trail.left();
-        assert_eq!(trail.forward(0.0), None, "a tab chosen forgets the pages ahead");
-        trail.opened(PageAsk::Artist("ar".into(), None), opened_from(View::Search), 0.0);
-        assert_eq!(trail.back(0.0).0, Back::Tab(View::Search), "an artist found by search goes back to the search");
+        assert_eq!(trail.forward(Spot::default()), None, "a tab chosen forgets the pages ahead");
+        trail.opened(PageAsk::Artist("ar".into(), None), opened_from(View::Search), Spot::default());
+        assert_eq!(trail.back(Spot::default()).0, Back::Tab(View::Search), "an artist found by search goes back to the search");
     }
 
     /// A page lights the tab it was opened from, however deep: a mix or an album opened from Home keeps Home.
     #[test]
     fn a_page_lights_the_tab_it_was_opened_from() {
         let mut trail = PageTrail::default();
-        trail.opened(PageAsk::Mix("quick".into()), View::Home, 0.0);
+        trail.opened(PageAsk::Mix("quick".into()), View::Home, Spot::default());
         assert_eq!(trail.lit(View::Page), View::Home);
-        trail.opened(PageAsk::Album("al".into(), None), View::Page, 0.0);
+        trail.opened(PageAsk::Album("al".into(), None), View::Page, Spot::default());
         assert_eq!(trail.lit(View::Page), View::Home, "an album opened from the mix");
-        trail.opened(PageAsk::Playlist("pl".into(), nori_core::sources::PlaylistAt::Source { source: None }), View::Favorites, 0.0);
+        trail.opened(PageAsk::Playlist("pl".into(), nori_core::sources::PlaylistAt::Source { source: None }), View::Favorites, Spot::default());
         assert_eq!(trail.lit(View::Page), View::Favorites);
         assert_eq!(trail.lit(View::Albums), View::Albums, "a tab lights itself");
     }
