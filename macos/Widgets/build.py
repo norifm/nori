@@ -112,6 +112,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
             "-target", target,
             "-sdk", str(sdk),
             "-application-extension",
+            "-Xfrontend", "-emit-const-values",
             "-Xfrontend", "-emit-const-values-path", "-Xfrontend", str(const_path),
             "-Xfrontend", "-const-gather-protocols-file", "-Xfrontend", str(protocols_path),
             "-framework", "WidgetKit",
