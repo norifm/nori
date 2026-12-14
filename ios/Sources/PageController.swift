@@ -390,7 +390,8 @@ class PageController: TablePage {
             switch line["a"] {
             case 0:
                 let act = Int32(line["act"] ?? 0)
-                b = GlyphButton(Glyph.draw(act == 2 ? Iconoir.checkCircle : Iconoir.download, 24), Say.downloadEntry(Int(act), line["n"] ?? 0), quiet: true)
+                let icon = act == 2 ? Iconoir.checkCircle : act == 3 ? Iconoir.xmark : Iconoir.download
+                b = GlyphButton(Glyph.draw(icon, 24), Say.downloadEntry(Int(act), line["n"] ?? 0), quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
                     PageController.download(act, n: line["n"] ?? 0, from: self) { .success(Int(nori_ios_download_act(list, $0))) }
@@ -472,7 +473,8 @@ class PageController: TablePage {
                 case .success(let count) where act == 2:
                     Toast.show(Say.downloadsRemoved(count))
                     NotificationCenter.default.post(name: .noriDownloads, object: nil)
-                case .success: break
+                case .success:
+                    NotificationCenter.default.post(name: .noriDownloads, object: nil)
                 case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotDownload))
                 }
             }
@@ -844,8 +846,9 @@ class PageController: TablePage {
         let partly = entries.count > 1
         for e in entries {
             guard let act = e["act"], let n = e["n"] else { continue }
-            let words = act == 0 ? Say.download : act == 1 ? Say.downloadOther(n) : (partly ? Say.removeDownloaded(n) : Say.removeDownloads)
-            sheet.add(words, glyph: Glyph.draw(act == 2 ? Iconoir.trash : Iconoir.download, 20), destructive: act == 2) {
+            let words = act == 0 ? Say.download : act == 1 ? Say.downloadOther(n) : act == 3 ? Say.downloadEntry(3, n) : (partly ? Say.removeDownloaded(n) : Say.removeDownloads)
+            let icon = act == 2 ? Iconoir.trash : act == 3 ? Iconoir.xmark : Iconoir.download
+            sheet.add(words, glyph: Glyph.draw(icon, 20), destructive: act == 2) {
                 download(Int32(act), n: n, from: host, run: run)
             }
         }

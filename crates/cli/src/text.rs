@@ -1950,6 +1950,7 @@ pub fn page_action(a: nori_core::menus::PageAction, missing: usize) -> String {
     match a {
         PageAction::Download { act: DownloadAct::All } => tr("Download").into(),
         PageAction::Download { act: DownloadAct::Missing } => tr("Download the other {missing}").replace("{missing}", &missing.to_string()),
+        PageAction::Download { act: DownloadAct::Stop } => tr("Stop download").into(),
         PageAction::Download { act: DownloadAct::Remove } => tr("Remove downloads").into(),
         PageAction::DownloadEverything => tr("Download everything").into(),
         PageAction::AddToQueue => tr("Add to queue").into(),

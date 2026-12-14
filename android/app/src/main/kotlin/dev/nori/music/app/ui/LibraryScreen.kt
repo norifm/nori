@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.ui.platform.testTag
+import dev.nori.music.downloads.DownloadPhase
+import dev.nori.music.downloads.processing
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
@@ -563,6 +567,10 @@ private fun sectionIcon(s: LibrarySection): androidx.compose.ui.graphics.vector.
 /** One section of the library, a page of its own. Only it is composed, so only its view model loads anything. */
 @Composable
 fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
+    if (section == LibrarySection.DOWNLOADS) {
+        Downloads(actions)
+        return
+    }
     Column {
         LargeTitle(say.librarySection(section))
         when (section) {
@@ -578,7 +586,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.DECADES -> Decades()
             LibrarySection.RADIO -> Radio()
             LibrarySection.FOLDERS -> Unit
-            LibrarySection.DOWNLOADS -> Downloads(actions)
+            LibrarySection.DOWNLOADS -> Unit
         }
     }
 }
@@ -1020,12 +1028,19 @@ private fun Downloads(actions: ActionsViewModel) {
     val done by actions.downloadedLibrary.collectAsStateWithLifecycle()
     val list = rememberSongListState(actions)
     val counts by actions.downloadQueueCounts.collectAsStateWithLifecycle()
+    val marks = LocalDownloadMarks.current?.marks?.value
+    val activeWork = remember(marks) { marks?.values?.any { it.phase == DownloadPhase.DOWNLOADING || it.phase.processing } == true }
+    val waiting = counts?.waiting?.toInt() ?: 0
+    val failed = counts?.failed?.toInt() ?: 0
+    val hasActivity = waiting > 0 || failed > 0 || activeWork
     val nav = LocalNav.current
     val library = done
     val kinds = remember(library) { library?.let { dev.nori.music.ffi.library.downloadKinds(it) }.orEmpty() }
     var pickedName by rememberSaveable { mutableStateOf<String?>(null) }
     val active = pickedName?.let { runCatching { dev.nori.music.ffi.library.DownloadKind.valueOf(it) }.getOrNull() }?.takeIf { it in kinds }
-    val scroll = rememberLazyListState()
+    // Key the scroll state by the chosen kind so returning to All starts at the top rather than
+    // anchoring on a shared album, playlist or song key and jumping past earlier sections.
+    val scroll = key(active) { rememberLazyListState() }
     val shownSongs = when (active) {
         dev.nori.music.ffi.library.DownloadKind.SONGS -> library?.allSongs.orEmpty()
         null -> library?.songs.orEmpty()
@@ -1033,6 +1048,18 @@ private fun Downloads(actions: ActionsViewModel) {
     }
     val sealed = rememberSealed(shownSongs, actions)
     Column {
+        LargeTitle(
+            say.downloads,
+            trailing = if (counts != null && !hasActivity) ({
+                BarPill(false, nav::downloads, Modifier.padding(end = Space.gutter - Space.tight).testTag("downloads-queue-pill")) {
+                    Icon(Iconoir.DataTransferDown, null, Modifier.size(16.dp))
+                    Text(say.queue, Modifier.padding(start = 6.dp), style = BAR_TEXT, maxLines = 1)
+                }
+            }) else null,
+        )
+        AnimatedVisibility(hasActivity, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
+            DownloadsStatusCard(waiting, failed, activeWork, nav::downloads)
+        }
         if (kinds.isNotEmpty()) {
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "all") { Chip(say.searchAll, active == null) { pickedName = null } }
@@ -1042,17 +1069,6 @@ private fun Downloads(actions: ActionsViewModel) {
             }
         }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            if (active == null) {
-                // The way to the queue, always there: what is on its way now, or where it went.
-                item(key = "queue") {
-                    val c = counts
-                    NavRow(
-                        say.downloadQueue, nav::downloads, chevron = true,
-                        subtitle = remember(c) { say.downloadQueue((c?.waiting ?: 0u).toInt(), (c?.failed ?: 0u).toInt()) },
-                        leading = { Icon(Iconoir.DataTransferDown, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
-                    )
-                }
-            }
             // Until the songs are read there is nothing to say, not "nothing downloaded" for a frame.
             if (library != null && kinds.isEmpty()) item { EmptyNote(Note.NOTHING_DOWNLOADED) }
             if (active == null || active == dev.nori.music.ffi.library.DownloadKind.PLAYLISTS) {

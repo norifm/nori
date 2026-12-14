@@ -2983,7 +2983,12 @@ impl App {
                 }
             }
             // A page or list on screen, read again.
-            Msg::Reload(Req::Work) => self.cmds.push(Cmd::Load(Req::Work)),
+            Msg::Reload(Req::Work) => {
+                self.cmds.push(Cmd::Load(Req::Work));
+                if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
+                    self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
+                }
+            }
             Msg::Reload(Req::Sync) => {
                 self.cmds.push(Cmd::Load(Req::Sync));
                 if self.view != View::Settings || self.full {
@@ -6118,15 +6123,22 @@ impl App {
         }
         let songs = page.songs().unwrap_or_default();
         let missing = self.page_missing();
+        let pending = self.page_pending();
         let mix = matches!(page, Page::Artist { id, .. } if nori_core::menus::artist_mix_offered(&self.rules, id));
         let shares = self.rules.share_pages && self.page_share().is_some();
-        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, self.rules.downloads, mix, shares)
+        nori_core::menus::page_actions(kind, songs.len() as u32, missing as u32, pending as u32, self.rules.downloads, mix, shares)
     }
 
     /// How many of the page's songs are not downloaded.
     pub fn page_missing(&self) -> usize {
         let songs = self.page().and_then(Page::songs).unwrap_or_default();
         songs.iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(*s)) != Some(&SongDownload::Done)).count()
+    }
+
+    /// How many of the page's songs are currently downloading or waiting.
+    pub fn page_pending(&self) -> usize {
+        let songs = self.page().and_then(Page::songs).unwrap_or_default();
+        songs.iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(*s)) == Some(&SongDownload::Pending)).count()
     }
 
     /// Does one of the page's actions.
@@ -6148,6 +6160,12 @@ impl App {
         match a {
             PageAction::Download { act: DownloadAct::Remove } => {
                 self.ask_remove(songs.iter().map(nori_core::Keyed::key).collect());
+            }
+            PageAction::Download { act: DownloadAct::Stop } => {
+                let pending: Vec<nori_core::ItemKey> = songs.iter().map(nori_core::Keyed::key).filter(|k| self.downloaded.get(k) == Some(&SongDownload::Pending)).collect();
+                if !pending.is_empty() {
+                    self.cmds.push(Cmd::DownloadStop(pending));
+                }
             }
             // A playlist is downloaded whole, so it is kept downloaded as it changes.
             PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { .. }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),

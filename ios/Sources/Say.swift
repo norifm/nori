@@ -382,11 +382,12 @@ enum Say {
     static var newMix: String { L("New mix") }
     static var instantMix: String { L("Instant mix") }
     static var downloadEverything: String { L("Download everything") }
-    /// A page's download glyph by its act: all, the missing ones, or removal.
+    /// A page's download glyph by its act: all, the missing ones, removal, or stop.
     static func downloadEntry(_ act: Int, _ n: Int) -> String {
         switch act {
         case 1: return downloadOther(n)
         case 2: return removeDownloads
+        case 3: return L("Stop download")
         default: return download
         }
     }

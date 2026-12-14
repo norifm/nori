@@ -70,7 +70,12 @@ import dev.nori.music.downloads.DownloadMark
 import dev.nori.music.downloads.DownloadPhase
 import dev.nori.music.downloads.processing
 import dev.nori.music.downloads.DownloadLines
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import dev.nori.music.look.CoverLook
 import dev.nori.music.downloads.DownloadState
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
@@ -288,6 +293,120 @@ private fun DownloadsHead(s: DownloadSections, unfinished: Int, onStop: () -> Un
 }
 
 /**
+ * Live summary card shown on the Downloads library page above the kind chips while anything is
+ * downloading, waiting, being processed, or failed. Keeps its own 1 s beat while visible and active,
+ * and opens the full Download queue screen on tap.
+ */
+@Composable
+internal fun DownloadsStatusCard(waiting: Int, failed: Int, active: Boolean, onClick: () -> Unit) {
+    val seen = seen()
+    val running = active || waiting > 0
+    val beat by androidx.compose.runtime.produceState(0, running, seen) {
+        while (running && seen) { kotlinx.coroutines.delay(1_000); value++ }
+    }
+    val res = androidx.compose.ui.platform.LocalResources.current
+    val head = remember(beat, waiting, failed, active) { DownloadLines.head(res) }
+    val scheme = MaterialTheme.colorScheme
+    GroupCard(Modifier.padding(top = 6.dp, bottom = 2.dp).testTag("downloads-queue-card")) {
+        Column(
+            Modifier.fillMaxWidth().clickable(onClick = onClick)
+                .padding(horizontal = GROUP_INSET, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Iconoir.DataTransferDown, null, Modifier.size(GROUP_ICON),
+                    tint = if (head == null && waiting == 0 && failed > 0) scheme.error else scheme.onSurface,
+                )
+                Spacer(Modifier.width(GROUP_INSET))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            when (head) {
+                                is DownloadLines.Head.Fetching -> say.downloadPosition(head.position, head.total)
+                                is DownloadLines.Head.Working -> head.title
+                                null -> if (waiting > 0) say.downloadsToGo(waiting) else say.downloadsFailedCount(failed)
+                            },
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (head != null && head.pace.isNotEmpty()) Text(
+                            head.pace, Modifier.padding(start = 10.dp),
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1,
+                        )
+                    }
+                    if (head != null && failed > 0) Text(
+                        say.downloadsFailedCount(failed), Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1,
+                    )
+                }
+                Icon(
+                    Iconoir.NavArrowRight, null,
+                    Modifier.padding(start = 6.dp).size(20.dp), tint = scheme.onSurfaceVariant,
+                )
+            }
+            if (head != null) {
+                val shown by animateFloatAsState(head.fraction, if (AppMotion.reduce) androidx.compose.animation.core.snap() else tween(900, easing = LinearEasing), label = "card-batch")
+                val ink = scheme.onSurface
+                Canvas(Modifier.padding(top = 10.dp).fillMaxWidth().height(4.dp)) {
+                    val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
+                    drawRoundRect(ink.copy(alpha = 0.22f), cornerRadius = r)
+                    drawRoundRect(ink, size = size.copy(width = size.width * shown.coerceIn(0f, 1f)), cornerRadius = r)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Stop control for a page's list head (album, playlist, mix, smart playlist) while songs from that
+ * page are downloading or waiting: a 24 dp ring showing page progress (or a slow turning arc while
+ * waiting) with a small stop square inside, matching [GlyphButton]'s 48 dp touch target and page tint.
+ */
+@Composable
+internal fun PageStopButton(
+    total: Int,
+    doneCount: Int,
+    pending: List<Song>,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val all = LocalDownloadMarks.current
+    val marks = all?.marks?.value
+    val activeMark = remember(pending, marks) {
+        pending.firstNotNullOfOrNull { s -> marks?.get(s.key)?.takeIf { it.phase == DownloadPhase.DOWNLOADING } }
+    }
+    val activeProgress = activeMark?.progress?.collectAsStateWithLifecycle()?.value
+    val fraction = if (total > 0 && (doneCount > 0 || (activeProgress != null && activeProgress > 0f))) {
+        ((doneCount + (activeProgress?.coerceAtLeast(0f) ?: 0f)) / total.toFloat()).coerceIn(0f, 1f)
+    } else {
+        -1f
+    }
+    val progressFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(fraction) }
+    progressFlow.value = fraction
+    val look = LocalLook.current
+    val ink = look.color(CoverLook.ON)
+    val track = look.color(CoverLook.ON_VARIANT).copy(alpha = 0.3f)
+    val plain = AppMotion.reduce
+    val label = say.stopDownload
+    Box(
+        modifier.size(GLYPH_TARGET)
+            .semantics { contentDescription = label }
+            .clickable(
+                role = Role.Button,
+                interactionSource = null,
+                indication = androidx.compose.material3.ripple(bounded = false, radius = GLYPH_TARGET / 2),
+                onClickLabel = label,
+                onClick = onStop,
+            ),
+        Alignment.Center,
+    ) {
+        DownloadRing(progressFlow, 24.dp, 1.5.dp, track, ink, plain)
+        Box(Modifier.size(7.dp).background(ink, RoundedCornerShape(1.5.dp)))
+    }
+}
+
+/**
  * What is downloading, waiting, failed and finished lately, with a way to stop or retry each. A big
  * batch lists the head of each list and how many more it holds (the core's `DownloadSections`). The
  * rows are keyed by song, so a song moving from waiting to downloading to finished slides between the
@@ -313,7 +432,7 @@ fun DownloadsScreen(actions: ActionsViewModel) {
         )
     }
     Column {
-        LargeTitle(say.downloads)
+        LargeTitle(say.downloadQueue)
         // Until the lists are worked out there is nothing to say, not "no downloads" for a frame.
         if (s == null) return@Column
         AnimatedVisibility(unfinished > 0, enter = AppMotion.appear(), exit = AppMotion.vanish()) {

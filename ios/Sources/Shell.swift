@@ -585,8 +585,8 @@ final class DownloadsPage: PageController {
             self.reload()
         }
         headStack.arrangedSubviews.forEach { headStack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        if !nextKinds.isEmpty { headStack.addArrangedSubview(chips) }
         if hasWork { headStack.addArrangedSubview(card) }
+        if !nextKinds.isEmpty { headStack.addArrangedSubview(chips) }
         underName = headStack.arrangedSubviews.isEmpty ? nil : headStack
         stopAgain()
         guard a.raw["running"] as? Bool == true, view.window != nil,

@@ -647,7 +647,10 @@ final class Core {
         guard let shown = top else { return }
         let ask = UIAlertController(title: Say.downloadAskTitle(songs), message: Say.downloadAskText(bytes: bytes, free: free, fits: fits), preferredStyle: .alert)
         ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel) { _ in nori_ios_download_answer(0) })
-        ask.addAction(UIAlertAction(title: Say.download, style: .default) { _ in nori_ios_download_answer(1) })
+        ask.addAction(UIAlertAction(title: Say.download, style: .default) { _ in
+            nori_ios_download_answer(1)
+            NotificationCenter.default.post(name: .noriDownloads, object: nil)
+        })
         shown.present(ask, animated: true)
     }
 
