@@ -226,7 +226,7 @@ jobs:
       - uses: ./release-tooling/.github/actions/cargo-cache
         with:
           name: workspace-test
-      - run: tools/with-resource.py build cargo test -j4 --workspace
+      - run: tools/with-resource.py build cargo test --workspace
   release:
     name: Assemble release
     needs: [resolve, hosts, android, android-startup, android-search, ipod, test]

@@ -446,6 +446,11 @@ mod tests {
         assert!(!run_crash(&format!("{earlier}2026-12-09 09:00:00.000 Desktop started, nori 1.3.2 (UTC)\n")).contains("## Page open"), "an earlier run's page is not this one's");
     }
 
+    /// Held while a test spawns a process or holds a file lock it checks. A child holds copies of
+    /// every open file until it executes, and with them their locks, so under `cargo test`'s
+    /// threads a spawn in one test can keep another test's closed file locked.
+    static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A launcher that has exited leaves stderr a pipe nobody reads.
     #[test]
     fn a_line_with_nobody_reading_stderr_panics_nothing() {
@@ -456,6 +461,7 @@ mod tests {
             }
             return;
         }
+        let spawning = SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "alog::tests::a_line_with_nobody_reading_stderr_panics_nothing", "--nocapture"])
             .env(CHILD, "1")
@@ -463,6 +469,7 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        drop(spawning);
         drop(child.stderr.take());
         assert!(child.wait().unwrap().success());
     }
@@ -542,6 +549,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rotation_closes_the_log_before_renaming_it() {
+        let _no_spawns = SPAWNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = nori_testdir::TempDir::new("alog-close-before-rename");
         let active = dir.join("nori-crash.log");
         let previous = dir.join("nori-crash.log.1");
