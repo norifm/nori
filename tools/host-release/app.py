@@ -95,6 +95,23 @@ def bundle(binary, directory, version):
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
+    if platform.system() == "Darwin":
+        widget_builder = ROOT / "macos/Widgets/build.py"
+        if widget_builder.is_file():
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="nori-widgets-bundle-") as wtmp:
+                wout = Path(wtmp)
+                res = subprocess.run(
+                    ["python3", str(widget_builder), "--output", str(wout), "--version", version],
+                    check=False,
+                )
+                if res.returncode == 0:
+                    plugins = app / "Contents/PlugIns"
+                    frameworks = app / "Contents/Frameworks"
+                    plugins.mkdir(exist_ok=True)
+                    frameworks.mkdir(exist_ok=True)
+                    shutil.copytree(wout / "NoriWidgets.appex", plugins / "NoriWidgets.appex")
+                    shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     sign(app)
     return app
 

@@ -64,6 +64,8 @@ pub enum Msg {
     PickOutput(String),
     #[cfg(unix)]
     OutputPicker,
+    #[cfg(target_os = "macos")]
+    WidgetOpen(crate::macos_widgets::WidgetRoute),
     Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
@@ -279,6 +281,8 @@ pub fn check_login(root: &nori_host::desktop::Root, draft: SavedServer, how: nor
 pub struct Session {
     #[cfg(unix)]
     pub local_api: Option<crate::local_api::Bridge>,
+    #[cfg(target_os = "macos")]
+    pub widgets: Option<crate::macos_widgets::Bridge>,
     pub id: u64,
     host: nori_host::session::Session,
     tx: Tx,
@@ -322,6 +326,8 @@ impl Session {
         Ok(Session {
             #[cfg(unix)]
             local_api: crate::local_api::start(host.clone(), root.plugins().host.clone(), tx.clone(), id),
+            #[cfg(target_os = "macos")]
+            widgets: crate::macos_widgets::start(host.clone(), tx.clone(), id),
             id, host, tx,
         })
     }

@@ -16,6 +16,8 @@ mod jam;
 mod local_api;
 mod look;
 mod lyrics;
+#[cfg(target_os = "macos")]
+mod macos_widgets;
 mod menu;
 mod motion;
 mod session;
