@@ -257,6 +257,12 @@ impl Client {
         let stored = self.read_stored(Read::PullQueue)?;
         Ok(self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page))
     }
+
+    /// Playlist `id`'s songs as its source answers now, never as kept for the offline index: what keeping
+    /// it downloaded follows, where an outdated copy would let go of songs still in it.
+    pub(crate) async fn playlist_songs_answered(&self, id: String) -> NetResult<Vec<Song>> {
+        Ok(playlist_songs(self.read_now_parts(Read::PlaylistSongs { id }, None).await?))
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -264,11 +270,7 @@ impl Client {
 
     /// What playing playlist `id` plays, asked of the server now.
     pub async fn playlist_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
-        Ok(match self.read_now(Read::PlaylistSongs { id }).await? {
-            Page::Songs { v } => v,
-            Page::PlaylistPage { v } => v.songs,
-            _ => Vec::new(),
-        })
+        Ok(playlist_songs(self.read_now(Read::PlaylistSongs { id }).await?))
     }
 
     /// Draws mix `id` unless this period's draw exists (`again`: redraw), falling back to random server
@@ -453,15 +455,22 @@ impl Client {
         Ok(())
     }
 
-    /// An item's page, an album's, an artist's or a song's, as this profile's offline index holds it, for
-    /// a source that can't be reached; None for another read, a profile without the index, or an item
-    /// it doesn't hold. Never kept: the source's own page takes its place once it answers.
-    fn indexed_page(&self, read: &Read) -> crate::Result<Option<Page>> {
-        let item = matches!(read, Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. });
-        if !item || !self.core.rules().indexed {
+    /// An item's page, an album's, an artist's, a song's or a playlist's, as this profile's offline index
+    /// holds it, for a source that can't be reached; None for another read, a profile without the index,
+    /// or an item it doesn't hold. Never kept: the source's own page takes its place once it answers.
+    pub(crate) fn indexed_page(&self, read: &Read) -> NetResult<Option<Page>> {
+        if !self.core.rules().indexed {
             return Ok(None);
         }
-        let page = crate::providers::local::reads::page(&self.core, read.clone(), &[])?;
+        let page = match read {
+            Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. } => crate::providers::local::reads::page(&self.core, read.clone(), &[])?,
+            Read::PlaylistById { id } => self.indexed_playlist(id)?,
+            Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
+                Page::PlaylistPage { v } => Page::Songs { v: v.songs },
+                p => p,
+            }),
+            _ => None,
+        };
         Ok(page.map(|p| self.overlaid(read, p)))
     }
 
@@ -539,6 +548,14 @@ impl Client {
     }
 }
 
+fn playlist_songs(page: Page) -> Vec<Song> {
+    match page {
+        Page::Songs { v } => v,
+        Page::PlaylistPage { v } => v.songs,
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -592,6 +609,89 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Arca (server)","song":[]}}}"#);
         let pages = read(Read::AlbumById { id: "al1".into() }).unwrap();
         assert!(matches!(&pages[..], [Page::AlbumPage { v }] if v.album.name == "Arca (server)"), "the server's own page, the index's never kept: {pages:?}");
+    }
+
+    /// A server's sync keeps its playlists for the offline index: offline, a playlist opens and plays from
+    /// what was kept. The next sync reads again only those changed since, and drops those gone.
+    #[test]
+    fn a_servers_playlists_are_kept_for_the_offline_index() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let listed = |lists: &[(&str, &str)]| {
+            let lists: Vec<String> = lists.iter().map(|(id, changed)| format!(r#"{{"id":"{id}","name":"{id}","songCount":1,"changed":"{changed}"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{}]}}}}}}"#, lists.join(","))
+        };
+        let playlist = |id: &str, song: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"{id}","entry":[{{"id":"{song}","title":"{song}","isDir":false}}]}}}}}}"#);
+        let asked = |part: &str| wire.asked().iter().filter(|u| u.contains(part)).count();
+        let offline_songs = |id: &str| {
+            let mut pages = Vec::new();
+            block(c.read_each(Read::PlaylistById { id: id.into() }, |p| pages.push(p))).ok()?;
+            match pages.pop() {
+                Some(Page::PlaylistPage { v }) => Some(v.songs.into_iter().map(|s| s.id).collect::<Vec<_>>()),
+                _ => None,
+            }
+        };
+        wire.route("getPlaylists", &listed(&[("p1", "2026-12-01T00:00:00Z"), ("p2", "2026-12-01T00:00:00Z")]));
+        wire.route("id=p1", &playlist("p1", "one"));
+        wire.route("id=p2", &playlist("p2", "two"));
+        block(c.index_playlists()).unwrap();
+        for part in ["getPlaylists", "id=p1", "id=p2"] {
+            wire.unroute(part);
+        }
+        assert_eq!(offline_songs("p1"), Some(vec!["one".to_string()]), "opened offline from what the sync kept");
+        assert_eq!(block(c.playlist_songs_of("p2".into())).unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["two"], "and played");
+
+        wire.route("getPlaylists", &listed(&[("p1", "2026-12-01T00:00:00Z")]));
+        wire.route("id=p1", &playlist("p1", "one"));
+        let before = asked("id=p1");
+        block(c.index_playlists()).unwrap();
+        assert_eq!(asked("id=p1"), before, "unchanged: not read again");
+        wire.unroute("getPlaylists");
+        assert_eq!(offline_songs("p2"), None, "no longer listed: dropped");
+
+        // Opened, then changed: opening it offline and playing it offline give what the sync read.
+        wire.unroute("id=p1");
+        wire.route("id=p1", &playlist("p1", "opened"));
+        let opened = block(c.read_now(Read::PlaylistById { id: "p1".into() })).unwrap();
+        assert!(matches!(opened, Page::PlaylistPage { v } if v.songs[0].id == "opened"));
+        wire.route("getPlaylists", &listed(&[("p1", "2026-12-12T00:00:00Z")]));
+        wire.unroute("id=p1");
+        wire.route("id=p1", &playlist("p1", "new"));
+        block(c.index_playlists()).unwrap();
+        assert_eq!(asked("id=p1"), before + 2, "changed: read again");
+        for part in ["getPlaylists", "id=p1"] {
+            wire.unroute(part);
+        }
+        assert_eq!(offline_songs("p1"), Some(vec!["new".to_string()]));
+        assert_eq!(block(c.playlist_songs_of("p1".into())).unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["new"], "the same played");
+
+        // A sync keeps them before its songs, which may take long or fail.
+        wire.route("getPlaylists", &listed(&[("p3", "2026-12-13T00:00:00Z")]));
+        wire.route("id=p3", &playlist("p3", "three"));
+        assert!(block(c.sync_library()).is_err(), "its songs could not be read");
+        for part in ["getPlaylists", "id=p3"] {
+            wire.unroute(part);
+        }
+        assert_eq!(offline_songs("p3"), Some(vec!["three".to_string()]));
+    }
+
+    /// Keeping a playlist downloaded follows only what the server answers: one that can't be read now
+    /// leaves its downloads as they are, never following the copy kept for the offline index, which can
+    /// be older than them.
+    #[test]
+    fn a_kept_playlist_never_follows_its_offline_copy() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let song = |id: &str| Song { id: id.into(), title: id.into(), ..Default::default() };
+        wire.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"p1","changed":"2026-12-01T00:00:00Z"}]}}}"#);
+        wire.route("id=p1", r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"p1","entry":[{"id":"one","title":"one","isDir":false}]}}}"#);
+        block(c.index_playlists()).unwrap();
+        wire.unroute("id=p1");
+        // Kept downloaded once "two" was added to it.
+        c.core.download_playlist("p1".into(), vec![song("one"), song("two")]).unwrap();
+        wire.fail(FailureKind::Connect);
+        let change = block(c.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert!(change.gone.is_empty(), "\"two\" is still kept: {change:?}");
+        assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
     /// The seal the core answers for the song each time its marks move; None where the marks were not

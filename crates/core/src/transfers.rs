@@ -701,7 +701,7 @@ impl Client {
         for id in kept {
             if listed.iter().any(|p| p.id == id) {
                 // One that fails to come is looked at again next time; what the others changed stands.
-                let Ok(songs) = c.playlist_songs_of(id.clone()).await else { continue };
+                let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 change.add(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id, songs)?);
             } else {
@@ -726,7 +726,7 @@ impl Client {
             let gone = nori_transfers::kept::vanished(&mut c.core.db.lock(), id)?;
             return Ok(KeptChange { gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect(), ..Default::default() });
         }
-        let songs = c.playlist_songs_of(id.clone()).await?.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+        let songs = c.playlist_songs_answered(id.clone()).await?.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
         Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)
     }
 }

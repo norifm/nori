@@ -7,6 +7,7 @@
 //! session's marks lay over every page as it is read; a write makes the pages of its kind stale
 //! ([`stale`]); Home stays put for the session and a refresh merges into what was shown.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use rusqlite::OptionalExtension;
@@ -35,6 +36,8 @@ const SAVED_PAGES: u32 = 200;
 const SAVED_FOR: i64 = 30 * DAY;
 /// The keys of the saved provider pages: this, then the page's kept key.
 const SAVED: &str = "saved:";
+/// The `kv` key of the playlists kept for the offline index, by id, with when each had last changed.
+const INDEXED_CHANGED: &str = "indexed_playlists";
 const HOME: &str = "page:home";
 
 /// A read of the profile's source. Variants up to `FolderById`, and `HomeFeed`, are kept; the rest
@@ -663,6 +666,66 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Whether the profile keeps its source's playlists for the offline index: a server's, whose index
+    /// holds their songs; a library of files reads its playlists from the index itself.
+    fn indexes_playlists(&self) -> bool {
+        let rules = self.core.rules();
+        rules.indexed && rules.playlists && !rules.rescans
+    }
+
+    /// Keeps each of the source's own playlists' page for the offline index, as any page opened is kept
+    /// ([`Client::read_fetch`]): those changed since are read again, the rest left as kept; the pages of
+    /// those no longer listed go. A playlist that could not be read stays as kept, and is read again next
+    /// time. Only a Subsonic server keeps them today: its pages are kept as it answered, which no age or
+    /// count evicts.
+    pub(crate) async fn index_playlists(&self) -> NetResult<()> {
+        if !self.indexes_playlists() {
+            return Ok(());
+        }
+        let Page::Playlists { v: lists } = self.read_now_own(Read::PlaylistList).await? else { return Ok(()) };
+        let then: HashMap<String, Option<i64>> = self.core.kv_get(INDEXED_CHANGED).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        let mut now = HashMap::new();
+        let mut failed = None;
+        for list in &lists {
+            let read = Read::PlaylistById { id: list.id.clone() };
+            let stored = self.read_stored(read.clone())?;
+            let changed = list.changed_ms;
+            let unchanged = changed.is_some() && then.get(&list.id) == Some(&changed);
+            if stored.page.is_some() && unchanged {
+                now.insert(list.id.clone(), changed);
+                continue;
+            }
+            match self.read_fetch(read, stored.digest, None).await {
+                Ok(_) => {
+                    now.insert(list.id.clone(), changed);
+                }
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        for id in then.keys().filter(|id| !lists.iter().any(|l| &l.id == *id)) {
+            if let Some((key, _)) = self.kept_key(&Read::PlaylistById { id: id.clone() }) {
+                self.core.cache_drop(&key)?;
+                self.core.kept.lock().remove(&key);
+            }
+        }
+        self.core.kv_put(INDEXED_CHANGED, &serde_json::to_string(&now).expect("plain data"));
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Playlist `id`'s page as kept, which [`Client::index_playlists`] keeps up to date for the offline
+    /// index: the one opening the playlist shows, so playing it plays the same. None where none is kept,
+    /// or the profile doesn't keep its playlists.
+    pub(crate) fn indexed_playlist(&self, id: &str) -> NetResult<Option<Page>> {
+        if !self.indexes_playlists() {
+            return Ok(None);
+        }
+        Ok(self.read_stored(Read::PlaylistById { id: id.to_string() })?.page)
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Asks the profile's sources, bypassing the kept pages: every source of a list read, merged
@@ -677,9 +740,13 @@ impl Client {
 }
 
 impl Client {
-    /// Asks the profile's own source, bypassing the kept pages; what it lists is indexed.
+    /// Asks the profile's own source, bypassing the kept pages; what it lists is indexed. When no answer
+    /// comes, an item's page as the offline index holds it ([`Client::indexed_page`]).
     pub(crate) async fn read_now_own(&self, read: Read) -> NetResult<Page> {
-        self.read_now_parts(read, None).await
+        match self.read_now_parts(read.clone(), None).await {
+            Err(e) if e.outcome() == nori_net::transport::Outcome::Offline => self.indexed_page(&read)?.ok_or(e),
+            answer => answer,
+        }
     }
 
     pub(crate) async fn read_now_parts(&self, read: Read, parts: Option<Parts>) -> NetResult<Page> {

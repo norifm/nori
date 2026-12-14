@@ -1183,6 +1183,10 @@ impl Client {
     async fn sync_source(&self) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
+        // First: a few requests, where the songs may take minutes.
+        if let Err(e) = self.index_playlists().await {
+            crate::alog::info(&format!("offline index: a playlist could not be kept: {e}"));
+        }
         let synced = provider.sync(self).await?;
         if let Some(LibraryState::At(state)) = before {
             self.core.kv_put(SYNCED_STATE, &state);
