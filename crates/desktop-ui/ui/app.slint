@@ -3093,9 +3093,11 @@ component ListBar inherits HorizontalLayout {
 // Where the page shown is scrolled: `at` as it scrolls, `want` where the next page shown starts, and `asked`
 // counts the pages shown, so a page view that stays (an album opened from an artist) starts again too.
 // The row or card of the page's list chosen with the keys (app.rs moves it, -1 for none), and what is asked
-// of it: its menu, or a card opened (a song plays from app.rs).
+// of it: its menu, or a card opened (a song plays from app.rs). On a page of sections (Home, the search's
+// All), `at` is the item of section `section`: app.rs's `Section`s, top to bottom.
 export global KeyPick {
     in-out property <int> at: -1;
+    in-out property <int> section;
     in-out property <int> menu-asked;
     in-out property <int> open-asked;
     // The page's Find field is asked to take the keys (`/`, or Ctrl+F).
@@ -3289,9 +3291,13 @@ component Grid inherits Remembered {
     changed columns => {
         if root.keyed { KeyPick.columns = root.columns; }
     }
+    // The card chosen's row, `top` in its content and `h` high: a grid laid in a page that scrolls round it (the
+    // search's) has that page bring it into view.
+    callback picked-row(length, length);
     changed picked => {
         if root.picked >= 0 {
             root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.head-end);
+            root.picked-row(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step);
         }
     }
     changed open-asked => {
@@ -3866,6 +3872,20 @@ component ShelfView inherits VerticalLayout {
     property <length> inset: root.pad - root.gap;
     property <length> seen: root.width - 2 * root.inset;
     property <length> end: min(0, root.seen - (root.gap + root.shown * root.step));
+    // The item the keys chose (`KeyPick`, -1 for none): the row scrolls sideways, as an arrow's page does, for its
+    // column to show whole.
+    in property <int> picked: -1;
+    changed picked => {
+        if root.picked >= 0 {
+            let left = root.gap + floor(root.picked / root.rows) * root.step;
+            let x = left + flick.content-x < root.gap ? root.gap - left : left + root.side + flick.content-x > root.seen - root.gap ? root.seen - root.gap - left - root.side : flick.content-x;
+            if x != flick.content-x {
+                root.paging = true;
+                flick.content-x = max(root.end, min(0, x));
+                settle.running = true;
+            }
+        }
+    }
     // An arrow's page moves smoothly; a scroll by hand follows the hand.
     property <bool> paging;
     function page(by: int) {
@@ -4001,6 +4021,14 @@ component PickCard inherits Rectangle {
     in property <Pick> pick;
     in property <length> side;
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent, and its menu opens when the keys ask.
+    in property <bool> picked;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            Go.card-menu({ kind: 4, id: root.pick.id, title: root.pick.title }, root.picture, self.absolute-position.x + self.width / 2, self.absolute-position.y + self.width / 2);
+        }
+    }
     callback open;
     width: floor(root.side / 1phx) * 1phx;
     // A card's square and the room its words take under it, so it stands on the shelves' grid.
@@ -4068,6 +4096,11 @@ component PickCard inherits Rectangle {
     Rectangle {
         background: root.paper.with-alpha(touch.pressed ? 0.3 : touch.has-hover ? 0.15 : 0);
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: root.picked ? 2px : 0;
+        border-color: Theme.accent;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -4484,11 +4517,15 @@ component TopResult inherits ResultFace {
     in property <Card> card;
     in property <string> kind;
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent.
+    in property <bool> picked;
     callback open;
     callback play;
     border-radius: 18px;
     clip: true;
     background: Theme.raised;
+    border-width: root.picked ? 2px : 0;
+    border-color: Theme.accent;
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
@@ -4604,6 +4641,19 @@ component ShelfSong inherits Moving {
     callback play;
     callback menu() -> [SongGo];
     callback act(int, string);
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu-x = 44px;
+            root.lines = root.menu();
+            root.menu-y = root.height;
+            root.menu-at = self.absolute-position.y + root.height;
+            song-menu.show();
+        }
+    }
     height: 56px;
     // Raised past the column's edges by the artwork's inset, so the artwork lines up with the title above; its
     // corners are the artwork's and that inset.
@@ -4611,7 +4661,9 @@ component ShelfSong inherits Moving {
         x: -6px;
         width: root.width + 12px;
         border-radius: 14px;
-        background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+        background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+        border-width: root.picked ? 1px : 0;
+        border-color: Theme.accent;
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     touch := TouchArea {
@@ -11914,9 +11966,17 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 // A pick's card is 186/150 of its side tall: the band holds it and no more.
                                 below: self.side * 36 / 150;
+                                // The keys' first section (app.rs's `Section`s).
+                                picked: KeyPick.section == 0 ? KeyPick.at : -1;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        home-scroll.reveal(self.y, self.height, Chrome.top-room);
+                                    }
+                                }
                                 for slot in picks-shelf.slots: PickCard {
                                     property <int> i: picks-shelf.first + slot;
                                     property <Pick> m: root.picks[self.i];
+                                    picked: picks-shelf.picked == self.i;
                                     x: floor((picks-shelf.gap + self.i * picks-shelf.step) / 1phx) * 1phx;
                                     side: picks-shelf.side;
                                     pick: self.m;
@@ -11927,6 +11987,13 @@ export component AppWindow inherits Window {
                             for shelf[index] in root.shelves: home-row := VerticalLayout {
                                 property <length> top: self.y + home.y + home-scroll.content-y;
                                 property <bool> on-screen: self.top + self.height > 0px && self.top < home-scroll.height;
+                                // The keys' sections after For you, a shelf each.
+                                property <int> picked: KeyPick.section == index + 1 ? KeyPick.at : -1;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        home-scroll.reveal(self.y, self.height, Chrome.top-room);
+                                    }
+                                }
                                 if !shelf.loaded || shelf.cards.length > 0: section := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
@@ -11942,6 +12009,7 @@ export component AppWindow inherits Window {
                                     count: shelf.cards.length;
                                     loading: !shelf.loaded;
                                     live: home-row.on-screen;
+                                    picked: home-row.picked;
                                     // A column of cards (one) or tiles. A source's feed mixes albums, playlists and artists in
                                     // a shelf: each opens or plays as what it is. Its items are held at their count, as the
                                     // section's columns are, so a newer answer keeps them (and a press on one).
@@ -11967,6 +12035,13 @@ export component AppWindow inherits Window {
                                                 card: shelf.cards[self.at];
                                                 round: self.card.kind == 1;
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
+                                                picked: home-row.picked == self.at;
+                                                property <int> asked: KeyPick.menu-asked;
+                                                changed asked => {
+                                                    if self.picked {
+                                                        Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                    }
+                                                }
                                                 open => {
                                                     if self.card.kind == 1 {
                                                         root.open-artist(self.card);
@@ -12013,6 +12088,7 @@ export component AppWindow inherits Window {
                                                 width: songs-column.width;
                                                 card: shelf.cards[self.at];
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
+                                                picked: home-row.picked == self.at;
                                                 play => { root.home-song(index, self.at, -1); }
                                                 menu => { return root.home-song-menu(index, self.at); }
                                                 act(kind, id) => { root.home-song(index, self.at, kind); }
@@ -12222,6 +12298,14 @@ export component AppWindow inherits Window {
                                             TopResult {
                                                 y: 46px;
                                                 height: 224px;
+                                                // The keys' first section (app.rs's `Section`s), then the songs, albums, artists
+                                                // and playlists.
+                                                picked: KeyPick.section == 0 && KeyPick.at == 0;
+                                                changed picked => {
+                                                    if self.picked {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
                                                 dimmed: root.search-library-only && root.search-top.remote;
                                                 card: root.search-top;
                                                 kind: root.search-top-kind;
@@ -12245,6 +12329,12 @@ export component AppWindow inherits Window {
                                             for s[i] in root.search-songs: ShelfSong {
                                                 dimmed: root.search-library-only && s.remote;
                                                 y: 46px + i * 56px;
+                                                picked: KeyPick.section == 1 && KeyPick.at == i;
+                                                changed picked => {
+                                                    if self.picked {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
                                                 width: parent.width;
                                                 card: { id: s.art, title: s.title, sub: s.artist, art: s.art, sub-artist: s.artist-id, kind: 3, remote: s.remote };
                                                 time: s.time;
@@ -12257,6 +12347,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-albums.length > 0: albums-found := ShelfView {
+                                        picked: KeyPick.section == 2 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12271,12 +12367,25 @@ export component AppWindow inherits Window {
                                             x: albums-found.gap + i * albums-found.step;
                                             side: albums-found.side;
                                             card: c;
+                                            picked: albums-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-album(c); }
                                             play => { root.play-album(c.id, c.source); }
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-artists.length > 0: artists-found := ShelfView {
+                                        picked: KeyPick.section == 3 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12292,6 +12401,13 @@ export component AppWindow inherits Window {
                                             x: artists-found.gap + i * artists-found.step;
                                             side: artists-found.side;
                                             card: c;
+                                            picked: artists-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             round: true;
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-artist(c); }
@@ -12299,6 +12415,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-playlists.length > 0: playlists-found := ShelfView {
+                                        picked: KeyPick.section == 4 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12313,6 +12435,13 @@ export component AppWindow inherits Window {
                                             x: playlists-found.gap + i * playlists-found.step;
                                             side: playlists-found.side;
                                             card: c;
+                                            picked: playlists-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-playlist(c); }
                                             play => { root.play-playlist(c.id, c.source, c.mixed); }
@@ -12353,6 +12482,10 @@ export component AppWindow inherits Window {
                                             bottom: 0;
                                             interactive: false;
                                             remember: false;
+                                            keyed: true;
+                                            picked-row(top, h) => {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + top, h, Chrome.top-room);
+                                            }
                                             library-only: root.search-library-only;
                                             round: root.search-picked == 2;
                                             cards: root.search-picked == 1 ? root.search-albums : root.search-picked == 2 ? root.search-artists : root.search-playlists;

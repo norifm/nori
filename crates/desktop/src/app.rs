@@ -56,18 +56,21 @@ const GONE: Duration = Duration::from_millis(1500);
 const QUEUE_FOLD_MS: u64 = 180;
 
 /// Where a page or tab was left, for Back and Forward to return to: its scroll ([`crate::Scroll`]) and the
-/// row or card of its list chosen with the keys ([`crate::KeyPick`]).
+/// row or card of its list chosen with the keys ([`crate::KeyPick`]), with the section it is in on a page of
+/// them ([`Section`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Spot {
     scroll: f32,
     chosen: Option<usize>,
+    section: usize,
 }
 
 impl Spot {
     /// Where `ui` shows its page now.
     fn of(ui: &AppWindow) -> Self {
-        let chosen = usize::try_from(ui.global::<crate::KeyPick>().get_at()).ok();
-        Spot { scroll: ui.global::<crate::Scroll>().get_at(), chosen }
+        let pick = ui.global::<crate::KeyPick>();
+        let chosen = usize::try_from(pick.get_at()).ok();
+        Spot { scroll: ui.global::<crate::Scroll>().get_at(), chosen, section: pick.get_section().max(0) as usize }
     }
 
     /// The next page or tab `ui` shows starts here.
@@ -76,7 +79,9 @@ impl Spot {
         scroll.set_want(self.scroll);
         scroll.set_at(self.scroll);
         scroll.set_asked(scroll.get_asked().wrapping_add(1));
-        ui.global::<crate::KeyPick>().set_at(self.chosen.map_or(-1, |at| at as i32));
+        let pick = ui.global::<crate::KeyPick>();
+        pick.set_section(self.section as i32);
+        pick.set_at(self.chosen.map_or(-1, |at| at as i32));
     }
 }
 
@@ -1807,6 +1812,82 @@ enum Keyed {
     /// The artists' column: Enter shows the artist beside it, and again opens its page (a click and a double
     /// click).
     Artists(ModelRc<crate::Card>),
+    /// A page of sections, top to bottom.
+    Sections(SectionsOf, Vec<Section>),
+}
+
+/// The pages of sections.
+#[derive(Clone, Copy)]
+enum SectionsOf {
+    /// For you, then a section per shelf.
+    Home,
+    /// The search's All: the top result, the songs, then the albums, artists and playlists found.
+    Search,
+}
+
+/// A section of a page of them: a shelf `rows` items high that scrolls sideways, filled a column at a time,
+/// or a list down the page (one column, `rows` its length). Up and down move along a column and on to the
+/// next section; left and right along a shelf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Section {
+    len: usize,
+    rows: usize,
+}
+
+impl Section {
+    fn shelf(len: usize, rows: usize) -> Self {
+        Section { len, rows: rows.max(1) }
+    }
+
+    fn column(len: usize) -> Self {
+        Section { len, rows: len.max(1) }
+    }
+
+    fn columns(&self) -> usize {
+        self.len.div_ceil(self.rows)
+    }
+
+    /// The item at `column` (as near as it has), at its top or its foot.
+    fn at_column(&self, column: usize, foot: bool) -> usize {
+        let column = column.min(self.columns().saturating_sub(1));
+        let rows = (self.len - column * self.rows).min(self.rows);
+        column * self.rows + if foot { rows - 1 } else { 0 }
+    }
+}
+
+/// Where `action` moves the item `at` of section `on` among `sections` (None: nothing chosen yet), as
+/// (section, item); None where the key has nothing to move (left and right in a list: they seek).
+fn section_step(sections: &[Section], on: Option<(usize, usize)>, action: keys::Action) -> Option<(usize, usize)> {
+    use keys::Action::*;
+    let filled = |s: &usize| sections[*s].len > 0;
+    let first = (0..sections.len()).find(filled)?;
+    let last = (0..sections.len()).rfind(filled)?;
+    let Some((on, at)) = on else {
+        return match action {
+            Bottom => Some((last, sections[last].len - 1)),
+            Up | Down | PageUp | PageDown | Top => Some((first, 0)),
+            _ => None,
+        };
+    };
+    let here = sections[on];
+    let (column, row) = (at / here.rows, at % here.rows);
+    let next = (on + 1..sections.len()).find(filled);
+    let before = (0..on).rfind(filled);
+    Some(match action {
+        Top => (first, 0),
+        Bottom => (last, sections[last].len - 1),
+        Down if row + 1 < here.rows && at + 1 < here.len => (on, at + 1),
+        Up if row > 0 => (on, at - 1),
+        Down => next.map_or((on, at), |s| (s, sections[s].at_column(column, false))),
+        Up => before.map_or((on, at), |s| (s, sections[s].at_column(column, true))),
+        PageDown => next.map_or((on, at), |s| (s, sections[s].at_column(column, false))),
+        PageUp => before.map_or((on, 0), |s| (s, sections[s].at_column(column, false))),
+        Left | Right if here.columns() < 2 => return None,
+        Left if column > 0 => (on, at - here.rows),
+        Right if column + 1 < here.columns() => (on, (at + here.rows).min(here.len - 1)),
+        Left | Right => (on, at),
+        _ => return None,
+    })
 }
 
 impl Keyed {
@@ -1823,6 +1904,32 @@ impl Keyed {
             View::Shelf => Keyed::Cards(m.get_shelf_cards()),
             View::Albums if !m.get_albums_in_rows() => Keyed::Cards(m.get_albums()),
             View::Artists => Keyed::Artists(m.get_artists()),
+            View::Home => {
+                let picks = if m.get_picks_loaded() { m.get_picks().row_count() } else { 0 };
+                let shelves = m.get_shelves();
+                let shelves = shelves.iter().map(|shelf| {
+                    let rows = match shelf.shape {
+                        ShelfShape::Tiles => 2,
+                        ShelfShape::Songs => 3,
+                        ShelfShape::Cards => 1,
+                    };
+                    Section::shelf(if shelf.loaded { shelf.cards.row_count() } else { 0 }, rows)
+                });
+                Keyed::Sections(SectionsOf::Home, std::iter::once(Section::shelf(picks, 1)).chain(shelves).collect())
+            }
+            View::Search if m.get_search_picked() < 0 => Keyed::Sections(
+                SectionsOf::Search,
+                vec![
+                    Section::shelf(m.get_search_has_top() as usize, 1),
+                    Section::column(m.get_search_songs().row_count()),
+                    Section::shelf(m.get_search_albums().row_count(), 1),
+                    Section::shelf(m.get_search_artists().row_count(), 1),
+                    Section::shelf(m.get_search_playlists().row_count(), 1),
+                ],
+            ),
+            View::Search if m.get_search_picked() == 1 => Keyed::Cards(m.get_search_albums()),
+            View::Search if m.get_search_picked() == 2 => Keyed::Cards(m.get_search_artists()),
+            View::Search if m.get_search_picked() == 3 => Keyed::Cards(m.get_search_playlists()),
             View::Playlists if m.get_shared_playlists().row_count() == 0 => Keyed::Cards(m.get_playlists()),
             _ => return None,
         })
@@ -1832,6 +1939,7 @@ impl Keyed {
         match self {
             Keyed::Songs(_, rows) => rows.row_count(),
             Keyed::Cards(cards) | Keyed::Artists(cards) => cards.row_count(),
+            Keyed::Sections(_, sections) => sections.iter().map(|s| s.len).sum(),
         }
     }
 }
@@ -1842,18 +1950,16 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
     use keys::Action::*;
     let pick = m.global::<crate::KeyPick>();
     let keyed = Keyed::of(m);
+    if let Some(Keyed::Sections(of, sections)) = &keyed {
+        return section_key(m, *of, sections, action);
+    }
     let len = keyed.as_ref().map_or(0, Keyed::len);
     // A list that changed under it (a filter, a new order) may have fewer rows than the one chosen.
     let at = Some(pick.get_at()).filter(|&at| at >= 0 && (at as usize) < len);
     match (action, &keyed, at) {
-        // With nothing chosen, f favorites the song playing and m opens its menu, as the player's do.
-        (Star, _, None) if m.get_has_song() => m.invoke_star(),
-        (Menu, _, None) if m.get_has_song() => {
-            let (x, y) = over_pill(m, 60.0);
-            m.invoke_song_menu_at(x, y);
-        }
+        (Star | Menu, _, None) => return playing_song_key(m, action),
         (Unpick, _, Some(_)) => pick.set_at(-1),
-        (_, None, _) | (Star | Menu | Unpick | Open | Enqueue | PlayNext, _, None) => return false,
+        (_, None, _) | (Unpick | Open | Enqueue | PlayNext, _, None) => return false,
         // Left and right move along a grid's row once a card is chosen; in a list of songs they seek.
         (Left | Right, Some(Keyed::Songs(..) | Keyed::Artists(_)), _) | (Left | Right, _, None) => return false,
         (Up | Down | Left | Right | PageUp | PageDown | Top | Bottom, Some(keyed), at) => {
@@ -1862,7 +1968,7 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
             }
             let columns = match keyed {
                 Keyed::Cards(_) => pick.get_columns().max(1),
-                Keyed::Songs(..) | Keyed::Artists(_) => 1,
+                Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Sections(..) => 1,
             };
             // A page: the rows the window shows, less one to keep the place.
             let chrome = m.global::<crate::Chrome>();
@@ -1905,6 +2011,98 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
                 _ => 0,
             };
             m.invoke_song(*list, if *list == 0 { row.index } else { at }, row.id, how);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// With nothing chosen, f favorites the song playing and m opens its menu, as the player's buttons do.
+fn playing_song_key(m: &AppWindow, action: keys::Action) -> bool {
+    match action {
+        keys::Action::Star if m.get_has_song() => m.invoke_star(),
+        keys::Action::Menu if m.get_has_song() => {
+            let (x, y) = over_pill(m, 60.0);
+            m.invoke_song_menu_at(x, y);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A key of a page of sections ([`section_step`]): moves what is chosen, or acts on it, as a click on it
+/// does.
+fn section_key(m: &AppWindow, of: SectionsOf, sections: &[Section], action: keys::Action) -> bool {
+    use keys::Action::*;
+    let pick = m.global::<crate::KeyPick>();
+    let on = usize::try_from(pick.get_section()).ok().zip(usize::try_from(pick.get_at()).ok()).filter(|&(s, at)| sections.get(s).is_some_and(|s| at < s.len));
+    let Some((section, at)) = on else {
+        return match action {
+            Star | Menu => playing_song_key(m, action),
+            _ => section_step(sections, None, action).map(|to| choose(m, to)).is_some(),
+        };
+    };
+    match action {
+        Unpick => pick.set_at(-1),
+        Menu => pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1)),
+        Open | Enqueue | PlayNext | Star => return section_act(m, of, section, at, action),
+        _ => return section_step(sections, on, action).map(|to| choose(m, to)).is_some(),
+    }
+    true
+}
+
+/// Chooses item `at` of section `section`.
+fn choose(m: &AppWindow, (section, at): (usize, usize)) {
+    let pick = m.global::<crate::KeyPick>();
+    pick.set_section(section as i32);
+    pick.set_at(at as i32);
+}
+
+/// Enter, a, A or f on item `at` of section `section`: what a click on it does (a song plays from it), or
+/// what its menu's line does. False where it has no such thing (an album has no favorite here).
+fn section_act(m: &AppWindow, of: SectionsOf, section: usize, at: usize, action: keys::Action) -> bool {
+    use keys::Action::*;
+    // The song menu's kinds (`menu_lines`): -1 plays from it.
+    let how = match action {
+        Open => -1,
+        PlayNext => 5,
+        Enqueue => 6,
+        _ => 0,
+    };
+    let open = |card: crate::Card| match card.kind {
+        1 => m.invoke_open_artist(card),
+        2 => m.invoke_open_playlist(card),
+        _ => m.invoke_open_album(card),
+    };
+    match (of, section) {
+        (SectionsOf::Home, 0) if action == Open => {
+            let Some(mix) = m.get_picks().row_data(at) else { return false };
+            m.invoke_open_mix(mix.id);
+        }
+        (SectionsOf::Home, shelf) if shelf > 0 => {
+            let Some(row) = m.get_shelves().row_data(shelf - 1) else { return false };
+            let Some(card) = row.cards.row_data(at) else { return false };
+            if row.shape == ShelfShape::Songs || card.kind == 3 {
+                m.invoke_home_song(shelf as i32 - 1, at as i32, how);
+            } else if action == Open {
+                open(card);
+            } else {
+                return false;
+            }
+        }
+        (SectionsOf::Search, 0) if action == Open => m.invoke_search_top_open(),
+        (SectionsOf::Search, 1) => {
+            let Some(row) = m.get_search_songs().row_data(at) else { return false };
+            m.invoke_song(2, at as i32, row.id, how);
+        }
+        (SectionsOf::Search, found @ 2..=4) if action == Open => {
+            let cards = match found {
+                2 => m.get_search_albums(),
+                3 => m.get_search_artists(),
+                _ => m.get_search_playlists(),
+            };
+            let Some(card) = cards.row_data(at) else { return false };
+            open(card);
         }
         _ => return false,
     }
@@ -5007,6 +5205,16 @@ impl App {
     fn search_step(&mut self, by: i32) {
         let ui = self.ui();
         if !ui.get_search_preview_open() {
+            // On the search's page, down leaves the field for the first of what it found, where the keys move on.
+            if by > 0 && ui.get_view() == View::Search {
+                ui.global::<crate::KeyPick>().set_at(-1);
+                if list_key(&ui, keys::Action::Down) {
+                    if let Some(top) = &self.top {
+                        top.invoke_end_search();
+                    }
+                    ui.invoke_take_keys();
+                }
+            }
             return;
         }
         ui.set_search_preview_at(preview_step(&ui.get_search_preview(), ui.get_search_library_only(), ui.get_search_preview_at(), by));
@@ -10359,6 +10567,112 @@ pub(crate) mod tests {
         }
     }
 
+    /// Up and down go along a column and on to the next section with anything in it, at the column they left;
+    /// left and right go along a shelf, and in a list leave the arrows to seek.
+    #[test]
+    fn the_keys_step_through_sections() {
+        use keys::Action::*;
+        // A top result, three songs down the page, a shelf of five, an empty one, five tiles two high.
+        let sections = [Section::shelf(1, 1), Section::column(3), Section::shelf(5, 1), Section::shelf(0, 1), Section::shelf(5, 2)];
+        let step = |on, action| section_step(&sections, on, action);
+        assert_eq!(step(None, Down), Some((0, 0)), "the first key chooses the first");
+        assert_eq!(step(None, Bottom), Some((4, 4)));
+        assert_eq!(step(None, Left), None, "with nothing chosen the arrows seek");
+        assert_eq!(step(Some((0, 0)), Down), Some((1, 0)));
+        assert_eq!(step(Some((1, 0)), Down), Some((1, 1)), "down the songs");
+        assert_eq!(step(Some((1, 2)), Down), Some((2, 0)));
+        assert_eq!(step(Some((1, 1)), Left), None, "a list's arrows seek");
+        assert_eq!(step(Some((2, 0)), Right), Some((2, 1)));
+        assert_eq!(step(Some((2, 0)), Left), Some((2, 0)), "the shelf's first stays");
+        assert_eq!(step(Some((2, 4)), Right), Some((2, 4)));
+        assert_eq!(step(Some((2, 3)), Down), Some((4, 4)), "past the empty shelf, to the tiles' third column");
+        assert_eq!(step(Some((4, 0)), Down), Some((4, 1)), "down a column of tiles");
+        assert_eq!(step(Some((4, 1)), Right), Some((4, 3)));
+        assert_eq!(step(Some((4, 3)), Right), Some((4, 4)), "to the last column, shorter");
+        assert_eq!(step(Some((4, 1)), Down), Some((4, 1)), "the last section's foot stays");
+        assert_eq!(step(Some((4, 4)), Up), Some((2, 2)), "up to the shelf's column");
+        assert_eq!(step(Some((2, 0)), Up), Some((1, 2)), "up into the songs from their foot");
+        assert_eq!(step(Some((4, 1)), Top), Some((0, 0)));
+    }
+
+    /// The search's All: the top result, the songs, then a shelf of each kind, each opened or played as a click
+    /// does; down from the search field leads into them.
+    #[test]
+    fn the_keys_move_through_what_search_found() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        let seen = heard.clone();
+        ui.on_search_top_open(move || seen.borrow_mut().push("top".into()));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        ui.set_view(View::Search);
+        ui.set_search_picked(-1);
+        ui.set_search_has_top(true);
+        ui.set_search_top(Card { title: "Alpha Waves".into(), kind: 1, ..Default::default() });
+        ui.set_search_songs(song_rows(&["One", "Two", "Three"]));
+        ui.set_search_albums(cards((1..=12).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "a");
+        for _ in 0..2 {
+            chord(&ui, &[], Key::DownArrow);
+        }
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (2, 0), "down past the songs, the first album");
+        for _ in 0..9 {
+            chord(&ui, &[], Key::RightArrow);
+        }
+        settled(&ui);
+        let tenth = middle(&ui, "Album 10").expect("the shelf scrolled to the tenth");
+        assert!(tenth.0 > 0.0 && tenth.0 < 1280.0, "in the window: {tenth:?}");
+        keep_shot(&settled(&ui), "keys-search-chosen");
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["top", "song 2 1  -1", "song 2 1  6", "open Album 10"], "the second song (the helper gives no ids)");
+    }
+
+    /// Home: For you, then a shelf at a time; Enter opens a mix or a card.
+    #[test]
+    fn the_keys_move_through_home() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_mix(move |id| seen.borrow_mut().push(format!("mix {id}")));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        let seen = heard.clone();
+        ui.on_home_song(move |shelf, at, how| seen.borrow_mut().push(format!("home {shelf} {at} {how}")));
+        ui.set_view(View::Home);
+        ui.set_picks_loaded(true);
+        ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Recent", ShelfShape::Cards, 10), shelf("Tracks", ShelfShape::Songs, 9)])));
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[Key::Shift], "A");
+        settled(&ui);
+        let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
+        assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
+        assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+    }
+
     /// The artists' column: Enter shows the artist chosen beside it, and again opens its page.
     #[test]
     fn the_keys_choose_an_artist_and_open_it() {
@@ -10621,7 +10935,7 @@ pub(crate) mod tests {
     fn back_retraces_pages_then_the_tab() {
         let (artist, album) = (PageAsk::Artist("ar".into(), None), PageAsk::Album("al".into(), None));
         let mut trail = PageTrail::default();
-        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen };
+        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen, section: 0 };
         let top = Spot::default();
         trail.opened(artist.clone(), View::Favorites, at(300.0, Some(7)));
         trail.opened(album.clone(), View::Page, at(120.0, None));
