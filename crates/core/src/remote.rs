@@ -2958,7 +2958,8 @@ impl Remote {
     /// Hands this device's queue and position to device `to`, which plays on; this one pauses.
     pub fn hand_over(self: Arc<Self>, to: String) {
         let me = self.id.clone();
-        self.transfer(&Via::Relay(None), &me, to, None, false);
+        // Refused here, the refusal shows here: nothing to answer.
+        let _ = self.transfer(&Via::Relay(None), &me, to, None, false);
     }
 
     /// A remote whose work runs on `tasks`.
@@ -3273,8 +3274,12 @@ impl Remote {
                 .map(|p| (p.member.id.clone(), p.base())).collect();
             (command, peers)
         };
+        let naming = Naming::of(&self.client);
         for (to, base) in peers {
-            let op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
+            let mut op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
+            if let Some(n) = &naming {
+                op = n.out_op(op);
+            }
             self.out(Out::send(Link::Lan(base), Outgoing { to: Some(to), body: Some(Body::Command { id: command, op: Box::new(op) }), ..Default::default() }));
         }
     }
@@ -4201,7 +4206,7 @@ impl Remote {
         match op {
             Op::Transfer { to, listen_handoff } => {
                 let transfer = (to == from).then_some(id);
-                self.transfer(via, from, to, transfer, listen_handoff);
+                self.transfer(via, from, to, transfer, listen_handoff)?;
             }
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
@@ -4374,14 +4379,16 @@ impl Remote {
     /// Hands the queue, its play order, shuffle, repeat and the position to device `to`, then pauses here
     /// and follows `to`, the active device now. In the middle of a mix it hands the song mixed out of, where
     /// its ending is, with the transition's plan, so the mix plays on there as it was.
-    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool) {
+    /// Refused, where `to` asked for it itself and can't play a song of the queue (another of the
+    /// profile's sources'): told why, it stays here.
+    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool) -> Result<(), Refusal> {
         if to != self.id && self.inner.lock().jams() {
-            return;
+            return Ok(());
         }
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
         let (ids, index, order, shuffle, repeat) = session.playlist(|p| (p.ids().to_vec(), p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat()));
-        let Some(current) = index else { return };
+        let Some(current) = index else { return Ok(()) };
         let naming = Naming::of(&self.client);
         let songs: Vec<Song> = ids
             .iter()
@@ -4393,8 +4400,11 @@ impl Remote {
                 song
             })
             .collect();
+        if to == from && songs.iter().any(|s| s.source.is_some()) {
+            return Err(Refusal::OtherSource);
+        }
         if to != from && self.refuse_sources_songs(&to, &songs) {
-            return;
+            return Ok(());
         }
         let (playing, index, position_ms, mix, handed) = {
             let mut i = self.inner.lock();
@@ -4431,6 +4441,7 @@ impl Remote {
         self.end_foresight();
         self.shown.changed();
         self.publish();
+        Ok(())
     }
 
     /// The songs at the turns of the play order `span` picks (from where the song heard is, and how many
@@ -4742,11 +4753,16 @@ fn timed(i: &mut Inner, from: &str, exchange: clock::Exchange) {
     }
 }
 
-/// Device `from` answered command `id`; a refusal ends its foresight.
+/// Device `from` answered command `id`; a refusal ends its foresight, and the wait for the queue it was
+/// asked for.
 fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) {
     match refusal {
         Some(r) => {
             i.refused.insert(from.to_string(), r);
+            // The queue asked for won't come: the device keeps playing it.
+            if i.active.taking().is_some_and(|t| t.from == from && t.id == id) {
+                i.active.cancel_taking();
+            }
             if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
                 m.forget(Some(id), now);
             }
@@ -5107,6 +5123,68 @@ mod tests {
         assert_eq!(laptop.inner.lock().refused.get("phone").copied(), None, "the member's song goes");
         laptop.clone().command(2, "phone".into(), add("b"));
         assert_eq!(laptop.inner.lock().refused.get("phone").copied(), Some(Refusal::OtherSource), "another member's does not");
+    }
+
+    /// A device of the account taking a group's queue, which holds another member's song it can't play, is
+    /// told why, and the queue plays on here; one of only the speaking member's songs goes. The device
+    /// stops waiting for the queue refused.
+    #[test]
+    fn a_group_keeps_a_queue_the_device_taking_it_cant_play() {
+        #[derive(Default)]
+        struct Player(Mutex<Vec<Op>>);
+        impl RemotePlayer for Player {
+            fn apply(&self, op: Op) {
+                self.0.lock().push(op);
+            }
+        }
+        let (_dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let player = Arc::new(Player::default());
+        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, player.clone(), Arc::new(Quiet), None);
+        let song = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
+        let take = || Op::Transfer { to: "phone".into(), listen_handoff: false };
+        g.core.session.set(vec![song("a", "1"), song("b", "2")], Some(0), false, None);
+        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 1, take()), Err(Refusal::OtherSource));
+        assert!(player.0.lock().is_empty(), "it plays on here");
+        assert_eq!(laptop.inner.lock().handed_to, None);
+        g.core.session.set(vec![song("a", "1")], Some(0), false, None);
+        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 2, take()), Ok(()));
+        assert_eq!(*player.0.lock(), [Op::Pause], "handed over");
+
+        let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
+        let phone = Remote::new(phone, RemoteMe { name: "P".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None);
+        phone.inner.lock().active.set_mirror(Some(Mirrored::new("laptop".into(), 0)));
+        phone.pull("laptop".into());
+        let asked = phone.inner.lock().active.taking().map(|t| t.id).expect("asked for the laptop's queue");
+        note(&mut phone.inner.lock(), "laptop", asked, Some(Refusal::OtherSource), 0);
+        let i = phone.inner.lock();
+        assert!(i.active.taking().is_none() && i.active.mirror().is_some_and(|m| m.id == "laptop"), "the laptop still plays");
+        assert_eq!(i.refused.get("laptop").copied(), Some(Refusal::OtherSource), "said why");
+    }
+
+    /// A like made on a group's computer reaches the account's nearby devices named as they name the song:
+    /// the speaking member's song as their own.
+    #[test]
+    fn a_groups_likes_reach_the_accounts_devices_as_theirs() {
+        let (dir, g, _a, _b) = crate::sources::tests::saved_group();
+        let mut prefs = g.core.session.settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+        prefs.remote_control = true;
+        g.core.session.settings.put(prefs);
+        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+        let sends = Arc::new(Sends::default());
+        *laptop.out.lock() = Some(Outbox(sends.clone()));
+        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
+        laptop.inner.lock().peers.push(Peer { library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
+        laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
+        let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {
+            Out::Send(_, out) => match out.body {
+                Some(Body::Command { op, .. }) => Some(*op),
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        let [Op::LibraryMarks { marks }] = &told[..] else { panic!("one like told: {told:?}") };
+        assert_eq!((marks[0].id.as_str(), marks[0].on, marks[0].source.as_deref()), ("1", true, None));
     }
 
     /// A group's speaking member's songs go out as the account's other devices' own, and theirs come in as
