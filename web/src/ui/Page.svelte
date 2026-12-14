@@ -22,7 +22,8 @@
   $effect(() => {
     if (section) void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
   });
-  const places = $derived(sections.filter((s) => PLACES.includes(s)));
+  // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
+  const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
   /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
   const headBelow = $derived(!!section && !ui.wide);
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
@@ -36,9 +37,18 @@
     </div>
   {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if heading}
-    <header class="page-head">
+    <header class="page-head" class:library-head={!!section && ui.wide}>
       <h1>{heading}</h1>
-      {#if !headBelow}{@render head?.()}{/if}
+      {#if !headBelow && ((section && ui.wide && places.length) || head)}
+        <div class="head-end">
+          {#if section && ui.wide && places.length}
+            <div class="places">
+              {#each places as p (p)}<a class="chip edged place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
+            </div>
+          {/if}
+          {@render head?.()}
+        </div>
+      {/if}
       {#if !ui.wide && hostConfig.navidromeUi}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
       {/if}
@@ -46,7 +56,7 @@
   {/if}
   {#if section && sections.length}
     <div class="library-rows">
-      {#if places.length}
+      {#if !ui.wide && places.length}
         <div class="places">
           {#each places as p (p)}<a class="chip edged place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
         </div>
@@ -94,6 +104,12 @@
     gap: 16px;
     margin: 6px 0 18px;
     flex-wrap: wrap;
+  }
+  .head-end {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   h1 {
     font-size: 34px;
@@ -164,6 +180,12 @@
   @media (min-width: 720px) {
     .page-head {
       margin: -1px 0 17px;
+    }
+    .page-head.library-head {
+      margin-bottom: 10px;
+    }
+    .library-rows {
+      margin-bottom: 14px;
     }
     /* A page of one column (Settings) stands its title 8 px higher, as the desktop's. */
     .narrow .page-head {

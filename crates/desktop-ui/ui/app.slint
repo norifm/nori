@@ -42,13 +42,15 @@ export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talkin
 export enum Fold { loose, open, shut, member }
 
 // A profile's circle: its plugin's icon in ink, else a letter, else a glyph.
-// The library's tabs a profile has (its rules' sections), and the places it keeps (Favorites, Downloads, History).
+// The library's sections a profile has (its rules' sections), and the places it keeps (Downloads, History).
 export struct LibraryTabs {
     all: bool,
     albums: bool,
     artists: bool,
     songs: bool,
     playlists: bool,
+    genres: bool,
+    decades: bool,
     favorites: bool,
     downloads: bool,
     history: bool,
@@ -653,8 +655,14 @@ export global Frame {
     // Where the page starts under a title alone, and under a title and its bar.
     out property <length> under-title: Chrome.top-room + 76px;
     out property <length> under-bar: Chrome.top-room + 120px;
-    // The foot of a library page's places and find field, which stay where they are as the page scrolls.
+    // The foot of a page's title line (places and find field), which stays in place as the page scrolls.
     out property <length> head-end: Chrome.top-room + 48px;
+    // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
+    out property <length> library-chips-y: Chrome.top-room + 58px;
+    out property <length> library-head-end: Chrome.top-room + 92px;
+    out property <length> library-bar-y: Chrome.top-room + 106px;
+    out property <length> library-under-title: Chrome.top-room + 106px;
+    out property <length> library-under-bar: Chrome.top-room + 162px;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
@@ -1268,9 +1276,11 @@ component TabButton inherits Rectangle {
         padding-left: root.rim;
         padding-right: root.rim;
         spacing: 7px * root.naming;
+        // Favorites' seal is stamped while it is the current tab, as a liked one is.
         Icon {
             y: (parent.height - self.height) / 2;
-            glyph: root.icon;
+            glyph: root.current && root.icon == Icons.seal-outline ? Icons.seal : root.icon;
+            transform-rotation: root.current && root.icon == Icons.seal-outline ? -4deg : 0deg;
             colour: root.current ? Theme.accent : (root.naming > 0 ? Theme.dim : Theme.idle-icon);
             width: 20px;
             height: 20px;
@@ -3081,8 +3091,10 @@ component Grid inherits Remembered {
     in property <length> pad: Frame.gutter(self.width);
     in property <length> bottom: 100px;
     // A page title above the cards, scrolling with them, and the orders it can be in as a [ListBar] under it,
-    // with its Filter where it has one.
+    // with its Filter where it has one. `library-head`: part of the Library hub, whose pinned title and section
+    // chips stand above the list.
     in property <string> title;
+    in property <bool> library-head;
     in property <[string]> orders;
     in property <[int]> ways;
     in property <int> order;
@@ -3111,7 +3123,9 @@ component Grid inherits Remembered {
     changed content-y => { root.ask-more(); }
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
-    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title;
+    property <length> head: root.library-head
+        ? (root.orders.length > 0 ? Frame.library-under-bar : Frame.library-under-title)
+        : (root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title);
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
         width: root.width;
@@ -3158,7 +3172,7 @@ component Grid inherits Remembered {
     property <int> first: root.flowing ? min(root.shown-first, root.was-first) : root.shown-first;
     property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
-    if root.title != "": Text {
+    if !root.library-head && root.title != "": Text {
         x: root.pad;
         width: root.width - self.x - root.pad;
         y: Frame.title-y;
@@ -3172,7 +3186,7 @@ component Grid inherits Remembered {
     }
     if root.orders.length > 0: ListBar {
         x: root.pad;
-        y: Frame.bar-y;
+        y: root.library-head ? Frame.library-bar-y : Frame.bar-y;
         width: root.width - 2 * root.pad;
         orders: root.orders;
         ways: root.ways;
@@ -3326,28 +3340,14 @@ component ImportRow inherits Rectangle {
 // A page of [PlainLine]s in the page's column, with a title above. The rows' words start at the
 // column's edge, their hover reaching 8 px past it.
 component LineList inherits Remembered {
-    in property <string> title;
+    in property <length> pad: Frame.gutter(self.width);
     content-height: lines.preferred-height;
     lines := VerticalLayout {
         width: parent.width;
-        padding-left: Frame.column-x(self.width) - 8px;
-        padding-right: self.width - Frame.column-x(self.width) - Frame.column-w(self.width) - 8px;
-        padding-top: Chrome.top-room + 8px;
+        padding-left: root.pad - 8px;
+        padding-right: root.pad - 8px;
+        padding-top: Frame.library-bar-y;
         padding-bottom: 100px;
-        // The first line starts at `Frame.bar-y`, as a library section's first thing.
-        HorizontalLayout {
-            padding-left: 8px;
-            height: Frame.bar-y - Chrome.top-room - 8px;
-            Text {
-                vertical-alignment: top;
-                text: root.title;
-                color: Theme.text;
-                font-family: Type.title;
-                font-size: 34px;
-                font-weight: 700;
-                letter-spacing: -0.5px;
-            }
-        }
         @children
     }
 }
@@ -4452,13 +4452,14 @@ component Heading inherits VerticalLayout {
     }
 }
 
-// A library section's head in a layout: its title on the title's line, and the room under it to `Frame.bar-y`,
-// where the section's first thing starts, as on the other sections.
+// A page's head in a layout: its title on the title's line, and the room under it to `Frame.bar-y`,
+// or empty room to `Frame.library-bar-y` under the Library hub's pinned title and chips.
 component PageHead inherits Rectangle {
     in property <string> title;
     in property <length> pad;
-    height: Frame.bar-y;
-    Text {
+    in property <bool> library-head;
+    height: root.library-head ? Frame.library-bar-y : Frame.bar-y;
+    if !root.library-head: Text {
         x: root.pad;
         y: Frame.title-y;
         width: root.width - 2 * root.pad;
@@ -9605,7 +9606,7 @@ component TitleStrip inherits TouchArea {
     double-clicked => { root.zoom(); }
 }
 
-// The top pill's content: Back, Home, then the library's sections; the search on the right, then the settings.
+// The top pill's content: Back, Home, Library and Favorites; the search on the right, then the settings and profile.
 component TopContent inherits Rectangle {
     in property <View> view;
     // The tab lit: the view shown, or for a page the tab it was opened from (app.rs `PageTrail::lit`).
@@ -9615,6 +9616,7 @@ component TopContent inherits Rectangle {
     // The profile in use's mark, which opens the profiles.
     in property <Mark> profile-mark;
     callback go(View);
+    callback open-library();
     callback back();
     callback open-profiles();
     callback search-edited(string);
@@ -9629,8 +9631,10 @@ component TopContent inherits Rectangle {
     callback search-chip-step(int);
     // The pill's width (the window's), which decides whether the tabs are named.
     in property <length> room;
-    property <bool> named: root.room >= 880px;
+    property <bool> named: root.room >= 820px;
     property <bool> tight: root.room < 560px;
+    property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.downloads || root.tabs.history;
+    property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // The field's preview shows under it: the field is as wide as the preview.
     in property <bool> previewing;
     // Where the field is: its width, and how far its right edge is from the pill's.
@@ -9666,58 +9670,23 @@ component TopContent inherits Rectangle {
             current: root.tab == View.home || root.tab == View.shelf || root.tab == View.for-you;
             clicked => { root.go(View.home); }
         }
-        Rectangle {
-            width: 9px;
-            Rectangle {
-                width: 1px;
-                height: 20px;
-                background: Theme.hairline;
-            }
-        }
-        if root.tabs.all: TabButton {
+        if root.has-library: TabButton {
             y: (parent.height - self.height) / 2;
-            text: L10n.t("All");
+            text: L10n.t("Library");
             icon: Icons.album-list;
             named: root.named;
             tight: root.tight;
-            current: root.tab == View.all;
-            clicked => { root.go(View.all); }
+            current: root.library-tab;
+            clicked => { root.open-library(); }
         }
-        if root.tabs.albums: TabButton {
+        if root.tabs.favorites: TabButton {
             y: (parent.height - self.height) / 2;
-            text: L10n.t("Albums");
-            icon: Icons.compact-disc;
+            text: L10n.t("Favorites");
+            icon: Icons.seal-outline;
             named: root.named;
             tight: root.tight;
-            current: root.tab == View.albums;
-            clicked => { root.go(View.albums); }
-        }
-        if root.tabs.artists: TabButton {
-            y: (parent.height - self.height) / 2;
-            text: L10n.t("Artists");
-            icon: Icons.user;
-            named: root.named;
-            tight: root.tight;
-            current: root.tab == View.artists;
-            clicked => { root.go(View.artists); }
-        }
-        if root.tabs.songs: TabButton {
-            y: (parent.height - self.height) / 2;
-            text: L10n.t("Songs");
-            icon: Icons.music-note;
-            named: root.named;
-            tight: root.tight;
-            current: root.tab == View.songs;
-            clicked => { root.go(View.songs); }
-        }
-        if root.tabs.playlists: TabButton {
-            y: (parent.height - self.height) / 2;
-            text: L10n.t("Playlists");
-            icon: Icons.playlist;
-            named: root.named;
-            tight: root.tight;
-            current: root.tab == View.playlists;
-            clicked => { root.go(View.playlists); }
+            current: root.tab == View.favorites;
+            clicked => { root.go(View.favorites); }
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -9969,6 +9938,7 @@ export component AppWindow inherits Window {
     callback shuffle-library(/* albums */ bool);
     // Favorites, Downloads or History, opened from the tab shown.
     callback open-place(View);
+    callback open-library();
     in property <[Card]> genres;
     callback open-genre(string);
     callback play-genre(string);
@@ -10315,9 +10285,10 @@ export component AppWindow inherits Window {
     property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
     property <length> shelf-side-from: Frame.side(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from, Frame.least);
     out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
-    // Where the page shown starts: an album's narrow column, the genres' and the
-    // decades', or the gutter.
-    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.genres || root.view == View.decades || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
+    // Where the page shown starts: an album's narrow column, import, downloads, or the gutter.
+    property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
+    // The views hosted inside the Library hub (sharing the pinned Library title, Places, Find and section chips).
+    property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
@@ -12042,26 +12013,16 @@ export component AppWindow inherits Window {
                         property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
                         // A shelf's title, its gap, its cards with their words, and the space under it (ShelfView).
                         property <length> row-step: 30px + 10px + self.side + 46px + 44px;
-                        property <length> head: Frame.under-bar;
+                        property <length> head: Frame.library-under-bar;
                         property <int> first: max(0, floor((-self.content-y - self.head) / self.row-step) - 1);
                         property <int> visible-count: max(0, min(root.album-rows.length - self.first, ceil(self.height / self.row-step) + 2));
                         property <int> slots;
                         init => { self.slots = self.visible-count; }
                         changed visible-count => { self.slots = self.visible-count; }
                         content-height: self.head + root.album-rows.length * self.row-step + 100px;
-                        Text {
-                            x: root.page-gutter;
-                            y: Frame.title-y;
-                            text: root.list-name;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 34px;
-                            font-weight: 700;
-                            letter-spacing: -0.5px;
-                        }
                         ListBar {
                             x: root.page-gutter;
-                            y: Frame.bar-y;
+                            y: Frame.library-bar-y;
                             orders: root.album-sorts;
                             ways: root.album-sort-ways;
                             order: root.album-sort;
@@ -12109,7 +12070,7 @@ export component AppWindow inherits Window {
                     }
                     Veil {
                         scrolled: -rows-scroll.content-y;
-                        solid: Frame.head-end;
+                        solid: Frame.library-head-end;
                     }
                 }
 
@@ -12120,6 +12081,7 @@ export component AppWindow inherits Window {
                         lag: root.page-lag;
                         swing: root.slide-swing;
                         title: root.list-name;
+                        library-head: root.view != View.shelf;
                         pad: root.page-gutter;
                         card-pad: Frame.gutter(root.width - root.dock-w);
                         was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
@@ -12180,7 +12142,7 @@ export component AppWindow inherits Window {
                     }
                     Veil {
                         scrolled: -cards-grid.content-y;
-                        solid: root.view == View.shelf ? Chrome.top-room : Frame.head-end;
+                        solid: root.view == View.shelf ? Chrome.top-room : Frame.library-head-end;
                     }
                 }
 
@@ -12191,7 +12153,7 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             padding-bottom: 100px;
                             PageHead {
-                                title: L10n.t("Playlists");
+                                library-head: true;
                                 pad: root.page-gutter;
                             }
                             if root.playlist-sorts.length > 0: HorizontalLayout {
@@ -12238,7 +12200,7 @@ export component AppWindow inherits Window {
                     }
                     Veil {
                         scrolled: -playlists-flick.content-y;
-                        solid: Frame.head-end;
+                        solid: Frame.library-head-end;
                     }
                 }
 
@@ -12282,19 +12244,9 @@ export component AppWindow inherits Window {
                     artist-wait := Waiting { reading: root.artist-reading; }
                     // In the frame, as the other library pages: the rows' plates start at its margin.
                     property <length> list-x: root.page-gutter - 12px;
-                    Text {
-                        x: root.page-gutter;
-                        y: Frame.title-y;
-                        text: L10n.t("Artists");
-                        color: Theme.text;
-                        font-family: Type.title;
-                        font-size: 34px;
-                        font-weight: 700;
-                        letter-spacing: -0.5px;
-                    }
                     if root.artist-sorts.length > 0: ListBar {
                         x: root.page-gutter;
-                        y: Frame.bar-y;
+                        y: Frame.library-bar-y;
                         orders: root.artist-sorts;
                         ways: root.artist-sort-ways;
                         order: root.artist-sort;
@@ -12302,7 +12254,7 @@ export component AppWindow inherits Window {
                     }
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
-                        y: Frame.bar-y + 44px;
+                        y: Frame.library-bar-y + 44px;
                         width: 300px;
                         pad: 20px;
                         parts: root.sketch;
@@ -12311,7 +12263,7 @@ export component AppWindow inherits Window {
                     }
                     artists-list := ListView {
                         x: parent.list-x;
-                        y: Frame.bar-y + 44px;
+                        y: Frame.library-bar-y + 44px;
                         width: 300px;
                         height: parent.height - self.y;
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -12386,7 +12338,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         x: artists-list.x + 300px;
-                        y: Frame.bar-y;
+                        y: Frame.library-bar-y;
                         height: parent.height - self.y;
                         width: 1px;
                         background: Theme.hairline;
@@ -12395,7 +12347,7 @@ export component AppWindow inherits Window {
                     chosen-flick := Flickable {
                         content-width: self.width;
                         x: artists-list.x + 301px;
-                        y: Frame.bar-y;
+                        y: Frame.library-bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: chosen.preferred-height;
@@ -12481,7 +12433,7 @@ export component AppWindow inherits Window {
                 if root.view == View.songs: Fade {
                     VerticalLayout {
                         PageHead {
-                            title: L10n.t("Songs");
+                            library-head: true;
                             pad: root.page-gutter;
                         }
                         // The order, the Filter, and Shuffle, as the Albums page's bar.
@@ -12569,7 +12521,6 @@ export component AppWindow inherits Window {
                 }
 
                 if root.view == View.favorites: Fade {
-                    push: true;
                     if waiting.sketch > 0: PageSketch {
                         y: Frame.bar-y;
                         width: parent.width;
@@ -12704,17 +12655,16 @@ export component AppWindow inherits Window {
 
                 // The genres by name or decades newest first, each opening its songs.
                 if root.view == View.genres || root.view == View.decades: Fade {
-                    push: true;
                     if waiting.sketch > 0: PageSketch {
-                        x: Frame.column-x(parent.width);
-                        y: Frame.bar-y;
-                        width: Frame.column-w(parent.width);
+                        x: root.page-gutter;
+                        y: Frame.library-bar-y;
+                        width: parent.width - 2 * root.page-gutter;
                         parts: root.sketch;
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
-                    LineList {
-                        title: root.view == View.genres ? L10n.t("Genres") : L10n.t("Decades");
+                    lines-list := LineList {
+                        pad: root.page-gutter;
                         for g in root.view == View.genres ? root.genres : []: PlainLine {
                             opacity: waiting.answer;
                             text: g.title;
@@ -12728,6 +12678,10 @@ export component AppWindow inherits Window {
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
                         }
+                    }
+                    Veil {
+                        scrolled: -lines-list.content-y;
+                        solid: Frame.library-head-end;
                     }
                 }
 
@@ -13921,21 +13875,26 @@ export component AppWindow inherits Window {
                     zoom => { root.zoom-window(); }
                 }
 
-                // Library destinations share the title line. Leave room for the title beside an open sidebar.
-                if root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs: places := HorizontalLayout {
-                    property <bool> named: parent.width >= 920px;
+                // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
+                if root.in-library: Text {
+                    x: root.page-gutter;
+                    y: Frame.title-y;
+                    text: L10n.t("Library");
+                    color: Theme.text;
+                    font-family: Type.title;
+                    font-size: 34px;
+                    font-weight: 700;
+                    letter-spacing: -0.5px;
+                }
+                if root.in-library: places := HorizontalLayout {
+                    property <bool> named: parent.width >= 760px;
+                    property <bool> has-find: root.list-name != "" && root.view != View.decades;
                     x: 0;
-                    width: parent.width - root.page-gutter - 226px - 8px;
+                    width: parent.width - root.page-gutter - (self.has-find ? 226px + 8px : 0px);
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
                     alignment: end;
-                    if root.library-tabs.favorites: PlacePill {
-                        label: L10n.t("Favorites");
-                        icon: Icons.seal-outline;
-                        named: places.named;
-                        clicked => { root.open-place(View.favorites); }
-                    }
                     if root.library-tabs.downloads: PlacePill {
                         label: L10n.t("Downloads");
                         icon: Icons.download;
@@ -13950,7 +13909,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 // A field that narrows what the page lists.
-                if root.list-name != "" && (root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres): Field {
+                if root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites): Field {
                     x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
                     width: 226px;
@@ -13960,6 +13919,56 @@ export component AppWindow inherits Window {
                     placeholder: L10n.f("Find in {value}", root.list-name);
                     text <=> root.find-text;
                     edited(t) => { root.find-edited(t); }
+                }
+                if root.in-library: Flickable {
+                    x: root.page-gutter;
+                    y: Frame.library-chips-y;
+                    width: parent.width - 2 * root.page-gutter;
+                    height: 34px;
+                    content-width: max(self.width, library-chips.preferred-width);
+                    content-height: self.height;
+                    interactive: library-chips.preferred-width > self.width;
+                    library-chips := HorizontalLayout {
+                        y: 0;
+                        height: 34px;
+                        spacing: 6px;
+                        alignment: start;
+                        if root.library-tabs.all: Chip {
+                            text: L10n.t("All");
+                            lit: root.view == View.all;
+                            clicked => { root.go(View.all); }
+                        }
+                        if root.library-tabs.albums: Chip {
+                            text: L10n.t("Albums");
+                            lit: root.view == View.albums;
+                            clicked => { root.go(View.albums); }
+                        }
+                        if root.library-tabs.artists: Chip {
+                            text: L10n.t("Artists");
+                            lit: root.view == View.artists;
+                            clicked => { root.go(View.artists); }
+                        }
+                        if root.library-tabs.songs: Chip {
+                            text: L10n.t("Songs");
+                            lit: root.view == View.songs;
+                            clicked => { root.go(View.songs); }
+                        }
+                        if root.library-tabs.playlists: Chip {
+                            text: L10n.t("Playlists");
+                            lit: root.view == View.playlists;
+                            clicked => { root.go(View.playlists); }
+                        }
+                        if root.library-tabs.genres: Chip {
+                            text: L10n.t("Genres");
+                            lit: root.view == View.genres;
+                            clicked => { root.go(View.genres); }
+                        }
+                        if root.library-tabs.decades: Chip {
+                            text: L10n.t("Decades");
+                            lit: root.view == View.decades;
+                            clicked => { root.go(View.decades); }
+                        }
+                    }
                 }
             }
 
@@ -17546,6 +17555,7 @@ export component TopBar inherits Window {
     in-out property <string> search-text;
     in property <Mark> profile-mark;
     callback go(View);
+    callback open-library();
     callback back();
     callback open-profiles();
     callback search-edited(string);
@@ -17591,6 +17601,7 @@ export component TopBar inherits Window {
         search-text <=> root.search-text;
         profile-mark: root.profile-mark;
         go(v) => { root.go(v); }
+        open-library => { root.open-library(); }
         back => { root.back(); }
         open-profiles => { root.open-profiles(); }
         search-edited(t) => { root.search-edited(t); }

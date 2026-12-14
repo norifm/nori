@@ -193,17 +193,17 @@ enum BackTo {
 }
 
 /// Where Back leads from `view`, with a plugin's page open on Settings: the one before it; from a page of
-/// Settings' (the equalizer, support, the licenses), Settings; from Favorites, Downloads or History, `place_from`,
-/// the tab they were opened on; from the listening stats, History; from the genres or the decades, which the
-/// search's browse opens, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
-fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
+/// Settings' (the equalizer, support, the licenses), Settings; from Downloads or History, `place_from`,
+/// the tab they were opened on; from the listening stats, History; from the genres or the decades opened
+/// from Search's browse, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
+fn back_from(view: View, plugin_page: bool, place_from: View, browse_from_search: bool) -> BackTo {
     match view {
         View::Settings if plugin_page => BackTo::PluginPage,
         View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
-        View::Favorites | View::Downloads | View::History => BackTo::View(place_from),
+        View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
         View::Import => BackTo::View(View::Playlists),
-        View::Genres | View::Decades => BackTo::View(View::Search),
+        View::Genres | View::Decades if browse_from_search => BackTo::View(View::Search),
         View::Page => BackTo::Trail,
         _ => BackTo::View(View::Home),
     }
@@ -697,8 +697,12 @@ pub struct App {
     filter_query: String,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
-    /// The tab Favorites, Downloads or History was opened from, which Back returns to.
+    /// The Library section Downloads or History was opened from, which Back returns to.
     place_from: View,
+    /// The Library hub section last shown, reopened when clicking the Library tab.
+    library_section: View,
+    /// Genres or Decades was opened from Search's empty browse, so Back returns to Search.
+    browse_from_search: bool,
     /// What the listening stats show: how far back, whose plays, and how the server account's plays stood
     /// once asked for (they are asked for once a page).
     stats_period: nori_core::browse::StatsPeriod,
@@ -937,13 +941,50 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) ->
     Some(bar)
 }
 
-/// The top pill's window; its tabs and search field forward to the main window.
-/// The top pill's library tabs: the sections `rules` has.
+/// The Library hub's sections and places a profile offers (`rules`).
 fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
     use nori_core::settings::LibrarySection::*;
     let shown = nori_core::browse::library_sections_shown(rules.sections.clone());
     let has = |s| shown.contains(&s);
-    LibraryTabs { all: has(All), albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
+    let place = |s| rules.sections.contains(&s);
+    LibraryTabs {
+        all: has(All),
+        albums: has(Albums),
+        artists: has(Artists),
+        songs: has(Songs),
+        playlists: has(Playlists),
+        genres: has(Genres),
+        decades: has(Decades),
+        favorites: has(Favourites),
+        downloads: place(Downloads),
+        history: place(History),
+    }
+}
+
+fn is_library_section(view: View) -> bool {
+    matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Decades)
+}
+
+fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
+    match view {
+        View::All => tabs.all,
+        View::Albums => tabs.albums,
+        View::Artists => tabs.artists,
+        View::Songs => tabs.songs,
+        View::Playlists => tabs.playlists,
+        View::Genres => tabs.genres,
+        View::Decades => tabs.decades,
+        View::Downloads => tabs.downloads,
+        View::History => tabs.history,
+        _ => false,
+    }
+}
+
+fn first_library_section(tabs: &LibraryTabs) -> View {
+    [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Downloads, View::History]
+        .into_iter()
+        .find(|&v| library_section_offered(tabs, v))
+        .unwrap_or(View::Albums)
 }
 
 /// The caption buttons' window on Windows and Linux; macOS keeps its traffic lights.
@@ -970,6 +1011,7 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
     let bar = TopBar::new().map_err(|e| nori_core::alog::info(&format!("no top pill: {e}"))).ok()?;
     words::bind(bar.global::<crate::L10n>());
     bar.on_go(to_main_with(ui, |m, v| m.invoke_go(v)));
+    bar.on_open_library(to_main(ui, |m| m.invoke_open_library()));
     bar.on_back(to_main(ui, |m| m.invoke_back()));
     bar.on_open_profiles(to_main(ui, |m| m.invoke_show_profiles()));
     bar.on_search_edited(to_main_with(ui, |m, text| m.invoke_search_edited(text)));
@@ -1296,6 +1338,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             filter_query: String::new(),
             history_pages: Paged::new(None),
             place_from: View::Home,
+            library_section: View::All,
+            browse_from_search: false,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
             stats_source: nori_core::browse::StatsSource::Device,
             stats_server: None,
@@ -1980,6 +2024,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_meta_filter_favorites_toggled, h, |a| a.toggle_favorites_filter());
     on!(ui.on_shuffle_library, h, |a, albums| a.shuffle_library(albums));
     on!(ui.on_open_place, h, |a, view| a.open_place(view));
+    on!(ui.on_open_library, h, |a| a.open_library());
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
@@ -2381,7 +2426,10 @@ impl App {
                 // Albums and artists carry seals where songs do, as on Android.
                 ui.set_page_can_star(s.rules().stars);
                 ui.set_favorites_offered(s.rules().stars);
-                ui.set_library_tabs(library_tabs(&s.rules()));
+                let tabs = library_tabs(&s.rules());
+                self.library_section = first_library_section(&tabs);
+                self.browse_from_search = false;
+                ui.set_library_tabs(tabs);
                 ui.set_can_shuffle(s.rules().account);
                 self.albums_filter = LibraryFilter::default();
                 self.albums_facets = None;
@@ -2599,13 +2647,18 @@ impl App {
             self.sync.stop();
             return;
         }
-        if view == View::Search && ui.get_view() != View::Search {
+        let prev = ui.get_view();
+        if view == View::Search && prev != View::Search {
             // A tab to go back to: a page or the sign-in is left for Home.
-            self.search_from = match ui.get_view() {
+            self.search_from = match prev {
                 View::Page | View::Login => View::Home,
                 tab => tab,
             };
         }
+        if is_library_section(view) {
+            self.library_section = view;
+        }
+        self.browse_from_search = matches!(view, View::Genres | View::Decades) && prev == View::Search;
         ui.set_view(view);
         if view != View::Settings {
             self.sync.stop();
@@ -4089,10 +4142,22 @@ impl App {
         });
     }
 
-    /// Opens Favorites, Downloads or History, a place the library keeps, from the tab shown; Back returns to it.
+    /// Opens Downloads or History, a place the library keeps, from the section shown; Back returns to it.
     fn open_place(&mut self, view: View) {
         self.place_from = self.ui().get_view();
         self.go(view);
+    }
+
+    /// Opens the Library hub on the last-visited section (or the profile's first offered section).
+    fn open_library(&mut self) {
+        let tabs = self.ui().get_library_tabs();
+        let target = if library_section_offered(&tabs, self.library_section) {
+            self.library_section
+        } else {
+            first_library_section(&tabs)
+        };
+        self.trail.left();
+        self.go(target);
     }
 
     /// The listening stats as chosen; the server account's plays are asked for the first time they show.
@@ -8578,7 +8643,7 @@ impl App {
 
     /// Back among the pages ([`back_from`]).
     fn back(&mut self) {
-        match back_from(self.ui().get_view(), !self.plugged.stack.is_empty(), self.place_from) {
+        match back_from(self.ui().get_view(), !self.plugged.stack.is_empty(), self.place_from, self.browse_from_search) {
             BackTo::PluginPage => self.plugin_act(crate::settings::PluginAct::Back),
             BackTo::Trail => match self.trail.back(self.ui().global::<crate::Scroll>().get_at()) {
                 (Back::Page(page), at) => self.show_page(page, at),
@@ -9403,14 +9468,18 @@ pub(crate) mod tests {
             (View::Shelf, false, BackTo::View(View::Home)),
             (View::ForYou, false, BackTo::View(View::Home)),
             (View::Albums, false, BackTo::View(View::Home)),
-            (View::Favorites, false, BackTo::View(View::Songs)),
+            (View::Favorites, false, BackTo::View(View::Home)),
             (View::History, false, BackTo::View(View::Songs)),
             (View::Downloads, false, BackTo::View(View::Songs)),
+            (View::Genres, false, BackTo::View(View::Home)),
+            (View::Decades, false, BackTo::View(View::Home)),
             (View::Stats, false, BackTo::View(View::History)),
         ];
         for (view, plugin_page, to) in steps {
-            assert_eq!(back_from(view, plugin_page, View::Songs), to, "{view:?}");
+            assert_eq!(back_from(view, plugin_page, View::Songs, false), to, "{view:?}");
         }
+        assert_eq!(back_from(View::Genres, false, View::Songs, true), BackTo::View(View::Search));
+        assert_eq!(back_from(View::Decades, false, View::Songs, true), BackTo::View(View::Search));
     }
 
     /// A right press on every kind of place an album, artist, playlist or mix is drawn opens its menu, the same
@@ -10387,7 +10456,7 @@ pub(crate) mod tests {
         .unwrap();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
-        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
         let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
         ui.set_albums(cards(40, "Album"));
         ui.set_artists(cards(40, "Artist"));
@@ -10403,12 +10472,12 @@ pub(crate) mod tests {
         };
         let x_of = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).find(|e| e.is_valid()).map(|e| e.absolute_position().x);
         let mut titles = Vec::new();
-        for (view, title) in [(View::Albums, "Albums"), (View::Artists, "Artists"), (View::Songs, "Songs"), (View::Playlists, "Playlists"), (View::Favorites, "Favorites")] {
+        for (view, title) in [(View::Albums, "Library"), (View::Artists, "Library"), (View::Songs, "Library"), (View::Playlists, "Library"), (View::Favorites, "Favorites")] {
             ui.set_view(view);
             settle();
             let field: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Field").filter(|e| e.is_valid() && e.size().width > 0.0).map(|e| (e.absolute_position().x, e.size().width)).collect();
-            assert_eq!(field, [(1280.0 - 40.0 - 226.0, 226.0)], "{title}'s find field");
-            titles.push((title, x_of(title)));
+            assert_eq!(field, [(1280.0 - 40.0 - 226.0, 226.0)], "{view:?}'s find field");
+            titles.push((view, title, x_of(title)));
             if matches!(view, View::Albums | View::Favorites) {
                 let at = slint::LogicalPosition::new(600.0, 400.0);
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
@@ -10416,18 +10485,26 @@ pub(crate) mod tests {
                 let shot = settle();
                 let w = shot.width() as usize;
                 let paper = shot.as_slice()[w * 4 + 4];
-                // Only the fixed shortcuts and find field may draw over the scrolled page.
+                // Only the fixed head (Library title on Library sections, shortcuts and find field) may draw over the scrolled page.
+                let start = if view == View::Albums {
+                    i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Library")
+                        .find(|e| e.is_valid())
+                        .map(|e| (e.absolute_position().x + e.size().width).ceil() as usize + 4)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 let end = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PlacePill")
                     .map(|e| e.absolute_position().x as usize)
                     .fold(field[0].0 as usize, usize::min);
-                let head = (0..124).flat_map(|y| (0..end).map(move |x| (x, y)));
+                let head = (0..124).flat_map(|y| (start..end).map(move |x| (x, y)));
                 let drawn = head.filter(|&(x, y)| shot.as_slice()[y * w + x] != paper).count();
-                assert_eq!(drawn, 0, "{title} scrolled leaves its head clear");
+                assert_eq!(drawn, 0, "{view:?} scrolled leaves its head clear");
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 70.0 });
                 settle();
             }
         }
-        assert!(titles.iter().all(|&(_, x)| x == Some(40.0)), "every title at the margin: {titles:?}");
+        assert!(titles.iter().all(|&(_, _, x)| x == Some(40.0)), "every title at the margin: {titles:?}");
     }
 
     #[test]
@@ -12483,11 +12560,11 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
         // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
         // named, while there is room, even while the others are not.
-        for room in [464.0f32, 559.0, 616.0, 700.0, 879.0, 880.0, 960.0, 1040.0] {
+        for room in [464.0f32, 559.0, 616.0, 700.0, 819.0, 820.0, 960.0, 1040.0] {
             let mut preview_w = None;
             for (focused, previewing) in [(false, false), (true, false), (true, true), (false, true)] {
                 let bar = TopBar::new().unwrap();
@@ -12520,7 +12597,7 @@ pub(crate) mod tests {
                 let last_tab = ElementHandle::find_by_element_type_name(&bar, "TabButton").map(|e| span(&e).1).fold(0.0, f32::max);
                 let search = ElementHandle::find_by_element_id(&bar, "TopContent::field").next().unwrap();
                 let field = span(&search);
-                if room < 880.0 && !focused && !previewing {
+                if room < 820.0 && !focused && !previewing {
                     keep_shot(&bar.window().take_snapshot().unwrap(), &format!("compact-{room}"));
                     let centered = |button: &ElementHandle| {
                         let icon = button.query_descendants().match_inherits("Icon").find_first().unwrap();
@@ -12567,7 +12644,7 @@ pub(crate) mod tests {
             bar.window().take_snapshot().unwrap();
         }
         let chrome = ui.global::<crate::Chrome>();
-        assert!(bar.get_search_width() > 36.0 && bar.get_search_width() < 300.0, "the field takes what room there is: {}", bar.get_search_width());
+        assert!(bar.get_search_width() > 36.0 && bar.get_search_width() <= 300.0, "the field takes what room there is: {}", bar.get_search_width());
         assert_eq!((chrome.get_search_end(), chrome.get_search_w()), (bar.get_search_end(), bar.get_search_width()));
     }
 
@@ -12583,11 +12660,19 @@ pub(crate) mod tests {
         bar.show().unwrap();
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
         let server = nori_core::browse::profile_rules(false);
-        bar.set_tabs(library_tabs(&server));
-        assert_eq!(tabs(&bar), 6, "Home, All, Albums, Artists, Songs and Playlists; genres are browsed from Search");
+        let server_tabs = library_tabs(&server);
+        assert!(server_tabs.downloads && server_tabs.history && server_tabs.genres && server_tabs.decades, "server profile exposes places and genres/decades");
+        bar.set_tabs(server_tabs);
+        assert_eq!(tabs(&bar), 3, "Home, Library and Favorites");
+        let guest = nori_core::browse::profile_rules(true);
+        bar.set_tabs(library_tabs(&guest));
+        assert_eq!(tabs(&bar), 2, "Home and Library: guests have no Favorites");
+        let empty = nori_core::browse::ProfileRules { sections: vec![], ..server.clone() };
+        bar.set_tabs(library_tabs(&empty));
+        assert_eq!(tabs(&bar), 1, "Home alone when a profile has no library sections");
         let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server };
         bar.set_tabs(library_tabs(&provider));
-        assert_eq!(tabs(&bar), 3, "Home, All and Playlists: no empty Albums, Artists or Songs");
+        assert_eq!(tabs(&bar), 3, "Home, Library and Favorites");
     }
 
     #[test]
@@ -12986,8 +13071,8 @@ pub(crate) mod tests {
                 slint::platform::update_timers_and_animations();
                 path.push(page.absolute_position().x);
             }
-            if view == View::Albums {
-                assert!(path.iter().all(|&x| x == 0.0), "a tab fades in place: {path:?}");
+            if matches!(view, View::Albums | View::Favorites | View::Genres | View::Decades) {
+                assert!(path.iter().all(|&x| x == 0.0), "a tab or library section fades in place: {view:?} {path:?}");
             } else {
                 assert_eq!(path[0], stage.page_shift, "{view:?}");
                 assert!(path.windows(2).all(|p| (0.0..stage.page_shift / 3.0).contains(&(p[0] - p[1]))), "{view:?} {path:?}");
@@ -13261,11 +13346,11 @@ pub(crate) mod tests {
             (at.x.round(), at.y.round(), size.width.round())
         };
         for (view, width, want, why) in [
-            (View::Albums, 1728, (144.0, 196.0, 161.0), "eight across 1440 in the middle, under the title and the bar"),
-            (View::Albums, 1280, (40.0, 196.0, 153.0), "seven across"),
-            (View::Albums, 760, (32.0, 196.0, 158.0), "four across"),
-            (View::Playlists, 1728, (144.0, 152.0, 161.0), "under the title alone"),
-            (View::Playlists, 760, (32.0, 152.0, 158.0), "under the title alone, narrow"),
+            (View::Albums, 1728, (144.0, 238.0, 161.0), "eight across 1440 in the middle, under the library head and the bar"),
+            (View::Albums, 1280, (40.0, 238.0, 153.0), "seven across"),
+            (View::Albums, 760, (32.0, 238.0, 158.0), "four across"),
+            (View::Playlists, 1728, (144.0, 182.0, 161.0), "under the library head alone"),
+            (View::Playlists, 760, (32.0, 182.0, 158.0), "under the library head alone, narrow"),
         ] {
             assert_eq!(first(view, width), want, "{view:?} at {width}: {why}");
         }
@@ -14801,23 +14886,33 @@ pub(crate) mod tests {
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
         ui.on_open_place(move |v| seen.borrow_mut().push(v));
-        ui.set_library_tabs(LibraryTabs { albums: true, songs: true, favorites: true, downloads: true, history: true, ..Default::default() });
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen_go = jumped.clone();
+        ui.on_go(move |v| seen_go.borrow_mut().push(v));
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
         ui.show().unwrap();
-        for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists] {
+        for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades] {
             ui.set_view(view);
             settled(&ui);
-            for label in ["Favorites", "Downloads", "History"] {
+            assert!(middle(&ui, "Favorites").is_none(), "Favorites is in the top pill, not repeated in Library places");
+            for label in ["Downloads", "History"] {
                 click(&ui, label);
             }
-            assert_eq!(opened.take(), [View::Favorites, View::Downloads, View::History]);
+            assert_eq!(opened.take(), [View::Downloads, View::History]);
         }
+        ui.set_view(View::Albums);
+        settled(&ui);
+        for label in ["All", "Artists", "Songs", "Playlists", "Genres", "Decades"] {
+            click(&ui, label);
+        }
+        assert_eq!(jumped.take(), [View::All, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades]);
         ui.set_view(View::Favorites);
         settled(&ui);
         assert!(middle(&ui, "Downloads").is_none() && middle(&ui, "History").is_none());
         ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
         ui.set_view(View::Albums);
         settled(&ui);
-        for label in ["Favorites", "Downloads", "History"] {
+        for label in ["Downloads", "History"] {
             assert!(middle(&ui, label).is_none());
         }
     }
@@ -14919,7 +15014,7 @@ pub(crate) mod tests {
     #[test]
     fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true };
         ui.set_library_tabs(all);
         ui.set_now_title("Light Which Shakes Quietly".into());
         ui.set_now_artist("Yutaka Hirose".into());
@@ -15001,7 +15096,7 @@ pub(crate) mod tests {
         use nori_core::browse::{library_sort_direction, library_sorts};
         let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
         let picked = Rc::new(std::cell::Cell::new((LibrarySort::Recent, false)));
         let seen = picked.clone();
@@ -15056,7 +15151,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         let cards = |kind: i32| ModelRc::new(VecModel::from(vec![card("a", kind), card("b", kind)]));
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
             set(&ui, strings(&["Name"]));
@@ -15082,26 +15177,25 @@ pub(crate) mod tests {
             (View::Songs, "songs", false),
             (View::Playlists, "playlists", false),
             (View::Playlists, "playlists-shared", true),
-            (View::Favorites, "favorites", false),
             (View::Genres, "genres", false),
             (View::Decades, "decades", false),
         ] {
             ui.set_shared_playlists(if shared { cards(2) } else { ModelRc::default() });
             ui.set_view(view);
             keep_shot(&settled(&ui), &format!("gap-{name}"));
-            // The title's line ends at the find field's foot (Decades has none: its title's line is the same).
-            let line_end = ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| top(&e) + e.size().height).next().unwrap_or(gaps.first().map_or(0.0, |&(_, end, _)| end));
+            // Every Library hub section starts at the same gap below the section chips row.
+            let chips_end = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| top(&e) + e.size().height).next().unwrap();
             let first = ["ListBar", "CardView", "ShelfView", "PlainLine"]
                 .iter()
                 .flat_map(|t| ElementHandle::find_by_element_type_name(&ui, t).map(|e| top(&e)).collect::<Vec<_>>())
-                .filter(|&y| y >= line_end)
+                .filter(|&y| y >= chips_end)
                 .fold(f32::MAX, f32::min);
-            gaps.push((name, line_end, first - line_end));
+            gaps.push((name, chips_end, first - chips_end));
         }
-        eprintln!("title line foot and gap under it: {gaps:?}");
+        eprintln!("chips foot and gap under it: {gaps:?}");
         let (_, _, want) = gaps[0];
         for (name, _, gap) in &gaps {
-            assert!((gap - want).abs() < 0.5, "{name}: {gap} under the title's line, the All list {want} ({gaps:?})");
+            assert!((gap - want).abs() < 0.5, "{name}: {gap} under the section chips, the All list {want} ({gaps:?})");
         }
     }
 
@@ -15117,7 +15211,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
         let ui = shown_window(1000.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
@@ -15134,10 +15228,10 @@ pub(crate) mod tests {
         for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
             ui.set_inspector(sidebar);
-            for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists] {
+            for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades] {
                 ui.set_view(view);
                 settled(&ui);
-                let pills = ["Favorites", "Downloads", "History"].map(|l| {
+                let pills = ["Downloads", "History"].map(|l| {
                     let pill = ElementHandle::find_by_accessible_label(&ui, l).next().unwrap_or_else(|| panic!("{l} on {view:?}"));
                     let bounds = rect(&pill);
                     let icon = pill.query_descendants().match_inherits("Icon").find_first().unwrap();
@@ -15149,6 +15243,8 @@ pub(crate) mod tests {
                 });
                 let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
                 assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
+                let chips: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect();
+                assert!(chips.len() >= 7, "{view:?} at {width}: section chips");
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
                 let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
                 match view {
@@ -15158,6 +15254,7 @@ pub(crate) mod tests {
                 }
                 for action in buttons.iter().chain(&bars) {
                     assert!(!line.iter().any(|l| meet(*action, *l)), "{view:?} at {width}: {action:?} under the title's line {line:?}");
+                    assert!(!chips.iter().any(|c| meet(*action, *c)), "{view:?} at {width}: {action:?} under the section chips {chips:?}");
                 }
                 if view == View::Artists {
                     keep_shot(&ui.window().take_snapshot().unwrap(), &format!("artists-{width}"));

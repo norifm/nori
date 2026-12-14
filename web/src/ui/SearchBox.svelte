@@ -244,8 +244,8 @@
     height: 18px;
     flex: none;
   }
-  /* A circle in a top bar under 880 px. */
-  @container top (max-width: 879px) {
+  /* A circle in a top bar under 820 px. */
+  @container top (max-width: 819px) {
     .search {
       width: 36px;
       padding: 0 8px;

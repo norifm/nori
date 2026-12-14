@@ -283,7 +283,7 @@ if (!only || only.includes("lit")) {
   const back = await lit();
   report.lit = { fromHome, fromAlbums, back };
   expect(fromHome.join() === "#/home" && back.join() === "#/home", "an album opened from Home keeps Home lit, after Back too");
-  expect(fromAlbums.join() === "#/albums", "an album opened from Albums lights Albums");
+  expect(fromAlbums.join() === "#/library", "an album opened from Albums lights Library");
 }
 
 if (!only || only.includes("wash")) {

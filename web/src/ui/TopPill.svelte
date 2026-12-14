@@ -19,11 +19,10 @@
 </script>
 
 <script lang="ts">
-  // The top bar on a wide screen, as the desktop's top pill: one outline holding Home and the library's
-  // sections in their order (the core's `library_sections`), the current one in the accent and named
-  // while there is room; then the search, the settings button, which opens Settings, and the profile in
-  // use's mark, which opens the profiles: the one in use checked, the others to switch to, then adding and
-  // managing them.
+  // The top bar on a wide screen, as the desktop's top pill: one outline holding Back, Home, Library and
+  // Favorites, the current one in the accent and named while there is room; then the search, the settings
+  // button, which opens Settings, and the profile in use's mark, which opens the profiles: the one in use
+  // checked, the others to switch to, then adding and managing them.
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { remote } from "../state/remote.svelte";
@@ -38,15 +37,16 @@
   import ProfileMark from "./ProfileMark.svelte";
   import SearchBox from "./SearchBox.svelte";
 
-  /** The page each section's tab is lit on, and stays lit on for the pages opened from it. */
-  const tops: Record<string, string[]> = { All: ["all"], Albums: ["albums"], Artists: ["artists"], Songs: ["songs"], Playlists: ["playlists"], Favourites: ["favorites"] };
   let sections = $state<string[]>([]);
   $effect(() => {
     void remote.jam?.guest;
-    // Favorites last, as the desktop's top pill has it.
-    void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in tops).sort((a, b) => +(a === "Favourites") - +(b === "Favourites"))));
+    void ui.profilesRev;
+    void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
   });
+  const hasLibrary = $derived(sections.some((s) => s !== "Favourites"));
+  const hasFavorites = $derived(sections.includes("Favourites"));
   const on = (...t: string[]) => t.includes(route.from);
+  const onLibrary = $derived(route.tab === "library" && route.from !== "favorites");
 
   const profiles = $derived(sources.profiles);
   // A group's member in use is listed in its group: its mark shows all the same.
@@ -89,11 +89,13 @@
 <header class="top chrome" id="nav">
   <button class="glyph back" aria-label={W.back} title={W.back} disabled={route.top === "home"} onclick={() => history.state?.back ? history.back() : go("home")}><Icon name="arrow-left" /></button>
   <nav class="tabs" aria-label={W.library}>
-    <a class="tab" class:on={on("home", "row")} href={href("home")} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
-    <span class="sep"></span>
-    {#each sections as s (s)}
-      <a class="tab" class:on={on(...tops[s])} href={sectionPage[s][0]} data-top={s === "Albums" ? "library" : undefined}><Icon name={sectionPage[s][1]} /><span class="name" data-name={W.librarySections[s]}>{W.librarySections[s]}</span></a>
-    {/each}
+    <a class="tab" class:on={on("home", "row", "mix")} href={href("home")} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
+    {#if hasLibrary}
+      <a class="tab" class:on={onLibrary} href={href("library")} data-top="library"><Icon name="album-list" /><span class="name" data-name={W.library}>{W.library}</span></a>
+    {/if}
+    {#if hasFavorites}
+      <a class="tab fav" class:on={on("favorites")} href={href("favorites")} data-top="favorites"><Icon name={on("favorites") ? "sealed" : "seal"} /><span class="name" data-name={W.favorites}>{W.favorites}</span></a>
+    {/if}
   </nav>
   <SearchBox />
   {#if hostConfig.navidromeUi}
@@ -152,6 +154,9 @@
     color: var(--accent);
     font-weight: 700;
   }
+  .tab.fav.on :global(.icon) {
+    transform: rotate(-4deg);
+  }
   /* The bold name's room, held by an unseen copy, so nothing moves as a tab lights. */
   .name {
     display: inline-grid;
@@ -161,12 +166,6 @@
     font-weight: 700;
     height: 0;
     visibility: hidden;
-  }
-  .sep {
-    width: 1px;
-    height: 20px;
-    background: var(--hair);
-    margin: 0 4px;
   }
   .gear, .back {
     flex: none;
@@ -206,8 +205,8 @@
   .profile :global(.mark) {
     box-shadow: 0 0 0 1px var(--hair);
   }
-  /* Named only while there is room (the pill under 880 px), as the desktop's; the current one always. */
-  @container top (max-width: 879px) {
+  /* Named only while there is room (the pill under 820 px), as the desktop's; the current one always. */
+  @container top (max-width: 819px) {
     .tab:not(.on):not(:hover) {
       color: var(--idle);
     }

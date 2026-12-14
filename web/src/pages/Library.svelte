@@ -1,11 +1,13 @@
 <script lang="ts">
-  // A phone's Library tab: the Library page with no chip chosen, its All view; a profile without All (no
-  // favorites, no playlists) opens on its first chip.
+  // The Library hub entry: reopens the last Library section visited, or the profile's first offered chip
+  // (All first where offered, else Albums or the first section available).
   import { ask } from "../rpc";
+  import { route } from "../state/route.svelte";
   import { PLACES, sectionPage } from "../ui/TopPill.svelte";
 
   void ask<string>("library_sections").then((s) => {
-    const first = (JSON.parse(s) as string[]).find((x) => x in sectionPage && !PLACES.includes(x));
-    if (first) location.replace(sectionPage[first][0]);
+    const offered = (JSON.parse(s) as string[]).filter((x) => x in sectionPage && !PLACES.includes(x));
+    const target = offered.includes(route.librarySection) ? route.librarySection : offered[0];
+    if (target) location.replace(sectionPage[target][0]);
   });
 </script>
