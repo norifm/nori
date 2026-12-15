@@ -44,6 +44,9 @@ pub trait OneItem: Clone {
     /// have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
+    /// What [`merged`] finds this item's candidates by: any two items [`OneItem::same`] share one key.
+    fn match_keys(&self) -> Vec<String>;
+
     /// Its id in its source.
     fn id(&self) -> &str;
 
@@ -73,6 +76,18 @@ pub fn brainz_id(id: &Option<String>) -> Option<String> {
     id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_ascii_lowercase)
 }
 
+/// Texts as a [`OneItem::match_keys`] key, each [`plain`]; none where one says nothing, which [`alike`]
+/// never matches.
+fn tags_key(texts: &[&str]) -> Option<String> {
+    let plain: Vec<String> = texts.iter().map(|t| plain(t)).collect();
+    plain.iter().all(|t| !t.is_empty()).then(|| format!("tags\0{}", plain.join("\0")))
+}
+
+/// A MusicBrainz id as a [`OneItem::match_keys`] key.
+fn brainz_key(id: &Option<String>) -> Option<String> {
+    brainz_id(id).map(|id| format!("brainz\0{id}"))
+}
+
 impl OneItem for Song {
     fn held(&self, source: SourceKind) -> SourceKind {
         if self.is_provider() { SourceKind::Service } else { source }
@@ -94,6 +109,12 @@ impl OneItem for Song {
 
     fn likeness(&self) -> String {
         format!("{}\0{}", plain(&self.title), plain(&self.artist))
+    }
+
+    /// The recording, the title and artist, and one file's size: what [`OneItem::same`] matches by.
+    fn match_keys(&self) -> Vec<String> {
+        let size = (self.size > 0).then(|| format!("size\0{}", self.size));
+        [tags_key(&[&self.title, &self.artist]), brainz_key(&self.music_brainz_id), size].into_iter().flatten().collect()
     }
 
     fn id(&self) -> &str {
@@ -139,6 +160,10 @@ impl OneItem for Album {
         format!("{}\0{}", plain(&self.name), plain(&self.artist))
     }
 
+    fn match_keys(&self) -> Vec<String> {
+        [tags_key(&[&self.name, &self.artist]), brainz_key(&self.music_brainz_id)].into_iter().flatten().collect()
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -161,6 +186,10 @@ impl OneItem for Artist {
 
     fn likeness(&self) -> String {
         plain(&self.name)
+    }
+
+    fn match_keys(&self) -> Vec<String> {
+        tags_key(&[&self.name]).into_iter().collect()
     }
 
     fn id(&self) -> &str {
@@ -187,6 +216,11 @@ impl OneItem for Playlist {
         plain(&self.name)
     }
 
+    /// None: it is never the same as another.
+    fn match_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -202,13 +236,34 @@ impl OneItem for Playlist {
 /// else the first listed, in the place the first took.
 pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
     let mut shown: Vec<(SourceKind, T)> = Vec::new();
+    // Where in `shown` the items of each match key went. Comparing each item with every one shown took
+    // minutes for a library's artists; only those sharing a key can be the same. A copy that takes
+    // another's place adds its keys to the old ones.
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
     for list in lists {
         for item in list.items {
             let held = item.held(list.kind);
-            match shown.iter_mut().find(|(_, s)| s.same(&item)) {
-                Some(kept) if held < kept.0 => *kept = (held, item),
-                Some(_) => {}
-                None => shown.push((held, item)),
+            let keys = item.match_keys();
+            let mut candidates: Vec<usize> = keys.iter().filter_map(|k| by_key.get(k)).flatten().copied().collect();
+            // The first shown that is the same, as a walk through them all finds it.
+            candidates.sort_unstable();
+            candidates.dedup();
+            let at = match candidates.into_iter().find(|&i| shown[i].1.same(&item)) {
+                Some(i) if held < shown[i].0 => {
+                    shown[i] = (held, item);
+                    i
+                }
+                Some(_) => continue,
+                None => {
+                    shown.push((held, item));
+                    shown.len() - 1
+                }
+            };
+            for key in keys {
+                let at_key = by_key.entry(key).or_default();
+                if at_key.last() != Some(&at) {
+                    at_key.push(at);
+                }
             }
         }
     }
@@ -487,6 +542,110 @@ mod tests {
             m.got(at, page, 2);
         }
         assert_eq!(m.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1", "r2", "s1"]);
+    }
+
+    /// [`merged`] as it was: each item compared with every one shown.
+    fn merged_by_walk<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
+        let mut shown: Vec<(SourceKind, T)> = Vec::new();
+        for list in lists {
+            for item in list.items {
+                let held = item.held(list.kind);
+                match shown.iter_mut().find(|(_, s)| s.same(&item)) {
+                    Some(kept) if held < kept.0 => *kept = (held, item),
+                    Some(_) => {}
+                    None => shown.push((held, item)),
+                }
+            }
+        }
+        shown.into_iter().map(|(_, item)| item).collect()
+    }
+
+    #[test]
+    fn merging_by_keys_keeps_what_a_walk_through_all_kept() {
+        fn both<T: OneItem + PartialEq + std::fmt::Debug>(lists: &[(SourceKind, Vec<T>)], why: &str) {
+            let sourced = || lists.iter().map(|(kind, items)| Sourced { kind: *kind, items: items.clone() }).collect::<Vec<_>>();
+            assert_eq!(merged(sourced()), merged_by_walk(sourced()), "{why}");
+        }
+        let brainz = |s: Song, id: &str| Song { music_brainz_id: Some(id.into()), ..s };
+        let file = |s: Song, source: &str, path: &str| Song { source: Some(source.into()), path: Some(path.into()), size: 9, suffix: "flac".into(), ..s };
+        let songs = [
+            (Service, vec![song("s1", "Angel", "Massive Attack", "Mezzanine", 380), brainz(song("s2", "Tear Drop (Live)", "MA", "", 0), "mb-1"), song("s3", "", "", "", 1), song("s4", "", "", "", 1)]),
+            (Device, vec![file(song("d1", "angel", "MASSIVE ATTACK", "mezzanine", 381), "local", "/m/A/01.flac"), song("d2", "Angel", "Massive Attack", "Mezzanine", 390)]),
+            // One recording by its id though its tags differ, taking the service's place; one file under
+            // other tags.
+            (Library, vec![brainz(song("l1", "Teardrop", "Massive Attack", "Mezzanine", 330), "MB-1"), file(song("l2", "Untitled", "", "", 0), "nd", "A/01.flac")]),
+            // Alike only the tags of the copy that took the place.
+            (Service, vec![song("s5", "Teardrop", "Massive Attack", "Mezzanine", 331)]),
+        ];
+        both(&songs, "songs");
+        assert_eq!(ids(&merged(songs.iter().map(|(kind, items)| Sourced { kind: *kind, items: items.clone() }).collect())), ["l2", "l1", "s3", "s4", "d2"], "the server's file over the device's, the recording over the service's");
+        // A mix of near and exact copies from three sources.
+        let mut seed = 7u64;
+        let mut pick = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mixed: Vec<(SourceKind, Vec<Song>)> = [Service, Device, Library]
+            .into_iter()
+            .enumerate()
+            .map(|(at, kind)| {
+                let items = (0..150)
+                    .map(|k| Song {
+                        id: format!("{at}-{k}"),
+                        title: ["Angel", "angel ", "Teardrop", ""][pick(4) as usize].into(),
+                        artist: ["Massive Attack", "MASSIVE  ATTACK", ""][pick(3) as usize].into(),
+                        album: ["Mezzanine", ""][pick(2) as usize].into(),
+                        duration: [0, 330, 331, 335][pick(4) as usize],
+                        music_brainz_id: [None, Some("r1"), Some("R2")][pick(3) as usize].map(Into::into),
+                        source: Some(format!("source {at}")),
+                        size: pick(3),
+                        suffix: "flac".into(),
+                        path: Some(["A/01.flac", "/m/A/01.flac", "B/02.flac"][pick(3) as usize].into()),
+                        ..Default::default()
+                    })
+                    .collect();
+                (kind, items)
+            })
+            .collect();
+        both(&mixed, "a mix of copies");
+        let album = |id: &str, name: &str, year: u32| Album { id: id.into(), name: name.into(), artist: "Air".into(), year, ..Default::default() };
+        let brainz_album = |a: Album, id: &str| Album { music_brainz_id: Some(id.into()), ..a };
+        both(&[(Service, vec![album("s1", "Moon Safari", 1998), album("s2", "Talkie Walkie", 0)]), (Library, vec![brainz_album(album("l1", "Moon Safari (Deluxe)", 2018), "r1"), album("l2", "moon safari", 0), album("l3", "Moon Safari", 2018)]), (Service, vec![brainz_album(album("s3", "Other", 1), "R1")])], "albums");
+        let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
+        both(&[(Service, vec![artist("s1", "Air"), artist("s2", ""), artist("s3", "")]), (Device, vec![artist("d1", " air "), artist("d2", "Air France")]), (Library, vec![artist("l1", "AIR"), artist("l2", "")])], "artists");
+    }
+
+    #[test]
+    fn a_long_list_merges_without_comparing_every_pair() {
+        // A library's artists from two sources: comparing each with all those before took minutes.
+        thread_local!(static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        #[derive(Clone)]
+        struct Counted(Artist);
+        impl OneItem for Counted {
+            fn held(&self, source: SourceKind) -> SourceKind {
+                self.0.held(source)
+            }
+            fn same(&self, other: &Self) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0.same(&other.0)
+            }
+            fn likeness(&self) -> String {
+                self.0.likeness()
+            }
+            fn match_keys(&self) -> Vec<String> {
+                self.0.match_keys()
+            }
+            fn id(&self) -> &str {
+                self.0.id()
+            }
+            fn source(&self) -> &Option<String> {
+                self.0.source()
+            }
+        }
+        let artists = |source: &str, from: usize| (from..from + 2000).map(|k| Counted(Artist { id: format!("{source}{k}"), name: format!("Artist {k}"), ..Default::default() })).collect();
+        let v = merged(vec![Sourced { kind: Library, items: artists("l", 0) }, Sourced { kind: Device, items: artists("d", 1000) }]);
+        assert_eq!(v.len(), 3000);
+        assert_eq!(COMPARED.get(), 1000, "only the artists both have");
     }
 
     #[test]
