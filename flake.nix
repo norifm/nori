@@ -136,8 +136,22 @@
             # for nori-desktop.
             NIX_CFLAGS_LINK = lib.optionalString stdenv.hostPlatform.isLinux "-fuse-ld=lld";
 
+            # The libraries nori-desktop and its tests load. The unwrapped lld above records no runpath for them, so
+            # without these `cargo run` fails to find webkitgtk.
             LD_LIBRARY_PATH = lib.optionalString stdenv.hostPlatform.isLinux (
-              lib.makeLibraryPath linuxRuntimeLibs
+              lib.makeLibraryPath (
+                linuxRuntimeLibs
+                ++ (with pkgs; [
+                  cairo
+                  dbus
+                  gdk-pixbuf
+                  glib
+                  gtk3
+                  libsoup_3
+                  stdenv.cc.cc.lib
+                  webkitgtk_4_1
+                ])
+              )
             );
             GIO_EXTRA_MODULES = lib.optionalString stdenv.hostPlatform.isLinux (
               "${pkgs.glib-networking}/lib/gio/modules"
