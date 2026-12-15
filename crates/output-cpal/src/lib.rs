@@ -235,6 +235,8 @@ fn buffer_size(rate: u32, periods: Option<(u32, u32)>, wasapi: bool) -> BufferSi
         // callback cadence, but the endpoint can hold several periods to cover late callbacks.
         Some((min, max)) if wasapi && min == max => BufferSize::Fixed(frames.max(min)),
         Some((min, max)) => BufferSize::Fixed(frames.clamp(min, max)),
+        // GetDevicePeriod can fail. CPAL's default asks WASAPI for the minimum buffer.
+        None if wasapi => BufferSize::Fixed(frames),
         None => BufferSize::Default,
     }
 }
@@ -254,11 +256,6 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     let rate = config.sample_rate;
     #[cfg(windows)]
     let diagnostics = opened.diagnostics.clone();
-    #[cfg(windows)]
-    let buffer_us = match config.buffer_size {
-        BufferSize::Fixed(frames) => u64::from(frames) * 1_000_000 / u64::from(rate),
-        BufferSize::Default => u64::MAX,
-    };
     let stream = opened.device
         .build_output_stream(
             config,
@@ -272,7 +269,7 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                 let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
                 let now = clock_us();
                 #[cfg(windows)]
-                diagnostics.callback(now, buffer_us);
+                diagnostics.callback(now);
                 heard.pulled(now + delay, music, rate, feed.taken());
                 // A flush wakes the engine before its discarded frames are accounted for here.
                 if feed.flushed() {
@@ -355,7 +352,7 @@ impl AudioOutput for CpalOutput {
         self.state = State::Opened(Opened {
             device, config, format,
             #[cfg(windows)]
-            diagnostics: Arc::default(),
+            diagnostics: Arc::new(wasapi::Diagnostics::new(config.sample_rate, buffer_size)),
         });
         Ok(got)
     }
@@ -486,6 +483,13 @@ mod tests {
         let rate = |converts| config(&ranges, song, converts, own).map(|c| c.sample_rate());
         assert_eq!(rate(true), Ok(192_000));
         assert_eq!(rate(false), Ok(44_100));
+    }
+
+    #[test]
+    fn wasapi_keeps_a_buffer_without_a_device_period() {
+        assert_eq!(buffer_size(48_000, None, true), BufferSize::Fixed(4_800));
+        assert_eq!(buffer_size(192_000, None, true), BufferSize::Fixed(19_200));
+        assert_eq!(buffer_size(48_000, None, false), BufferSize::Default);
     }
 
     #[test]
