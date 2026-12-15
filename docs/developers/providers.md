@@ -376,13 +376,11 @@ song record and its source under the current profile, outside the search index.
   songs belong to one source that can create playlists, use that source. Otherwise, save
   on the device. For an empty playlist in a group, try the first member that can create one.
 
-Two local actions use similar names in [the core](../../crates/core/src/browse.rs).
-Keep them independent.
-
-| Action | Core method | Effect |
-|---|---|---|
-| Favorite a playlist (好) | `Core::pin_playlist` | Updates `pinned_playlists`. Older installations may still display `HomeRow::Pinned` on Home. New installations omit that row. |
-| Pin in **Library › All** | `Core::pin_to_library` | Moves a playlist, favorite album or favorite artist above unpinned entries. `library_pin_toggled` updates the list for that item type. |
+A server can't favorite a playlist, so nori pins it on the device instead with
+`Core::pin_playlist` in [the core](../../crates/core/src/browse.rs). The pin updates
+`pinned_playlists`. Older installations may still display `HomeRow::Pinned` on Home. New
+installations omit that row. Under the Favorite order, pinned playlists lead the playlists
+shelf of **Library › All**.
 
 Use `browse::playlist_pin` to pair the playlist ID with the owning profile. For a device
 playlist, use the open profile. Legacy playlist favorites stored only an ID, which matches

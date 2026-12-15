@@ -13,7 +13,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use nori_core::browse::{AlbumSort, HistoryAfter, LibraryItem, StatsPeriod, StatsSource};
+use nori_core::browse::{AlbumSort, HistoryAfter, StatsPeriod, StatsSource};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::sources::{playlist_at, PlaylistChange, PlaylistChanged};
 use nori_core::{Album, Artist, Keyed, Playlist, Song};
@@ -323,9 +323,6 @@ impl Server {
 
     fn playlist_pinned(&self, p: &Playlist) -> bool {
         self.h.core.playlist_pinned(p.id.clone(), playlist_at(p))
-            || self.h.core.library_pinned(LibraryItem::Playlist {
-                playlist: p.clone(),
-            })
     }
 
     fn playlist(&self, p: &Playlist) -> Value {
@@ -342,11 +339,7 @@ impl Server {
             ("album", &a.source, &a.id),
             Item::Album(a.id.clone(), a.source.clone()),
         );
-        let pinned = self
-            .h
-            .core
-            .library_pinned(LibraryItem::Album { album: a.clone() });
-        json!({"id":id,"kind":"album","title":a.name,"artist":a.artist,"count":a.song_count,"pinned":pinned})
+        json!({"id":id,"kind":"album","title":a.name,"artist":a.artist,"count":a.song_count})
     }
 
     fn artist(&self, a: &Artist) -> Value {
@@ -354,11 +347,7 @@ impl Server {
             ("artist", &a.source, &a.id),
             Item::Artist(a.id.clone(), a.source.clone()),
         );
-        let pinned = self
-            .h
-            .core
-            .library_pinned(LibraryItem::Artist { artist: a.clone() });
-        json!({"id":id,"kind":"artist","title":a.name,"pinned":pinned})
+        json!({"id":id,"kind":"artist","title":a.name})
     }
 
     fn item(&self, id: &str) -> Result<Item, &'static str> {
@@ -464,13 +453,7 @@ impl Server {
     }
 
     fn quick(&self) -> Answer {
-        let core = &self.h.core;
-        let (lists, stars) = core.session.settings.prefs(|p| {
-            (
-                !p.pinned_playlists.is_empty() || !p.library_pinned_playlists.is_empty(),
-                !p.library_pinned_albums.is_empty() || !p.library_pinned_artists.is_empty(),
-            )
-        });
+        let lists = self.h.core.session.settings.prefs(|p| !p.pinned_playlists.is_empty());
         let mut rows = Vec::new();
         if lists {
             if let Ok(Page::Playlists { v }) = self.page(Read::PlaylistList) {
@@ -479,24 +462,6 @@ impl Server {
                         .filter(|p| p.song_count != Some(0) && self.playlist_pinned(p))
                         .map(|p| self.playlist(p)),
                 );
-            }
-        }
-        if stars {
-            if let Ok(Page::StarredPage { v }) = self.page(Read::StarredItems) {
-                for album in v.albums {
-                    if core.library_pinned(LibraryItem::Album {
-                        album: album.clone(),
-                    }) {
-                        rows.push(self.album(&album));
-                    }
-                }
-                for artist in v.artists {
-                    if core.library_pinned(LibraryItem::Artist {
-                        artist: artist.clone(),
-                    }) {
-                        rows.push(self.artist(&artist));
-                    }
-                }
             }
         }
         const PICKS: usize = 9;

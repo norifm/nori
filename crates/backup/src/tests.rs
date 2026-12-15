@@ -260,7 +260,7 @@ fn a_restored_group_holds_the_profile_here() {
     let member = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
     let group = SavedServer { id: "g1".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["s1".into()], ..SavedServer::default() };
     let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
-    a.settings.put(StoredPrefs { servers: vec![member, group], active_server_id: "g1".into(), pinned_playlists: vec![pin("s1")], library_pinned_albums: vec![pin("s1")], ..StoredPrefs::default() });
+    a.settings.put(StoredPrefs { servers: vec![member, group], active_server_id: "g1".into(), pinned_playlists: vec![pin("s1")], ..StoredPrefs::default() });
     let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-group-here");
@@ -270,7 +270,7 @@ fn a_restored_group_holds_the_profile_here() {
     let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
     let groups: Vec<(&str, &[String])> = prefs.servers.iter().filter(|s| s.is_group()).map(|s| (s.id.as_str(), s.members.as_slice())).collect();
     assert_eq!(groups, [("g1", &["h1".to_string()][..])]);
-    assert_eq!((prefs.pinned_playlists, prefs.library_pinned_albums), (vec![pin("h1")], vec![pin("h1")]));
+    assert_eq!(prefs.pinned_playlists, vec![pin("h1")]);
 }
 
 /// A profile's client certificate comes back with it: the backup holds its file.

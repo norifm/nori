@@ -576,7 +576,7 @@ pub enum LibrarySection {
     Folders,
     Radio,
     Downloads,
-    /// Everything the account keeps in one list: its playlists and favorites (`nori_library::browse::library_list`).
+    /// A shelf of each other section, the head of it in one order (`nori_library::overview`).
     All,
 }
 
@@ -1067,14 +1067,6 @@ pub struct StoredPrefs {
     /// (`nori_library::browse::playlist_pin`).
     #[setting("pinnedPlaylists", PINS, default = Vec::new(), hidden)]
     pub pinned_playlists: Vec<nori_model::ItemKey>,
-    /// The playlists, albums and artists pinned to the top of the Library's All list, each by the profile
-    /// that keeps it and its id there (`nori_library::browse::library_pin`).
-    #[setting("libraryPinnedPlaylists", PINS, default = Vec::new(), hidden)]
-    pub library_pinned_playlists: Vec<nori_model::ItemKey>,
-    #[setting("libraryPinnedAlbums", PINS, default = Vec::new(), hidden)]
-    pub library_pinned_albums: Vec<nori_model::ItemKey>,
-    #[setting("libraryPinnedArtists", PINS, default = Vec::new(), hidden)]
-    pub library_pinned_artists: Vec<nori_model::ItemKey>,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).
@@ -1187,6 +1179,23 @@ const PINS: Custom<Vec<nori_model::ItemKey>> = Custom {
     set: None,
     show: None,
 };
+
+/// The All list's own pins (1.3.3 to 1.3.5), each kind's key. Its playlists' join Home's pins
+/// ([`all_list_pins`]); its albums and artists, which their stars lead now, are let go.
+const ALL_LIST_PINS: [&str; 3] = ["libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"];
+
+/// Whether the settings still hold the All list's own pins, to be written again without them.
+pub(crate) fn all_list_pinned(raw: &HashMap<String, PrefValue>) -> bool {
+    ALL_LIST_PINS.iter().any(|k| raw.contains_key(*k))
+}
+
+/// The playlists pinned to the top of the All list before it was a shelf per section.
+fn all_list_pins(raw: &HashMap<String, PrefValue>) -> Vec<nori_model::ItemKey> {
+    match raw.get(ALL_LIST_PINS[0]) {
+        Some(PrefValue::Text { v }) => v.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text).collect(),
+        _ => Vec::new(),
+    }
+}
 
 /// Whether stored pins hold one from before pins named their profile ([`pins_of_every_profile`]).
 pub(crate) fn bare_pins(raw: &HashMap<String, PrefValue>) -> bool {
@@ -1843,6 +1852,11 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     migrate_picks(raw, &mut p);
     migrate_pure_black(raw, &mut p);
     grouped(&mut p, &merged_profiles(raw));
+    for pin in all_list_pins(raw) {
+        if !p.pinned_playlists.contains(&pin) {
+            p.pinned_playlists.push(pin);
+        }
+    }
     p.pinned_playlists = pins_of_every_profile(std::mem::take(&mut p.pinned_playlists), &p.servers);
     // Before each profile had its own: one switch telling every profile's server.
     if let Some(PrefValue::Flag { v: false }) = raw.get(SCROBBLE_KEY) {

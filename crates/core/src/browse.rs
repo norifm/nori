@@ -745,37 +745,6 @@ impl Core {
         self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
     }
 
-    /// The Library's All list of `starred` and `playlists` ([`library_list`]): in the chosen order,
-    /// with pinned items first.
-    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>, sort: LibrarySort, reversed: bool) -> Result<Vec<LibraryRow>> {
-        let recent = sort == LibrarySort::Recent;
-        let history = if recent && (!starred.albums.is_empty() || !starred.artists.is_empty()) {
-            Some(self.recent(!starred.artists.is_empty())?)
-        } else {
-            None
-        };
-        let lists = if recent && !playlists.is_empty() { self.playlists_played()? } else { Played::new() };
-        let played = |item: &LibraryItem| match item {
-            LibraryItem::Playlist { playlist } => lists.get(&(playlist.source.clone(), playlist.id.clone())).copied().unwrap_or(0),
-            LibraryItem::Album { album } => history.as_ref().and_then(|h| h.albums.get(&(album.source.clone(), album.id.clone()))).copied().unwrap_or(0),
-            LibraryItem::Artist { artist } => history.as_ref().map_or(0, |h| h.artists.of(artist).0),
-        };
-        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, sort, reversed, p, &self.id, played)))
-    }
-
-    /// Whether `item` is pinned to the top of the Library's All list.
-    pub fn library_pinned(&self, item: LibraryItem) -> bool {
-        self.session.settings.prefs(|p| nori_library::browse::library_pinned(p, &item, &self.id))
-    }
-
-    /// Pins `item` to the top of the Library's All list on this device, or lets it go.
-    pub fn pin_to_library(&self, item: LibraryItem, on: bool) {
-        let settings = &self.session.settings;
-        if let Some(prefs) = settings.current() {
-            settings.put(nori_library::browse::library_pin_toggled(prefs, &item, &self.id, on));
-        }
-    }
-
     /// Whether `playlist` belongs to another account on the source it came from.
     pub fn playlist_is_shared(&self, playlist: &crate::Playlist) -> bool {
         nori_library::browse::playlist_is_shared(playlist, self.user_of(&playlist.source))
@@ -1472,12 +1441,12 @@ pub(crate) mod tests {
         for n in 0..11 {
             core.db.lock().execute("UPDATE song_stats SET last_played_ms=?1 WHERE server=sid() AND song_id='s0'", [100_000 + n]).unwrap();
             for times in [&mut cold, &mut warm] {
-                let input = crate::Starred::new(artists.clone(), albums.clone(), vec![]);
                 let start = std::time::Instant::now();
-                let rows = core.library_list(input, vec![], LibrarySort::Recent, false).unwrap();
+                let favorites = core.favorite_albums_in_order(albums.clone(), AlbumSort::Recent, false).unwrap();
+                let by_listen = core.artists_in_order(artists.clone(), ArtistSort::Recent, false).unwrap();
                 times.push(start.elapsed());
-                assert_eq!(rows.len(), 200);
-                assert!(matches!(&rows[0].item, LibraryItem::Album { album } if album.id == "al0"));
+                assert_eq!(favorites.len() + by_listen.len(), 200);
+                assert_eq!(favorites[0].id, "al0");
             }
         }
         cold.sort();
@@ -1557,19 +1526,6 @@ pub(crate) mod tests {
         assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p2", "p1", "p3"]);
         assert_eq!(pl_ids(PlaylistSort::Recent, true), ["p1", "p2", "p3"]);
         assert_eq!(pl_ids(PlaylistSort::ByName, true), ["p3", "p2", "p1"]);
-
-        // The All list: the albums, artists and playlists by their last listens, the never heard last.
-        let starred = crate::Starred::new(vec![artists[2].clone()], vec![albums[0].clone(), albums[1].clone()], Vec::new());
-        let all = core.library_list(starred, playlists[..2].to_vec(), LibrarySort::Recent, false).unwrap();
-        let ids: Vec<&str> = all
-            .iter()
-            .map(|r| match &r.item {
-                LibraryItem::Album { album } => album.id.as_str(),
-                LibraryItem::Artist { artist } => artist.id.as_str(),
-                LibraryItem::Playlist { playlist } => playlist.id.as_str(),
-            })
-            .collect();
-        assert_eq!(ids, ["al2", "al1", "p2", "p1", "ar3"]);
 
         core.history_clear().unwrap();
         assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p1", "p2", "p3"], "cleared history falls back to name order");

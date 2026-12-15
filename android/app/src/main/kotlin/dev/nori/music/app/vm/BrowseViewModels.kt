@@ -780,7 +780,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** The playlists pinned to Home, which lead the playlists shelf under Favorite (read by the core). */
-    private val pins = nori.settings.prefs.map { it.pinnedPlaylists to it.libraryPinnedPlaylists }.distinctUntilChanged()
+    private val pins = nori.settings.prefs.map { it.pinnedPlaylists }.distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules, choice) }

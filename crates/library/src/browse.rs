@@ -1,7 +1,7 @@
 //! The browsing screens' rules: home shelves, list paging and orders, library sections, the stats page.
 
-use nori_model::{Album, Artist, Genre, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
-use nori_settings::settings::{HomeRow, StoredPrefs};
+use nori_model::{Album, Genre, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
+use nori_settings::settings::HomeRow;
 pub use nori_settings::settings::{home_rows_hidden, home_rows_moved, home_rows_toggled};
 pub use nori_settings::settings::LibrarySection;
 
@@ -1188,110 +1188,9 @@ impl StatsPage {
     }
 }
 
-// ---- the Library's All list -------------------------------------------------------
-
-/// One thing the account keeps, a row of the Library's All list.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum LibraryItem {
-    Playlist { playlist: Playlist },
-    Album { album: Album },
-    Artist { artist: Artist },
-}
-
-/// A row of the All list, and whether it is pinned to the top.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct LibraryRow {
-    pub item: LibraryItem,
-    pub pinned: bool,
-}
-
-/// The kinds of the All list's items, each pinned apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum LibraryKind {
-    Playlists,
-    Albums,
-    Artists,
-}
-
-impl LibraryItem {
-    fn name(&self) -> &str {
-        match self {
-            LibraryItem::Playlist { playlist } => &playlist.name,
-            LibraryItem::Album { album } => &album.name,
-            LibraryItem::Artist { artist } => &artist.name,
-        }
-    }
-}
-
-/// What `item`, listed in profile `profile`, is pinned by in its kind's pins: the profile that keeps it and its
-/// id there (a playlist's as [`playlist_pin`]).
-fn library_pin(item: &LibraryItem, profile: &str) -> (LibraryKind, ItemKey) {
-    let kept = |source: &Option<String>, id: &str| ItemKey { source: Some(source.clone().unwrap_or_else(|| profile.to_string())), id: id.to_string() };
-    match item {
-        LibraryItem::Playlist { playlist } => (LibraryKind::Playlists, playlist_pin(playlist, profile)),
-        LibraryItem::Album { album } => (LibraryKind::Albums, kept(&album.source, &album.id)),
-        LibraryItem::Artist { artist } => (LibraryKind::Artists, kept(&artist.source, &artist.id)),
-    }
-}
-
-fn library_pins(prefs: &StoredPrefs, kind: LibraryKind) -> &Vec<ItemKey> {
-    match kind {
-        LibraryKind::Playlists => &prefs.library_pinned_playlists,
-        LibraryKind::Albums => &prefs.library_pinned_albums,
-        LibraryKind::Artists => &prefs.library_pinned_artists,
-    }
-}
-
-/// Whether `item`, listed in profile `profile`, is pinned to the top of the All list.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_pinned(prefs: &StoredPrefs, item: &LibraryItem, profile: &str) -> bool {
-    let (kind, pin) = library_pin(item, profile);
-    library_pins(prefs, kind).contains(&pin)
-}
-
-/// `prefs` with `item`, listed in profile `profile`, pinned to the top of the All list or let go.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_pin_toggled(mut prefs: StoredPrefs, item: &LibraryItem, profile: &str, on: bool) -> StoredPrefs {
-    let (kind, pin) = library_pin(item, profile);
-    let pins = match kind {
-        LibraryKind::Playlists => &mut prefs.library_pinned_playlists,
-        LibraryKind::Albums => &mut prefs.library_pinned_albums,
-        LibraryKind::Artists => &mut prefs.library_pinned_artists,
-    };
-    *pins = toggled(std::mem::take(pins), pin, on);
-    prefs
-}
-
 /// Last play in epoch milliseconds, zero for never played. Ties always run A to Z.
 pub fn by_last_listen((a, name_a): (i64, &str), (b, name_b): (i64, &str), reversed: bool) -> std::cmp::Ordering {
     (a == 0).cmp(&(b == 0)).then_with(|| if reversed { a.cmp(&b) } else { b.cmp(&a) }).then_with(|| nori_db::natural_cmp(name_a, name_b))
-}
-
-/// The All list of profile `profile`: the playlists, favorite albums and favorite artists, the pinned first,
-/// each part in the chosen order. Unplayed items come last by name in either direction of Played.
-pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, sort: LibrarySort, reversed: bool, prefs: &StoredPrefs, profile: &str, played: impl Fn(&LibraryItem) -> i64) -> Vec<LibraryRow> {
-    let items = playlists
-        .into_iter()
-        .map(|playlist| LibraryItem::Playlist { playlist })
-        .chain(starred.albums.into_iter().map(|album| LibraryItem::Album { album }))
-        .chain(starred.artists.into_iter().map(|artist| LibraryItem::Artist { artist }));
-    let mut rows: Vec<(LibraryRow, i64)> = items
-        .map(|item| {
-            let at = if matches!(sort, LibrarySort::Recent | LibrarySort::Favorite | LibrarySort::Frequent) { played(&item) } else { 0 };
-            (LibraryRow { pinned: library_pinned(prefs, &item, profile), item }, at)
-        })
-        .collect();
-    rows.sort_by(|(a, ta), (b, tb)| {
-        b.pinned.cmp(&a.pinned).then_with(|| match sort {
-            LibrarySort::Recent | LibrarySort::Favorite | LibrarySort::Frequent => by_last_listen((*ta, a.item.name()), (*tb, b.item.name()), reversed),
-            LibrarySort::ByName | LibrarySort::Random if reversed => nori_db::natural_cmp(b.item.name(), a.item.name()),
-            LibrarySort::ByName | LibrarySort::Random => nori_db::natural_cmp(a.item.name(), b.item.name()),
-        })
-    });
-    rows.into_iter().map(|(r, _)| r).collect()
 }
 
 /// A genre with songs in the index: its name as tagged, how many songs, and one of their covers.
@@ -1314,60 +1213,6 @@ pub struct Decade {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn kept() -> (crate::pages::Starred, Vec<Playlist>) {
-        let album = |id: &str, name: &str| Album { id: id.into(), name: name.into(), ..Default::default() };
-        let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
-        let playlist = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Default::default() };
-        let song = Song { id: "s".into(), ..Default::default() };
-        let starred = crate::pages::Starred::new(vec![artist("ar1", "Bjork")], vec![album("al1", "Debut"), album("al2", "Asleep")], vec![song]);
-        (starred, vec![playlist("p1", "Gym"), playlist("p2", "Calm")])
-    }
-
-    fn names(rows: &[LibraryRow]) -> Vec<String> {
-        rows.iter()
-            .map(|r| match &r.item {
-                LibraryItem::Playlist { playlist } => playlist.name.clone(),
-                LibraryItem::Album { album } => album.name.clone(),
-                LibraryItem::Artist { artist } => artist.name.clone(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_all_list_runs_by_last_listen_then_name() {
-        let (starred, playlists) = kept();
-        let played = |i: &LibraryItem| match i {
-            LibraryItem::Album { album } if album.id == "al1" => 300,
-            LibraryItem::Playlist { playlist } if playlist.id == "p2" => 200,
-            LibraryItem::Artist { .. } => 100,
-            _ => 0,
-        };
-        let prefs = StoredPrefs::default();
-        for (sort, reversed, want) in [
-            (LibrarySort::Recent, false, ["Debut", "Calm", "Bjork", "Asleep", "Gym"]),
-            (LibrarySort::Recent, true, ["Bjork", "Calm", "Debut", "Asleep", "Gym"]),
-            (LibrarySort::ByName, false, ["Asleep", "Bjork", "Calm", "Debut", "Gym"]),
-            (LibrarySort::ByName, true, ["Gym", "Debut", "Calm", "Bjork", "Asleep"]),
-        ] {
-            let list = library_list(starred.clone(), playlists.clone(), sort, reversed, &prefs, "a", played);
-            assert_eq!(names(&list), want);
-        }
-    }
-
-    #[test]
-    fn a_pinned_item_leads_the_all_list_in_its_profile_alone() {
-        let (starred, playlists) = kept();
-        let gym = LibraryItem::Playlist { playlist: playlists[0].clone() };
-        let asleep = LibraryItem::Album { album: starred.albums[1].clone() };
-        let prefs = library_pin_toggled(library_pin_toggled(StoredPrefs::default(), &gym, "a", true), &asleep, "a", true);
-        let list = library_list(starred, playlists, LibrarySort::ByName, true, &prefs, "a", |_| panic!("name sort read history"));
-        assert_eq!(names(&list), ["Gym", "Asleep", "Debut", "Calm", "Bjork"]);
-        assert_eq!(list.iter().filter(|r| r.pinned).count(), 2);
-        assert!(!library_pinned(&prefs, &gym, "b"), "another profile's playlist of the same id");
-        let let_go = library_pin_toggled(prefs, &gym, "a", false);
-        assert!(!library_pinned(&let_go, &gym, "a") && library_pinned(&let_go, &asleep, "a"));
-    }
 
     #[test]
     fn picking_the_order_again_turns_it_around() {

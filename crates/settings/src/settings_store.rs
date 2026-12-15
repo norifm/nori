@@ -169,7 +169,7 @@ impl SettingsStore {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
         let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::merged(&raw) {
+        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::all_list_pinned(&raw) || crate::settings::merged(&raw) {
             let tx = c.transaction()?;
             put(&tx, &prefs)?;
             // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
@@ -725,14 +725,13 @@ impl Settings {
                 .collect()
         };
         let pinned_playlists = pins(&restored.pinned_playlists);
-        let (library_pinned_playlists, library_pinned_albums, library_pinned_artists) = (pins(&restored.library_pinned_playlists), pins(&restored.library_pinned_albums), pins(&restored.library_pinned_artists));
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
         let unkept = keep_pictures(&list.servers);
         let servers = list.servers.into_iter().map(|s| match &s.own_picture {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, library_pinned_playlists, library_pinned_albums, library_pinned_artists, ..restored };
+        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -1138,6 +1137,30 @@ mod tests {
             write(&mut migrated.db.lock(), &migrated.prefs).unwrap();
             assert!(!SettingsStore::open(&path, Writer::default()).unwrap().prefs.servers[0].scrobble_off);
         }
+    }
+
+    /// The All list's own pins: its playlists join Home's pinned ones, its albums and artists go, and the
+    /// settings are written again without them, once.
+    #[test]
+    fn the_all_lists_pins_move_to_home_once() {
+        let dir = nori_testdir::TempDir::new("all-list-pins");
+        let path = dir.join("nori.db").display().to_string();
+        let pin = |source: &str, id: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
+        let servers = ["a"].map(|id| crate::settings::SavedServer { id: id.into(), ..Default::default() }).to_vec();
+        {
+            let mut c = db::open_app(&path).unwrap();
+            write(&mut c, &StoredPrefs { servers, pinned_playlists: vec![pin("a", "p1")], ..Default::default() }).unwrap();
+            let text = |pins: &[nori_model::ItemKey]| to_json(&PrefValue::Text { v: pins.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n") });
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedPlaylists', ?1)", [text(&[pin("a", "p1"), pin("a", "p2")])]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedAlbums', ?1)", [text(&[pin("a", "al1")])]).unwrap();
+            c.execute("INSERT INTO settings VALUES ('libraryPinnedArtists', ?1)", [text(&[pin("a", "ar1")])]).unwrap();
+        }
+        let migrated = SettingsStore::open(&path, Writer::default()).unwrap();
+        assert_eq!(migrated.prefs.pinned_playlists, [pin("a", "p1"), pin("a", "p2")], "Home's first, the All list's after, each once");
+        let stored = read(&migrated.db.lock()).unwrap();
+        assert!(!["libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"].iter().any(|k| stored.contains_key(*k)), "{stored:?}");
+        drop(migrated);
+        assert_eq!(SettingsStore::open(&path, Writer::default()).unwrap().prefs.pinned_playlists, [pin("a", "p1"), pin("a", "p2")]);
     }
 
     #[test]
