@@ -190,6 +190,7 @@ pub struct HomeShelves {
     pub rows: Vec<Option<ShelfItems>>,
     /// The sources' own Homes (`ProfileRules::feed`): their shelves.
     pub feed: Vec<FeedShelf>,
+    pub filters: Vec<nori_core::home::HomeFilter>,
     /// The order `rows` and `feed` show in ([`nori_core::home::home_woven`]).
     pub places: Vec<HomePlace>,
 }
@@ -404,6 +405,16 @@ impl Handle {
         self.client.home_rows()
     }
 
+    /// A temporary view of one source. The regular shelves stay available for All.
+    pub fn read_filtered_home(&self, filter: nori_core::home::HomeFilter, done: impl FnOnce(Result<HomeShelves, NetError>) + Send + 'static) {
+        let client = self.client.clone();
+        crate::spawn("nori-filtered-home", move || {
+            done(block_on(client.filtered_home(filter)).map(|feed| HomeShelves {
+                places: home_woven(&[], &feed), feed, ..Default::default()
+            }));
+        });
+    }
+
     /// Reads Home on a thread of its own: with `mixes`, "For you" first; then a source's own (its feed),
     /// else the shelves of `rows` (some of [`Handle::home_rows`]). Everything stored comes at once, then the
     /// server's answers where they differ; a shelf with nothing stored comes once the server answers, empty
@@ -421,7 +432,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
-    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone() };
+    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default() };
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
     let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
@@ -450,6 +461,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         if let Some(v) = fresh {
             home.places = home_woven(&home.rows, &v);
             home.feed = v;
+            home.filters = client.home_filters().unwrap_or_default();
             if !waits {
                 each(Ok(HomePart::Shelves(home.clone())));
             }
@@ -540,13 +552,36 @@ mod tests {
             .flat_map(|s| s.songs.into_iter().map(|s| s.title)).collect::<Vec<_>>();
         let choose = |i| plugins.set(FIXTURE.into(), "home_region".into(), Value::Choice(i));
         assert_eq!(titles(), ["Here"]);
+        let filter = nori_core::home::HomeFilter { id: "quiet".into(), label: "Lo-fi".into(), source: None };
+        assert_eq!(client.home_filters().unwrap(), std::slice::from_ref(&filter));
+        let filtered = block_on(client.clone().filtered_home(filter.clone())).unwrap();
+        assert_eq!(filtered[0].songs[0].title, "Lo-fi picks");
+        assert_eq!(client.home_feed_kept().unwrap().unwrap()[0].songs[0].title, "Here");
         assert!(!choose(0));
         assert!(!plugins.set(FIXTURE.into(), "gain".into(), Value::Level(1.0)));
         assert!(block_on(client.clone().home_feed_refreshed()).unwrap().is_none());
         assert!(choose(1));
+        assert!(block_on(client.clone().filtered_home(filter.clone())).is_err(), "the old region's choices expired");
         assert_eq!(titles(), ["Away"]);
+        assert!(client.home_filters().unwrap().is_empty());
+        assert!(block_on(client.clone().filtered_home(filter)).is_err());
         assert!(choose(0));
         assert_eq!(titles(), ["Here"]);
+
+        // The same plugin as a second source: its IDs stay scoped and its songs keep their origin.
+        let main = nori_core::Core::new(String::new(), "library".into(), Default::default()).unwrap();
+        main.use_kinds(nori_core::providers::Kinds::with_plugins(plugins));
+        main.configure_profile(SavedServer { id: "library".into(), url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let mixed = nori_core::client::Client::new(main.clone(), Arc::new(Lists), Default::default());
+        assert!(mixed.home_filters().unwrap().is_empty());
+        main.open_source(String::new(), SavedServer { id: "member".into(), name: "feed".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() }, Arc::new(Lists), Default::default()).unwrap();
+        block_on(mixed.clone().home_feed_refreshed()).unwrap();
+        let mut choices = mixed.home_filters().unwrap();
+        assert_eq!(choices.len(), 1);
+        let choice = choices.remove(0);
+        assert_eq!(choice.source.as_deref(), Some("member"));
+        let filtered = block_on(mixed.filtered_home(choice)).unwrap();
+        assert_eq!(filtered[0].songs[0].source.as_deref(), Some("member"));
     }
 
     /// A group's Home whose member with a Home of its own fails still shows its other members' shelves,
@@ -576,6 +611,7 @@ mod tests {
         client.core().open_source(path.clone(), feed, Arc::new(Lists), Default::default()).unwrap();
         client.core().open_source(path, library, Arc::new(Lists), Default::default()).unwrap();
         assert_eq!(client.home_feeds().len(), 1, "the plugin's member has a Home of its own");
+        assert!(client.home_filters().unwrap().is_empty());
         let parts = std::sync::Mutex::new(Vec::new());
         home(&client, vec![HomeRow::Playlists], false, &|p| parts.lock().unwrap().push(p));
         let parts = parts.into_inner().unwrap();

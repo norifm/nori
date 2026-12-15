@@ -10388,6 +10388,9 @@ export component AppWindow inherits Window {
     // 0 home, 1 search, 2 albums, 3 artists, 4 playlists, 5 songs, 6 a page (album, artist, playlist), 7 login.
     in-out property <View> view: View.home;
     in property <string> greeting;
+    in property <[string]> home-filters;
+    in property <int> home-filter;
+    callback home-filter-picked(int);
     in property <bool> loading;
     // What the view shown stands in place of what it reads (the core's `sketch`), and how far its sketch
     // and its answer show as one fades into the other.
@@ -12029,7 +12032,40 @@ export component AppWindow inherits Window {
                                 title: root.greeting;
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
-                                padding-bottom: 22px;
+                                padding-bottom: root.home-filters.length > 0 ? 12px : 22px;
+                            }
+                            if root.home-filters.length > 0: HorizontalLayout {
+                                padding-left: home.gutter;
+                                padding-right: home.gutter;
+                                padding-bottom: 18px;
+                                filters := Flickable {
+                                    height: 34px;
+                                    content-width: max(self.width, home-choices.preferred-width);
+                                    content-height: self.height;
+                                    interactive: home-choices.preferred-width > self.width;
+                                    home-choices := HorizontalLayout {
+                                        height: 34px;
+                                        spacing: 4px;
+                                        alignment: start;
+                                        for label[i] in root.home-filters: Chip {
+                                            accessible-role: button;
+                                            accessible-label: label;
+                                            accessible-action-default => { root.home-filter-picked(i); }
+                                            text: label;
+                                            lit: i == root.home-filter;
+                                            function reveal() {
+                                                if self.lit {
+                                                    filters.content-x = clamp(filters.content-x, -self.x, max(-self.x, filters.width - self.x - self.width));
+                                                }
+                                            }
+                                            init => { self.reveal(); }
+                                            changed lit => { self.reveal(); }
+                                            changed x => { self.reveal(); }
+                                            changed width => { self.reveal(); }
+                                            clicked => { root.home-filter-picked(i); }
+                                        }
+                                    }
+                                }
                             }
                             // The queue another device left, offered as Spotify offers to carry on here: a card on
                             // raised paper, the song, where it stands, Resume and a close.
@@ -12132,7 +12168,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if !root.picks-loaded || root.picks.length > 0: picks-shelf := ShelfView {
+                            if root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
                                 swing: root.slide-swing;
@@ -12185,7 +12221,7 @@ export component AppWindow inherits Window {
                                     least: Frame.least;
                                     shape: shelf.shape;
                                     title: shelf.title;
-                                    more: true;
+                                    more: root.home-filter == 0 || shelf.loaded;
                                     show-all => { root.shown-shelf = index; root.go(View.shelf); }
                                     count: shelf.cards.length;
                                     loading: !shelf.loaded;

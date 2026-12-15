@@ -364,7 +364,7 @@ impl Keyed {
                 Some(Keyed { regions: std::iter::once(region(List, Rows::Artists(artists))).chain(releases).collect(), layout: Layout::Beside { shown } })
             }
             View::Home => {
-                let picks = if m.get_picks_loaded() { m.get_picks() } else { ModelRc::default() };
+                let picks = if m.get_picks_loaded() && m.get_home_filter() == 0 { m.get_picks() } else { ModelRc::default() };
                 let shelves = m.get_shelves();
                 let shelves = shelves.iter().enumerate().map(|(i, row)| {
                     let rows = match row.shape {

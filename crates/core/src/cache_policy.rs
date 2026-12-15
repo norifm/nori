@@ -354,6 +354,8 @@ fn page_digest(page: &Page) -> u64 {
 pub(crate) struct Home {
     scope: String,
     shown: Option<Vec<FeedShelf>>,
+    // The provider may issue session-specific tokens. Never persist them with the shelves.
+    pub(crate) filters: Vec<(String, String)>,
 }
 
 impl Home {
@@ -815,7 +817,7 @@ impl Client {
     }
 
     /// Keep a single Home per profile, including when another profile changed the provider's settings.
-    fn home_for_scope(&self) -> NetResult<parking_lot::MutexGuard<'_, Option<Home>>> {
+    pub(crate) fn home_for_scope(&self) -> NetResult<parking_lot::MutexGuard<'_, Option<Home>>> {
         let mut home = self.core.home.lock();
         let scope = self.core.provider().scope(self, &Read::HomeFeed);
         if home.as_ref().is_some_and(|h| h.scope == scope) {
@@ -829,7 +831,7 @@ impl Client {
             self.core.cache_evict(HOME.into())?;
             crate::db::kv_put(&self.core.db.lock(), "home_scope", &scope)?;
         }
-        *home = Some(Home { scope, shown: None });
+        *home = Some(Home { scope, shown: None, filters: Vec::new() });
         Ok(home)
     }
 
@@ -863,9 +865,13 @@ impl Client {
     /// A source may reshuffle Home on every request: a refresh keeps what was shown and adds what is new.
     async fn home_fetch(&self, digest: Option<u64>) -> NetResult<Option<Page>> {
         let scope = self.core.provider().scope(self, &Read::HomeFeed);
-        let Page::Feed { v } = self.read_now(Read::HomeFeed).await? else { return Ok(None) };
+        let (Page::Feed { v }, mut filters) = self.core.provider().home(self, None).await? else { return Ok(None) };
+        let mut ids = std::collections::HashSet::new();
+        filters.retain(|(id, label)| !id.trim().is_empty() && !label.trim().is_empty() && ids.insert(id.clone()));
         let mut home = self.home_for_scope()?;
         let Some(h) = home.as_mut().filter(|h| h.scope == scope) else { return Ok(None) };
+        let changed = h.filters != filters;
+        h.filters = filters;
         let v = merged(h.shown.take().unwrap_or_default(), v);
         h.shown = Some(v.clone());
         let saved = serde_json::to_vec(&v);
@@ -875,7 +881,7 @@ impl Client {
         if let Ok(body) = saved {
             self.core.cache_put(h.saved_key(), body)?;
         }
-        Ok((Some(kept) != digest).then_some(page))
+        Ok((changed || Some(kept) != digest).then_some(page))
     }
 
     /// The kept page while fresh, else the source's, kept; the stale one when it can't be reached.

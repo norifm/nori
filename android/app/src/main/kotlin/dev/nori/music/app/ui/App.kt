@@ -172,7 +172,13 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
     /** The bigger view of a home row: a [HomeRow] name, `feed-<place>-<kind>` or the mixes. */
-    fun homeRow(key: String) = go("home/${Uri.encode(key)}")
+    var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
+        private set
+    fun homeRow(key: String, filtered: dev.nori.music.ffi.model.FeedShelf? = null) {
+        filteredShelf = filtered
+        val route = if (filtered == null) key else "$key-filtered"
+        go("home/${Uri.encode(route)}")
+    }
     fun smartEdit(id: String) = go("smartEdit/${Uri.encode(id.ifEmpty { "new" })}")
     fun stats() = go("stats")
     /** The review of an import from [source]. */

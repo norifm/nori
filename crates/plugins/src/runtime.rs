@@ -28,7 +28,7 @@ pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
-pub const LINKED: [&str; 22] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts"];
+pub const LINKED: [&str; 23] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
 
 /// Fuel for one call that isn't a sound stage's (about a few seconds of work).
 pub(crate) const CALL_FUEL: u64 = 20_000_000_000;
@@ -210,6 +210,7 @@ pub struct Host {
     pub(crate) started: crate::host::Started,
     /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
     pub(crate) parts: Option<crate::worker::Parts>,
+    pub(crate) home_filters: Option<crate::host::HomeFilters>,
     /// Its sockets and pipes.
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
@@ -274,6 +275,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         opened: None,
         started: Default::default(),
         parts: None,
+        home_filters: None,
         table: Default::default(),
         radio,
         lan,
@@ -374,6 +376,7 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::wake::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::cache::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::assets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::home_filters::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::parts::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     wasi(&mut l, component).map_err(err)?;
     Ok(l)

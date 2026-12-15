@@ -1,11 +1,10 @@
-//! The plugin API's interfaces pinned to its number: a plugin built for API N must start in every nori
-//! that runs API N (nori 0.8.0 changed `device-state` under API 3, and every plugin built before it
-//! stopped starting, issue #143).
+//! Pin the plugin interfaces so a host update keeps running existing plugins. Changing
+//! `device-state` under API 3 in nori 0.8.0 broke every plugin built before it (issue #143).
 
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "9f85ae6c863b0061ffbd7216e409e91419982e862da3bee0a3ed01faaceb63f1");
+const PINNED: (u32, &str) = (10, "6c9ac667a63ee569b57d97e19a3236761b4dd392e581429cd0460e6ea518b0ea");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -26,11 +25,9 @@ fn fingerprint() -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Changing the WIT: a plugin already built for this API must still start. Only a new host import
-/// keeps that; a changed record, function or export doesn't, and takes a new API (`section::API`,
-/// the SDK's `API`, and the plugins rebuilt). An import an older nori lacks takes a new API too, written
-/// only by the plugins importing it, the API before still run (`pipes`, API 8 over 7). Either way the
-/// fingerprint here follows.
+/// A new host interface only changes the fingerprint. Older hosts detect plugins that call
+/// an unlinked interface in `runtime::missing`. Changing an existing record, function or export
+/// also requires a new API and rebuilt plugins. See docs/developers/plugin-host.md.
 #[test]
 fn the_wit_is_pinned_to_its_api() {
     let (api, pinned) = PINNED;

@@ -71,6 +71,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collectLatest
 import dev.nori.music.ffi.settings.HomeRow
+import dev.nori.music.ffi.HomeFilter
+import dev.nori.music.ffi.model.FeedShelf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -125,6 +127,9 @@ data class HomeUi(
     val reading: Boolean = false,
     /** How each of [rows] is drawn (the core's `home_shapes`). */
     val shapes: List<dev.nori.music.ffi.library.HomeShape> = emptyList(),
+    val filters: List<HomeFilter> = emptyList(),
+    val selected: HomeFilter? = null,
+    val filterError: String? = null,
 )
 
 /** What [shelf] holds, as the core weighs Home's shelves ([pinned] for the favourite playlists' row). */
@@ -251,6 +256,34 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    private val choice = MutableStateFlow<HomeUi?>(null)
+    private var filterRead: kotlinx.coroutines.Job? = null
+
+    fun select(filter: HomeFilter?) {
+        filterRead?.cancel()
+        choice.value = filter?.let { HomeUi(selected = it, reading = true) }
+        if (filter == null) return
+        filterRead = viewModelScope.launch {
+            try {
+                val feed = nori.library.filteredHome(filter)
+                val places = withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), feed) }
+                choice.value = HomeUi(feed = feed, places = places, selected = filter)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                choice.value = HomeUi(selected = filter, filterError = dev.nori.music.app.ui.say.pageFailure(e))
+            }
+        }
+    }
+
+    /** The shelf the listener opened, even when its index also exists in the regular feed. */
+    fun filteredShelf(route: String): FeedShelf? {
+        val place = route.removePrefix("feed-").substringBefore('-').toIntOrNull() ?: return null
+        return choice.value?.feed?.getOrNull(place)
+    }
+
+    private var homeKey: HomeKey? = null
+
     /**
      * The page opens whole, from what the device keeps (the core's `home_kept`: no request): the shelves, the
      * mixes' covers and the queue offered. Only then are the server's answers asked for, each moving only
@@ -260,11 +293,14 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
         // member is added or removed (the group opens again with another core).
         HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
-    }.filterNotNull().distinctUntilChanged().flatMapLatest { (rows, pins, profile, _, rules) ->
+    }.filterNotNull().distinctUntilChanged().flatMapLatest { key ->
+        if (key != homeKey) select(null)
+        homeKey = key
+        val (rows, pins, profile, _, rules) = key
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         val shapes = dev.nori.music.ffi.library.homeShapes(shown)
-        flow {
+        val regular = flow {
             val kept = runCatching { nori.library.homeKept(shown, rules.mixes) }.onFailure { dev.nori.music.NoriLog.w("home: nothing kept read: ${it.message}") }.getOrNull()
             val tiles = kept?.let(::opened).orEmpty()
             _firstTints.value = (tiles.take(FIRST_TILES).map { it.covers.firstOrNull() } + offerCover(kept?.offer)).filterNotNull()
@@ -277,9 +313,13 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             val feed = refreshes.flatMapLatest {
                 flow { emit((nori.library.homeFeedRefreshed() ?: nori.library.homeFeedKept().orEmpty()) to true) }.catch { failed(it); emit(keptFeed to true) }
             }.onStart { emit(keptFeed to keptFeed.isNotEmpty()) }
+                .map { (f, answered) -> Triple(f, answered, if (rules.feed) nori.library.homeFilters() else emptyList()) }
             if (!library) {
-                kept?.let { emit(HomeUi(feed = keptFeed, places = it.places, reading = keptFeed.isEmpty())) }
-                return@flow emitAll(feed.map { (f, answered) -> HomeUi(feed = f, places = withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), f) }, reading = f.isEmpty() && !answered) })
+                return@flow emitAll(feed.map { (f, answered, filters) ->
+                    val places = if (f === keptFeed && kept != null) kept.places
+                        else withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), f) }
+                    HomeUi(feed = f, filters = filters, places = places, reading = f.isEmpty() && !answered)
+                })
             }
             val keptShelves = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
             val keptPinned = kept?.shelves?.getOrNull(shelves.indexOf(HomeShelf.Pinned))?.let { (it as? dev.nori.music.ffi.ShelfItems.Playlists)?.v }.orEmpty()
@@ -294,15 +334,24 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             val live = combine(shown.zip(shelves).mapIndexed { i, (r, shelf) -> source(r, shelf, keptShelves[i]).withIndex().map { (n, s) -> s to (n > 0 || known[i]) } }) { it.toList() }
                 .onStart { emit(keptShelves.zip(known)) }
             emitAll(combine(live, pinned, feed) { s, p, f -> Triple(s, p, f) }.map { (s, p, fed) ->
-                val (f, answered) = fed
+                val (f, answered, filters) = fed
                 val rows = s.map { it.first }
                 HomeUi(
                     rows, p, f,
                     withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(rows.map { itemsOf(it, p) }, f) },
                     reading = s.all { it.first.isEmpty } && f.isEmpty() && (!answered || !s.all { it.second }),
-                    shapes = shapes,
+                    shapes = shapes, filters = filters,
                 )
             })
+        }
+        if (!rules.feed) return@flatMapLatest regular
+        combine(regular, choice) { home, filtered ->
+            if (filtered == null) home
+            else if (filtered.selected in home.filters) filtered.copy(filters = home.filters)
+            else {
+                select(null)
+                home
+            }
         }
     }.distinctUntilChanged().asLoad()
 
@@ -349,6 +398,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      * still over: the page has whatever it had before, and the spinner must not be left turning.
      */
     fun refresh() {
+        choice.value?.selected?.let { return select(it) }
         if (_refreshing.value) return
         _refreshing.value = true
         viewModelScope.launch {
@@ -391,7 +441,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         if (_entries.value !is Load.Ready) _entries.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(e))
     }
 
-    fun open(key: String) {
+    fun open(key: String, filtered: FeedShelf? = null) {
         // The same row again: a first page that failed is asked for again.
         if (key == this.key) return loadMore()
         this.key = key
@@ -402,13 +452,18 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         _entries.value = Load.Loading
         _title.value = null
         row = if (key.startsWith("feed-")) null else HomeRow.valueOf(key)
-        loadMore()
+        if (filtered != null && key.endsWith("-filtered")) showFeed(filtered, key.split('-')[2]) else loadMore()
     }
 
     /** A feed shelf, whole, from where it is on the feed ([key] `feed-<place>-<kind>`). */
     private suspend fun readFeed(key: String) {
+        if (key.endsWith("-filtered")) throw NoSuchElementException("Missing filtered shelf")
         val (place, kind) = key.split('-').let { it[1].toInt() to it[2] }
         val shelf = nori.library.homeFeedKept()?.getOrNull(place) ?: throw NoSuchElementException("Missing home shelf")
+        showFeed(shelf, kind)
+    }
+
+    private fun showFeed(shelf: FeedShelf, kind: String) {
         _title.value = shelf.title
         _entries.value = Load.Ready(when (kind) {
             "songs" -> RowEntries.Songs(shelf.songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, shelf.title))
@@ -419,6 +474,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
 
     fun loadMore() {
         val key = key ?: return
+        if (row == null && _entries.value is Load.Ready) return
         val row = row ?: return pages.next { readFeed(key); false }
         pages.next {
             val offset = when (val e = (_entries.value as? Load.Ready)?.data) {

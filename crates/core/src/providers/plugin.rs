@@ -418,6 +418,18 @@ impl Provider for PluginProvider {
         self.answer(client, read, None).await
     }
 
+    async fn home(&self, client: &Client, filter: Option<String>) -> NetResult<(Page, Vec<(String, String)>)> {
+        let (said, filters) = self.calls(client).call(move |s, x| {
+            s.data_mut().begin_home(filter);
+            let result = x.nori_plugin_provider().call_read(&mut *s, &w::Request::HomeFeed);
+            let filters = s.data_mut().end_home();
+            Ok((result?, filters))
+        }).await.ok_or_else(stopped)?;
+        let said = self.heard(client, said).await?;
+        let feed = page(&Read::HomeFeed, said, &self.cover_sizes).unwrap_or(Page::Feed { v: Vec::new() });
+        Ok((client.overlaid(&Read::HomeFeed, feed), filters))
+    }
+
     /// Only show parts that match the current read.
     async fn read_in_parts(&self, client: &Client, read: Read, parts: Parts) -> NetResult<Option<Answer>> {
         self.answer(client, read, Some(parts)).await

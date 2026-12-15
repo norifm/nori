@@ -264,9 +264,14 @@ impl Provider for Test {
             provider::Request::Song(id) if id == "trap" => panic!("told to"),
             #[cfg(feature = "home")]
             provider::Request::HomeFeed => {
-                let name = match nori_plugin_sdk::rows::get("home_region") {
-                    Some(Value::Choice(1)) => "Away",
-                    _ => "Here",
+                use nori_plugin_sdk::home_filters;
+                let name = match (home_filters::selected().as_deref(), nori_plugin_sdk::rows::get("home_region")) {
+                    (Some("quiet"), _) => "Lo-fi picks",
+                    (_, Some(Value::Choice(1))) => "Away",
+                    _ => {
+                        home_filters::offer(&[("quiet".into(), "Lo-fi".into()), ("quiet".into(), "Duplicate".into()), ("".into(), "Invalid".into())]);
+                        "Here"
+                    }
                 };
                 provider::Page::Feed(vec![nori_plugin_sdk::types::Shelf {
                     title: "Picks".into(), songs: vec![song(name.into())], albums: Vec::new(), artists: Vec::new(), playlists: Vec::new(),

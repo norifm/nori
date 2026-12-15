@@ -714,6 +714,11 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let tags = Tags::of(prefs, &settings.own.kinds);
     let h = &*home;
     let row = |i: usize, w: usize| match lines[i] {
+        HomeLine::Filters => {
+            let label = h.selected.as_ref().map_or_else(|| tr("All"), |f| f.label.as_str());
+            let mark = if h.selected.is_some() && h.filtered.is_none() { "…" } else { " ▾" };
+            Line::from(Span::styled(format!("{label}{mark}"), bold().fg(t.ink)))
+        }
         HomeLine::Offer => offer_line(h.offer.shown(), w, t),
         HomeLine::Shelf(at) => {
             let (title, _) = h.shelf(at).unwrap_or_default();
