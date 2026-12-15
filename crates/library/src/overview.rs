@@ -44,6 +44,43 @@ impl LibraryShelfItems {
 pub struct LibraryShelf {
     pub section: LibrarySection,
     pub items: LibraryShelfItems,
+    /// Each item's mosaic, in the items' order: up to [`MOSAIC`] covers of its albums where it has no
+    /// picture of its own (a genre, a decade, a playlist its source gives none), drawn as a mix's; empty
+    /// where its own picture stands.
+    pub covers: Vec<Vec<String>>,
+}
+
+/// How many covers a mosaic holds.
+pub const MOSAIC: usize = 4;
+
+/// A mosaic of `albums`, each its plays, its songs here and its cover: the most played first, then the
+/// biggest, each cover once.
+pub fn mosaic(mut albums: Vec<(u64, u32, String)>) -> Vec<String> {
+    albums.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+    let mut covers: Vec<String> = Vec::new();
+    for (_, _, cover) in albums {
+        if covers.len() == MOSAIC {
+            break;
+        }
+        if !covers.contains(&cover) {
+            covers.push(cover);
+        }
+    }
+    covers
+}
+
+/// The covers of `songs` (a playlist's) for its mosaic: its albums' in the order they first come, each once.
+pub fn songs_mosaic(songs: &[Song]) -> Vec<String> {
+    let mut covers: Vec<String> = Vec::new();
+    for cover in songs.iter().filter_map(|s| s.cover_art.as_ref()) {
+        if covers.len() == MOSAIC {
+            break;
+        }
+        if !covers.contains(cover) {
+            covers.push(cover.clone());
+        }
+    }
+    covers
 }
 
 /// The sections the All page has a shelf for, in its order, of those the profile `offered`: playlists
@@ -245,6 +282,14 @@ mod tests {
 
     fn names<T>(v: &[T], name: impl Fn(&T) -> &str) -> Vec<String> {
         v.iter().map(|x| name(x).to_string()).collect()
+    }
+
+    #[test]
+    fn a_mosaic_holds_the_most_played_albums_covers_once_each() {
+        let a = |plays, songs, cover: &str| (plays, songs, cover.to_string());
+        assert_eq!(mosaic(vec![a(0, 9, "big"), a(5, 1, "played"), a(0, 2, "small"), a(5, 1, "played"), a(1, 1, "once"), a(0, 1, "tiny")]), ["played", "once", "big", "small"]);
+        let song = |cover: Option<&str>| Song { cover_art: cover.map(String::from), ..Default::default() };
+        assert_eq!(songs_mosaic(&[song(Some("a")), song(None), song(Some("a")), song(Some("b"))]), ["a", "b"]);
     }
 
     #[test]

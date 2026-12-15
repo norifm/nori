@@ -696,9 +696,9 @@ fn the_all_page_shows_a_shelf_per_section() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(asked.clone())));
     let mix = nori_core::Playlist { id: "pl-1".into(), name: "Road trip".into(), ..Default::default() };
     let shelves = vec![
-        LibraryShelf { section: LibrarySection::Playlists, items: LibraryShelfItems::Playlists { v: vec![mix] } },
-        LibraryShelf { section: LibrarySection::Albums, items: LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] } },
-        LibraryShelf { section: LibrarySection::Decades, items: LibraryShelfItems::Decades { v: vec![nori_core::browse::Decade { start: 1990, song_count: 4 }] } },
+        LibraryShelf { section: LibrarySection::Playlists, items: LibraryShelfItems::Playlists { v: vec![mix] }, covers: Vec::new() },
+        LibraryShelf { section: LibrarySection::Albums, items: LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] }, covers: Vec::new() },
+        LibraryShelf { section: LibrarySection::Decades, items: LibraryShelfItems::Decades { v: vec![nori_core::browse::Decade { start: 1990, song_count: 4 }] }, covers: Vec::new() },
     ];
     a.handle(Msg::Data(asked, Ok(Data::Library(shelves))));
     let shown = draw(&mut a, 120, 30);
@@ -771,7 +771,7 @@ fn the_library_head_keeps_one_gap() {
     let mut a = app();
     let playlists = nori_core::browse::SplitPlaylists { mine: vec![nori_core::Playlist { id: "p1".into(), name: "Mine".into(), ..Default::default() }], shared: Vec::new() };
     let genres = vec![nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 3, cover_art: None }];
-    let rows = vec![nori_core::overview::LibraryShelf { section: nori_core::settings::LibrarySection::Albums, items: nori_core::overview::LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] } }];
+    let rows = vec![nori_core::overview::LibraryShelf { section: nori_core::settings::LibrarySection::Albums, items: nori_core::overview::LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] }, covers: Vec::new() }];
     let views = [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres];
     for view in views {
         a.go(view);

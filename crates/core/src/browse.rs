@@ -695,7 +695,7 @@ fn sort_release_types(types: &mut [String]) {
 /// [`Core::genre_tiles`]' query, limit ?1. The song kind written out, so the partial genre index (db.rs
 /// `items_genre`) serves the grouping.
 /// Which of a genre's songs' covers stands for it: one rule for its tile and its page.
-const GENRE_COVER: &str = "max(cover_art)";
+pub(crate) const GENRE_COVER: &str = "max(cover_art)";
 
 fn genres_sql(rows: &str) -> String {
     format!(

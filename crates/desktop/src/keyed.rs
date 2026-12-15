@@ -369,7 +369,12 @@ impl Keyed {
                 let shelves = m.get_library_shelves();
                 let shelves = shelves.iter().enumerate().map(|(i, row)| {
                     let songs = row.shape == crate::ShelfShape::Songs;
-                    region(Shelf(if songs { 3 } else { 1 }), Rows::LibraryShelf { shelf: i as i32, cards: row.cards, songs })
+                    let rows = match row.shape {
+                        crate::ShelfShape::Songs => 3,
+                        crate::ShelfShape::Tiles => 2,
+                        crate::ShelfShape::Cards => 1,
+                    };
+                    region(Shelf(rows), Rows::LibraryShelf { shelf: i as i32, cards: row.cards, songs })
                 });
                 Self::stacked(shelves.collect())
             }

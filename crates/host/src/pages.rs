@@ -230,7 +230,7 @@ impl Handle {
         let mut pages: Vec<Option<Page>> = vec![None; reads.len()];
         let mut settled = vec![false; reads.len()];
         let (mut sent, mut failed) = (false, None);
-        let shelves = |pages: &[Option<Page>]| self.core.library_overview(pages.iter().flatten().cloned().collect(), sort, reversed, seed);
+        let shelves = |pages: &[Option<Page>]| self.client.clone().library_overview(pages.iter().flatten().cloned().collect(), sort, reversed, seed);
         // A page a read brought, or its end (with why it failed): the read is settled by either.
         enum Came {
             Page(usize, Box<Page>),

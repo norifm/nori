@@ -492,6 +492,13 @@ fn library_page(token: u64, shelves: &[LibraryShelf]) -> Value {
             }
             LibraryShelfItems::Decades { .. } => continue,
         };
+        // A genre, or a playlist its source gives no cover for, shows one of its albums', as a mix's row does.
+        for (item, covers) in items.iter_mut().zip(&shelf.covers) {
+            if let (Some(first), true) = (covers.first(), item["c"].as_str().is_none_or(str::is_empty)) {
+                item["c"] = json!(first);
+                item["covers"] = json!(covers);
+            }
+        }
         items.push(json!({ "k": "more", "id": "" }));
         let mut s = section(key, false, items);
         s["page"] = json!(page);
@@ -2884,7 +2891,7 @@ mod tests {
         let album = Album { id: "a".into(), name: "Zulu".into(), source: Some("away".into()), ..Default::default() };
         let playlist = Playlist { id: "p".into(), mixed: true, name: "Mix".into(), ..Default::default() };
         let songs: Vec<Song> = (0..8).map(|i| song(&format!("s{i}"))).collect();
-        let shelf = |section, items| LibraryShelf { section, items };
+        let shelf = |section, items| LibraryShelf { section, items, covers: Vec::new() };
         let page = library_page(77, &[
             shelf(LibrarySection::Playlists, LibraryShelfItems::Playlists { v: vec![playlist] }),
             shelf(LibrarySection::Albums, LibraryShelfItems::Albums { v: vec![album] }),

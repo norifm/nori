@@ -153,6 +153,9 @@ export struct Card {
     new: bool,
     // A provider's, not in the library yet: the cloud leads its line, as Android's.
     remote: bool,
+    // Where it has no picture of its own (a genre, a decade, a playlist without a cover), its albums' covers,
+    // drawn as a mix's mosaic (`pick-art`); empty where `art` stands.
+    covers: [string],
 }
 
 export struct ListeningSummary {
@@ -3776,13 +3779,17 @@ component LineList inherits Remembered {
 component GenreTile inherits Rectangle {
     in property <Card> card;
     in property <image> picture;
+    // Chosen with the keys: washed as under the pointer and outlined in the accent, as a card is.
+    in property <bool> picked;
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback open;
     height: 72px;
     border-radius: 18px;
     clip: true;
-    background: touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : touch.has-hover ? Theme.raised : Theme.panel;
-    border-width: 1px;
-    border-color: Theme.hairline;
+    background: touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : touch.has-hover || root.picked ? Theme.raised : Theme.panel;
+    border-width: root.picked ? 2px : 1px;
+    border-color: root.picked ? Theme.accent : Theme.hairline;
     Image {
         x: parent.width - self.width;
         width: parent.height;
@@ -3949,8 +3956,10 @@ component ShelfView inherits VerticalLayout {
     in property <length> least: 176px;
     in property <length> below: 46px;
     out property <length> gap: root.shape == ShelfShape.tiles ? 12px : 22px;
-    // The items in a column, and how far one is below the one before.
-    out property <int> rows: root.shape == ShelfShape.tiles ? 2 : root.shape == ShelfShape.songs ? 3 : 1;
+    // The items in a column, and how far one is below the one before. Tiles keep two rows' room even with one
+    // item (Home's shelves, which fill as they load), unless `fit` (the All page's, read whole).
+    in property <bool> fit;
+    out property <int> rows: root.shape == ShelfShape.tiles ? (root.fit && root.count < 2 ? 1 : 2) : root.shape == ShelfShape.songs ? 3 : 1;
     out property <length> drop: root.shape == ShelfShape.tiles ? 72px : 56px;
     // The room it keeps at each side of the page.
     in property <length> pad: 32px;
@@ -3975,7 +3984,7 @@ component ShelfView inherits VerticalLayout {
     out property <length> side: root.flow < 1 ? root.was-side + (root.new-side - root.was-side) * root.flow : root.new-side;
     out property <length> step: root.side + root.gap;
     // The columns' height: a card with its words, or its items.
-    out property <length> band: root.shape == ShelfShape.cards ? root.side + root.below : root.shape == ShelfShape.tiles ? root.drop + 60px : root.rows * root.drop;
+    out property <length> band: root.shape == ShelfShape.cards ? root.side + root.below : root.shape == ShelfShape.tiles ? (root.rows - 1) * root.drop + 60px : root.rows * root.drop;
     property <int> lines: ceil(root.count / root.rows);
     out property <int> first: max(0, floor(-flick.content-x / root.step) - 1);
     out property <int> visible-count: max(0, min(root.lines - root.first, ceil(root.seen / root.step) + 2));
@@ -12936,11 +12945,11 @@ export component AppWindow inherits Window {
                                     more: true;
                                     show-all => { root.library-shelf-opened(index); }
                                     count: shelf.cards.length;
+                                    fit: true;
                                     live: all-row.on-screen;
                                     picked: all-row.picked;
-                                    // Albums, artists, playlists, genres and decades as cards, each opening and
-                                    // playing as what it is.
-                                    if shelf.shape != ShelfShape.songs: Rectangle {
+                                    // Albums, artists and playlists as cards, each opening and playing as what it is.
+                                    if shelf.shape == ShelfShape.cards: Rectangle {
                                         for slot in all-shelf.slots: CardView {
                                             property <int> i: all-shelf.first + slot;
                                             property <Card> c: shelf.cards[self.i];
@@ -12948,12 +12957,11 @@ export component AppWindow inherits Window {
                                             side: all-shelf.side;
                                             card: self.c;
                                             round: self.c.kind == 1;
-                                            picture: root.art(self.c.art, 0, root.covers-rev);
+                                            picture: self.c.covers.length > 0 ? root.pick-art(self.c.covers, root.covers-rev) : root.art(self.c.art, 0, root.covers-rev);
                                             picked: all-row.picked == self.i;
                                             property <int> asked: KeyPick.menu-asked;
                                             changed asked => {
-                                                // A decade has no menu.
-                                                if self.picked && self.c.kind != 8 {
+                                                if self.picked {
                                                     Go.card-menu(self.c, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
                                                 }
                                             }
@@ -12962,10 +12970,6 @@ export component AppWindow inherits Window {
                                                     root.open-artist(self.c);
                                                 } else if self.c.kind == 2 {
                                                     root.open-playlist(self.c);
-                                                } else if self.c.kind == 6 {
-                                                    root.open-genre(self.c.id);
-                                                } else if self.c.kind == 8 {
-                                                    root.open-decade(self.c.year);
                                                 } else {
                                                     root.open-album(self.c);
                                                 }
@@ -12973,12 +12977,36 @@ export component AppWindow inherits Window {
                                             play => {
                                                 if self.c.kind == 2 {
                                                     root.play-playlist(self.c.id, self.c.source, self.c.mixed);
-                                                } else if self.c.kind == 6 {
-                                                    root.play-genre(self.c.id);
-                                                } else if self.c.kind == 8 {
-                                                    root.play-decade(self.c.year);
                                                 } else {
                                                     root.play-album(self.c.id, self.c.source);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Genres and decades as the search's genre tiles, two to a column, their art
+                                    // their albums' covers.
+                                    if shelf.shape == ShelfShape.tiles: Rectangle {
+                                        for slot in all-shelf.slots: all-tiles := Rectangle {
+                                            property <int> column: all-shelf.first + slot;
+                                            property <int> count: min(all-shelf.rows, shelf.cards.length - self.column * all-shelf.rows);
+                                            x: floor((all-shelf.gap + self.column * all-shelf.step) / 1phx) * 1phx;
+                                            width: all-shelf.side;
+                                            height: all-shelf.band;
+                                            for r in self.count: GenreTile {
+                                                property <int> at: all-tiles.column * all-shelf.rows + r;
+                                                property <Card> c: shelf.cards[self.at];
+                                                y: r * all-shelf.drop;
+                                                width: all-tiles.width;
+                                                height: all-shelf.drop - 12px;
+                                                card: self.c;
+                                                picture: self.c.covers.length > 0 ? root.pick-art(self.c.covers, root.covers-rev) : root.art(self.c.art, 0, root.covers-rev);
+                                                picked: all-row.picked == self.at;
+                                                open => {
+                                                    if self.c.kind == 8 {
+                                                        root.open-decade(self.c.year);
+                                                    } else {
+                                                        root.open-genre(self.c.id);
+                                                    }
                                                 }
                                             }
                                         }

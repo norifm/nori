@@ -10037,10 +10037,15 @@ fn library_shelf(s: &nori_core::overview::LibraryShelf, find: &nori_core::pages:
         I::Albums { v } => (ShelfShape::Cards, v.iter().map(album_card).collect()),
         I::Artists { v } => (ShelfShape::Cards, v.iter().map(artist_card).collect()),
         I::Songs { v } => (ShelfShape::Songs, v.iter().map(song_card).collect()),
-        I::Genres { v } => (ShelfShape::Cards, v.iter().map(genre_card).collect()),
-        I::Decades { v } => (ShelfShape::Cards, v.iter().map(decade_card).collect()),
+        I::Genres { v } => (ShelfShape::Tiles, v.iter().map(genre_card).collect()),
+        I::Decades { v } => (ShelfShape::Tiles, v.iter().map(decade_card).collect()),
     };
-    let found = shown.into_iter().filter(|c| find.keeps(&[c.title.as_str()]));
+    // A mosaic of its albums' covers where it has no picture of its own.
+    let covered = shown.into_iter().zip(s.covers.iter().map(Some).chain(std::iter::repeat(None))).map(|(card, covers)| match covers {
+        Some(covers) if !covers.is_empty() => Card { covers: ModelRc::new(VecModel::from(covers.iter().map(SharedString::from).collect::<Vec<_>>())), ..card },
+        _ => card,
+    });
+    let found = covered.filter(|c| find.keeps(&[c.title.as_str()]));
     Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape }
 }
 
@@ -17038,8 +17043,15 @@ pub(crate) mod tests {
             shelf("Playlists", vec![card("pl-1", "Road trip", "18 songs", 2), card("pl-2", "Late night", "9 songs", 2)]),
             shelf("Albums", vec![card("al-1", "Blue Hour", "Nori Sessions", 0)]),
             shelf("Artists", vec![card("ar-1", "Alpha Waves", "", 1)]),
-            shelf("Decades", vec![card("1990", "1990s", "4 songs", 8)]),
+            Shelf { shape: ShelfShape::Tiles, ..shelf("Genres", vec![Card { covers: ModelRc::new(VecModel::from(vec![SharedString::from("a"), "b".into()])), ..card("Rock", "Rock", "12 songs", 6) }, card("Jazz", "Jazz", "3 songs", 6), card("Pop", "Pop", "1 song", 6)]) },
+            Shelf { shape: ShelfShape::Tiles, ..shelf("Decades", vec![Card { year: 1990, ..card("1990", "1990s", "4 songs", 8) }]) },
         ])));
+        let mosaics = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = mosaics.clone();
+        ui.on_pick_art(move |ids, _| {
+            seen.borrow_mut().push(ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+            Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16))
+        });
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
@@ -17054,6 +17066,12 @@ pub(crate) mod tests {
         press(ui.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
         settled(&ui);
         assert_eq!(opened.get(), 1, "a shelf's title opens its section");
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 1600.0));
+        keep_shot(&settled(&ui), "all-tiles");
+        assert!(mosaics.borrow().iter().any(|ids| ids == &["a", "b"]), "the genre's mosaic: {:?}", mosaics.borrow());
+        assert!(middle(&ui, "1990s").is_some(), "a decade's tile");
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 860.0));
+        settled(&ui);
         choose_option(&ui, "Favorites", 3);
         assert_eq!(picked.get(), (LibrarySort::ByName, false));
         ui.set_library_sort(3);

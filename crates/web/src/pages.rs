@@ -104,7 +104,7 @@ pub enum Ask {
     /// What this browser played, newest first, a page from `after` (none: the newest).
     History { after: Option<HistoryPlace> },
     Starred,
-    /// The Library's All page (`Core::library_overview`): a shelf per section, in order `sort` (a
+    /// The Library's All page (`Client::library_overview`): a shelf per section, in order `sort` (a
     /// `LibrarySort` name), turned around when `reversed`, shuffled by `seed` (one per opening of the page).
     Library {
         #[serde(default)]
@@ -660,9 +660,11 @@ fn page(client: &Client, p: Page) -> Value {
 
 /// The All page: a shelf per Library section the profile offers, each the head of that section in `sort`'s
 /// order (`Core::library_overview`), of the source's pages it takes (`Core::library_overview_reads`), each
-/// read as its own page reads it, and the offline index: `[{ section, kind, items }]`, `section` the
-/// `LibrarySection` its title opens, `items` as that section's page sends them. A read that fails counts as
-/// none, unless no shelf is left.
+/// read as its own page reads it, and the offline index (`Client::library_overview`, which gives playlists
+/// the mosaics of the songs this browser keeps): `[{ section, kind, items, covers }]`, `section` the
+/// `LibrarySection` its title opens, `items` as that section's page sends them, `covers` each item's mosaic
+/// in the items' order as a mix's covers' addresses (empty where its own picture stands). A read that fails
+/// counts as none, unless no shelf is left.
 async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, reversed: bool, seed: u64) -> Result<Value, JsValue> {
     use nori_core::browse::LibrarySort;
     use nori_core::overview::LibraryShelfItems;
@@ -676,7 +678,7 @@ async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, rev
         }
         pages.extend(last);
     }
-    let shelves = core.library_overview(pages, sort, reversed, seed).map_err(|e| error(e.to_string()))?;
+    let shelves = client.clone().library_overview(pages, sort, reversed, seed).map_err(|e| error(e.to_string()))?;
     if let (true, Some(e)) = (shelves.is_empty(), failed) {
         return Err(net_error(e));
     }
@@ -691,7 +693,8 @@ async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, rev
                 LibraryShelfItems::Genres { v } => ("genres", Value::from(genre_tiles(core, v))),
                 LibraryShelfItems::Decades { v } => ("decades", Value::from(decade_values(v))),
             };
-            json!({ "section": format!("{:?}", s.section), "kind": kind, "items": items })
+            let covers: Vec<Vec<String>> = s.covers.iter().map(|m| m.iter().map(|c| cover(core, c, 300)).collect()).collect();
+            json!({ "section": format!("{:?}", s.section), "kind": kind, "items": items, "covers": covers })
         })
         .collect();
     Ok(Value::from(shelves))
