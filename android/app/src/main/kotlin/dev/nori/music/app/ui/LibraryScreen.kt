@@ -520,12 +520,18 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
                 val key = "shelf-" + section.name
                 val more = { onOpen(section) }
                 when (val items = row.items) {
-                    is LibraryShelfItems.Playlists -> playlistShelf(title, items.v, vm, section.name, key, first = i == 0, more = more)
+                    is LibraryShelfItems.Playlists -> playlistShelf(title, items.v, vm, section.name, key, first = i == 0, more = more, covers = row.covers)
                     is LibraryShelfItems.Albums -> shelf(title, items.v, vm, section.name, key, first = i == 0, more = more)
                     is LibraryShelfItems.Artists -> artistShelf(title, items.v, vm, key, i == 0, more)
                     is LibraryShelfItems.Songs -> songColumns(title, items.v, vm, actions, ALL_SONGS, section.name, key, first = i == 0, more = more)
-                    is LibraryShelfItems.Genres -> genreShelf(title, items.v, vm, key, i == 0, more)
-                    is LibraryShelfItems.Decades -> decadeShelf(title, items.v, key, i == 0, more)
+                    is LibraryShelfItems.Genres -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.name }) { g, mosaic, modifier ->
+                        val nav = LocalNav.current
+                        GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, modifier, mosaic)
+                    }
+                    is LibraryShelfItems.Decades -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.start.toInt() }) { d, mosaic, modifier ->
+                        val nav = LocalNav.current
+                        GenreCard(remember(d.start) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier, mosaic)
+                    }
                 }
             }
         }
@@ -560,38 +566,44 @@ private fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
     }
 }
 
-/** The All page's genres as Search's tiles, in a row. */
-private fun androidx.compose.foundation.lazy.LazyListScope.genreShelf(
-    title: String, genres: List<dev.nori.music.ffi.library.GenreTile>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
+/**
+ * The All page's genres and decades: Search's genre tiles, in two rows scrolled sideways as Home's tiles are,
+ * each drawn by [tile] with its mosaic (the core's [covers], in the items' order), empty where its own cover stands.
+ */
+private fun <T> androidx.compose.foundation.lazy.LazyListScope.tileShelf(
+    title: String, items: List<T>, covers: List<List<String>>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
+    id: (T) -> Any, tile: @Composable (item: T, mosaic: List<String>, modifier: Modifier) -> Unit,
 ) {
-    item(key = key, contentType = "genre-shelf") {
-        val nav = LocalNav.current
+    item(key = key, contentType = "genre-tiles") {
+        val tiles = remember(items, covers) { items.mapIndexed { i, item -> item to covers.getOrNull(i) } }
+        // One row for a single tile, so the shelf below follows close.
+        val rows = if (items.size < 2) 1 else 2
         Column(itemMotion()) {
             SectionTitle(title, onMore = more, first = first)
-            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(genres.firstOrNull()?.name), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
-                items(genres, key = { it.name }, contentType = { "genre" }) { g ->
-                    GenreCard(g, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, itemMotion().width(GRID_MIN))
-                }
+            androidx.compose.foundation.lazy.grid.LazyHorizontalGrid(
+                GridCells.Fixed(rows),
+                Modifier.remoteRestores().bleedsToEdges().height(GENRE_TILE * rows + GRID_GAP * (rows - 1)),
+                rememberGridShelfState(items.firstOrNull()?.let(id)),
+                contentPadding = edgePadding(horizontal = Space.gutter),
+                horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
+                verticalArrangement = Arrangement.spacedBy(GRID_GAP),
+            ) {
+                gridItems(tiles, key = { id(it.first) }, contentType = { "genre" }) { (item, ids) -> tile(item, mosaicUrls(ids, vm), itemMotion().width(GRID_MIN)) }
             }
         }
     }
 }
 
-/** The All page's decades as Search's chips, in a row. */
-private fun androidx.compose.foundation.lazy.LazyListScope.decadeShelf(
-    title: String, decades: List<dev.nori.music.ffi.library.Decade>, key: String, first: Boolean, more: () -> Unit,
-) {
-    item(key = key, contentType = "decade-shelf") {
-        val nav = LocalNav.current
-        Column(itemMotion()) {
-            SectionTitle(title, onMore = more, first = first)
-            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(decades.firstOrNull()?.start), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(decades, key = { it.start.toInt() }) { d ->
-                    Chip(remember(d.start) { say.decade(d.start.toInt()) }, selected = true, modifier = itemMotion()) { nav.decade(d.start.toInt()) }
-                }
-            }
-        }
+/** [rememberShelfState] for a shelf of tiles in rows: it stays at its start when items come in ahead of its [first]. */
+@Composable
+private fun rememberGridShelfState(first: Any?): androidx.compose.foundation.lazy.grid.LazyGridState {
+    val state = rememberLazyGridState()
+    val shown = remember { arrayOf(first) }
+    if (shown[0] != first) {
+        if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0)
+        shown[0] = first
     }
+    return state
 }
 
 /** The narrowest a card is on a wide screen, and the gap between cards: the grid of the Albums page and of a home row's full view. */

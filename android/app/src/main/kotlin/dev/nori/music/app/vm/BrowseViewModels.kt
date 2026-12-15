@@ -733,7 +733,7 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
 
 /**
  * The Library's All page: a shelf for each section the profile offers, the head of that section in the
- * page's one order (the core's `library_overview`). The core says which pages the shelves take
+ * page's one order (the client's `library_overview`). The core says which pages the shelves take
  * (`library_overview_reads`); each is read stored first, then from the server, and the shelves are made
  * again as each arrives.
  */
@@ -791,8 +791,10 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
             // Which pages, of the profile as it is now: the albums read follows the order.
             val reads = core.libraryOverviewReads(sort)
             val pages = if (reads.isEmpty()) flowOf(emptyList<Page>()) else combine(reads.map { pagesOf(it) }) { it.filterNotNull() }
+            // The client's, not the core's: it fills the playlists' mosaics from the songs the device keeps.
+            val client = nori.client
             // The shelves the index fills are made again as a sync changes it.
-            combine(pages, pins, nori.library.indexVersion) { read, _, _ -> Shelves(choice, core.libraryOverview(read, sort, choice.reversed, seed)) }
+            combine(pages, pins, nori.library.indexVersion) { read, _, _ -> Shelves(choice, client.libraryOverview(read, sort, choice.reversed, seed)) }
         }
         // Made by the core off the main thread: asking it there would open the profile on it.
         .flowOn(Dispatchers.IO).asLoad()

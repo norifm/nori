@@ -269,7 +269,10 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.shelf(
     }
 }
 
-/** Playlists laid out as the albums are, so a shelf of them reads as the same kind of thing. */
+/**
+ * Playlists laid out as the albums are, so a shelf of them reads as the same kind of thing. [covers]: each
+ * playlist's mosaic, in their order, drawn in place of its cover where there is one (the core's `LibraryShelf`).
+ */
 internal fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
     title: String,
     playlists: List<dev.nori.music.ffi.model.Playlist>,
@@ -278,21 +281,28 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
     key: String = route,
     first: Boolean = false,
     more: (() -> Unit)? = null,
+    covers: List<List<String>> = emptyList(),
 ) {
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = more ?: { nav.homeRow(route, (vm as? HomeViewModel)?.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
+                itemsIndexed(playlists, key = { _, p -> p.rowKey }, contentType = { _, _ -> "playlist" }) { i, p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
+                    val mosaic = mosaicUrls(covers.getOrNull(i), vm)
                     val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, mosaic = mosaic)
                 }
             }
         }
     }
 }
+
+/** A mosaic's covers ([ids], the core's) as addresses: the list rendition, as a mix's, so they are cache hits. */
+@Composable
+internal fun mosaicUrls(ids: List<String>?, vm: dev.nori.music.app.vm.NoriViewModel): List<String> =
+    remember(ids) { ids.orEmpty().mapNotNull { vm.cover(it, CoverSize.ROW) } }
 
 /**
  * A list's scroll state that stays at its start when items come in ahead of its [first] (an album just
