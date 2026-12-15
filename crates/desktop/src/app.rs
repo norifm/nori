@@ -3034,9 +3034,17 @@ impl App {
             self.sync.stop();
         }
         nori_host::page_shown(&format!("{view:?}"));
-        // The search page's field is the top pill's.
+        // The search page's field is the top pill's: it takes the keys, but on a search Back returns to with
+        // something of it chosen, which the keys move on from.
         if let Some(top) = &self.top {
-            if view == View::Search { top.invoke_focus_search() } else { top.invoke_end_search() }
+            if view == View::Search && at.chosen.is_none() {
+                top.invoke_focus_search();
+            } else {
+                top.invoke_end_search();
+            }
+        }
+        if view == View::Search && at.chosen.is_some() {
+            ui.invoke_take_keys();
         }
         if view == View::Search && self.top.as_ref().is_none_or(|t| t.get_search_text().trim().is_empty()) {
             self.search_edited("");

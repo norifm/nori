@@ -149,6 +149,9 @@ shortcuts() {
   check "  where Enter opens one" wait_until 10 view_is Page
   xdotool key BackSpace
   check "Backspace from the album returns to what search found, the album chosen still" wait_until 10 back_on_search
+  # The keys stay with the page, not the search field: 1 goes Home rather than being typed.
+  xdotool key 1
+  check "  where the keys go on from it" wait_until 10 view_is Home
 }
 
 hidden_playback() {
