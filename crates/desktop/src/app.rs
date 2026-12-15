@@ -26,6 +26,7 @@ use nori_look::cover::CoverColours;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 
 use crate::compositor::{Compositor, Focus, Raised};
+use crate::keyed::{list_key, unchoose};
 use crate::keys;
 use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, PlaylistInput, Req, Session, Tx};
 use nori_core::menus::PlaylistRefusal;
@@ -1040,7 +1041,7 @@ fn to_main_with<A>(ui: &AppWindow, f: impl Fn(&AppWindow, A) + 'static) -> impl 
 }
 
 /// Where in the main window a menu asked for at `x` in the player pill opens: above the pill.
-fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
+pub(crate) fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
     let chrome = m.global::<crate::Chrome>();
     (chrome.get_player_x() + x, chrome.get_window_height() - chrome.get_bottom_room())
 }
@@ -1811,499 +1812,6 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
         NowPlaying | Shortcuts => return false,
         Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick => return list_key(m, action),
         Quit => unreachable!(),
-    }
-    true
-}
-
-/// The page's list the keys move in: the main list of what the page shows.
-enum Keyed {
-    /// Songs, and the list `song` knows them by: 0 a page's (each row by its own index), 1 the songs' views, 2
-    /// the search's.
-    Songs(i32, ModelRc<crate::SongRow>),
-    Cards(ModelRc<crate::Card>),
-    /// The artists' column: Enter shows the artist beside it, and again opens its page (a click and a double
-    /// click).
-    Artists(ModelRc<crate::Card>),
-    /// A page of sections, top to bottom.
-    Sections(SectionsOf, Vec<Section>),
-    /// The genres by name: Enter opens one, and x, X, a and A play or queue it as its menu does.
-    Genres(ModelRc<crate::Card>),
-    /// The decades: Enter opens one.
-    Decades(ModelRc<crate::DecadeLine>),
-    /// The folders' explorer, its tree beside the folder shown ([`folder_key`]).
-    Folders,
-}
-
-/// The pages of sections.
-#[derive(Clone, Copy)]
-enum SectionsOf {
-    /// For you, then a section per shelf.
-    Home,
-    /// The search's All: the top result, the songs, then the albums, artists and playlists found.
-    Search,
-}
-
-/// A section of a page of them: a shelf `rows` items high that scrolls sideways, filled a column at a time,
-/// or a list down the page (one column, `rows` its length). Up and down move along a column and on to the
-/// next section; left and right along a shelf.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Section {
-    len: usize,
-    rows: usize,
-}
-
-impl Section {
-    fn shelf(len: usize, rows: usize) -> Self {
-        Section { len, rows: rows.max(1) }
-    }
-
-    fn column(len: usize) -> Self {
-        Section { len, rows: len.max(1) }
-    }
-
-    fn columns(&self) -> usize {
-        self.len.div_ceil(self.rows)
-    }
-
-    /// The item at `column` (as near as it has), at its top or its foot.
-    fn at_column(&self, column: usize, foot: bool) -> usize {
-        let column = column.min(self.columns().saturating_sub(1));
-        let rows = (self.len - column * self.rows).min(self.rows);
-        column * self.rows + if foot { rows - 1 } else { 0 }
-    }
-}
-
-/// Where `action` moves the item `at` of section `on` among `sections` (None: nothing chosen yet), as
-/// (section, item); None where the key has nothing to move (left and right in a list: they seek).
-fn section_step(sections: &[Section], on: Option<(usize, usize)>, action: keys::Action) -> Option<(usize, usize)> {
-    use keys::Action::*;
-    let filled = |s: &usize| sections[*s].len > 0;
-    let first = (0..sections.len()).find(filled)?;
-    let last = (0..sections.len()).rfind(filled)?;
-    let Some((on, at)) = on else {
-        return match action {
-            Bottom => Some((last, sections[last].len - 1)),
-            Up | Down | PageUp | PageDown | Top => Some((first, 0)),
-            _ => None,
-        };
-    };
-    let here = sections[on];
-    let (column, row) = (at / here.rows, at % here.rows);
-    let next = (on + 1..sections.len()).find(filled);
-    let before = (0..on).rfind(filled);
-    Some(match action {
-        Top => (first, 0),
-        Bottom => (last, sections[last].len - 1),
-        Down if row + 1 < here.rows && at + 1 < here.len => (on, at + 1),
-        Up if row > 0 => (on, at - 1),
-        Down => next.map_or((on, at), |s| (s, sections[s].at_column(column, false))),
-        Up => before.map_or((on, at), |s| (s, sections[s].at_column(column, true))),
-        PageDown => next.map_or((on, at), |s| (s, sections[s].at_column(column, false))),
-        PageUp => before.map_or((on, 0), |s| (s, sections[s].at_column(column, false))),
-        Left | Right if here.columns() < 2 => return None,
-        Left if column > 0 => (on, at - here.rows),
-        Right if column + 1 < here.columns() => (on, (at + here.rows).min(here.len - 1)),
-        Left | Right => (on, at),
-        _ => return None,
-    })
-}
-
-impl Keyed {
-    fn of(m: &AppWindow) -> Option<Keyed> {
-        if m.get_full_player() || !m.get_pages_shown() {
-            return None;
-        }
-        Some(match m.get_view() {
-            View::Songs | View::Favorites | View::History => Keyed::Songs(1, m.get_songs()),
-            View::Downloads if m.get_downloads_picked() < 0 || m.get_downloads_picked() == 2 => Keyed::Songs(1, m.get_songs()),
-            View::Page => Keyed::Songs(0, m.get_page_songs()),
-            View::Search if m.get_search_picked() == 0 => Keyed::Songs(2, m.get_search_songs()),
-            View::All => Keyed::Cards(m.get_library_cards()),
-            View::Shelf => Keyed::Cards(m.get_shelf_cards()),
-            View::Albums if !m.get_albums_in_rows() => Keyed::Cards(m.get_albums()),
-            View::Artists => Keyed::Artists(m.get_artists()),
-            View::Home => {
-                let picks = if m.get_picks_loaded() { m.get_picks().row_count() } else { 0 };
-                let shelves = m.get_shelves();
-                let shelves = shelves.iter().map(|shelf| {
-                    let rows = match shelf.shape {
-                        ShelfShape::Tiles => 2,
-                        ShelfShape::Songs => 3,
-                        ShelfShape::Cards => 1,
-                    };
-                    Section::shelf(if shelf.loaded { shelf.cards.row_count() } else { 0 }, rows)
-                });
-                Keyed::Sections(SectionsOf::Home, std::iter::once(Section::shelf(picks, 1)).chain(shelves).collect())
-            }
-            View::Search if m.get_search_picked() < 0 => Keyed::Sections(
-                SectionsOf::Search,
-                vec![
-                    Section::shelf(m.get_search_has_top() as usize, 1),
-                    Section::column(m.get_search_songs().row_count()),
-                    Section::shelf(m.get_search_albums().row_count(), 1),
-                    Section::shelf(m.get_search_artists().row_count(), 1),
-                    Section::shelf(m.get_search_playlists().row_count(), 1),
-                ],
-            ),
-            View::Search if m.get_search_picked() == 1 => Keyed::Cards(m.get_search_albums()),
-            View::Search if m.get_search_picked() == 2 => Keyed::Cards(m.get_search_artists()),
-            View::Search if m.get_search_picked() == 3 => Keyed::Cards(m.get_search_playlists()),
-            View::Playlists if m.get_shared_playlists().row_count() == 0 => Keyed::Cards(m.get_playlists()),
-            View::Genres => Keyed::Genres(m.get_genres()),
-            View::Decades => Keyed::Decades(m.get_decades()),
-            View::Folders => Keyed::Folders,
-            _ => return None,
-        })
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Keyed::Songs(_, rows) => rows.row_count(),
-            Keyed::Cards(cards) | Keyed::Artists(cards) | Keyed::Genres(cards) => cards.row_count(),
-            Keyed::Decades(decades) => decades.row_count(),
-            Keyed::Sections(_, sections) => sections.iter().map(|s| s.len).sum(),
-            // Two lists, which `folder_key` reads.
-            Keyed::Folders => 0,
-        }
-    }
-}
-
-/// A key of the page's list (keys.rs's `Group::List`): moves what is chosen, or acts on it. False where it
-/// has nothing to do, so the key does what it does elsewhere: an arrow seeks, Escape goes back.
-fn list_key(m: &AppWindow, action: keys::Action) -> bool {
-    use keys::Action::*;
-    let pick = m.global::<crate::KeyPick>();
-    let keyed = Keyed::of(m);
-    match &keyed {
-        Some(Keyed::Sections(of, sections)) => return section_key(m, *of, sections, action),
-        Some(Keyed::Folders) => return folder_key(m, action),
-        _ => {}
-    }
-    let len = keyed.as_ref().map_or(0, Keyed::len);
-    // A list that changed under it (a filter, a new order) may have fewer rows than the one chosen.
-    let at = Some(pick.get_at()).filter(|&at| at >= 0 && (at as usize) < len);
-    match (action, &keyed, at) {
-        (Star | Menu, _, None) => return playing_song_key(m, action),
-        // Play and Shuffle with nothing chosen: the page's own buttons.
-        (PlayAll | ShuffleAll, _, None) if m.get_view() == View::Page => m.invoke_play_page(action == ShuffleAll),
-        (Unpick, _, Some(_)) => pick.set_at(-1),
-        (_, None, _) | (Unpick | Open | Enqueue | PlayNext | PlayAll | ShuffleAll, _, None) => return false,
-        // Left and right move along a grid's row once a card is chosen; in a list of songs they seek.
-        (Left | Right, Some(Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Genres(_) | Keyed::Decades(_)), _) | (Left | Right, _, None) => return false,
-        (Up | Down | Left | Right | PageUp | PageDown | Top | Bottom, Some(keyed), at) => {
-            if len == 0 {
-                return false;
-            }
-            let columns = match keyed {
-                Keyed::Cards(_) => pick.get_columns().max(1),
-                Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Sections(..) | Keyed::Genres(_) | Keyed::Decades(_) | Keyed::Folders => 1,
-            };
-            // A page: the rows the window shows, less one to keep the place.
-            let chrome = m.global::<crate::Chrome>();
-            let seen = chrome.get_window_height() - chrome.get_top_room() - chrome.get_bottom_room();
-            let row = if columns > 1 { chrome.get_window_width() / columns as f32 + 70.0 } else { 56.0 };
-            let page = columns * ((seen / row) as i32 - 1).max(1);
-            let to = match (action, at) {
-                // The first key chooses the first row (End the last).
-                (Bottom, _) => len as i32 - 1,
-                (_, None) | (Top, _) => 0,
-                (Up, Some(at)) => at - columns,
-                (Down, Some(at)) => at + columns,
-                (Left, Some(at)) => at - 1,
-                (Right, Some(at)) => at + 1,
-                (PageUp, Some(at)) => at - page,
-                (PageDown, Some(at)) => at + page,
-                _ => unreachable!(),
-            };
-            // Down from the row before a shorter last one, past its end, goes to its last card; otherwise a grid's
-            // row that the step would leave stays where it is.
-            let last = len as i32 - 1;
-            let to = match (action, at) {
-                (Down, Some(at)) if to > last && at / columns < last / columns => last,
-                (Up | Down, _) if to < 0 || to > last => at.unwrap_or(0),
-                _ => to.clamp(0, last),
-            };
-            pick.set_at(to);
-        }
-        // A decade has no menu.
-        (Menu, Some(Keyed::Decades(_)), Some(_)) => return false,
-        (Menu, _, Some(_)) => ask_menu(m),
-        (Open, Some(Keyed::Cards(_)), Some(_)) => pick.set_open_asked(pick.get_open_asked().wrapping_add(1)),
-        (Open, Some(Keyed::Artists(cards)), Some(at)) => {
-            let Some(card) = cards.row_data(at as usize) else { return false };
-            if m.get_artist_chosen() == card.id {
-                m.invoke_open_artist(card);
-            } else {
-                m.invoke_choose_artist(card.id, card.source);
-            }
-        }
-        (Open, Some(Keyed::Genres(genres)), Some(at)) => {
-            let Some(genre) = genres.row_data(at as usize) else { return false };
-            m.invoke_open_genre(genre.id);
-        }
-        (Open, Some(Keyed::Decades(decades)), Some(at)) => {
-            let Some(decade) = decades.row_data(at as usize) else { return false };
-            m.invoke_open_decade(decade.start);
-        }
-        (PlayAll | ShuffleAll | Enqueue | PlayNext, Some(Keyed::Cards(cards) | Keyed::Artists(cards) | Keyed::Genres(cards)), Some(at)) => {
-            let Some(card) = cards.row_data(at as usize) else { return false };
-            return card_key(m, &card, action);
-        }
-        // Shuffle on a page's song: the page shuffled, as its button.
-        (ShuffleAll, Some(Keyed::Songs(0, _)), Some(_)) => m.invoke_play_page(true),
-        (_, Some(Keyed::Songs(list, rows)), Some(at)) => {
-            let (Some(row), Some(how)) = (rows.row_data(at as usize), song_how(action)) else { return false };
-            m.invoke_song(*list, if *list == 0 { row.index } else { at }, row.id, how);
-        }
-        _ => return false,
-    }
-    true
-}
-
-/// What `action` does to a song, as a line of its menu (`SongGo::kind`, `menu_lines`); -1 plays from it.
-fn song_how(action: keys::Action) -> Option<i32> {
-    use keys::Action::*;
-    match action {
-        Open | PlayAll => Some(-1),
-        PlayNext => Some(5),
-        Enqueue => Some(6),
-        Star => Some(0),
-        _ => None,
-    }
-}
-
-/// x, X, a or A on a card (an album, an artist, a playlist, a mix): it plays, shuffled, or goes in the
-/// queue, as its menu's lines do.
-fn card_key(m: &AppWindow, card: &crate::Card, action: keys::Action) -> bool {
-    use keys::Action::*;
-    let (kind, id, source, mixed) = (card.kind, card.id.clone(), card.source.clone(), card.mixed);
-    match action {
-        PlayAll | ShuffleAll => m.invoke_play_card(kind, id, source, mixed, action == ShuffleAll),
-        Enqueue | PlayNext => m.invoke_queue_card(kind, id, source, mixed, action == PlayNext),
-        _ => return false,
-    }
-    true
-}
-
-/// The menu of what the keys chose opens, its first line lit for the keys to move on from.
-fn ask_menu(m: &AppWindow) {
-    m.global::<crate::MenuKeys>().set_start(0);
-    let pick = m.global::<crate::KeyPick>();
-    pick.set_menu_asked(pick.get_menu_asked().wrapping_add(1));
-}
-
-/// With nothing chosen, f favorites the song playing and m opens its menu, as the player's buttons do.
-fn playing_song_key(m: &AppWindow, action: keys::Action) -> bool {
-    match action {
-        keys::Action::Star if m.get_has_song() => m.invoke_star(),
-        keys::Action::Menu if m.get_has_song() => {
-            let (x, y) = over_pill(m, 60.0);
-            m.global::<crate::MenuKeys>().set_start(0);
-            m.invoke_song_menu_at(x, y);
-        }
-        _ => return false,
-    }
-    true
-}
-
-/// A key of a page of sections ([`section_step`]): moves what is chosen, or acts on it, as a click on it
-/// does.
-fn section_key(m: &AppWindow, of: SectionsOf, sections: &[Section], action: keys::Action) -> bool {
-    use keys::Action::*;
-    let pick = m.global::<crate::KeyPick>();
-    let on = usize::try_from(pick.get_section()).ok().zip(usize::try_from(pick.get_at()).ok()).filter(|&(s, at)| sections.get(s).is_some_and(|s| at < s.len));
-    let Some((section, at)) = on else {
-        return match action {
-            Star | Menu => playing_song_key(m, action),
-            _ => section_step(sections, None, action).map(|to| choose(m, to)).is_some(),
-        };
-    };
-    match action {
-        Unpick => pick.set_at(-1),
-        Menu => ask_menu(m),
-        Open | Enqueue | PlayNext | Star | PlayAll | ShuffleAll => return section_act(m, of, section, at, action),
-        _ => return section_step(sections, on, action).map(|to| choose(m, to)).is_some(),
-    }
-    true
-}
-
-/// Chooses item `at` of section `section`.
-fn choose(m: &AppWindow, (section, at): (usize, usize)) {
-    let pick = m.global::<crate::KeyPick>();
-    pick.set_section(section as i32);
-    pick.set_at(at as i32);
-}
-
-/// Enter, a, A or f on item `at` of section `section`: what a click on it does (a song plays from it), or
-/// what its menu's line does. False where it has no such thing (an album has no favorite here).
-fn section_act(m: &AppWindow, of: SectionsOf, section: usize, at: usize, action: keys::Action) -> bool {
-    use keys::Action::*;
-    let open = |card: crate::Card| match card.kind {
-        1 => m.invoke_open_artist(card),
-        2 => m.invoke_open_playlist(card),
-        _ => m.invoke_open_album(card),
-    };
-    match (of, section) {
-        (SectionsOf::Home, 0) => {
-            let Some(mix) = m.get_picks().row_data(at) else { return false };
-            if action != Open {
-                return card_key(m, &crate::Card { kind: 4, id: mix.id, title: mix.title, ..Default::default() }, action);
-            }
-            m.invoke_open_mix(mix.id);
-        }
-        (SectionsOf::Home, shelf) => {
-            let Some(row) = m.get_shelves().row_data(shelf - 1) else { return false };
-            let Some(card) = row.cards.row_data(at) else { return false };
-            if row.shape == ShelfShape::Songs || card.kind == 3 {
-                let Some(how) = song_how(action) else { return false };
-                m.invoke_home_song(shelf as i32 - 1, at as i32, how);
-            } else if action == Open {
-                open(card);
-            } else {
-                return card_key(m, &card, action);
-            }
-        }
-        (SectionsOf::Search, 0) if action == Open => m.invoke_search_top_open(),
-        (SectionsOf::Search, 0) if action == PlayAll => m.invoke_search_top_play(),
-        (SectionsOf::Search, 1) => {
-            let (Some(row), Some(how)) = (m.get_search_songs().row_data(at), song_how(action)) else { return false };
-            m.invoke_song(2, at as i32, row.id, how);
-        }
-        (SectionsOf::Search, found @ 2..=4) => {
-            let cards = match found {
-                2 => m.get_search_albums(),
-                3 => m.get_search_artists(),
-                _ => m.get_search_playlists(),
-            };
-            let Some(card) = cards.row_data(at) else { return false };
-            if action != Open {
-                return card_key(m, &card, action);
-            }
-            open(card);
-        }
-        _ => return false,
-    }
-    true
-}
-
-/// Where the keys stand in the folders' explorer (`KeyPick.section`): on its tree, or on the folder shown beside
-/// it, its subfolders and then its songs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum FolderPane {
-    Tree = 0,
-    Shown = 1,
-}
-
-/// What a key does in the folders' explorer.
-#[derive(Debug, PartialEq)]
-enum FolderMove {
-    /// Chooses the row of that pane.
-    To(FolderPane, usize),
-    /// Opens or closes the tree's folder at the row.
-    Fold(usize),
-    /// Nothing, but the key is taken: → on a folder with nothing to open is not a seek.
-    Stay,
-}
-
-/// Where `action` leads from row `at` of `pane` (None: nothing chosen there yet) in the folders' explorer: its
-/// `tree`, and the `shown` rows of the folder shown; a page is `page` rows. In the tree → opens a folder and
-/// then steps into it, ← closes it and then steps out to the one holding it, as file managers' trees do; from
-/// the folder shown ← returns to the tree, on the folder shown. None where the key does nothing here (→ beside
-/// the songs seeks, as in any list of them).
-fn folder_step(tree: &[crate::FolderNode], shown: usize, pane: FolderPane, at: Option<usize>, page: usize, action: keys::Action) -> Option<FolderMove> {
-    use keys::Action::*;
-    use FolderPane::*;
-    let len = match pane {
-        Tree => tree.len(),
-        Shown => shown,
-    };
-    let back_to_tree = || FolderMove::To(Tree, tree.iter().position(|n| n.selected).unwrap_or(0));
-    let Some(at) = at else {
-        return match action {
-            Left if pane == Shown && !tree.is_empty() => Some(back_to_tree()),
-            Up | Down | PageUp | PageDown | Top if len > 0 => Some(FolderMove::To(pane, 0)),
-            Bottom if len > 0 => Some(FolderMove::To(pane, len - 1)),
-            _ => None,
-        };
-    };
-    let last = len - 1;
-    Some(match (action, pane) {
-        (Up, _) => FolderMove::To(pane, at.saturating_sub(1)),
-        (Down, _) => FolderMove::To(pane, (at + 1).min(last)),
-        (PageUp, _) => FolderMove::To(pane, at.saturating_sub(page)),
-        (PageDown, _) => FolderMove::To(pane, (at + page).min(last)),
-        (Top, _) => FolderMove::To(pane, 0),
-        (Bottom, _) => FolderMove::To(pane, last),
-        (Right, Tree) => {
-            let node = &tree[at];
-            match (node.has_children, node.expanded) {
-                (true, false) => FolderMove::Fold(at),
-                (true, true) if at < last && tree[at + 1].depth > node.depth => FolderMove::To(Tree, at + 1),
-                _ => FolderMove::Stay,
-            }
-        }
-        (Left, Tree) if tree[at].expanded => FolderMove::Fold(at),
-        (Left, Tree) => tree[..at].iter().rposition(|n| n.depth < tree[at].depth).map_or(FolderMove::Stay, |up| FolderMove::To(Tree, up)),
-        (Left, Shown) if !tree.is_empty() => back_to_tree(),
-        _ => return None,
-    })
-}
-
-/// A key of the folders' explorer ([`folder_step`]): moves what is chosen, or acts on it. Enter on the tree
-/// shows its folder and leads the keys to it, ↓ then choosing its first row; on a subfolder it opens it, on a
-/// song it plays from it.
-fn folder_key(m: &AppWindow, action: keys::Action) -> bool {
-    use keys::Action::*;
-    let pick = m.global::<crate::KeyPick>();
-    let tree: Vec<crate::FolderNode> = m.get_folder_tree().iter().collect();
-    let (children, songs) = (m.get_folder_children(), m.get_folder_songs());
-    let shown = if m.get_folder_chosen().is_empty() { 0 } else { children.row_count() + songs.row_count() };
-    let pane = if pick.get_section() == FolderPane::Shown as i32 { FolderPane::Shown } else { FolderPane::Tree };
-    let len = if pane == FolderPane::Tree { tree.len() } else { shown };
-    let at = usize::try_from(pick.get_at()).ok().filter(|&at| at < len);
-    let folder = |id: SharedString, source: SharedString, title: SharedString| crate::Card { kind: 7, id, source, title, ..Default::default() };
-    match (action, pane, at) {
-        (Star | Menu, _, None) => return playing_song_key(m, action),
-        (Unpick, _, Some(_)) => pick.set_at(-1),
-        (Menu, _, Some(_)) => ask_menu(m),
-        (Open, FolderPane::Tree, Some(at)) => {
-            let node = &tree[at];
-            m.invoke_choose_folder(node.id.clone(), node.source.clone());
-            pick.set_section(FolderPane::Shown as i32);
-            pick.set_at(-1);
-        }
-        (Enqueue | PlayNext | PlayAll | ShuffleAll, FolderPane::Tree, Some(at)) => {
-            let node = &tree[at];
-            return card_key(m, &folder(node.id.clone(), node.source.clone(), node.name.clone()), action);
-        }
-        (Open | Enqueue | PlayNext | PlayAll | ShuffleAll, FolderPane::Shown, Some(at)) if at < children.row_count() => {
-            let Some(child) = children.row_data(at) else { return false };
-            if action != Open {
-                return card_key(m, &folder(child.id, child.source, child.title), action);
-            }
-            m.invoke_open_subfolder(child.id, child.source);
-            pick.set_at(-1);
-        }
-        // X on a song shuffles the folder it is in, as on a page's song.
-        (ShuffleAll, FolderPane::Shown, Some(_)) => {
-            let Some(here) = m.get_folder_crumbs().iter().last() else { return false };
-            return card_key(m, &folder(here.id, here.source, here.name), action);
-        }
-        (Open | Enqueue | PlayNext | PlayAll | Star, FolderPane::Shown, Some(at)) => {
-            let (Some(row), Some(how)) = (songs.row_data(at - children.row_count()), song_how(action)) else { return false };
-            m.invoke_song(6, row.index, row.id, how);
-        }
-        (Open | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick, _, _) => return false,
-        _ => {
-            let chrome = m.global::<crate::Chrome>();
-            let page = (((chrome.get_window_height() - chrome.get_top_room() - chrome.get_bottom_room()) / 40.0) as usize).saturating_sub(1).max(1);
-            match folder_step(&tree, shown, pane, at, page, action) {
-                Some(FolderMove::To(pane, at)) => choose(m, (pane as usize, at)),
-                Some(FolderMove::Fold(at)) => m.invoke_toggle_folder(tree[at].id.clone(), tree[at].source.clone()),
-                Some(FolderMove::Stay) => {}
-                None => return false,
-            }
-        }
     }
     true
 }
@@ -5407,7 +4915,7 @@ impl App {
         if !ui.get_search_preview_open() {
             // On the search's page, down leaves the field for the first of what it found, where the keys move on.
             if by > 0 && ui.get_view() == View::Search {
-                ui.global::<crate::KeyPick>().set_at(-1);
+                unchoose(&ui);
                 if list_key(&ui, keys::Action::Down) {
                     if let Some(top) = &self.top {
                         top.invoke_end_search();
@@ -10793,34 +10301,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Up and down go along a column and on to the next section with anything in it, at the column they left;
-    /// left and right go along a shelf, and in a list leave the arrows to seek.
-    #[test]
-    fn the_keys_step_through_sections() {
-        use keys::Action::*;
-        // A top result, three songs down the page, a shelf of five, an empty one, five tiles two high.
-        let sections = [Section::shelf(1, 1), Section::column(3), Section::shelf(5, 1), Section::shelf(0, 1), Section::shelf(5, 2)];
-        let step = |on, action| section_step(&sections, on, action);
-        assert_eq!(step(None, Down), Some((0, 0)), "the first key chooses the first");
-        assert_eq!(step(None, Bottom), Some((4, 4)));
-        assert_eq!(step(None, Left), None, "with nothing chosen the arrows seek");
-        assert_eq!(step(Some((0, 0)), Down), Some((1, 0)));
-        assert_eq!(step(Some((1, 0)), Down), Some((1, 1)), "down the songs");
-        assert_eq!(step(Some((1, 2)), Down), Some((2, 0)));
-        assert_eq!(step(Some((1, 1)), Left), None, "a list's arrows seek");
-        assert_eq!(step(Some((2, 0)), Right), Some((2, 1)));
-        assert_eq!(step(Some((2, 0)), Left), Some((2, 0)), "the shelf's first stays");
-        assert_eq!(step(Some((2, 4)), Right), Some((2, 4)));
-        assert_eq!(step(Some((2, 3)), Down), Some((4, 4)), "past the empty shelf, to the tiles' third column");
-        assert_eq!(step(Some((4, 0)), Down), Some((4, 1)), "down a column of tiles");
-        assert_eq!(step(Some((4, 1)), Right), Some((4, 3)));
-        assert_eq!(step(Some((4, 3)), Right), Some((4, 4)), "to the last column, shorter");
-        assert_eq!(step(Some((4, 1)), Down), Some((4, 1)), "the last section's foot stays");
-        assert_eq!(step(Some((4, 4)), Up), Some((2, 2)), "up to the shelf's column");
-        assert_eq!(step(Some((2, 0)), Up), Some((1, 2)), "up into the songs from their foot");
-        assert_eq!(step(Some((4, 1)), Top), Some((0, 0)));
-    }
-
     /// The search's All: the top result, the songs, then a shelf of each kind, each opened or played as a click
     /// does; down from the search field leads into them.
     #[test]
@@ -10897,6 +10377,90 @@ pub(crate) mod tests {
         let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
         assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
         assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+    }
+
+    /// Every page the keys move in answers them alike: ↓ chooses the first row and End the last, each drawn
+    /// as the one selected and in the window; Escape lets go. A page added to `Keyed::of` belongs here.
+    #[test]
+    fn every_list_answers_the_keys_alike() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        heard(&ui);
+        let many = |what: &str, kind: i32| cards((1..=60).map(|n| Card { title: format!("{what} {n}").into(), id: format!("{what}{n}").into(), kind, ..Default::default() }));
+        let songs = |n: usize| song_rows(&(1..=n).map(|i| format!("Song {i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        ui.set_songs(songs(80));
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(songs(80));
+        ui.set_search_songs(songs(5));
+        ui.set_search_has_top(true);
+        ui.set_search_top(Card { title: "Alpha Waves".into(), kind: 1, ..Default::default() });
+        ui.set_search_albums(many("Found", 0));
+        ui.set_search_artists(many("Singer", 1));
+        ui.set_search_playlists(many("List", 2));
+        ui.set_library_cards(many("Pinned", 0));
+        ui.set_shelf_cards(many("Fed", 0));
+        ui.set_albums(many("Album", 0));
+        ui.set_artists(many("Artist", 1));
+        ui.set_playlists(many("Playlist", 2));
+        ui.set_genres(many("Genre", 6));
+        ui.set_decades(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
+        ui.set_picks_loaded(true);
+        ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        ui.set_shelves(ModelRc::new(VecModel::from((0..6).map(|i| shelf(&format!("Shelf{i}"), if i % 2 == 0 { ShelfShape::Cards } else { ShelfShape::Songs }, 9)).collect::<Vec<_>>())));
+        let node = |i: usize| crate::FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
+        ui.set_folder_tree(ModelRc::new(VecModel::from((0..40).map(node).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        let selected = |ui: &AppWindow| {
+            i_slint_backend_testing::ElementQuery::from_root(ui)
+                .match_predicate(|e| e.accessible_item_selected() == Some(true))
+                .find_all()
+                .into_iter()
+                .filter(|e| e.is_valid() && e.size().height > 0.0)
+                .map(|e| (e.absolute_position().y, e.absolute_position().y + e.size().height))
+                .collect::<Vec<_>>()
+        };
+        let pages = [
+            (View::Songs, -1),
+            (View::Favorites, -1),
+            (View::History, -1),
+            (View::Downloads, -1),
+            (View::Page, -1),
+            (View::Search, -1),
+            (View::Search, 0),
+            (View::Search, 1),
+            (View::Search, 2),
+            (View::Search, 3),
+            (View::All, -1),
+            (View::Shelf, -1),
+            (View::Albums, -1),
+            (View::Artists, -1),
+            (View::Playlists, -1),
+            (View::Home, -1),
+            (View::Genres, -1),
+            (View::Decades, -1),
+            (View::Folders, -1),
+        ];
+        for (view, picked) in pages {
+            ui.set_view(view);
+            ui.set_search_picked(picked);
+            ui.set_downloads_picked(picked);
+            crate::keyed::unchoose(&ui);
+            settled(&ui);
+            assert!(crate::keyed::Keyed::of(&ui).is_some(), "{view:?} {picked}: the keys move in it");
+            for (key, what) in [(Key::DownArrow, "the first"), (Key::End, "the last")] {
+                chord(&ui, &[], key);
+                settled(&ui);
+                let shown = selected(&ui);
+                assert_eq!(shown.len(), 1, "{view:?} {picked}: {what} drawn as the one selected: {shown:?}");
+                let (top, foot) = shown[0];
+                assert!(top >= 0.0 && foot <= 820.0, "{view:?} {picked}: {what} in the window: {top}..{foot}");
+            }
+            chord(&ui, &[], Key::Escape);
+            settled(&ui);
+            assert_eq!(selected(&ui), [], "{view:?} {picked}: Escape lets go");
+        }
     }
 
     /// Down from the row before a shorter last one goes to its last card, from a column past its end too.
@@ -11101,33 +10665,6 @@ pub(crate) mod tests {
         chord(&ui, &[], Key::Return);
         chord(&ui, &[], Key::LeftArrow);
         assert_eq!(*heard.borrow(), ["decade 2010", "seek -5000"]);
-    }
-
-    /// The folders' tree: → opens a folder and then steps into it, ← closes it and then steps out; the folder
-    /// shown beside it lists its subfolders and then its songs, ← leading back to the tree.
-    #[test]
-    fn folder_step_moves_in_a_tree() {
-        use keys::Action::*;
-        use FolderPane::*;
-        let node = |depth, has_children, expanded, selected| crate::FolderNode { depth, has_children, expanded, selected, ..Default::default() };
-        // A (open) holding A1 (closed, with subfolders) and A2; then B.
-        let tree = [node(0, true, true, false), node(1, true, false, true), node(1, false, false, false), node(0, false, false, false)];
-        let step = |pane, at, action| folder_step(&tree, 3, pane, at, 2, action);
-        assert_eq!(step(Tree, None, Down), Some(FolderMove::To(Tree, 0)));
-        assert_eq!(step(Tree, Some(0), Right), Some(FolderMove::To(Tree, 1)), "into the open folder");
-        assert_eq!(step(Tree, Some(1), Right), Some(FolderMove::Fold(1)), "a closed one opens");
-        assert_eq!(step(Tree, Some(2), Right), Some(FolderMove::Stay), "nothing to open, and no seek");
-        assert_eq!(step(Tree, Some(2), Left), Some(FolderMove::To(Tree, 0)), "out to the one holding it");
-        assert_eq!(step(Tree, Some(0), Left), Some(FolderMove::Fold(0)), "an open one closes");
-        assert_eq!(step(Tree, Some(3), Left), Some(FolderMove::Stay), "a top folder, closed");
-        assert_eq!(step(Tree, Some(3), Down), Some(FolderMove::To(Tree, 3)), "the last stays");
-        assert_eq!(step(Tree, Some(0), PageDown), Some(FolderMove::To(Tree, 2)));
-        assert_eq!(step(Shown, None, Down), Some(FolderMove::To(Shown, 0)));
-        assert_eq!(step(Shown, Some(2), Bottom), Some(FolderMove::To(Shown, 2)));
-        assert_eq!(step(Shown, Some(1), Left), Some(FolderMove::To(Tree, 1)), "back to the folder shown");
-        assert_eq!(step(Shown, None, Left), Some(FolderMove::To(Tree, 1)));
-        assert_eq!(step(Shown, Some(1), Right), None, "a seek, as beside songs");
-        assert_eq!(folder_step(&tree, 0, Shown, None, 2, Down), None, "the folder shown has nothing yet");
     }
 
     /// The folders' explorer with the keys: ↓ into the tree, → opens a folder, Enter shows it and leads the

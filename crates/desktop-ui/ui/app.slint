@@ -2836,6 +2836,9 @@ component CardView inherits Moving {
     in property <image> picture;
     // Chosen with the keys: ringed in the accent.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     in property <bool> round;
     in property <bool> playable: !root.round;
     in property <length> side: 176px;
@@ -3173,14 +3176,12 @@ export global MenuKeys {
     in-out property <int> start: -1;
 }
 
-// The row or card of the page's list chosen with the keys (app.rs moves it, -1 for none), and what is asked
-// of it: its menu, or a card opened (a song plays from app.rs). On a page of sections (Home, the search's
-// All), `at` is the item of section `section`: app.rs's `Section`s, top to bottom.
+// The row or card of the page's lists chosen with the keys (keyed.rs moves it and acts on it, -1 for none):
+// row `at` of region `section`, keyed.rs's regions of the page in order. Its menu is asked of it here.
 export global KeyPick {
     in-out property <int> at: -1;
     in-out property <int> section;
     in-out property <int> menu-asked;
-    in-out property <int> open-asked;
     // The page's Find field is asked to take the keys (`/`, or Ctrl+F).
     in-out property <int> find-asked;
     // The columns of the grid the keys move in, for their up and down.
@@ -3363,12 +3364,11 @@ component Grid inherits Remembered {
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
-    // The page's list the keys move in (`KeyPick`): its card chosen shows, comes into view, opens or opens its
-    // menu as asked.
+    // The page's list the keys move in (`KeyPick`): its card chosen shows, comes into view, and opens its menu
+    // as asked.
     in property <bool> keyed;
     property <int> picked: root.keyed ? KeyPick.at : -1;
     property <int> menu-asked: KeyPick.menu-asked;
-    property <int> open-asked: KeyPick.open-asked;
     changed columns => {
         if root.keyed { KeyPick.columns = root.columns; }
     }
@@ -3379,11 +3379,6 @@ component Grid inherits Remembered {
         if root.picked >= 0 {
             root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.head-end);
             root.picked-row(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step);
-        }
-    }
-    changed open-asked => {
-        if root.picked >= 0 && root.picked < root.cards.length {
-            root.open(root.cards[root.picked]);
         }
     }
     changed menu-asked => {
@@ -3511,6 +3506,9 @@ component PlainLine inherits Rectangle {
     // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
     // when the keys ask.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback clicked();
     callback menu(length, length);
     property <int> menu-asked: KeyPick.menu-asked;
@@ -3562,6 +3560,9 @@ component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
     // Chosen with the keys: outlined in the accent, and it opens its menu when the keys ask.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback chosen();
     callback toggled();
     callback expanded();
@@ -3640,6 +3641,9 @@ component FolderSubLine inherits Rectangle {
     in property <string> text;
     // Chosen with the keys, as a song's line is.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback clicked();
     callback menu(length, length);
     property <int> menu-asked: KeyPick.menu-asked;
@@ -4133,6 +4137,9 @@ component PickCard inherits Rectangle {
     in property <image> picture;
     // Chosen with the keys: ringed in the accent, and its menu opens when the keys ask.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     property <int> menu-asked: KeyPick.menu-asked;
     changed menu-asked => {
         if root.picked {
@@ -4434,6 +4441,9 @@ component SongLine inherits ResultFace {
     // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
     // when the keys ask.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     in property <int> number;
     in property <bool> show-album: true;
     in property <bool> thumb;
@@ -4640,6 +4650,9 @@ component TopResult inherits ResultFace {
     in property <image> picture;
     // Chosen with the keys: ringed in the accent.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback open;
     callback play;
     border-radius: 18px;
@@ -4765,6 +4778,9 @@ component ShelfSong inherits Moving {
     // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
     // when the keys ask.
     in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     property <int> menu-asked: KeyPick.menu-asked;
     changed menu-asked => {
         if root.picked {
@@ -11534,6 +11550,7 @@ export component AppWindow inherits Window {
     // Down or Enter in the Find field: the keys go to its list, on the first of what it found. Without a list
     // the keys move in, the field keeps them.
     function into-list() {
+        KeyPick.section = 0;
         KeyPick.at = -1;
         if root.shortcut(Key.DownArrow, false, false, false, false) {
             keys.focus();
@@ -12912,6 +12929,8 @@ export component AppWindow inherits Window {
                         }
                         for a[i] in root.artists: Rectangle {
                             height: 56px;
+                            accessible-role: list-item;
+                            accessible-item-selected: KeyPick.at == i;
                             // The row the keys chose opens its menu when asked, as a right click does.
                             property <int> menu-asked: KeyPick.menu-asked;
                             changed menu-asked => {
