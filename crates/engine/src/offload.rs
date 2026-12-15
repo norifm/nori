@@ -228,7 +228,7 @@ pub enum Tail {
 pub enum Step {
     Fine,
     /// Hand this song and place to the CPU (`refused`: the track failed).
-    ToPcm { index: usize, ms: i64, refused: bool },
+    ToPcm { index: usize, ms: i64, refused: bool, download: Option<Vec<std::path::PathBuf>> },
     /// The song's bytes would not come from `ms`: it failed, and the CPU asking for them again would only
     /// wait as long.
     Failed { index: usize, ms: i64, kind: PlaybackError, why: String },
@@ -1143,7 +1143,7 @@ impl Offload {
         self.on_cpu = Some(OnCpu::Failed);
         // Where the chip got to, read as it is let go: the engine may have slept since its last reading.
         match self.leave(self.now_ms) {
-            Some((index, ms)) => Step::ToPcm { index, ms, refused: true },
+            Some((index, ms)) => Step::ToPcm { index, ms, refused: true, download: None },
             None => Step::Fine,
         }
     }
@@ -1157,11 +1157,11 @@ impl Offload {
         }
         self.t.waiting = false;
         let Writer::Starting { index: i, from_ms: ms, opened } = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
-        let to_pcm = Some(Step::ToPcm { index: i, ms, refused: false });
         let Ok(r) = opened else {
             self.on_cpu = Some(OnCpu::Unread);
-            return to_pcm;
+            return Some(Step::ToPcm { index: i, ms, refused: false, download: None });
         };
+        let to_pcm = |mut r: Demuxed, refused| Some(Step::ToPcm { index: i, ms, refused, download: r.take_download() });
         if let Some((kind, why)) = r.fetch_failure() {
             return Some(Step::Failed { index: i, ms, kind, why });
         }
@@ -1169,9 +1169,9 @@ impl Offload {
         let (id, level) = queue.read(|q| (q.ids()[i].clone(), gain(q, i)));
         if let Some(why) = self.refuses(&r, album, level) {
             self.on_cpu = Some(why);
-            return to_pcm;
+            return to_pcm(r, false);
         }
-        let Some(song) = r.coded().cloned() else { return to_pcm };
+        let Some(song) = r.coded().cloned() else { return to_pcm(r, false) };
         let coded = song.coded;
         if self.open.is_none_or(|t| t.coded != coded) {
             if self.open.take().is_some() {
@@ -1187,7 +1187,7 @@ impl Offload {
                 }
                 Err(_) => {
                     self.on_cpu = Some(OnCpu::WouldNotOpen(coded));
-                    return Some(Step::ToPcm { index: i, ms, refused: true });
+                    return to_pcm(r, true);
                 }
             }
         }

@@ -525,6 +525,9 @@ struct Stream {
     /// Read whole, an Ogg stream without its last page: a copy cut short (by a server at its length
     /// estimate).
     cut_short: bool,
+    /// The packet reader already fell back to these files. The software decoder
+    /// must use the same copy if the output declines the packets.
+    download: Option<Vec<std::path::PathBuf>>,
     /// The song time the source starts at ([`Spec::offset_ms`]).
     offset_us: i64,
     ticks: Ticks,
@@ -716,6 +719,7 @@ impl Stream {
             settled: false,
             reshape: None,
             cut_short,
+            download: None,
             offset_us: offset_ms * 1000,
             ticks,
         };
@@ -1360,8 +1364,6 @@ struct Opening {
 #[derive(Default)]
 struct Done {
     opened: Option<Result<Stream, String>>,
-    /// Opened from the local download fallback rather than the network loader.
-    fell_back: bool,
     /// Woken when it is open.
     waiter: Option<Thread>,
 }
@@ -1377,9 +1379,11 @@ fn unplayable(opened: &Result<Stream, String>, from_ms: i64) -> bool {
 
 /// Opens a local download fallback at `from_ms` when streaming the higher-quality server copy
 /// failed to open.
-fn open_fallback(paths: &[std::path::PathBuf], from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode, platform: Platform) -> Option<Stream> {
-    let file = crate::pieces::Pieces::open(paths).ok()?;
-    Stream::open(Box::new(file), Spec { platform, ..Spec::new(None, from_ms, duration_ms, encoding, mode) }).ok()
+fn open_fallback(paths: Vec<std::path::PathBuf>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode, platform: Platform) -> Option<Stream> {
+    let file = crate::pieces::Pieces::open(&paths).ok()?;
+    let mut stream = Stream::open(Box::new(file), Spec { platform, ..Spec::new(None, from_ms, duration_ms, encoding, mode) }).ok()?;
+    stream.download = Some(paths);
+    Some(stream)
 }
 
 /// A song on a loader the platform fetches ([`crate::source::ByteSource::push`]), opened on the engine's
@@ -1476,6 +1480,13 @@ impl Demuxed {
         Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), target_kbps, fallback)
     }
 
+    pub(crate) fn take_download(&mut self) -> Option<Vec<std::path::PathBuf>> {
+        match &mut self.state {
+            State::Open(s) => s.download.take(),
+            _ => None,
+        }
+    }
+
     /// The packets' format and encoder gap once open; None when decoded or not offloadable.
     pub fn coded(&self) -> Option<&CodedSong> {
         self.stream().and_then(|s| s.coded.as_ref())
@@ -1549,7 +1560,7 @@ impl Demuxed {
             let opened = Stream::open(Box::new(loader.reader()), Spec { platform, target_kbps, ..Spec::new(hint, from_ms, duration_ms, encoding, mode) }.at(offset_ms, started));
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
                 if unplayable(&opened, from_ms) {
-                    if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
+                    if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
                         return Demuxed { state: State::Open(Box::new(s)), loader: None };
                     }
                 }
@@ -1590,17 +1601,14 @@ impl Demuxed {
             if opened.as_ref().is_ok_and(|s| s.cut_short) && l.refetch() {
                 opened = Stream::open(reader(), spec);
             }
-            let mut fell_back = false;
             if unplayable(&opened, from_ms) && !o.abandoned.load(Ordering::Acquire) {
-                if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
+                if let Some(s) = fallback.and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
                     opened = Ok(s);
-                    fell_back = true;
                 }
             }
             l.opening(false);
             let mut done = o.done.lock();
             done.opened = Some(opened);
-            done.fell_back = fell_back;
             if let Some(t) = done.waiter.take() {
                 l.wake(&t);
             }
@@ -1667,7 +1675,7 @@ impl Reading for Demuxed {
             let Some(opened) = p.attempt(l, engine) else { return false };
             l.opening(false);
             let fell_back = if unplayable(&opened, p.from_ms) {
-                p.fallback.as_deref().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.encoding, p.mode, p.platform))
+                p.fallback.take().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.encoding, p.mode, p.platform))
             } else {
                 None
             };
@@ -1690,9 +1698,8 @@ impl Reading for Demuxed {
                 done.waiter = self.loader.as_ref().map(|(_, engine)| engine.clone());
                 return false;
             };
-            let fell_back = done.fell_back;
             drop(done);
-            if fell_back {
+            if opened.as_ref().is_ok_and(|s| s.download.is_some()) {
                 self.loader = None;
             }
             self.state = match opened {

@@ -205,6 +205,13 @@ impl<L: Library> Sources<L> {
         self.open_as(id, from_ms, Some(ahead), patience)
     }
 
+    /// Reopen the packet reader's fallback in decoding mode, without another server attempt.
+    pub(crate) fn decode_download(&self, id: &ItemKey, paths: &[PathBuf], ms: i64) -> Option<Demuxed> {
+        let file = Pieces::open(paths).ok()?;
+        let duration = self.library.about(id).duration_ms;
+        Demuxed::open(Box::new(file), None, ms, (duration > 0).then_some(duration), self.encoding, self.platform).ok()
+    }
+
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
     fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
