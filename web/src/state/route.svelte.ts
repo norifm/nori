@@ -5,6 +5,8 @@ import type { Kept } from "./types";
 
 /** Pages under the Library tab on a phone. */
 const LIBRARY = ["library", "all", "albums", "artists", "playlists", "genres", "decades", "songs", "favorites", "history", "stats"];
+/** Library hub sections remembered when reopening the Library tab. */
+const LIBRARY_SECTIONS: Record<string, string> = { all: "All", albums: "Albums", artists: "Artists", songs: "Songs", playlists: "Playlists", genres: "Genres", decades: "Decades" };
 /** Pages opened from a tab's page, each with the one it sits under when its address is opened alone. */
 const OPENED: Record<string, string> = { album: "albums", artist: "artists", playlist: "playlists", import: "playlists", genre: "genres", decade: "decades", mix: "home" };
 
@@ -30,12 +32,15 @@ class Route {
   /** The tab's page the page shown was opened from (an album opened from Home: "home"); a tab's page is its
    * own. Kept in the history entry, so Back and Forward find it again. */
   from = $state("");
+  /** The Library hub section last shown, reopened when clicking the Library tab. */
+  librarySection = $state("");
   /** The tab the page sits under on a phone. */
   tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" ? "settings" : this.from);
 
   read() {
     const [, top = "", a = "", b = "", c = ""] = location.hash.replace(/^#\/?/, "/").split("/");
     this.top = top || "home";
+    if (this.top in LIBRARY_SECTIONS) this.librarySection = LIBRARY_SECTIONS[this.top];
     const kept = (history.state as { from?: string } | null)?.from;
     this.from = !(this.top in OPENED) ? this.top : (kept ?? (this.from || OPENED[this.top]));
     // A direct link has no earlier page in the app. Keep that fact on the entry across reloads.
@@ -80,6 +85,7 @@ function open(to: string) {
 
 /** Another profile opened: its Home, as a new step, so Forward finds none of the last profile's pages. */
 export function startOver() {
+  route.librarySection = "";
   history.pushState(null, "", href("home"));
   route.read();
   scrollTo(0, 0);
