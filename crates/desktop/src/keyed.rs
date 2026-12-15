@@ -148,6 +148,8 @@ pub(crate) fn step(areas: &[Area], layout: Layout, from: usize, at: Option<usize
     let Some(at) = at else {
         return match action {
             Left if sidebar && from > 0 && areas[0].len > 0 => sidebar_back(),
+            // Led beside the sidebar (Enter on an artist, a folder), → goes on into what it shows.
+            Right if sidebar && from > 0 => in_group.clone().filter(|r| *r >= from).find(filled).and_then(|r| to(r, 0)),
             // From the region the keys were led to, where that has rows.
             Up | Down | PageUp | PageDown | Top => in_group.clone().filter(|r| *r >= from).find(filled).or(first).and_then(|r| to(r, 0)),
             Bottom => last.and_then(|r| to(r, areas[r].len - 1)),
@@ -645,6 +647,7 @@ mod tests {
         let areas = [Area::new(40, Shape::List), Area::new(5, Shape::Grid(4)), Area::new(2, Shape::Grid(4))];
         let step = |from, at, action| moved(&areas, Some(6), from, at, action);
         assert_eq!(step(1, None, Down), to(1, 0), "Enter on the artist led the keys to its albums");
+        assert_eq!(step(1, None, Right), to(1, 0), "→ goes on into them too");
         assert_eq!(step(1, Some(1), Down), to(1, 4), "to the shorter last row");
         assert_eq!(step(1, Some(4), Down), to(2, 0), "on to the singles");
         assert_eq!(step(1, Some(0), Up), to(1, 0), "not up into the artists");
