@@ -589,6 +589,7 @@
     <string name="selected_count_short">%1$d</string>
     <string name="download_queue_to_go">还剩 %1$d 首</string>
     <string name="decade_name">%1$d 年代</string>
+    <string name="folder_order">文件夹顺序</string>
     <string name="folder_untitled">文件夹</string>
     <string name="no_folders">没有文件夹</string>
     <string name="caption_explicit">露骨</string>

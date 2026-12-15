@@ -26,6 +26,8 @@ import dev.nori.music.ffi.library.playlistSortSaved
 import dev.nori.music.ffi.library.playlistSorts
 import dev.nori.music.ffi.library.songSortKept
 import dev.nori.music.ffi.library.songSortSaved
+import dev.nori.music.ffi.library.FolderSort
+import dev.nori.music.ffi.library.folderSongOrder
 import dev.nori.music.ffi.library.SortDirection
 import dev.nori.music.ffi.library.SortPick
 import dev.nori.music.ffi.library.SortedList
@@ -45,6 +47,8 @@ import dev.nori.music.ffi.model.Playlist
 import dev.nori.music.ffi.library.PlaylistDetail
 import dev.nori.music.ffi.model.RadioStation
 import dev.nori.music.ffi.model.Song
+import dev.nori.music.ffi.model.Directory
+import dev.nori.music.ffi.library.TextIndex
 import dev.nori.music.ffi.library.Starred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -899,10 +903,40 @@ class DecadesViewModel(app: Application) : NoriViewModel(app) {
 }
 
 class FoldersViewModel(app: Application) : NoriViewModel(app) {
-    val roots: StateFlow<Load<List<Artist>>> = eachOpening { nori.library.folders() }.asLoad()
+    val reversed = MutableStateFlow(false)
+    val roots: StateFlow<Load<List<Artist>>> = eachOpening { nori.library.folders() }
+        .combine(reversed) { roots, reverse -> nori.core.artistsInOrder(roots, ArtistSort.BY_NAME, reverse) }
+        .flowOn(Dispatchers.Default).asLoad()
 }
 
-class FolderViewModel(app: Application) : DetailViewModel<dev.nori.music.ffi.model.Directory>(app) {
-    override fun load(id: String, source: String?) = nori.library.folder(id, source)
+data class FolderUi(val directory: Directory, val folders: List<Artist>, val rows: List<UInt>?)
+
+class FolderViewModel(app: Application) : DetailViewModel<FolderUi>(app) {
+    val find = MutableStateFlow("")
+    private val _order = MutableStateFlow(SortPick(0u, false))
+    val order: StateFlow<SortPick> = _order
+
+    fun pick(index: Int) {
+        _order.update { sortPicked(it, index.toUInt(), true) }
+    }
+
+    override fun load(id: String, source: String?) = nori.library.folder(id, source).combine(order) { folder, pick ->
+        val sort = FolderSort.entries[pick.order.toInt()]
+        when {
+            folder.songs.size < 2 -> folder.copy(folders = nori.core.artistsInOrder(folder.folders, ArtistSort.BY_NAME, pick.reversed))
+            sort == FolderSort.ORIGINAL && !pick.reversed -> folder
+            else -> {
+                val rows = folderSongOrder(folder.songs, sort, pick.reversed)
+                folder.copy(songs = rows.map { folder.songs[it.toInt()] })
+            }
+        }
+    }.map { directory ->
+        val folders = TextIndex(directory.folders.map { listOf(it.name) })
+        val songs = TextIndex(directory.songs.map { listOf(it.title, it.artist, it.album) })
+        Triple(directory, folders, songs)
+    }.combine(find) { (directory, folders, songs), query ->
+        if (query.isBlank()) FolderUi(directory, directory.folders, null)
+        else FolderUi(directory, folders.view(query).rows.map { directory.folders[it.toInt()] }, songs.view(query).rows)
+    }.flowOn(Dispatchers.Default)
 }
 

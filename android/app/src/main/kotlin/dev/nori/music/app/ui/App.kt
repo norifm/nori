@@ -684,7 +684,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("playlist/{id}", inset = false) { PlaylistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("mix/{id}", inset = false) { MixScreen(it.arguments!!.getString("id")!!, actions) }
                     page("genre/{id}", inset = false) { GenreScreen(it.arguments!!.getString("id")!!, actions) }
-                    page("folder/{id}", inset = false) {
+                    page("folder/{id}") {
                         val id = it.arguments!!.getString("id")!!
                         FolderScreen(id, LocalNav.current.sourceOf("folder/${Uri.encode(id)}"), actions)
                     }

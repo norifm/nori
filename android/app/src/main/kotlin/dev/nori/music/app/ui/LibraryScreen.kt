@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -56,6 +58,9 @@ import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
 import dev.nori.music.app.vm.DecadesViewModel
+import dev.nori.music.app.vm.FolderViewModel
+import dev.nori.music.ffi.library.FolderSort
+import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.app.vm.FoldersViewModel
 import dev.nori.music.app.vm.LibraryAllViewModel
 import dev.nori.music.app.vm.emptyLibraryFilter
@@ -822,30 +827,86 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
 }
 
 @Composable
+private fun FolderNameBar(reversed: Boolean, reverse: () -> Unit, find: String, onFind: (String) -> Unit) {
+    FindRow(find, onFind) {
+        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(say.name) }) {
+            Text(say.name, style = BAR_TEXT)
+            Icon(if (reversed) Iconoir.ArrowDown else Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
+        }
+    }
+    Spacer(Modifier.height(LIST_GAP))
+}
+
+@Composable
 private fun Folders(vm: FoldersViewModel = viewModel()) {
     val load by vm.roots.collectAsStateWithLifecycle()
-    val nav = LocalNav.current
-    val cardMenu = LocalCardMenu.current
+    val reversed by vm.reversed.collectAsStateWithLifecycle()
+    var find by rememberSaveable { mutableStateOf("") }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { roots ->
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            if (roots.isEmpty()) {
-                item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
-            } else {
-                item {
-                    GroupCard {
-                        roots.forEachIndexed { i, f ->
-                            GroupRow(
-                                remember(f.name) { say.folderTitle(f.name) },
-                                { nav.folder(f.id, f.source) },
-                                icon = Iconoir.Folder,
-                                chevron = true,
-                                divider = i < roots.lastIndex,
-                                onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(f)) },
-                            )
-                        }
-                    }
+        val folders = found(roots, find) { listOf(it.name) }
+        Column {
+            if (roots.size > 1) FolderNameBar(reversed, { vm.reversed.value = !reversed }, find) { find = it }
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
+                else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+                folderRows(folders)
+            }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.folderRows(folders: List<Artist>) {
+    items(folders, key = { "f-" + it.rowKey }) { f ->
+        val nav = LocalNav.current
+        val cardMenu = LocalCardMenu.current
+        NavRow(
+            say.folderTitle(f.name), { nav.folder(f.id, f.source) },
+            leading = { Icon(Iconoir.Folder, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(f)) },
+        )
+    }
+}
+
+/** A directory is a library list like a decade. Find narrows the visible rows only:
+ * tapping a match still plays from its position in the ordered folder. */
+@Composable
+fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: FolderViewModel = viewModel()) {
+    LaunchedEffect(id, source) { vm.open(id, source) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    val order by vm.order.collectAsStateWithLifecycle()
+    val list = rememberSongListState(actions)
+    val cardMenu = LocalCardMenu.current
+    val from = rememberOrigin(OriginKind.FOLDER, id, source)
+    val find by vm.find.collectAsStateWithLifecycle()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { (d, folders, rows) ->
+        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, false) }
+        val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(self)) }
+        val songs = rememberSealed(d.songs, actions)
+        val scroll = rememberLazyListState()
+        Column {
+            SectionTitle(say.folderTitle(d.name), Modifier.secondaryClick(menu).pointerInput(self) {
+                detectTapGestures(onLongPress = { menu() })
+            })
+            if (d.songs.size > 1) {
+                val sort = FolderSort.entries[order.order.toInt()]
+                ListBar(
+                    remember { FolderSort.entries.map { if (it == FolderSort.ORIGINAL) say.folderOrder else say.songSort(it.name) } },
+                    sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), order.reversed),
+                    vm::pick, shuffle = null, find = find, onFind = { vm.find.value = it },
+                )
+            } else if (d.folders.size > 1) {
+                FolderNameBar(order.reversed, { vm.pick(0) }, find) { vm.find.value = it }
+            } else if (d.folders.isNotEmpty() && d.songs.isNotEmpty()) {
+                FindBar(find) { vm.find.value = it }
+            }
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (folders.isEmpty() && (rows?.size ?: songs.size) == 0) item {
+                    if (find.isBlank()) EmptyNote(say.noFolders, icon = Iconoir.Folder)
+                    else EmptyNote(say.nothingMatches, icon = Iconoir.Search)
                 }
+                folderRows(folders)
+                songRows(songs, actions, list, rows = rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from)
             }
         }
     }
