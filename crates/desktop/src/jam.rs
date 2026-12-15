@@ -81,7 +81,9 @@ mod tests {
         };
         let v = JamView {
             hosting: true,
+            remote_songs_offered: false,
             remote_songs: false,
+            auto_accept: false,
             link: Some("nori://jam?s=x&k=y".into()),
             you: "me".into(),
             members: vec![member("me", "Desk", Role::Host), member("gus", "gus", Role::Guest), member("dee", "Dee", Role::Admin)],
@@ -112,7 +114,9 @@ mod tests {
         };
         let v = JamView {
             hosting: false,
+            remote_songs_offered: false,
             remote_songs: false,
+            auto_accept: false,
             link: None,
             you: "gus".into(),
             members: vec![member("desk", "Desk", Role::Host), member("gus", "Gus", Role::Guest), member("dee", "Dee", Role::Guest)],

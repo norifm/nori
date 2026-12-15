@@ -215,6 +215,17 @@ pub(crate) fn host_song(s: Song) -> Song {
     Song { id: key.id, album_id: s.album_id.map(id), artist_id: s.artist_id.map(id), source: key.source, ..s }
 }
 
+/// The same external IDs the host checks when a guest asks for a song, before the source suffix.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
+    let songs = match page {
+        HostPage::Found { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
+        HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
+        HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
+    };
+    songs.iter().any(|s| nori_model::is_provider_id(s.id.split_once(ItemKey::SOURCE_MARK).map_or(&s.id, |(id, _)| id)))
+}
+
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
 #[cfg(not(target_arch = "wasm32"))]
@@ -278,6 +289,13 @@ mod tests {
     use super::*;
     use crate::client::tests::block;
     use crate::Keyed;
+
+    #[test]
+    fn only_a_provider_song_offers_the_permission_in_a_group() {
+        let page = |id: &str| HostPage::Song { song: Some(Box::new(guest_song(Song { id: id.into(), source: Some("member_a".into()), ..Default::default() }))) };
+        assert!(!has_provider_songs(&page("local")));
+        assert!(has_provider_songs(&page("ext-deezer-song-1")));
+    }
 
     /// A group host reads its guest's album from the member it names, and the guest knows each item by
     /// an id naming that member, which the host takes back to it.

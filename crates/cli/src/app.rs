@@ -304,6 +304,7 @@ pub enum Cmd {
     Listen(bool),
     JamAlong(bool),
     JamRemoteSongs(bool),
+    JamAutoAccept(bool),
     Plugin(PluginCmd),
     Quit,
 }
@@ -420,6 +421,7 @@ impl Cmd {
             Cmd::LeaveJam => "leave the jam".into(),
             Cmd::JamAlong(on) => format!("room listening along {on}"),
             Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
+            Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
@@ -4684,7 +4686,10 @@ impl App {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
                 }
                 KeyCode::Char('r') => {
-                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
+                    if let Some(j) = self.devices.jam.as_ref().filter(|j| j.remote_songs_offered) { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
+                }
+                KeyCode::Char('a') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAutoAccept(!j.auto_accept)); }
                 }
                 KeyCode::Esc | KeyCode::Char('h') => self.invite(),
                 KeyCode::Char('q') => self.overlay = None,

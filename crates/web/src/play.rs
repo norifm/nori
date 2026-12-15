@@ -819,7 +819,7 @@ impl Nori {
 #[wasm_bindgen]
 impl Nori {
     /// The jam as the page shows it: `{ start, hosting, guest, link, host, you, members: [{ id, name,
-    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongs, listening, asks }`.
+    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks }`.
     pub fn jam(&self) -> String {
         self.with(|h| {
             let r = h.remote();
@@ -836,7 +836,9 @@ impl Nori {
                 "members": view.as_ref().map_or(Vec::new(), |v| v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": format!("{:?}", m.role) })).collect()),
                 "pending": view.as_ref().map_or(Vec::new(), |v| v.pending.iter().map(|p| json!({ "request": p.request, "from": p.from_name, "fromId": p.from, "provider": p.provider, "song": crate::pages::song(h.core.as_ref(), &p.song.song()) })).collect()),
                 "along": view.as_ref().is_some_and(|v| v.along),
+                "remoteSongsOffered": view.as_ref().is_some_and(|v| v.remote_songs_offered),
                 "remoteSongs": view.as_ref().is_some_and(|v| v.remote_songs),
+                "autoAccept": view.as_ref().is_some_and(|v| v.auto_accept),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
             })
@@ -869,6 +871,13 @@ impl Nori {
     pub fn jam_remote_songs(&self, on: bool) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
             r.jam_remote_songs(on);
+        }
+    }
+
+    /// Queues new guest requests automatically while enabled.
+    pub fn jam_auto_accept(&self, on: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_auto_accept(on);
         }
     }
 

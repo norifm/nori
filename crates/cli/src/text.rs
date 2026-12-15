@@ -2592,12 +2592,13 @@ pub fn jam_settings_back() -> &'static str {
     tr("Esc  Back to invite")
 }
 
-pub fn room_settings(along: bool, remote_songs: bool) -> [String; 2] {
+pub fn room_settings(along: bool, remote_songs: Option<bool>, auto_accept: bool) -> impl Iterator<Item = String> {
     let state = |on| if on { tr("on") } else { tr("off") };
     [
-        tr("l  Let guests listen along: {value}").replace("{value}", state(along)),
-        tr("r  Allow remote songs: {value}").replace("{value}", state(remote_songs)),
-    ]
+        Some(tr("l  Let guests listen along: {value}").replace("{value}", state(along))),
+        remote_songs.map(|on| tr("r  Allow remote songs: {value}").replace("{value}", state(on))),
+        Some(tr("a  Auto-accept song requests: {value}").replace("{value}", state(auto_accept))),
+    ].into_iter().flatten()
 }
 
 pub fn paired_title() -> &'static str {

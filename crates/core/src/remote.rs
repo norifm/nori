@@ -424,7 +424,11 @@ pub struct MirrorRow {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct JamView {
     pub hosting: bool,
+    /// The host can offer guests external songs from this profile.
+    pub remote_songs_offered: bool,
     pub remote_songs: bool,
+    /// Whether this device automatically accepts new requests while hosting.
+    pub auto_accept: bool,
     /// The invite link (and QR code) while hosting.
     pub link: Option<String>,
     /// This device's member id.
@@ -692,6 +696,8 @@ struct Peer {
 
 struct Hosted {
     jam: Jam,
+    // octo-fiesta hosts the relay. A LAN profile can also have an octo-fiesta member.
+    remote_songs_offered: bool,
     link: String,
     /// Guests may listen along.
     along: bool,
@@ -2275,7 +2281,7 @@ impl Remote {
             }
             i.relay = RelaySupport::Supported;
             remember_hosted(&self.client.core.session.settings, &opened.invite);
-            i.host = HostJam::Hosting(Box::new(Hosted { jam: Jam::new(opened.room, opened.invite, self.id.clone(), self.me.name.clone()), link: link.clone(), along: true }));
+            i.host = HostJam::Hosting(Box::new(Hosted { jam: Jam::new(opened.room, opened.invite, self.id.clone(), self.me.name.clone()), remote_songs_offered: true, link: link.clone(), along: true }));
             i.unsaid = true;
             // A poll held from before listens to the account's room only: polled again, now with the jam's.
             i.end_relay_poll();
@@ -2305,9 +2311,20 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             let Some(h) = i.hosted_mut() else { return };
+            if on && !h.remote_songs_offered { return; }
             h.jam.remote_songs(on);
         }
         self.publish();
+    }
+
+    /// Changes how this host handles new requests. Guests keep sending the same request.
+    pub fn jam_auto_accept(&self, on: bool) {
+        {
+            let mut i = self.inner.lock();
+            let Some(h) = i.hosted_mut() else { return };
+            h.jam.auto_accept = on;
+        }
+        self.shown.changed();
     }
 
     /// Listens along with the jam this guest is in (plays its host's music here, in step), or only shows it.
@@ -2390,14 +2407,16 @@ impl Remote {
             let st = h.jam.state();
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
-            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, listening: Listening::Watching });
+            return Some(JamView { hosting: true, remote_songs_offered: h.remote_songs_offered, remote_songs: st.remote_songs, auto_accept: h.jam.auto_accept, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, listening: Listening::Watching });
         }
         let (_, host) = i.joined()?;
         let state = host.and_then(|h| h.state.clone());
         let jam = state.as_ref().and_then(|s| s.jam.clone()).unwrap_or_default();
         Some(JamView {
             along: jam.along.is_some(),
+            remote_songs_offered: false,
             remote_songs: jam.remote_songs,
+            auto_accept: false,
             listening: i.listening(),
             hosting: false,
             link: None,
@@ -3358,7 +3377,7 @@ impl Remote {
                 }
             }), Box::new(move |ask| asks.upgrade().ok_or(lan::Unanswered::Failed)?.answer_guest(ask)));
             remember_hosted(&self.client.core.session.settings, &invite);
-            i.host = HostJam::Hosting(Box::new(Hosted { jam: Jam::new("lan-jam".into(), invite, self.id.clone(), self.me.name.clone()), link: link.clone(), along: true }));
+            i.host = HostJam::Hosting(Box::new(Hosted { jam: Jam::new("lan-jam".into(), invite, self.id.clone(), self.me.name.clone()), remote_songs_offered: false, link: link.clone(), along: true }));
             i.unsaid = true;
             link
         };
@@ -3384,7 +3403,17 @@ impl Remote {
                     let mut asked = std::pin::pin!(async { page = Some(hosted::answer_read(&self.client, read).await) });
                     self.tasks.block_on(asked.as_mut());
                 }
-                page.ok_or(lan::Unanswered::Failed)?.map(|p| lan::Told::Page(Box::new(p))).map_err(failed)
+                let page = page.ok_or(lan::Unanswered::Failed)?.map_err(failed)?;
+                // Learn from actual results, without a probe or a request for a stream.
+                if hosted::has_provider_songs(&page) {
+                    let mut i = self.inner.lock();
+                    if let Some(h) = i.hosted_mut().filter(|h| !h.remote_songs_offered) {
+                        h.remote_songs_offered = true;
+                        drop(i);
+                        self.shown.changed();
+                    }
+                }
+                Ok(lan::Told::Page(Box::new(page)))
             }
             lan::Ask::Source { id, kbps, anew } => {
                 let mut key = crate::ItemKey::from_text(&id);

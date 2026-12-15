@@ -378,6 +378,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Lets this jam's guests listen along, or not. */
     fun jamAlong(on: Boolean) = work { current()?.jamAlong(on) }
     fun jamRemoteSongs(on: Boolean) = work { current()?.jamRemoteSongs(on) }
+    fun jamAutoAccept(on: Boolean) = work { current()?.jamAutoAccept(on) }
 
     /** Moves the playback to [device], or to this phone (null). */
     /** The music goes to [output], through the device reaching it. */

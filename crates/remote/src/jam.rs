@@ -40,13 +40,15 @@ pub struct Jam {
     waiting: Vec<Waiting>,
     next_request: u64,
     remote_songs: bool,
+    /// Host-only policy for new requests. Pending requests still need a decision.
+    pub auto_accept: bool,
     /// Who asked for each song that went in, by song id, for "added by".
     added: HashMap<String, String>,
 }
 
 impl Jam {
     pub fn new(room: String, invite: String, host_id: String, host_name: String) -> Jam {
-        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, added: HashMap::new() }
+        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, auto_accept: false, added: HashMap::new() }
     }
 
     /// Allows members to request songs from external providers in this room.
@@ -114,8 +116,8 @@ impl Jam {
         }
         let decides = matches!(role, Role::Host | Role::Admin);
         match op {
-            Op::Request { song } if decides => {
-                self.queue_songs(by, std::slice::from_ref(&song))?;
+            Op::Request { song } if decides || self.auto_accept => {
+                self.added.insert(song.id.clone(), self.name(by));
                 Ok(Some(song))
             }
             Op::Request { song } => {
@@ -225,6 +227,28 @@ mod tests {
         let req = j.state().pending[0].request;
         assert_eq!(j.apply(By::Host, Op::Decide { request: req, accept: false }), Ok(None), "declined");
         assert!(j.state().pending.is_empty() && j.added_by("s5").is_none());
+    }
+
+    #[test]
+    fn auto_accept_only_skips_approval_for_new_requests() {
+        let mut j = jam();
+        let guest = By::Member("ann");
+        assert_eq!(request(&mut j, guest, "s1"), Ok(None));
+        let pending = j.state().pending;
+        j.auto_accept = true;
+        assert_eq!(request(&mut j, guest, "s2"), Ok(Some(song("s2"))));
+        assert_eq!(j.added_by("s2").as_deref(), Some("ANN"));
+        assert_eq!(j.state().pending, pending);
+        assert_eq!(j.apply(guest, Op::Decide { request: pending[0].request, accept: true }), Err(Refusal::NotAllowed));
+        assert_eq!(j.queue_songs(guest, &[song("s3")]), Err(Refusal::NotAllowed));
+        assert_eq!(request(&mut j, By::Member("eve"), "s3"), Err(Refusal::NotAllowed));
+        let remote = "ext-deezer-song-9";
+        assert_eq!(request(&mut j, guest, remote), Err(Refusal::NotAllowed));
+        j.remote_songs(true);
+        assert_eq!(request(&mut j, guest, remote), Ok(Some(song(remote))));
+        j.auto_accept = false;
+        assert_eq!(request(&mut j, guest, "s3"), Ok(None));
+        assert_eq!(j.state().pending.len(), 2);
     }
 
     #[test]
