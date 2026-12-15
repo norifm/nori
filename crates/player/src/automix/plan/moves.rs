@@ -390,7 +390,7 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     // Leave one beat between the two lines to allow for pickups and the word detector's resolution.
     let room = |bars: f64| (bars * bar).min(RIDE_MAX_MS).min(p.room.max_len as f64 - bar).min(x.at - a.silence_start_ms as f64);
     let voices = |from: f64| match (a.vocal_end_ms > 0, b.vocal_end_ms > 0) {
-        (true, true) => b.vocal_start_ms as f64 - from - beat + (x.at - a.vocal_end_ms as f64),
+        (true, true) => b.vocal_start_ms as f64 - from - beat + (x.at - vocal_release(a) as f64),
         _ => f64::MAX,
     };
     let whole = |ms: f64| (ms / bar).floor() * bar;
