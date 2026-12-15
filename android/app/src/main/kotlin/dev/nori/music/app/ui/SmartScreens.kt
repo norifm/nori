@@ -1,6 +1,14 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
@@ -37,10 +45,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
@@ -374,49 +384,52 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
     val s by vm.stats.collectAsStateWithLifecycle()
     val server by vm.server.collectAsStateWithLifecycle()
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = 24.dp + LocalChromeInset.current)) {
-        LargeTitle(say.listening)
-        LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(StatsSource.entries) { from -> Chip(say.statsSource(from), source == from) { source = from } }
+        LargeTitle(say.listening) {
+            Box(Modifier.padding(end = Space.tight)) {
+                Pick(source, StatsSource.entries, label = say::statsSource) { source = it }
+            }
         }
-        LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(StatsPeriod.entries) { p -> Chip(say.statsPeriod(p), period == p) { period = p } }
-        }
+        PeriodTabs(period) { period = it }
         LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
             val st = page.stats
-            val tiles = remember(page) { say.statsTiles(page) }
-            val habit = remember(page) { say.statsHabit(page) }
-            val headline = remember(page) { say.statsHeadline(page) }
+            val counts = remember(say) { java.text.NumberFormat.getIntegerInstance(say.resources.configuration.locales[0]) }
+            val tiles = remember(page, say) { say.statsTiles(page, counts) }
+            val habit = remember(page, say) { say.statsHabit(page) }
+            val headline = remember(page, say) { say.statsHeadline(page) }
             val fromServer = page.source == StatsSource.SERVER_ACCOUNT
 
             val covers = remember(page) {
-                st.topSongs.mapNotNull { it.song.coverArt }.distinct().take(4).mapNotNull { vm.cover(it, CoverSize.CARD) }
+                st.topSongs.mapNotNull { it.song.coverArt }.distinct().take(3).mapNotNull { vm.cover(it, CoverSize.CARD) }
             }
             Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(Space.gutter),
-                    horizontalArrangement = Arrangement.spacedBy(Space.row),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        val countStyle = titled(MaterialTheme.typography.displayMedium)
-                        Text(
-                            "${st.plays}", style = countStyle, maxLines = 1,
-                            autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = countStyle.fontSize),
-                        )
-                        Text(headline, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (covers.isNotEmpty()) Box(Modifier.clip(TileShape)) { MixCovers(covers, 88.dp) }
-                }
-                GroupCard {
+                GroupCard(Modifier.padding(top = Space.row)) {
                     Column(Modifier.padding(GROUP_INSET), verticalArrangement = Arrangement.spacedBy(Space.row)) {
-                        tiles.chunked(3).forEachIndexed { index, row ->
-                            if (index > 0) Hairline(startIndent = 0.dp, endIndent = 0.dp)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.tight)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = Space.tight, horizontal = Space.tight),
+                            horizontalArrangement = Arrangement.spacedBy(Space.row),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                val countStyle = titled(MaterialTheme.typography.displayMedium)
+                                Text(
+                                    counts.format(st.plays.toLong()), style = countStyle, maxLines = 1,
+                                    autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = countStyle.fontSize),
+                                )
+                                Text(headline, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (covers.isNotEmpty()) TopCovers(covers)
+                        }
+                        Hairline(startIndent = 0.dp, endIndent = 0.dp)
+                        tiles.chunked(3).forEach { row ->
+                            Row(
+                                Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(row.size / 3f),
+                                horizontalArrangement = Arrangement.spacedBy(Space.tight),
+                            ) {
                                 row.forEach { (value, label) ->
-                                    Column(Modifier.weight(1f)) {
-                                        val style = MaterialTheme.typography.titleLarge
+                                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        val style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum")
                                         Text(value, style = style, maxLines = 1, autoSize = TextAutoSize.StepBased(12.sp, style.fontSize))
-                                        Caption(label, Modifier.padding(top = 2.dp))
+                                        Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -438,10 +451,57 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                     HourChart(page.hours, page.busiestHour?.toInt())
                 }
 
-                Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays) }
+                Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
                 Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, if (fromServer) "" else duration(t.listenedMs / 1000), t.plays) }
-                Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays) }
+                Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays, vm.cover(t.coverArt, CoverSize.ROW)) }
                 Rankings(say.topGenres, st.topGenres) { t -> Rank(t.name, "", t.plays) }
+            }
+        }
+    }
+}
+
+/** Let long translated labels scroll instead of squeezing the four time ranges. */
+@Composable
+private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).selectableGroup().remoteRestores(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            StatsPeriod.entries.forEach { item ->
+                val selected = item == period
+                val press = remember { MutableInteractionSource() }
+                Box(
+                    Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
+                        .selectable(selected, interactionSource = press, indication = null, role = Role.Tab) { choose(item) }
+                        .height(ACTION_SIDE).widthIn(min = ACTION_SIDE),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        say.statsPeriod(item), Modifier.padding(horizontal = 4.dp), maxLines = 1,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                    )
+                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(28.dp, 3.dp).background(scheme.primary, PillShape))
+                }
+            }
+        }
+    }
+}
+
+/** Lay the most played cover over the others, with a thin edge of the card between them. */
+@Composable
+private fun TopCovers(urls: List<String>) {
+    val side = 84.dp
+    val step = Space.row
+    val paper = MaterialTheme.colorScheme.surfaceContainer
+    Box(Modifier.width(side + step * urls.lastIndex).height(side + Space.tight)) {
+        for (i in urls.indices.reversed()) {
+            val tilt = (i - urls.lastIndex / 2f) * 9f
+            Box(Modifier.align(Alignment.CenterStart).padding(start = step * i).graphicsLayer { rotationZ = tilt }
+                .border(2.dp, paper, CardShape)) {
+                Cover(urls[i], side, radius = Radius.card)
             }
         }
     }
@@ -454,7 +514,7 @@ private val HOUR_TICKS = listOf("00", "06", "12", "18", "23")
 @Composable
 private fun HourChart(perHour: List<Float>, peak: Int?) {
     val accent = MaterialTheme.colorScheme.primary
-    val bar = MaterialTheme.colorScheme.onSurface
+    val bar = MaterialTheme.colorScheme.secondary
     val dim = bar.copy(alpha = 0.12f)
     Column(Modifier.padding(horizontal = Space.gutter)) {
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(96.dp)) {
@@ -466,7 +526,7 @@ private fun HourChart(perHour: List<Float>, peak: Int?) {
                 drawRoundRect(
                     when {
                         h == peak -> accent
-                        share > 0f -> bar.copy(alpha = 0.55f)
+                        share > 0f -> bar.copy(alpha = 0.32f + 0.38f * share)
                         else -> dim
                     },
                     androidx.compose.ui.geometry.Offset(x, size.height - tall),
@@ -474,22 +534,32 @@ private fun HourChart(perHour: List<Float>, peak: Int?) {
                 )
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.SpaceBetween) {
-            HOUR_TICKS.forEach { Caption(it) }
+        // The last tick is 23, so equal spacing would put 18 under the previous bar.
+        Layout(content = { HOUR_TICKS.forEach { Caption(it) } }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { children, constraints ->
+            val labels = children.map { it.measure(constraints.copy(minWidth = 0)) }
+            val width = constraints.maxWidth
+            layout(width, labels.maxOf { it.height }) {
+                labels.forEachIndexed { index, label ->
+                    val center = (HOUR_TICKS[index].toInt() + 0.5f) * width / 24
+                    label.place((center - label.width / 2f).toInt().coerceIn(0, width - label.width), 0)
+                }
+            }
         }
     }
 }
 
-private data class Rank(val title: String, val subtitle: String, val plays: UInt)
+private data class Rank(val title: String, val subtitle: String, val plays: UInt, val cover: String? = null)
 
 @Composable
 private fun <T> Rankings(title: String, entries: List<T>, describe: (T) -> Rank) {
     if (entries.isEmpty()) return
     SectionTitle(title)
-    entries.forEachIndexed { index, entry ->
-        val row = describe(entry)
+    val rows = entries.map(describe)
+    val artwork = rows.any { it.cover != null }
+    rows.forEachIndexed { index, row ->
         NavRow(
             row.title, subtitle = row.subtitle, leadingText = "${index + 1}",
+            leading = if (artwork) ({ Cover(row.cover, 48.dp) }) else null,
             trailing = row.plays.toString(), divider = index != entries.lastIndex,
         )
     }

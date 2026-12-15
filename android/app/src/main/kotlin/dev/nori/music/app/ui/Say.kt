@@ -1664,7 +1664,7 @@ class Say(private val r: Resources) {
 
     // ---- listening stats ----
 
-    /** A period the stats can cover, as its chip names it. */
+    /** A time range on the listening page. */
     fun statsPeriod(p: StatsPeriod): String = r.getString(
         when (p) {
             StatsPeriod.WEEK -> R.string.stats_week
@@ -1673,7 +1673,7 @@ class Say(private val r: Resources) {
             StatsPeriod.ALL_TIME -> R.string.stats_all_time
         },
     )
-    /** Whose plays the stats can count, as its chip names it. */
+    /** Whose plays the stats can count, as the source selector names it. */
     fun statsSource(s: StatsSource): String = r.getString(
         when (s) {
             StatsSource.DEVICE -> R.string.stats_this_device
@@ -1700,8 +1700,8 @@ class Say(private val r: Resources) {
         return r.getString(R.string.stats_habit_day, hour, r.getStringArray(R.array.stats_weekdays)[day])
     }
     /** The tiles under the headline, in the core's rows of three: a number and what it counts. */
-    fun statsTiles(p: StatsPage): List<Pair<String, String>> = p.tiles.map { t ->
-        t.value.toString() to r.getString(
+    fun statsTiles(p: StatsPage, counts: java.text.NumberFormat): List<Pair<String, String>> = p.tiles.map { t ->
+        counts.format(t.value.toLong()) to r.getString(
             when (t.kind) {
                 StatKind.SONGS -> R.string.stat_songs
                 StatKind.ARTISTS -> R.string.stat_artists
