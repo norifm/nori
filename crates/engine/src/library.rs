@@ -91,6 +91,11 @@ pub trait Library: Send + 'static {
         None
     }
 
+    /// The current choice between a download and a stream, if this song has both.
+    fn source_key(&self, _id: &ItemKey) -> Option<String> {
+        None
+    }
+
     /// Local downloaded file(s) to fall back to when streaming a higher-quality copy of `id` fails
     /// to reach the server.
     fn fallback(&self, _id: &ItemKey) -> Option<Vec<PathBuf>> {
@@ -336,6 +341,10 @@ impl<L: Library> Songs for Sources<L> {
 
     fn about(&self, id: &ItemKey) -> WindowSong {
         self.library.about(id)
+    }
+
+    fn source_key(&self, id: &ItemKey) -> Option<String> {
+        self.library.source_key(id)
     }
 
     fn upcoming(&mut self, id: &ItemKey) {

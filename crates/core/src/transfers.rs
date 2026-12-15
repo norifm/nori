@@ -317,6 +317,21 @@ impl Core {
         }
     }
 
+    /// The request the downloader actually ran. Constructing a URL (including a discarded
+    /// retry) must never change a pending download's quality.
+    pub fn download_record_target(&self, id: ItemKey, target: String) -> crate::Result<()> {
+        let Some(quality) = DownloadQuality::from_stored(&target) else { return Ok(()) };
+        let (source, song_id) = crate::db::key_params(&id);
+        let changed = self.db.lock().execute(
+            concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0"),
+            rusqlite::params![source, song_id, target],
+        )?;
+        if changed != 0 {
+            self.downloads.held().set_quality(&id, quality);
+        }
+        Ok(())
+    }
+
     /// Records settled downloads in order: finished, or removed (`finished` false). One transaction.
     pub fn download_settle(&self, ids: Vec<ItemKey>, finished: Vec<bool>) -> crate::Result<()> {
         // Read first: the in-memory table is asked per list row and must not wait for the statements.
@@ -532,23 +547,6 @@ impl Core {
         let analyses = self.analysis_missing(ids.clone())?.into_iter().collect();
         let beats = if self.download_beats() { self.analysis_neural_missing(ids.clone())?.into_iter().collect() } else { HashSet::new() };
         Ok((ids, analyses, beats))
-    }
-
-    /// Records the requested download quality on pending download `id` (no-op once finished or absent).
-    pub(crate) fn download_record_target(&self, id: &ItemKey, bit_rate: u32, format: &str) {
-        if self.downloads.held().state(id) != HeldState::Pending {
-            return;
-        }
-        let stored = DownloadQuality::format_stored(bit_rate, format);
-        let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
-        {
-            let c = self.db.lock();
-            let (source, song_id) = crate::db::key_params(id);
-            if let Ok(mut st) = c.prepare_cached(concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0")) {
-                let _ = st.execute(rusqlite::params![source, song_id, stored]);
-            };
-        }
-        self.downloads.held().set_quality(id, quality);
     }
 
     /// The server's original indexed song metadata for `id` (from `items`, not `downloads`), if present.

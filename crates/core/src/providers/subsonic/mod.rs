@@ -172,3 +172,17 @@ impl Provider for Subsonic {
         Some(core.url_prefix("getCoverArt"))
     }
 }
+
+impl Client {
+    /// A legacy file must still start promptly when the metadata server is unavailable.
+    pub(crate) async fn original_for_playback(&self, id: &str) -> Option<crate::Song> {
+        let read = Read::SongById { id: id.into() };
+        let (endpoint, params, _) = reads::request(&read)?;
+        let url = self.core.server.read().url(endpoint, &params);
+        let raw = crate::transport::get(&*self.transport, url, 1_000).await.ok()?;
+        match reads::page(self, &read, &raw).ok()? {
+            Page::OneSong { v: Some(song) } if song.id == id => Some(song),
+            _ => None,
+        }
+    }
+}

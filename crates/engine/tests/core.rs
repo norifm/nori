@@ -1083,6 +1083,8 @@ fn transcoded_download_probes_actual_quality_and_playing_reports_it() {
     std::fs::write(store.download_path(&core.download_name(&ItemKey::own("dl-old"))), MP3).unwrap();
     core.download_settle(vec![ItemKey::own("dl-old")], vec![true]).unwrap();
     assert!(core.download_needs_probe(ItemKey::own("dl-old")));
+    let _ = analyses.song_now(legacy.clone(), Some(legacy.file_quality()));
+    assert!(core.download_needs_probe(ItemKey::own("dl-old")), "a playing stream does not probe the saved file");
     let legacy_shown = analyses.song_shown(legacy.clone(), None);
     assert_eq!(legacy_shown.suffix, "mp3");
     assert_eq!(legacy_shown.size, MP3.len() as u64);
@@ -1152,6 +1154,7 @@ fn higher_quality_stream_overrides_download_and_falls_back_offline() {
     struct ServerBytes {
         wav: Arc<Vec<u8>>,
         down: AtomicBool,
+        portal: AtomicBool,
         requests: Mutex<Vec<String>>,
     }
     impl ByteSource for ServerBytes {
@@ -1160,7 +1163,9 @@ fn higher_quality_stream_overrides_download_and_falls_back_offline() {
             if self.down.load(Ordering::Acquire) {
                 return Err(nori_engine::OpenError::Failed("server unreachable".into()));
             }
-            let bytes: &[u8] = if url.contains("maxBitRate=128") {
+            let bytes: &[u8] = if self.portal.load(Ordering::Acquire) {
+                b"<html>Sign in to Wi-Fi</html>"
+            } else if url.contains("maxBitRate=128") {
                 OPUS
             } else if url.contains("maxBitRate=192") {
                 MP3
@@ -1185,7 +1190,7 @@ fn higher_quality_stream_overrides_download_and_falls_back_offline() {
     let client = Client::new(core.clone(), net.clone(), Default::default());
     client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
     let store = Store::open(dir.join("music"), 64 << 20).unwrap();
-    let bytes = Arc::new(ServerBytes { wav: wav.clone(), down: AtomicBool::new(false), requests: Mutex::new(Vec::new()) });
+    let bytes = Arc::new(ServerBytes { wav: wav.clone(), down: AtomicBool::new(false), portal: AtomicBool::new(false), requests: Mutex::new(Vec::new()) });
     let analyses = Analyses::new({
         let client = client.clone();
         move || Some(client.clone())
@@ -1288,6 +1293,23 @@ fn higher_quality_stream_overrides_download_and_falls_back_offline() {
     assert!(errors.lock().is_empty(), "transparent fallback emitted no playback errors: {:?}", errors.lock());
     let s4_reqs: Vec<String> = bytes.requests.lock().iter().filter(|u| u.contains("id=s4")).cloned().collect();
     assert_eq!(s4_reqs.len(), 1, "fail-fast tried server once before falling back: {s4_reqs:?}");
+
+    // A captive portal returns HTTP 200 but the bytes are not playable. No transport error.
+    bytes.down.store(false, Ordering::Release);
+    bytes.portal.store(true, Ordering::Release);
+    store.clear_cache();
+    bytes.requests.lock().clear();
+    engine.play_at(0, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s1")).is_some_and(|f| f.suffix == "opus")), "{:?}", engine.status());
+    assert!(bytes.requests.lock().iter().any(|u| u.contains("id=s1")));
+    assert!(errors.lock().is_empty(), "{:?}", errors.lock());
+
+    // After sign-in, a replay must not reuse the portal response.
+    bytes.portal.store(false, Ordering::Release);
+    bytes.requests.lock().clear();
+    engine.play_at(0, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s1")).is_some_and(|f| f.suffix == "wav")), "{:?}", engine.status());
+    assert!(bytes.requests.lock().iter().any(|u| u.contains("id=s1")));
 
     engine.stop();
 }

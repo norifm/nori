@@ -817,8 +817,8 @@ class Downloads(
     private fun requests(ids: List<ItemKey>): List<Pair<ItemKey, DownloadRequest>> =
         ids.mapNotNull { id ->
             val name = name(id) ?: return@mapNotNull null
-            val url = sources.downloadUrl(id) ?: return@mapNotNull null
-            id to DownloadRequest.Builder(name, Uri.parse(url)).setCustomCacheKey(dev.nori.music.ffi.net.downloadKey(name)).build()
+            val (url, quality) = sources.downloadRequest(id) ?: return@mapNotNull null
+            id to DownloadRequest.Builder(name, Uri.parse(url)).setData(quality).setCustomCacheKey(dev.nori.music.ffi.net.downloadKey(name)).build()
         }
 
     /** The name [id]'s download is saved under: media3's request id for it. Null before a profile is open. */
@@ -1105,6 +1105,7 @@ class Downloads(
             val key = request.customCacheKey ?: dev.nori.music.ffi.net.downloadKey(request.id)
             val h = DownloadsJni.h
             val id = request.keyIn(h)
+            val owner = coreNow()?.takeIf { h == DownloadsJni.h }
             val cache = dev.nori.music.logged("opening download storage") {
                 val pending = id != null && DownloadsJni.held(h, id.source, id.id) == DownloadsJni.PENDING
                 sources.downloadTarget(key, if (id != null && pending) core.downloadDestination(id) else null)
@@ -1120,6 +1121,11 @@ class Downloads(
                 override fun download(listener: Downloader.ProgressListener?) {
                     if (id == null || flow == null) return downloader.download(listener)
                     // The tracker it started in: after a switch its chunks reach no other profile's rows.
+                    // Media3 persists this request across restarts. A retry built while it was
+                    // already active may have a different quality and never reach this worker.
+                    if (request.data.isNotEmpty()) {
+                        owner?.downloadRecordTarget(id, request.data.decodeToString())
+                    }
                     val slot = DownloadsJni.open(h, id.source, id.id, SystemClock.elapsedRealtime())
                     downloader.download { length, bytes, percent ->
                         listener?.onProgress(length, bytes, percent)

@@ -377,7 +377,7 @@ enum Writer {
     Starting { index: usize, from_ms: i64, opened: OpenResult },
     Writing(Writing),
     /// The song after the last written, opened once that one was read to its end.
-    Next(usize, OpenResult),
+    Next(usize, OpenResult, Option<String>),
     /// Nothing more: this follows once what was written played.
     Closed(Tail),
 }
@@ -1294,18 +1294,24 @@ impl Offload {
             if self.in_track_us() >= LOW_US && !lagging {
                 return Ok(());
             }
-            let Writer::Next(n, opened) = &mut self.t.writer else { return Ok(()) };
+            let Writer::Next(n, opened, key) = &mut self.t.writer else { return Ok(()) };
             let n = *n;
+            if let Ok(r) = opened {
+                if !r.ready() {
+                    self.t.waiting = true;
+                    return Ok(());
+                }
+            }
+            let (id, level) = queue.read(|q| (q.ids()[n].clone(), gain(q, n)));
+            if key.is_some() && *key != tracks.source_key(&id) {
+                self.open_next(n, &id, tracks);
+                continue;
+            }
             let song = match opened {
                 Ok(r) => {
-                    if !r.ready() {
-                        self.t.waiting = true;
-                        return Ok(());
-                    }
                     if let Some((_, why)) = r.fetch_failure() {
                         // Perhaps minutes before its turn: asked once more then, where failing again it
                         // counts as a song that would not play.
-                        let id = queue.read(|q| q.ids()[n].clone());
                         self.note(format!("{id} failed opened ahead ({why}): asked again at its turn"));
                         self.close(Tail::Then(n, Patience::Short));
                         return Ok(());
@@ -1314,7 +1320,6 @@ impl Offload {
                 }
                 Err(_) => None,
             };
-            let (id, level) = queue.read(|q| (q.ids()[n].clone(), gain(q, n)));
             let joins = nori_player::gain::offload_allows(level) && self.open.is_some_and(|t| t.gapless && song.as_ref().is_some_and(|s| s.coded == t.coded));
             let Some(song) = song.filter(|_| joins) else {
                 // Another format or not offloadable: decided once the track plays out.
@@ -1328,7 +1333,7 @@ impl Offload {
                     return Ok(());
                 }
             }
-            let Writer::Next(_, Ok(r)) = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
+            let Writer::Next(_, Ok(r), _) = std::mem::take(&mut self.t.writer) else { unreachable!("checked") };
             self.out.delay_padding(song.delay, song.padding);
             self.level_in_band = self.out.song(&song, &id, level);
             let start = self.t.written_frames;
@@ -1344,12 +1349,14 @@ impl Offload {
     /// The song after `last` is opened to be written next, or nothing more is.
     fn write_next<L: Library, Q: Queue>(&mut self, last: usize, tracks: &mut Sources<L>, queue: &Known<Q>) {
         match self.next_of(last, queue) {
-            Some(n) => {
-                let id = queue.read(|q| q.ids()[n].clone());
-                self.t.writer = Writer::Next(n, tracks.open_packets(&id, 0, false, Patience::Full));
-            }
+            Some(n) => self.open_next(n, &queue.read(|q| q.ids()[n].clone()), tracks),
             None => self.close(Tail::End),
         }
+    }
+
+    fn open_next<L: Library>(&mut self, index: usize, id: &ItemKey, tracks: &mut Sources<L>) {
+        let key = tracks.source_key(id);
+        self.t.writer = Writer::Next(index, tracks.open_packets(id, 0, false, Patience::Full), key);
     }
 
     /// Nothing more is written; `tail` follows once it played.
@@ -1506,7 +1513,7 @@ impl Offload {
         let last = self.t.placed.back().map(|p| p.index).expect("a song is placed");
         let after = self.next_of(last, queue);
         let was = match &mut self.t.writer {
-            Writer::Next(n, _) | Writer::Closed(Tail::Then(n, _) | Tail::Failed { index: n, .. }) => Some(n),
+            Writer::Next(n, ..) | Writer::Closed(Tail::Then(n, _) | Tail::Failed { index: n, .. }) => Some(n),
             _ => None,
         };
         // The same entry follows (its index may have moved).

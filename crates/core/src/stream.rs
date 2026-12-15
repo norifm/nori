@@ -5,47 +5,89 @@ use crate::ItemKey;
 
 pub use nori_net::stream::*;
 
+use crate::transfers::{DownloadQuality, HeldState};
+use crate::transport::Network;
+
+enum Choice {
+    Download,
+    Stream,
+    Check(LegacyCheck),
+}
+
+/// Before streaming over a legacy download without an indexed original, verify the
+/// server's copy on the loader thread. Queue metadata may describe the download itself.
+pub struct LegacyCheck {
+    id: ItemKey,
+    saved: DownloadQuality,
+}
+
+impl LegacyCheck {
+    pub async fn improves(&self, client: &Client) -> bool {
+        let Ok(other) = client.other_source(&self.id) else { return false };
+        let source = other.as_deref().unwrap_or(client);
+        let Some(song) = source.original_for_playback(&self.id.id).await else { return false };
+        original_improves(&self.saved, &song)
+    }
+}
+
 impl Client {
-    /// Where `id` opens now: the download if finished and not superseded by a higher streaming
-    /// quality on the current network, else a stream at the network's quality now; None for a song
-    /// of a source the profile does not have.
+    /// Without a loader to confirm the original, prefer a legacy download when in doubt.
     pub fn resolve_now(&self, id: &ItemKey) -> Option<StreamTarget> {
-        let kept = self.use_download_now(id);
-        self.resolve(id.clone(), kept, !kept && self.metered())
+        let network = self.transport.network();
+        self.resolve(id.clone(), !matches!(self.choice(id, network), Choice::Stream), network == Network::Metered)
     }
 
-    /// Whether `id` should play from its finished local download on the current network rather
-    /// than streaming a higher-quality copy from the server.
-    pub fn use_download_now(&self, id: &ItemKey) -> bool {
-        self.use_download(id, self.metered())
-    }
-
-    /// Whether `id` should play from its finished local download when network meteredness is
-    /// `metered`. Returns `false` if `id` is not a finished download, or if online (and not
-    /// blocked by a Wi-Fi-only server setting) and the streaming quality for this network exceeds
-    /// the download's quality.
-    pub(crate) fn use_download(&self, id: &ItemKey, metered: bool) -> bool {
-        if self.core.transfers().held().state(id) != crate::transfers::HeldState::Done {
-            return false;
-        }
-        if self.offline() {
-            return true;
-        }
-        let (wifi, mobile, _) = self.saved_qualities();
-        let Some((want, blocked)) = self.in_song_source(id, |c| (c.quality(metered, wifi, mobile), metered && c.wifi_only())) else {
-            return true;
-        };
-        if blocked {
-            return true;
-        }
-        let dl = self.core.transfers().held().quality(id);
-        let server_song = match &dl {
-            crate::transfers::DownloadQuality::Transcoded { exact: false, .. } => {
-                self.core.indexed_song_of(id).or_else(|| self.core.session.song(id))
-            }
+    /// The candidate stream can require a metadata check before its first network request.
+    pub fn resolve_playback(&self, id: &ItemKey) -> Option<(StreamTarget, Option<LegacyCheck>)> {
+        let network = self.transport.network();
+        let choice = self.choice(id, network);
+        let target = self.resolve(id.clone(), matches!(choice, Choice::Download), network == Network::Metered)?;
+        let check = match choice {
+            Choice::Check(check) => Some(check),
             _ => None,
         };
-        !stream_exceeds_download(&want, &dl, server_song.as_ref())
+        Some((target, check))
+    }
+
+    /// No extra network query for songs without a download.
+    pub fn download_choice_key(&self, id: &ItemKey) -> Option<String> {
+        if self.core.transfers().held().state(id) != HeldState::Done {
+            return None;
+        }
+        self.resolve_playback(id).map(|(target, _)| target.key)
+    }
+
+    fn choice(&self, id: &ItemKey, network: Network) -> Choice {
+        let saved = {
+            let held = self.core.transfers().held();
+            if held.state(id) != HeldState::Done {
+                return Choice::Stream;
+            }
+            held.quality(id)
+        };
+        if network == Network::Offline {
+            return Choice::Download;
+        }
+        let metered = network == Network::Metered;
+        let (wifi, mobile, _) = self.saved_qualities();
+        let Some((want, blocked)) = self.in_song_source(id, |c| (c.quality(metered, wifi, mobile), metered && c.wifi_only())) else {
+            return Choice::Download;
+        };
+        if blocked || !higher_tier(&want, &saved) {
+            return Choice::Download;
+        }
+        if matches!(saved, DownloadQuality::Transcoded { exact: false, .. }) {
+            let Some(song) = self.core.indexed_song_of(id) else {
+                if self.is_provider(id) || !self.in_song_source(id, |c| c.core.provider().subsonic_api()).unwrap_or(false) {
+                    return Choice::Download;
+                }
+                return Choice::Check(LegacyCheck { id: id.clone(), saved });
+            };
+            if !original_improves(&saved, &song) {
+                return Choice::Download;
+            }
+        }
+        Choice::Stream
     }
 
     /// Whether `id` is a provider's song, octo-fiesta's or a plugin's: its server answers only once the
@@ -56,10 +98,10 @@ impl Client {
 
     /// [`Client::precache_targets`] on the network now; empty while offline.
     pub fn precache_now(&self) -> Vec<Fetch> {
-        if self.offline() {
-            return Vec::new();
+        match self.transport.network() {
+            Network::Offline => Vec::new(),
+            network => self.precache_targets(network == Network::Metered),
         }
-        self.precache_targets(self.metered())
     }
 
     /// The user's (wifi, mobile, download) qualities.
@@ -79,27 +121,18 @@ impl Client {
     }
 }
 
-/// Whether streaming at `want` yields higher quality than the finished download `dl`.
-///
-/// For legacy downloads without a recorded target setting (`exact == false`), `server_song` is used
-/// to avoid re-streaming files that were already downloaded untouched (e.g. a 320 kbps MP3), and a
-/// small VBR margin avoids re-streaming at the same bitrate tier.
-pub(crate) fn stream_exceeds_download(want: &StreamQuality, dl: &crate::transfers::DownloadQuality, server_song: Option<&crate::Song>) -> bool {
-    let crate::transfers::DownloadQuality::Transcoded { bit_rate: dl_kbps, format: dl_fmt, exact, size: dl_size } = dl else {
+/// A legacy download may already be the untouched lossy original.
+fn original_improves(saved: &DownloadQuality, song: &crate::Song) -> bool {
+    let DownloadQuality::Transcoded { bit_rate, format, size, .. } = saved else { return false };
+    if song.suffix.eq_ignore_ascii_case(format) && song.size > 0 && song.size == *size {
         return false;
-    };
-    if !exact {
-        let Some(song) = server_song else { return false };
-        let same_format = !song.suffix.is_empty() && song.suffix.eq_ignore_ascii_case(dl_fmt);
-        let untouched = same_format
-            && ((song.size > 0 && *dl_size > 0 && song.size == *dl_size) || (song.bit_rate > 0 && song.bit_rate == *dl_kbps));
-        if untouched {
-            return false;
-        }
-        if !crate::is_lossless(&song.suffix) && song.bit_rate > 0 && song.bit_rate <= *dl_kbps {
-            return false;
-        }
     }
+    crate::is_lossless(&song.suffix) || song.bit_rate > *bit_rate
+}
+
+/// Allow for variable bitrate when only the measured average is known.
+fn higher_tier(want: &StreamQuality, dl: &DownloadQuality) -> bool {
+    let DownloadQuality::Transcoded { bit_rate: dl_kbps, exact, .. } = dl else { return false };
     if want.bit_rate == 0 {
         return true;
     }
@@ -173,9 +206,7 @@ impl Client {
     /// The URL and cache key of `id`'s download, through its source; None for a source the profile does
     /// not have.
     pub fn download_target(&self, id: ItemKey, quality: StreamQuality) -> Option<StreamTarget> {
-        let (bit_rate, format) = (quality.bit_rate, quality.format.clone());
         let url = self.in_song_source(&id, |c| c.core.provider().stream(c, id.id.clone(), quality).url)?;
-        self.core.download_record_target(&id, bit_rate, &format);
         Some(StreamTarget { url, key: self.core.download_key(&id) })
     }
 }
@@ -206,7 +237,7 @@ impl Client {
             let state = self.core.transfers().held().state(id);
             match state {
                 crate::transfers::HeldState::Pending => true,
-                crate::transfers::HeldState::Done => self.use_download(id, metered),
+                crate::transfers::HeldState::Done => !matches!(self.choice(id, if metered { Network::Metered } else { Network::Unmetered }), Choice::Stream),
                 crate::transfers::HeldState::Absent => false,
             }
         })
@@ -305,12 +336,12 @@ mod tests {
 
         // Wi-Fi (Original > 128k opus download): stream server original.
         assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:0");
-        assert!(!c.use_download_now(&ItemKey::own("s1")));
+        assert!(matches!(c.choice(&ItemKey::own("s1"), Network::Unmetered), Choice::Stream));
 
         // Mobile (128k opus == 128k opus download): play local download, zero mobile bandwidth.
         *fake.metered.lock() = true;
         assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t");
-        assert!(c.use_download_now(&ItemKey::own("s1")));
+        assert!(matches!(c.choice(&ItemKey::own("s1"), Network::Metered), Choice::Download));
 
         // Mobile lower than download (96k < 128k): still play download.
         settings.edit_by_name("mobile", "96:opus");
@@ -370,12 +401,21 @@ mod tests {
         core.download_record_quality(ItemKey::own("s2"), orig_mp3.file_quality()).unwrap();
         assert_eq!(c.resolve_now(&ItemKey::own("s2")).unwrap().key, "dl:s2\u{1f}t", "untouched original lossy download is never re-streamed");
 
-        // Download quality updated when download_target runs before settle.
+        // The downloader started at a different quality from the queue setting.
         settings.edit_by_name("download", "128:opus");
         core.download_queue(vec![crate::Song { id: "s3".into(), ..flac.clone() }]).unwrap();
-        let _ = c.download_target(ItemKey::own("s3"), q(0, ""));
+        core.download_record_target(ItemKey::own("s3"), "0:".into()).unwrap();
         core.download_settle(vec![ItemKey::own("s3")], vec![true]).unwrap();
-        assert_eq!(c.resolve_now(&ItemKey::own("s3")).unwrap().key, "dl:s3\u{1f}t", "download_target recorded Original quality");
+        assert_eq!(c.resolve_now(&ItemKey::own("s3")).unwrap().key, "dl:s3\u{1f}t", "the downloader recorded Original quality");
+
+        // Merely constructing a retry URL must not change the quality of an active request.
+        settings.edit_by_name("download", "192:opus");
+        let active = ItemKey::own("active");
+        core.download_queue(vec![crate::Song { id: active.id.clone(), ..flac.clone() }]).unwrap();
+        let _ = c.download_target(active.clone(), q(128, "opus"));
+        core.download_settle(vec![active.clone()], vec![true]).unwrap();
+        settings.edit_by_name("mobile", "192:opus");
+        assert!(matches!(c.choice(&active, Network::Metered), Choice::Download), "the 192k request finished, the 128k retry never ran");
 
         // Legacy rows (dl_quality NULL) reopened from SQLite.
         {
@@ -398,19 +438,29 @@ mod tests {
         let rc = Client::new(reloaded_core, fake.clone(), Default::default());
         rc.set_profile(NetProfile { url: "http://lan:4533".into(), ..Default::default() });
         session.register(vec![
-            flac.clone(),
+            rc.core.download_song(&ItemKey::own("s1")).unwrap(),
             crate::Song { id: "s5".into(), suffix: "mp3".into(), bit_rate: 320, size: 8_000_000, ..Default::default() },
         ]);
         // Legacy probed VBR Opus (115k) with FLAC on server: Wi-Fi streams Original, mobile 128k stays on download (VBR margin), mobile 192k streams.
-        assert_eq!(rc.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:0");
+        let (target, check) = rc.resolve_playback(&ItemKey::own("s1")).unwrap();
+        assert_eq!(target.key, "s1:0");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"s1","title":"Q","suffix":"flac","bitRate":950,"size":25000000,"isDir":false}}}"#);
+        assert!(block(check.unwrap().improves(&rc)));
+        assert!(fake.asked().last().unwrap().contains("getSong"));
         *fake.metered.lock() = true;
         settings.edit_by_name("mobile", "128:opus");
-        assert_eq!(rc.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t", "VBR margin keeps 115k probed download at 128k mobile");
+        assert_eq!(rc.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "dl:s1\u{1f}t", "VBR margin keeps 115k probed download at 128k mobile");
         settings.edit_by_name("mobile", "192:opus");
-        assert_eq!(rc.resolve_now(&ItemKey::own("s1")).unwrap().key, "s1:192opus");
+        assert_eq!(rc.resolve_playback(&ItemKey::own("s1")).unwrap().0.key, "s1:192opus");
         *fake.metered.lock() = false;
         // Legacy unprobed download stays on download.
         assert_eq!(rc.resolve_now(&ItemKey::own("s4")).unwrap().key, "dl:s4\u{1f}t");
+        let (_, check) = rc.resolve_playback(&ItemKey::own("s5")).unwrap();
+        let check = check.unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"s5","title":"Q","suffix":"mp3","bitRate":320,"size":8000000,"isDir":false}}}"#);
+        assert!(!block(check.improves(&rc)));
+        fake.answer("not a song");
+        assert!(!block(check.improves(&rc)));
         // Legacy probed untouched 320k MP3 stays on download.
         assert_eq!(rc.resolve_now(&ItemKey::own("s5")).unwrap().key, "dl:s5\u{1f}t");
     }

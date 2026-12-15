@@ -84,6 +84,11 @@ pub trait Songs {
     fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
     /// Length as tagged, album and track number, for the planner and seek bar.
     fn about(&self, id: &ItemKey) -> WindowSong;
+    /// Identifies a network-dependent source choice. Compare only when handing a
+    /// prepared reader to output, never while rendering the current song.
+    fn source_key(&self, _id: &ItemKey) -> Option<String> {
+        None
+    }
     /// `id` plays next; a platform may prefetch it.
     fn upcoming(&mut self, _id: &ItemKey) {}
 }
@@ -325,9 +330,17 @@ enum After<R> {
     Unopened,
     /// The next song, opened once this one was read to its end; `waited`: the last turn would have
     /// moved on to it but its first bytes were missing.
-    Opened { index: usize, r: R, waited: bool },
+    Opened { index: usize, r: R, waited: bool, key: Option<String> },
     /// The song read or the next will not play: raised once everything before it has played.
     Failed(Failure),
+}
+
+fn open_next<S: Songs>(tracks: &mut S, id: &ItemKey, index: usize, patience: Patience) -> After<S::Reading> {
+    let key = tracks.source_key(id);
+    match tracks.open(id, 0, patience) {
+        Ok(r) => After::Opened { index, r, waited: false, key },
+        Err((kind, why)) => After::Failed((index, kind, why)),
+    }
 }
 
 /// A song being read, what follows it, and the audible song opened again to make its ending anew
@@ -943,10 +956,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if read.reader.r.error().is_some() {
             return;
         }
-        read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0, Patience::Short) {
-            Ok(r) => After::Opened { index: n, r, waited: false },
-            Err((kind, why)) => After::Failed((n, kind, why)),
-        };
+        read.after = open_next(tracks, &queue.read(|q| q.ids()[n].clone()), n, Patience::Short);
     }
 
     /// Updates the clock for commands between render turns.
@@ -1187,7 +1197,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                         Some(k) => After::Failed((k, kind, why)),
                         None => After::Unopened,
                     },
-                    After::Opened { index, r, waited } if moved(index).is_some_and(|i| Some(i) == after) => After::Opened { index: after.expect("checked"), r, waited },
+                    After::Opened { index, r, waited, key } if moved(index).is_some_and(|i| Some(i) == after) => After::Opened { index: after.expect("checked"), r, waited, key },
                     _ => After::Unopened,
                 };
             }
@@ -1652,21 +1662,25 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let read = head.read_mut().expect("reading");
             // Open the next song now, so failures show early and fetching gets the most time.
             if !matches!(read.after, After::Opened { index, .. } if index == n) {
-                read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0, Patience::Full) {
-                    Ok(r) => After::Opened { index: n, r, waited: false },
-                    Err((kind, why)) => After::Failed((n, kind, why)),
-                };
+                read.after = open_next(tracks, &queue.read(|q| q.ids()[n].clone()), n, Patience::Full);
             }
-            let After::Opened { r: next, waited, .. } = &mut read.after else { return false };
-            if let Some((kind, why)) = next.ready().then(|| next.error()).flatten() {
+            let After::Opened { r: next, waited, key, .. } = &mut read.after else { return false };
+            let in_range = position_us.is_some_and(|pos| pos >= end - READ_AHEAD_US);
+            if !next.ready() {
+                *waited |= in_range;
+                return false;
+            }
+            // The network may have changed since we opened this entry. Once audio is
+            // committed to the sink the choice is fixed for the rest of the track.
+            if in_range && key.is_some() && tracks.source_key(&queue.read(|q| q.ids()[n].clone())) != *key {
+                read.after = After::Unopened;
+                continue;
+            }
+            if let Some((kind, why)) = next.error() {
                 read.after = After::Failed((n, kind, why));
                 return false;
             }
-            if position_us.is_none_or(|pos| pos < end - READ_AHEAD_US) {
-                return false;
-            }
-            if !next.ready() {
-                *waited = true;
+            if !in_range {
                 return false;
             }
             let After::Opened { r: next, .. } = std::mem::replace(&mut read.after, After::Unopened) else { unreachable!("matched above") };

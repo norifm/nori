@@ -167,9 +167,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         runCatching {
             val playing = dev.nori.music.playback.PlaybackService.rustPlayer?.fileQuality(song.key)
             if (playing != null) {
-                if (nori.core.downloadNeedsProbe(song.key)) {
-                    runCatching { nori.core.downloadRecordQuality(song.key, playing) }
-                }
                 return@runCatching nori.core.songShown(song, playing)
             }
             if (nori.core.downloadNeedsProbe(song.key)) {

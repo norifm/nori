@@ -87,6 +87,8 @@ fn ramp(frames: usize, bits: u32, seed: i64) -> Vec<i32> {
 
 #[derive(Default)]
 struct Server {
+    /// Switch b to this download just after its first reader selects the Wi-Fi URL.
+    switch: Mutex<Option<(std::path::PathBuf, bool)>>,
     files: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
     /// Unreachable songs.
     down: Mutex<Vec<String>>,
@@ -173,7 +175,27 @@ impl Library for Songs {
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
         let (_, hint, ms) = self.1.iter().find(|(i, _, _)| i == id).cloned().ok_or("no such song")?;
+        if id == "b" {
+            if let Some((path, true)) = self.0.switch.lock().as_ref() {
+                return Ok(Located { source: Source::File(vec![path.clone()]), hint: Some(hint), duration_ms: Some(ms), estimated: false, from_second: None });
+            }
+        }
         Ok(Located { source: Source::Url { url: id.to_string(), bytes: self.0.clone() }, hint: Some(hint), duration_ms: Some(ms), estimated: false, from_second: None })
+    }
+
+    fn source_key(&self, id: &ItemKey) -> Option<String> {
+        if id.id != "b" { return None }
+        self.0.switch.lock().as_ref().map(|(_, mobile)| if *mobile { "download".into() } else { "wifi".into() })
+    }
+
+    fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
+        // Called for an actual reader, after locate, never for a speculative prefetch.
+        if id.id == "b" {
+            if let Some((_, mobile)) = self.0.switch.lock().as_mut() {
+                *mobile = true;
+            }
+        }
+        None
     }
 
     fn about(&self, id_key: &ItemKey) -> WindowSong {
@@ -918,6 +940,33 @@ fn opens(fake: &Fake) -> usize {
 fn after_last_open(calls: &[Call]) -> Vec<&Call> {
     let from = calls.iter().rposition(|c| matches!(c, Call::Open(_))).unwrap_or(0);
     calls[from..].iter().collect()
+}
+
+#[test]
+fn next_reader_rechecks_the_download_before_output() {
+    let Some(d) = encoder() else { return };
+    let a = mp3(&d, "a", 12, 440);
+    let wifi = mp3_320(&d, "wifi", 12, 550);
+    let local = mp3(&d, "local", 12, 660);
+    let path = d.join("local.mp3");
+    std::fs::write(&path, &local).unwrap();
+    for chip in [false, true] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &wifi)]);
+        *server.switch.lock() = Some((path.clone(), false));
+        let songs = vec![("a".into(), "mp3".into(), 12_000), ("b".into(), "mp3".into(), 12_000)];
+        let fake = Fake::new(MP3_ONLY);
+        let rig = Rig::new(server, songs, app(), chip.then(|| fake.clone()), offload());
+        rig.engine.play_at(0, 0);
+        if chip {
+            assert!(rig.wait(5, |_| fake.written() == 24 * 44_100), "{:?}", fake.calls());
+            fake.advance(12 * 44_100 + 100);
+        }
+        assert!(rig.wait(5, |r| r.heard_song("b")), "{:?}", rig.events.lock());
+        assert_eq!(rig.engine.status().offloaded(), chip);
+        let quality = rig.engine.file_quality_of(&ItemKey::own("b")).unwrap();
+        assert_eq!(quality.size as usize, local.len(), "offload={chip}: {quality:?}");
+    }
 }
 
 // ---- offload ----

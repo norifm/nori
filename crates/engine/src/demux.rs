@@ -1366,6 +1366,15 @@ struct Done {
     waiter: Option<Thread>,
 }
 
+// A successful HTTP exchange can still return a sign-in page, unsupported audio, or
+// a container with no packets. A seek past the end is a normal end, not a failed open.
+fn unplayable(opened: &Result<Stream, String>, from_ms: i64) -> bool {
+    match opened {
+        Err(_) => true,
+        Ok(s) => !s.primed && (s.decode_failure.is_some() || (s.ended && from_ms == 0)),
+    }
+}
+
 /// Opens a local download fallback at `from_ms` when streaming the higher-quality server copy
 /// failed to open.
 fn open_fallback(paths: &[std::path::PathBuf], from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode, platform: Platform) -> Option<Stream> {
@@ -1539,7 +1548,7 @@ impl Demuxed {
             let started = loader.sized_or_wake(&engine) == Some(false);
             let opened = Stream::open(Box::new(loader.reader()), Spec { platform, target_kbps, ..Spec::new(hint, from_ms, duration_ms, encoding, mode) }.at(offset_ms, started));
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
-                if opened.is_err() && loader.playback_failure().is_some() {
+                if unplayable(&opened, from_ms) {
                     if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
                         return Demuxed { state: State::Open(Box::new(s)), loader: None };
                     }
@@ -1582,7 +1591,7 @@ impl Demuxed {
                 opened = Stream::open(reader(), spec);
             }
             let mut fell_back = false;
-            if opened.is_err() && !o.abandoned.load(Ordering::Acquire) && l.playback_failure().is_some() {
+            if unplayable(&opened, from_ms) && !o.abandoned.load(Ordering::Acquire) {
                 if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
                     opened = Ok(s);
                     fell_back = true;
@@ -1657,7 +1666,7 @@ impl Reading for Demuxed {
         if let (State::Pushed(p), Some((l, engine))) = (&mut self.state, &self.loader) {
             let Some(opened) = p.attempt(l, engine) else { return false };
             l.opening(false);
-            let fell_back = if opened.is_err() && l.playback_failure().is_some() {
+            let fell_back = if unplayable(&opened, p.from_ms) {
                 p.fallback.as_deref().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.encoding, p.mode, p.platform))
             } else {
                 None

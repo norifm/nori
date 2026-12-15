@@ -25,7 +25,7 @@ use nori_engine::ahead::{Ahead, Entry, Keeping};
 use nori_engine::arriving::Listening;
 use nori_core::client::CurrentClient;
 use nori_core::queue::is_radio;
-use nori_engine::core::{ahead_songs, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
+use nori_engine::core::{ahead_songs, checked_stream, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
 use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, State, Support};
 use nori_player::focus::{Focus, Hold};
 use nori_player::transitions::WindowSong;
@@ -1293,7 +1293,7 @@ impl Library for AndroidLibrary {
             log(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
-        let target = client.resolve_now(id).ok_or("a song of a source the profile does not have")?;
+        let (target, check) = client.resolve_playback(id).ok_or("a song of a source the profile does not have")?;
         let download = target.key == client.core().download_key(id);
         // A finished download is read from its files, not copied into memory.
         if let Some(files) = download.then(|| cache_files(&self.bridge, &target.key, |j| j.downloaded)).flatten() {
@@ -1310,6 +1310,7 @@ impl Library for AndroidLibrary {
         };
         let files = (!download).then(|| cache_files(&self.bridge, &target.key, |j| j.streamed)).flatten();
         let bytes = resolving(&client, Arc::new(JavaBytes { bridge: self.bridge.clone(), key: target.key.clone(), ahead: self.ahead.clone() }));
+        let bytes = checked_stream(&client, bytes, check);
         // So is a song already whole in the stream cache (fetched ahead): streamed again, it was read back
         // through JNI into memory.
         let source = if let Some(files) = files {
@@ -1345,7 +1346,7 @@ impl Library for AndroidLibrary {
             return;
         }
         let Some(client) = self.current.get() else { return };
-        let Some(target) = client.resolve_now(id) else { return };
+        let Some((target, _)) = client.resolve_playback(id) else { return };
         if target.key == client.core().download_key(id) {
             return;
         }
@@ -1358,8 +1359,12 @@ impl Library for AndroidLibrary {
             return None;
         }
         let client = self.current.get()?;
-        let target = client.resolve_now(id)?;
+        let (target, _) = client.resolve_playback(id)?;
         key_bit_rate(&target.key)
+    }
+
+    fn source_key(&self, id: &ItemKey) -> Option<String> {
+        self.current.get()?.download_choice_key(id)
     }
 
     fn fallback(&self, id: &ItemKey) -> Option<Vec<PathBuf>> {

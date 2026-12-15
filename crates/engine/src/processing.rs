@@ -140,13 +140,8 @@ impl Analyses {
             };
         };
         let core = client.core();
-        let key = nori_core::Keyed::key(&song);
-        if let Some(fq) = playing {
-            if core.download_needs_probe(key.clone()) {
-                let _ = core.download_record_quality(key, fq.clone());
-            }
-            return song.with_file(fq);
-        }
+        // The playing stream can differ from the download. Only a disk probe may mark it probed.
+        if let Some(fq) = playing { return song.with_file(fq) }
         core.song_shown(song, None)
     }
 
