@@ -554,7 +554,7 @@ impl Client {
         Box::pin(async move {
             let mut failed = None;
             for (_, c) in self.core.others() {
-                if let Err(e) = c.flush_pending().await {
+                if let Err(e) = c.flush_writes().await {
                     failed.get_or_insert(e);
                 }
             }

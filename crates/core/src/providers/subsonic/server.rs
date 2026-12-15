@@ -418,20 +418,26 @@ impl Client {
         Ok(Unsent { waiting: self.core.pending_count()?, dropped: self.dropped.load(Ordering::Relaxed) })
     }
 
-    /// Replays queued writes in order until none are left, stopping at the first that is not
-    /// [`Outcome::Refused`]; refused writes are dropped, and so are writes the server keeps putting off
-    /// (see `Core::pending_put_off`). While one replay runs, another returns at once: the running one sends
-    /// what was queued meanwhile too.
+    /// Replays the profile's queued server writes and direct scrobbles. A group's direct
+    /// accounts share one queue on the group, while each member owns its server writes.
     pub async fn flush_pending(&self) -> NetResult<()> {
+        let writes = self.flush_writes().await;
+        self.retry_scrobbles().await?;
+        writes
+    }
+}
+
+impl Client {
+    pub(crate) async fn flush_writes(&self) -> NetResult<()> {
         if self.core.is_group() {
             return self.members_flushed().await;
         }
         self.replay(None).await.map(drop)
     }
-}
 
-impl Client {
-    /// [`Client::flush_pending`]; how the server refused queued write `asked`, when this replay sent it.
+    /// Replay in order, dropping refused writes and stopping at the first temporary failure.
+    /// A concurrent replay returns immediately. The running one picks up any new writes.
+    /// Returns how the server refused queued write `asked`, when this replay sent it.
     /// That write is the caller's to report, not counted as dropped.
     async fn replay(&self, asked: Option<i64>) -> NetResult<Option<NetError>> {
         if std::mem::replace(&mut *self.replaying.lock(), true) {
