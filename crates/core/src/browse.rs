@@ -295,7 +295,10 @@ impl Client {
         } else if reversed {
             each(Page::Albums { v: self.core.albums_indexed(sort, reversed, offset, size)? });
         } else {
-            self.read_each_album_grid(Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None }, each).await?;
+            // The next group offset depends on the albums actually shown. Finish
+            // revalidating expired source pages before advancing that offset.
+            let read = Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None };
+            self.read_each(read, each).await?;
         }
         Ok(())
     }

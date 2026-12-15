@@ -214,9 +214,6 @@ pub struct Core {
     sources: RwLock<Vec<sources::Source>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
-    /// Held while the pages an album list showed stale are asked for again (sources.rs): one at a time,
-    /// as they were asked before they were shown.
-    album_refreshes: futures_util::lock::Mutex<()>,
     /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
     imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
@@ -413,7 +410,6 @@ impl Core {
             provider: RwLock::default(),
             sources: RwLock::default(),
             album_lists: Mutex::default(),
-            album_refreshes: futures_util::lock::Mutex::new(()),
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
