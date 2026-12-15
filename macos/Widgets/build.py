@@ -60,7 +60,8 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
         "-sdk", str(sdk),
         "-Xlinker", "-install_name",
         "-Xlinker", "@executable_path/../Frameworks/libNoriWidgetBridge.dylib",
-        str(BRIDGE_SRC),
+        "-D", "NORI_DESKTOP",
+        str(BRIDGE_SRC), str(SOURCES_DIR / "WidgetCommand.swift"),
         "-o", str(out_dylib),
     ], check=True, env=env)
     subprocess.run(["codesign", "--force", "--sign", "-", str(out_dylib)], check=True)

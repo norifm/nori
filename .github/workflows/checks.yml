@@ -403,6 +403,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check widget links
+        run: |
+          xcrun swiftc macos/Widgets/{Sources/WidgetCommand,Tests/WidgetLinks}.swift -o "$RUNNER_TEMP/widget-links"
+          "$RUNNER_TEMP/widget-links"
       - name: Build and verify macOS widgets for arm64 and x86_64
         run: |
           for arch in arm64 x86_64; do

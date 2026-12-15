@@ -100,7 +100,7 @@ struct NowPlayingWidgetView: View {
     }
 
     private func artwork(_ np: NowPlayingSnapshot, _ art: NSImage?, _ app: NoriAppearance) -> some View {
-        Button(intent: albumOpenIntent(np)) {
+        widgetButton(intent: albumOpenIntent(np)) {
             NoriCoverView(image: art, appearance: app, cornerRadius: 8)
                 .aspectRatio(1, contentMode: .fit)
         }
@@ -109,7 +109,7 @@ struct NowPlayingWidgetView: View {
     }
 
     private func trackLabel(_ np: NowPlayingSnapshot, _ app: NoriAppearance, size: CGFloat, lines: Int) -> some View {
-        Button(intent: OpenNoriRouteIntent(route: "player")) {
+        widgetButton(intent: OpenNoriRouteIntent(route: "player")) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(np.title)
                     .font(NoriFonts.display(size))
@@ -152,14 +152,14 @@ struct NowPlayingWidgetView: View {
 
     private func transport(_ np: NowPlayingSnapshot, _ app: NoriAppearance) -> some View {
         HStack(spacing: WidgetSpacing.gap) {
-            Button(intent: PreviousTrackIntent()) {
+            widgetButton(intent: PreviousTrackIntent()) {
                 NoriGlyph(Iconoir.rewindSolid, size: 23)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Previous Track")
             PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 34)
-            Button(intent: NextTrackIntent()) {
+            widgetButton(intent: NextTrackIntent()) {
                 NoriGlyph(Iconoir.forwardSolid, size: 23)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
@@ -203,7 +203,7 @@ struct NowPlayingWidgetView: View {
     }
 
     private func emptyView(app: NoriAppearance) -> some View {
-        Button(intent: OpenNoriRouteIntent(route: "library")) {
+        widgetButton(intent: OpenNoriRouteIntent(route: "library")) {
             VStack(spacing: 8) {
                 NoriGlyph(Iconoir.musicNote, size: 28)
                     .foregroundStyle(app.tertiaryInk)

@@ -110,6 +110,8 @@ def bundle(binary, directory, version, arch=None):
         "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True,
         "NSBluetoothAlwaysUsageDescription": "Plugins control the Bluetooth devices they are made for, such as headphones.",
     }
+    if platform.system() == "Darwin":
+        info["CFBundleURLTypes"] = [{"CFBundleURLName": "dev.nori.desktop.widgets", "CFBundleURLSchemes": ["nori-widget"]}]
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
     if platform.system() == "Darwin":

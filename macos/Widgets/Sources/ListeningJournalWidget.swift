@@ -85,7 +85,7 @@ struct ListeningJournalWidgetView: View {
     // MARK: - Small
 
     private func smallJournal(app: NoriAppearance) -> some View {
-        Button(intent: OpenNoriRouteIntent(route: "stats")) {
+        widgetButton(intent: OpenNoriRouteIntent(route: "stats")) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Last 7 days")
@@ -121,7 +121,7 @@ struct ListeningJournalWidgetView: View {
     private func mediumJournal(app: NoriAppearance) -> some View {
         HStack(spacing: 14) {
             // Left: Weekly total + 7-day ink strokes
-            Button(intent: OpenNoriRouteIntent(route: "stats")) {
+            widgetButton(intent: OpenNoriRouteIntent(route: "stats")) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .firstTextBaseline) {
                         Text("Last 7 days")
@@ -160,7 +160,7 @@ struct ListeningJournalWidgetView: View {
                         .font(NoriFonts.body(12, weight: .semibold))
                         .foregroundStyle(app.secondaryInk)
 
-                    Button(intent: PlayAlbumIntent(albumId: top.id, source: top.source)) {
+                    widgetButton(intent: PlayAlbumIntent(albumId: top.id, source: top.source)) {
                         NoriCoverView(
                             image: WidgetStore.loadCover(top.coverFile, maxPixelSize: 220),
                             appearance: app,
@@ -205,7 +205,7 @@ struct ListeningJournalWidgetView: View {
     private func largeJournal(app: NoriAppearance) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             // Top: Weekly total + 7-day ink bars
-            Button(intent: OpenNoriRouteIntent(route: "stats")) {
+            widgetButton(intent: OpenNoriRouteIntent(route: "stats")) {
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 1.5) {
                         HStack(spacing: 5) {
@@ -243,7 +243,7 @@ struct ListeningJournalWidgetView: View {
 
                 HStack(spacing: 12) {
                     ForEach(Array(snapshot.journal.topAlbums.prefix(3))) { album in
-                        Button(intent: PlayAlbumIntent(albumId: album.id, source: album.source)) {
+                        widgetButton(intent: PlayAlbumIntent(albumId: album.id, source: album.source)) {
                             VStack(alignment: .leading, spacing: 4) {
                                 NoriCoverView(
                                     image: WidgetStore.loadCover(album.coverFile, maxPixelSize: 220),
@@ -274,7 +274,7 @@ struct ListeningJournalWidgetView: View {
 
             // Bottom: Recently heard
             VStack(alignment: .leading, spacing: 6) {
-                Button(intent: OpenNoriRouteIntent(route: "history")) {
+                widgetButton(intent: OpenNoriRouteIntent(route: "history")) {
                     Text("Recently played")
                         .font(NoriFonts.body(12, weight: .semibold))
                         .foregroundStyle(app.secondaryInk)

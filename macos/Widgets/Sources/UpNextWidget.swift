@@ -81,7 +81,7 @@ struct UpNextWidgetView: View {
         VStack(alignment: .leading, spacing: WidgetSpacing.gap) {
             if let np = snapshot.nowPlaying {
                 HStack(spacing: 8) {
-                    Button(intent: OpenNoriRouteIntent(route: "queue")) {
+                    widgetButton(intent: OpenNoriRouteIntent(route: "queue")) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(np.title)
                                 .font(NoriFonts.display(13, weight: .semibold))
@@ -124,7 +124,7 @@ struct UpNextWidgetView: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 if let np = snapshot.nowPlaying {
-                    Button(intent: OpenNoriRouteIntent(route: "player")) {
+                    widgetButton(intent: OpenNoriRouteIntent(route: "player")) {
                         NoriCoverView(
                             image: WidgetStore.loadCover(np.coverFile, maxPixelSize: 220),
                             appearance: app,
@@ -147,7 +147,7 @@ struct UpNextWidgetView: View {
 
                     HStack(spacing: 10) {
                         PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 26)
-                        Button(intent: NextTrackIntent()) {
+                        widgetButton(intent: NextTrackIntent()) {
                             NoriGlyph(Iconoir.forwardSolid, size: 20)
                                 .foregroundStyle(app.primaryInk)
                                 .frame(width: 24, height: 24)
@@ -166,7 +166,7 @@ struct UpNextWidgetView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Button(intent: OpenNoriRouteIntent(route: "queue")) {
+                    widgetButton(intent: OpenNoriRouteIntent(route: "queue")) {
                         Text("Up Next")
                             .font(NoriFonts.body(13, weight: .semibold))
                             .foregroundStyle(app.secondaryInk)
@@ -201,7 +201,7 @@ struct UpNextWidgetView: View {
         VStack(alignment: .leading, spacing: WidgetSpacing.gap) {
             if let np = snapshot.nowPlaying {
                 HStack(spacing: 12) {
-                    Button(intent: OpenNoriRouteIntent(route: "player")) {
+                    widgetButton(intent: OpenNoriRouteIntent(route: "player")) {
                         NoriCoverView(
                             image: WidgetStore.loadCover(np.coverFile, maxPixelSize: 180),
                             appearance: app,
@@ -211,7 +211,7 @@ struct UpNextWidgetView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button(intent: OpenNoriRouteIntent(route: "queue")) {
+                    widgetButton(intent: OpenNoriRouteIntent(route: "queue")) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(np.title)
                                 .font(NoriFonts.display(17, weight: .semibold))
@@ -235,7 +235,7 @@ struct UpNextWidgetView: View {
                 .frame(height: 0.75)
 
             HStack(spacing: 6) {
-                Button(intent: OpenNoriRouteIntent(route: "queue")) {
+                widgetButton(intent: OpenNoriRouteIntent(route: "queue")) {
                     Text(snapshot.queue.from.map { "Up Next · \($0)" } ?? "Up Next")
                         .font(NoriFonts.body(13, weight: .semibold))
                         .foregroundStyle(app.secondaryInk)
@@ -268,7 +268,7 @@ struct UpNextWidgetView: View {
     private func queueList(rows: [QueueRowSnapshot], app: NoriAppearance, coverSize: CGFloat, showDuration: Bool) -> some View {
         VStack(alignment: .leading, spacing: showDuration ? 10 : WidgetSpacing.compact) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
-                Button(intent: JumpToQueueEntryIntent(revision: snapshot.queue.revision, index: row.index)) {
+                widgetButton(intent: JumpToQueueEntryIntent(revision: snapshot.queue.revision, index: row.index)) {
                     HStack(spacing: 8) {
                         NoriCoverView(
                             image: WidgetStore.loadCover(row.coverFile, maxPixelSize: 100),
@@ -322,7 +322,7 @@ struct UpNextWidgetView: View {
     }
 
     private func emptyQueue(app: NoriAppearance) -> some View {
-        Button(intent: OpenNoriRouteIntent(route: "library")) {
+        widgetButton(intent: OpenNoriRouteIntent(route: "library")) {
             VStack(spacing: 6) {
                 NoriGlyph(Iconoir.playlist, size: 22)
                     .foregroundStyle(app.secondaryInk)

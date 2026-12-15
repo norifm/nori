@@ -151,14 +151,6 @@ enum WidgetStore {
         return appSupport.appendingPathComponent("nori-widgets", isDirectory: true)
     }
 
-    static var socketPath: String {
-        if let custom = ProcessInfo.processInfo.environment["NORI_WIDGET_DIR"], !custom.isEmpty {
-            return URL(fileURLWithPath: custom, isDirectory: true).appendingPathComponent("w.sock").path
-        }
-        let tmp = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("tmp/w.sock")
-        return tmp.path
-    }
-
     static func loadSnapshot() -> WidgetSnapshot? {
         let url = baseDirectory.appendingPathComponent("snapshot.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
@@ -183,53 +175,6 @@ enum WidgetStore {
             return NSImage(contentsOf: url)
         }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-    }
-
-    /// Sends a single JSON line command to the running nori desktop app over the container socket.
-    @discardableResult
-    static func sendCommand(_ payload: [String: Any]) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              var line = String(data: data, encoding: .utf8)
-        else { return false }
-        line.append("\n")
-
-        let path = socketPath
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = path.utf8CString
-        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-        guard bytes.count <= maxLen else { return false }
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dst in
-                for i in 0..<bytes.count { dst[i] = bytes[i] }
-            }
-        }
-
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let connected = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                connect(fd, sa, len)
-            }
-        }
-        guard connected == 0 else { return false }
-
-        let sendBytes = Array(line.utf8)
-        let written = sendBytes.withUnsafeBytes { buf in
-            Darwin.send(fd, buf.baseAddress, buf.count, 0)
-        }
-        guard written == sendBytes.count else { return false }
-
-        var reply = [UInt8](repeating: 0, count: 512)
-        let readCount = Darwin.recv(fd, &reply, reply.count, 0)
-        return readCount > 0
     }
 
     /// Fallback preview / gallery snapshot so widgets look genuinely crafted in the macOS Widget Gallery
