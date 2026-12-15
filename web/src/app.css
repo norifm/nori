@@ -208,6 +208,11 @@ button:disabled {
   border-radius: 6px;
 }
 
+/* An item the keys bring into view (shortcuts.svelte.ts) stops clear of the top bar and the player's. */
+main :is([data-item], .songs li > .play, .lines a, [data-key-item]) {
+  scroll-margin: 76px 0 calc(var(--bar-h, 96px) + 24px);
+}
+
 h1,
 h2,
 h3,

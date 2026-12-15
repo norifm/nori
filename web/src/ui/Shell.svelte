@@ -13,6 +13,7 @@
   import { sources } from "../state/sources.svelte";
   import { worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
+  import { listenKeys, shortcuts } from "../state/shortcuts.svelte";
   import TopPill from "./TopPill.svelte";
   import TabBar from "./TabBar.svelte";
   import PlayerBar from "./PlayerBar.svelte";
@@ -57,6 +58,8 @@
     support: () => import("../pages/Support.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");
+  const keysSheet = () => import("./KeysSheet.svelte");
+  listenKeys();
   const lyricsInfo = () => import("./LyricsInfo.svelte");
   const shareSheet = () => import("./ShareSheet.svelte");
   // Fetched while the browser is idle after the first page, so nothing waits for them later.
@@ -140,6 +143,7 @@
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
 {#if ui.joining}<JoinJam close={() => (ui.joining = false)} />{/if}
+{#if shortcuts.open}{#await keysSheet() then m}<m.default />{/await}{/if}
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
 {#if ui.toast}<div class="toast" role="status">

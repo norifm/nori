@@ -73,9 +73,12 @@
         <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => (source = s)}>{W.statsSources[s]}</button>
       {/each}
       <span class="rule" aria-hidden="true"></span>
-      {#each choices.periods as p (p)}
-        <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
-      {/each}
+      <!-- The periods are the chips [ and ] step (shortcuts.svelte.ts). -->
+      <span class="periods" data-key-chips>
+        {#each choices.periods as p (p)}
+          <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
+        {/each}
+      </span>
     </div>
   {/if}
   {#if page.data}
@@ -305,5 +308,9 @@
       grid-template-columns: 1fr 1fr;
       column-gap: 48px;
     }
+  }
+  /* The periods' span holds no box of its own: they stand in the bar as before. */
+  .periods {
+    display: contents;
   }
 </style>

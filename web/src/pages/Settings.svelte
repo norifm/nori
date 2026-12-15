@@ -289,8 +289,9 @@
           <a class="tab" class:on={n === name} aria-current={n === name ? "page" : undefined} href={href("settings", n)} data-page={n}>{label}</a>
         {/each}
       {/snippet}
-      <div class="fold"><nav class="tabs" aria-label={W.settings}>{@render categories()}</nav></div>
-      <nav class="rail" aria-label={W.settings}>{@render categories()}</nav>
+      <!-- Whichever shows is the chips [ and ] step (shortcuts.svelte.ts). -->
+      <div class="fold"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories()}</nav></div>
+      <nav class="rail" aria-label={W.settings} data-key-chips>{@render categories()}</nav>
       <div class="column">
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
       </div>

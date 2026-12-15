@@ -351,11 +351,7 @@ class Player {
     addEventListener("pointerdown", () => this.unhold(), { capture: true });
     addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;
-      if (e.key === " " && rpc.player && !(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
-        e.preventDefault();
-        void this.control("toggle");
-      }
-      // A dialog over the player (a sheet, the lyrics' source) closes itself on Escape, and only it.
+      // Space and the rest are the shortcuts' (shortcuts.svelte.ts). A dialog over the player (a sheet, the lyrics' source) closes itself on Escape, and only it.
       if (e.key === "Escape" && !t.closest?.("dialog") && ui.full) ui.full = false;
     });
   }

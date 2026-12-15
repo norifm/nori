@@ -19,6 +19,13 @@
   const page = reading("folders", () => ({ kind: "folders" }), (asked) => read<{ folders: Folder[] }>(asked).then((p) => p.folders ?? []));
   const roots = $derived(page.data ?? []);
   let find = $state("");
+  /** The tree's list, for the arrows to step through its folders. */
+  let tree = $state<HTMLUListElement>();
+  /** The row of the folder holding the tree's row `i`, or -1 at the top. */
+  const holder = (i: number) => {
+    for (let j = i - 1; j >= 0; j--) if (treeNodes[j].depth < treeNodes[i].depth) return j;
+    return -1;
+  };
   const kept = found(() => roots, (f) => [f.name], () => find);
 
   let loaded = $state<Record<string, Directory>>({});
@@ -174,8 +181,9 @@
       <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
     {:else if roots.length}
       <div class="panes">
-        <ul class="tree" role="tree" aria-label={W.librarySections.Folders}>
-          {#each treeNodes as n (n.key)}
+        <!-- The keys (shortcuts.svelte.ts): Enter shows a folder beside and leads them to what it holds. -->
+        <ul class="tree" role="tree" aria-label={W.librarySections.Folders} data-key-pane="side" bind:this={tree}>
+          {#each treeNodes as n, i (n.key)}
             <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined}>
               <div
                 class="node"
@@ -199,6 +207,12 @@
                   } else if (e.key === "ArrowLeft" && n.hasChildren && n.expanded) {
                     e.preventDefault();
                     toggle(n.folder);
+                  } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    // Into the open folder, or out to the one holding it, as file managers' trees; nothing to
+                    // open is no seek.
+                    e.preventDefault();
+                    const to = e.key === "ArrowRight" ? (n.expanded && treeNodes[i + 1]?.depth > n.depth ? i + 1 : -1) : holder(i);
+                    if (to >= 0) tree?.querySelectorAll<HTMLElement>(".node")[to]?.focus();
                   }
                 }}
               >
@@ -223,7 +237,7 @@
             </li>
           {/each}
         </ul>
-        <section class="chosen-pane">
+        <section class="chosen-pane" data-key-pane="beside">
           {#if chosen}
             <nav class="crumbs" aria-label={W.librarySections.Folders}>
               {#each trail as c, i (keyOf(c))}

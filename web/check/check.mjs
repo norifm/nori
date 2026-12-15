@@ -1132,6 +1132,112 @@ if (!only || only.includes("back")) {
   expect(second.startsWith("#/albums"), "the next Back returns to the page before");
 }
 
+if (!only || only.includes("keys")) {
+  // The keys, as the desktop's (shortcuts.svelte.ts): sections by number and [ ], j and the arrows moving the
+  // focus among a page's items, Back finding the page scrolled and focused as it was left, Enter on an artist
+  // leading to its albums and ← back, m opening a menu the arrows walk, ? listing the keys, / the search.
+  const key = async (k) => {
+    await page.keyboard.press(k);
+    await new Promise((r) => setTimeout(r, 150));
+  };
+  const at = () => page.evaluate(() => location.hash);
+  const focusedItem = () => page.evaluate(() => {
+    const a = document.activeElement;
+    const r = a?.getBoundingClientRect();
+    return a && a !== document.body ? { cls: a.className, title: a.dataset?.title ?? a.textContent.trim().slice(0, 40), left: Math.round(r.left), top: Math.round(r.top) } : null;
+  });
+  // A short window, so the albums scroll.
+  await page.setViewport({ width: 1280, height: 520 });
+  await hash("#/home", "home");
+  await page.evaluate(() => document.activeElement?.blur());
+  await key("3");
+  await page.waitForFunction(() => location.hash.startsWith("#/albums"), { timeout: 5000 }).catch(() => {});
+  const three = await at();
+  await key("]");
+  await page.waitForFunction(() => location.hash.startsWith("#/artists"), { timeout: 5000 }).catch(() => {});
+  const next = await at();
+  await key("[");
+  await page.waitForFunction(() => location.hash.startsWith("#/albums"), { timeout: 5000 }).catch(() => {});
+  const before = await at();
+  expect(three.startsWith("#/albums") && next.startsWith("#/artists") && before.startsWith("#/albums"), `3 opens Albums, ] the next section, [ the one before (${three}, ${next}, ${before})`);
+
+  await page.waitForSelector(".grid .card");
+  await key("j");
+  const first = await focusedItem();
+  await key("ArrowRight");
+  const right = await focusedItem();
+  await key("ArrowDown");
+  const down = await focusedItem();
+  expect(first?.cls.includes("card") && right && right.left > first.left && right.top === first.top && down && down.top > right.top, `j chooses the first album, → the next along, ↓ the one below (${JSON.stringify([first, right, down])})`);
+
+  // Away and Back: scrolled and focused as it was left.
+  await page.evaluate(() => (document.getElementById("main").scrollTop = 0));
+  const cards = await page.$$(".grid .card");
+  const target = cards[cards.length - 1];
+  await target.evaluate((c) => c.scrollIntoView({ block: "center" }));
+  await new Promise((r) => setTimeout(r, 500));
+  const left = await page.evaluate(() => document.getElementById("main").scrollTop);
+  await target.focus();
+  await key("Enter");
+  await page.waitForFunction(() => location.hash.startsWith("#/album/"), { timeout: 10000 }).catch(() => {});
+  const opened = await at();
+  await page.goBack();
+  await page.waitForFunction((y) => location.hash.startsWith("#/albums") && Math.abs(document.getElementById("main").scrollTop - y) < 2 && document.activeElement?.classList.contains("card"), { timeout: 5000 }, left).catch(() => {});
+  const back = await page.evaluate(() => ({ scroll: document.getElementById("main").scrollTop, focused: document.activeElement?.dataset?.title ?? null }));
+  const title = await target.evaluate((c) => c.dataset.title);
+  expect(opened.startsWith("#/album/") && left > 100 && Math.abs(back.scroll - left) < 2 && back.focused === title, `Back finds Albums scrolled and focused as it was left (${left} → ${JSON.stringify(back)}, ${title})`);
+
+  // m: the album's menu, its lines walked by the arrows; Escape gives the album the focus again.
+  await key("m");
+  await page.waitForSelector(".popover", { timeout: 5000 }).catch(() => {});
+  const line1 = await page.evaluate(() => document.activeElement?.textContent.trim());
+  await key("ArrowDown");
+  const line2 = await page.evaluate(() => document.activeElement?.textContent.trim());
+  await key("Escape");
+  await new Promise((r) => setTimeout(r, 200));
+  const afterMenu = await focusedItem();
+  expect(line1 && line2 && line1 !== line2 && afterMenu?.title === title, `m opens the menu, ↓ walks it, Escape returns to the album (${line1} → ${line2}, ${afterMenu?.title})`);
+
+  // Enter on an artist shows its albums beside and leads the keys there; ← returns to the artist.
+  await hash("#/artists", "artists");
+  await page.waitForSelector(".names .name");
+  await key("j");
+  await key("ArrowDown");
+  const artist = await focusedItem();
+  await key("Enter");
+  await page.waitForFunction(() => document.activeElement?.closest("[data-key-pane=beside]"), { timeout: 5000 }).catch(() => {});
+  const led = await focusedItem();
+  const inBeside = await page.evaluate(() => !!document.activeElement?.closest("[data-key-pane=beside]"));
+  await key("ArrowLeft");
+  const returned = await focusedItem();
+  expect(artist && inBeside && led?.cls.includes("card") && returned?.title === artist.title, `Enter on an artist leads to its albums, ← back to it (${JSON.stringify([artist?.title, led?.title, returned?.title])})`);
+
+  // a on an album's song: in the queue (playing already, so the player has loaded).
+  await page.setViewport({ width: 1280, height: 800 });
+  await playAlbum(album("Second Wind", "Alpha Waves"));
+  await page.waitForSelector(".songs li .play");
+  await page.evaluate(() => document.activeElement?.blur());
+  const queued = (await now())?.queue?.length ?? 0;
+  await key("j");
+  await key("a");
+  await page.waitForFunction((n) => window.ask("now").then((x) => (JSON.parse(x)?.queue?.length ?? 0) > n), { timeout: 10000, polling: 200 }, queued).catch(() => {});
+  const queuedAfter = (await now())?.queue?.length ?? 0;
+  expect(queuedAfter > queued, `a on a song adds it to the queue (${queued} → ${queuedAfter})`);
+
+  // ? lists the keys; Escape closes them. / gives the search field the keys.
+  await page.evaluate(() => document.activeElement?.blur());
+  await key("?");
+  const sheet = await page.$eval("#keys", (d) => d.open && d.querySelectorAll("dt").length).catch(() => 0);
+  await key("Escape");
+  const shut = !(await page.$("#keys"));
+  await key("/");
+  const searching = await page.evaluate(() => document.activeElement?.getAttribute("type") === "search");
+  await page.evaluate(() => document.activeElement?.blur());
+  report.keys = { three, next, before, first, right, down, left, back, menu: [line1, line2], artist: [artist?.title, led?.title, returned?.title], queued: [queued, queuedAfter], sheet, shut, searching };
+  expect(sheet > 10 && shut, "? lists the keys and Escape closes them");
+  expect(searching, "/ gives the search field the keys");
+}
+
 if (!only || only.includes("stall")) {
   // A song whose server never answers fails after the engine's wait, and its request is called off, so
   // the browser's few connections to the server don't fill with songs no one reads.

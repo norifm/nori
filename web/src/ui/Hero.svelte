@@ -40,8 +40,8 @@
     {#if by}<div class="by">{@render by()}</div>{/if}
     {#if label && !ui.wide}<div class="label">{@render held()}</div>{/if}
     <div class="hero-actions">
-      <button class="pill" disabled={!playable} onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
-      <button class="pill quiet shuffle" disabled={!playable} aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
+      <button class="pill" disabled={!playable} data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
+      <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
       <span class="grow"></span>
       {@render actions?.()}
     </div>
