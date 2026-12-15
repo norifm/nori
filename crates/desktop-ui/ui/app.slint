@@ -3367,7 +3367,9 @@ component Grid inherits Remembered {
     // The page's list the keys move in (`KeyPick`): its card chosen shows, comes into view, and opens its menu
     // as asked.
     in property <bool> keyed;
-    property <int> picked: root.keyed ? KeyPick.at : -1;
+    // The region of the page's lists it is (keyed.rs's), where several are.
+    in property <int> region;
+    property <int> picked: root.keyed && KeyPick.section == root.region ? KeyPick.at : -1;
     property <int> menu-asked: KeyPick.menu-asked;
     changed columns => {
         if root.keyed { KeyPick.columns = root.columns; }
@@ -3881,6 +3883,11 @@ component ReleaseShelves inherits VerticalLayout {
     in property <[Shelf]> shelves;
     in property <bool> titled;
     in property <int> rev;
+    // The keys move in its grids, regions `first-region` on (keyed.rs's); the card they chose, `top` in the
+    // window and `h` high, is for the page that scrolls round them to bring into view.
+    in property <bool> keyed;
+    in property <int> first-region;
+    callback picked-row(length, length);
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
@@ -3899,6 +3906,9 @@ component ReleaseShelves inherits VerticalLayout {
             bottom: 0;
             interactive: false;
             remember: false;
+            keyed: root.keyed;
+            region: root.first-region + i;
+            picked-row(top, h) => { root.picked-row(self.absolute-position.y + top, h); }
             cards: shelf.cards;
             rev: root.rev;
             art(a, s, r) => { return root.art(a, s, r); }
@@ -12923,20 +12933,22 @@ export component AppWindow inherits Window {
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         opacity: waiting.answer;
                         // The row the keys chose comes into view.
-                        property <int> picked: KeyPick.at;
+                        property <int> picked: KeyPick.section == 0 ? KeyPick.at : -1;
                         changed picked => {
                             if self.picked >= 0 {
                                 self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
                             }
                         }
-                        for a[i] in root.artists: Rectangle {
+                        for a[i] in root.artists: artists-row := Rectangle {
                             height: 56px;
+                            // The keys' region 0 is the artists; their releases beside are the next.
+                            property <bool> picked: KeyPick.section == 0 && KeyPick.at == i;
                             accessible-role: list-item;
-                            accessible-item-selected: KeyPick.at == i;
+                            accessible-item-selected: self.picked;
                             // The row the keys chose opens its menu when asked, as a right click does.
                             property <int> menu-asked: KeyPick.menu-asked;
                             changed menu-asked => {
-                                if KeyPick.at == i {
+                                if self.picked {
                                     Go.card-menu(a, @image-url(""), self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
                                 }
                             }
@@ -12947,9 +12959,9 @@ export component AppWindow inherits Window {
                                 // keys chose is outlined in the accent.
                                 Rectangle {
                                     border-radius: 9px;
-                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || KeyPick.at == i, ar.pressed, transparent);
-                                    border-width: root.artist-chosen == a.id || KeyPick.at == i ? 1px : 0;
-                                    border-color: KeyPick.at == i ? Theme.accent : Theme.hairline;
+                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || artists-row.picked, ar.pressed, transparent);
+                                    border-width: root.artist-chosen == a.id || artists-row.picked ? 1px : 0;
+                                    border-color: artists-row.picked ? Theme.accent : Theme.hairline;
                                     HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
@@ -13085,6 +13097,12 @@ export component AppWindow inherits Window {
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
                                 shelves: root.artist-shelves;
+                                // The keys' regions after the artists' column.
+                                keyed: true;
+                                first-region: 1;
+                                picked-row(top, h) => {
+                                    chosen-flick.content-y = KeyPick.shown-at(chosen-flick.content-y, chosen-flick.height, chosen-flick.content-height, top - chosen-flick.absolute-position.y - chosen-flick.content-y, h, 0, Chrome.bottom-room);
+                                }
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
                                 open(c) => { root.open-album(c); }

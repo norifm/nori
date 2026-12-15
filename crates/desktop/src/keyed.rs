@@ -41,8 +41,16 @@ pub(crate) struct Fold {
     /// It has folders in it, and they show.
     pub opens: bool,
     pub open: bool,
-    /// It is the folder shown beside the tree.
-    pub shown: bool,
+}
+
+/// How a page's regions stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Layout {
+    /// One under the other: ↓ past a region's end goes on to the next.
+    Stacked,
+    /// The first beside the rest, showing its row `shown` there (the folders' tree beside the folder, the
+    /// artists beside one's albums): the keys stay in it, and ← from the rest returns to that row.
+    Beside { shown: usize },
 }
 
 /// A region as the step sees it.
@@ -122,19 +130,20 @@ pub(crate) fn page_rows(shape: &Shape, seen: f32, wide: f32) -> usize {
 /// Where `action` leads among `areas` from row `at` of region `from` (None: nothing chosen there yet), a page
 /// being `page(shape)` rows. Up and down go along a column and on to the next region with anything in it, at
 /// the column they left; left and right go along a grid's row or a shelf, and in a list leave the arrows to
-/// seek. With a `sidebar`, the first region stands beside the rest: the keys stay in it, and ← from the rest
-/// returns to it, on the folder shown. None where the key has nothing to do here.
-pub(crate) fn step(areas: &[Area], sidebar: bool, from: usize, at: Option<usize>, page: impl Fn(&Shape) -> usize, action: Action) -> Option<Move> {
+/// seek. With the first region beside the rest ([`Layout::Beside`]), the keys stay in it, and ← from the rest
+/// returns to the row it shows. None where the key has nothing to do here.
+pub(crate) fn step(areas: &[Area], layout: Layout, from: usize, at: Option<usize>, page: impl Fn(&Shape) -> usize, action: Action) -> Option<Move> {
     use Action::*;
+    let sidebar = matches!(layout, Layout::Beside { .. });
     let group = |region: usize| if !sidebar { 0..areas.len() } else if region == 0 { 0..1 } else { 1..areas.len() };
     let filled = |r: &usize| areas[*r].len > 0;
     let in_group = group(from.min(areas.len().saturating_sub(1)));
     let first = in_group.clone().find(filled);
     let last = in_group.clone().rfind(filled);
     let to = |region: usize, at: usize| Some(Move::To(place(region, at)));
-    let sidebar_back = || {
-        let Shape::Tree(folds) = &areas[0].shape else { return Some(Move::To(place(0, 0))) };
-        to(0, folds.iter().position(|f| f.shown).unwrap_or(0))
+    let sidebar_back = || match layout {
+        Layout::Beside { shown } => to(0, shown.min(areas[0].len.saturating_sub(1))),
+        Layout::Stacked => None,
     };
     let Some(at) = at else {
         return match action {
@@ -180,6 +189,8 @@ pub(crate) fn step(areas: &[Area], sidebar: bool, from: usize, at: Option<usize>
         (Up, Shape::Grid(columns)) if at >= (*columns).max(1) => to(from, at - (*columns).max(1)),
         (PageDown, Shape::Grid(columns)) if at < end => to(from, (at + (*columns).max(1) * page(&here.shape)).min(end)),
         (PageUp, Shape::Grid(columns)) if at > 0 => to(from, at.saturating_sub((*columns).max(1) * page(&here.shape))),
+        // From a grid's first column beside a sidebar, back to it.
+        (Left, Shape::Grid(columns)) if sidebar && from > 0 && at % (*columns).max(1) == 0 => sidebar_back(),
         (Left, Shape::Grid(_)) => to(from, at.saturating_sub(1)),
         (Right, Shape::Grid(_)) => to(from, (at + 1).min(end)),
         (Down, Shape::Shelf(rows)) if at % (*rows).max(1) + 1 < (*rows).max(1) && at < end => to(from, at + 1),
@@ -209,8 +220,8 @@ enum Item {
     Song { at: SongAt, whole: Option<Whole> },
     /// An album, an artist, a playlist, a mix, a genre or a folder, opened as its kind is.
     Card(Card),
-    /// An artist of the artists' column: Enter shows it beside the column, and again opens its page (a click
-    /// and a double click).
+    /// An artist of the artists' column: Enter shows its albums beside the column and leads the keys to them;
+    /// on the artist shown, it opens the artist's page (a click and a double click).
     Artist(Card),
     /// A folder of the folders' tree: Enter shows it beside the tree and leads the keys there.
     Folder(Card),
@@ -312,15 +323,15 @@ fn region(shape: Shape, rows: Rows) -> Region {
     Region { shape, rows }
 }
 
-/// The page's lists the keys move in, top to bottom; with `sidebar`, the first stands beside the rest.
+/// The page's lists the keys move in, and how they stand.
 pub(crate) struct Keyed {
     regions: Vec<Region>,
-    sidebar: bool,
+    layout: Layout,
 }
 
 impl Keyed {
     fn stacked(regions: Vec<Region>) -> Option<Self> {
-        Some(Keyed { regions, sidebar: false })
+        Some(Keyed { regions, layout: Layout::Stacked })
     }
 
     /// What the page shown holds for the keys; None where they have nothing to move in. Every view is named:
@@ -341,7 +352,15 @@ impl Keyed {
             View::All => Self::stacked(vec![grid(m.get_library_cards())]),
             View::Shelf => Self::stacked(vec![grid(m.get_shelf_cards())]),
             View::Albums if !m.get_albums_in_rows() => Self::stacked(vec![grid(m.get_albums())]),
-            View::Artists => Self::stacked(vec![region(List, Rows::Artists(m.get_artists()))]),
+            // The artists beside the one chosen's releases, a grid of each kind.
+            View::Artists => {
+                let artists = m.get_artists();
+                let chosen = m.get_artist_chosen();
+                let shown = artists.iter().position(|a| a.id == chosen).unwrap_or(0);
+                let shelves = if chosen.is_empty() { ModelRc::default() } else { m.get_artist_shelves() };
+                let releases = shelves.iter().map(|shelf| grid(shelf.cards));
+                Some(Keyed { regions: std::iter::once(region(List, Rows::Artists(artists))).chain(releases).collect(), layout: Layout::Beside { shown } })
+            }
             View::Home => {
                 let picks = if m.get_picks_loaded() { m.get_picks() } else { ModelRc::default() };
                 let shelves = m.get_shelves();
@@ -371,11 +390,12 @@ impl Keyed {
             View::Decades => Self::stacked(vec![region(List, Rows::Decades(m.get_decades()))]),
             View::Folders => {
                 let tree = m.get_folder_tree();
-                let folds = tree.iter().map(|n| Fold { depth: n.depth, opens: n.has_children, open: n.expanded, shown: n.selected }).collect();
+                let folds = tree.iter().map(|n| Fold { depth: n.depth, opens: n.has_children, open: n.expanded }).collect();
+                let shown_row = tree.iter().position(|n| n.selected).unwrap_or(0);
                 let shown = !m.get_folder_chosen().is_empty();
                 let here = m.get_folder_crumbs().iter().last().map(|c| Whole::Folder(Card { kind: 7, id: c.id, source: c.source, title: c.name, ..Default::default() }));
                 let (children, folder_songs) = if shown { (m.get_folder_children(), m.get_folder_songs()) } else { Default::default() };
-                Some(Keyed { regions: vec![region(Tree(folds), Rows::Tree(tree)), region(List, Rows::Subfolders(children)), songs(6, folder_songs, true, here)], sidebar: true })
+                Some(Keyed { regions: vec![region(Tree(folds), Rows::Tree(tree)), region(List, Rows::Subfolders(children)), songs(6, folder_songs, true, here)], layout: Layout::Beside { shown: shown_row } })
             }
             // Lists the keys do not move in yet: albums in rows and shared playlists (cards in shelves of their
             // own), the downloads' albums and artists, the import's review, and pages of settings and forms.
@@ -417,7 +437,7 @@ pub(crate) fn list_key(m: &AppWindow, action: Action) -> bool {
             let chrome = m.global::<crate::Chrome>();
             let seen = chrome.get_window_height() - chrome.get_top_room() - chrome.get_bottom_room();
             let page = |shape: &Shape| page_rows(shape, seen, chrome.get_window_width());
-            match step(&areas, keyed.sidebar, from, at, page, action) {
+            match step(&areas, keyed.layout, from, at, page, action) {
                 Some(Move::To(to)) => choose(m, to),
                 Some(Move::Fold(at)) => {
                     let Some(node) = (match &keyed.regions[from].rows {
@@ -450,8 +470,8 @@ pub(crate) fn unchoose(m: &AppWindow) {
     pick.set_at(-1);
 }
 
-/// Nothing chosen yet in region `region`: the next arrow chooses its first row (Enter on the folders' tree
-/// leads the keys to the folder it shows, which arrives after).
+/// Nothing chosen yet in region `region`: the next arrow chooses its first row (Enter on the folders' tree or
+/// on an artist leads the keys to what it shows beside, which arrives after).
 fn lead_to(m: &AppWindow, region: usize) {
     let pick = m.global::<crate::KeyPick>();
     pick.set_section(region as i32);
@@ -479,7 +499,10 @@ fn act(m: &AppWindow, item: Item, action: Action) -> bool {
         }
         (Item::Card(card), Open) => open_card(m, card),
         (Item::Artist(card), Open) if m.get_artist_chosen() == card.id => m.invoke_open_artist(card),
-        (Item::Artist(card), Open) => m.invoke_choose_artist(card.id, card.source),
+        (Item::Artist(card), Open) => {
+            m.invoke_choose_artist(card.id, card.source);
+            lead_to(m, 1);
+        }
         (Item::Folder(folder), Open) => {
             m.invoke_choose_folder(folder.id, folder.source);
             lead_to(m, 1);
@@ -560,8 +583,8 @@ mod tests {
     use super::*;
     use Action::*;
 
-    fn moved(areas: &[Area], sidebar: bool, from: usize, at: Option<usize>, action: Action) -> Option<Move> {
-        step(areas, sidebar, from, at, |_| 2, action)
+    fn moved(areas: &[Area], beside: Option<usize>, from: usize, at: Option<usize>, action: Action) -> Option<Move> {
+        step(areas, beside.map_or(Layout::Stacked, |shown| Layout::Beside { shown }), from, at, |_| 2, action)
     }
 
     fn to(region: usize, at: usize) -> Option<Move> {
@@ -574,7 +597,7 @@ mod tests {
     fn the_keys_step_through_regions() {
         // A top result, three songs down the page, a shelf of five, an empty one, five tiles two high.
         let areas = [Area::new(1, Shape::Shelf(1)), Area::new(3, Shape::List), Area::new(5, Shape::Shelf(1)), Area::new(0, Shape::Shelf(1)), Area::new(5, Shape::Shelf(2))];
-        let step = |on: Option<(usize, usize)>, action| moved(&areas, false, on.map_or(0, |o| o.0), on.map(|o| o.1), action);
+        let step = |on: Option<(usize, usize)>, action| moved(&areas, None, on.map_or(0, |o| o.0), on.map(|o| o.1), action);
         assert_eq!(step(None, Down), to(0, 0), "the first key chooses the first");
         assert_eq!(step(None, Bottom), to(4, 4));
         assert_eq!(step(None, Left), None, "with nothing chosen the arrows seek");
@@ -603,7 +626,7 @@ mod tests {
     fn the_keys_move_in_a_grid() {
         // Ten cards four across: rows of 4, 4 and 2.
         let areas = [Area::new(10, Shape::Grid(4))];
-        let step = |at, action| moved(&areas, false, 0, at, action);
+        let step = |at, action| moved(&areas, None, 0, at, action);
         assert_eq!(step(None, Down), to(0, 0));
         assert_eq!(step(Some(1), Down), to(0, 5));
         assert_eq!(step(Some(6), Down), to(0, 9), "to a shorter last row");
@@ -615,15 +638,31 @@ mod tests {
         assert_eq!(step(None, Bottom), to(0, 9));
     }
 
+    /// The artists beside the releases of the one shown: down and up among those grids, ← back to the artist.
+    #[test]
+    fn the_keys_move_from_an_artist_to_its_albums() {
+        // Forty artists, the seventh shown: five albums four across, then two singles.
+        let areas = [Area::new(40, Shape::List), Area::new(5, Shape::Grid(4)), Area::new(2, Shape::Grid(4))];
+        let step = |from, at, action| moved(&areas, Some(6), from, at, action);
+        assert_eq!(step(1, None, Down), to(1, 0), "Enter on the artist led the keys to its albums");
+        assert_eq!(step(1, Some(1), Down), to(1, 4), "to the shorter last row");
+        assert_eq!(step(1, Some(4), Down), to(2, 0), "on to the singles");
+        assert_eq!(step(1, Some(0), Up), to(1, 0), "not up into the artists");
+        assert_eq!(step(1, Some(2), Left), to(1, 1), "along the albums");
+        assert_eq!(step(1, Some(4), Left), to(0, 6), "from the first column back to the artist shown");
+        assert_eq!(step(0, Some(39), Down), to(0, 39), "the artists' last stays");
+        assert_eq!(step(0, Some(3), Right), None, "beside the artists → seeks");
+    }
+
     /// The folders' tree: → opens a folder and then steps into it, ← closes it and then steps out; the folder
     /// shown beside it lists its subfolders and then its songs, ← leading back to the tree.
     #[test]
     fn the_keys_move_in_a_tree_beside_its_folder() {
-        let fold = |depth, opens, open, shown| Fold { depth, opens, open, shown };
+        let fold = |depth, opens, open| Fold { depth, opens, open };
         // A (open) holding A1 (closed, with subfolders, shown) and A2; then B. Beside: a subfolder, two songs.
-        let tree = vec![fold(0, true, true, false), fold(1, true, false, true), fold(1, false, false, false), fold(0, false, false, false)];
+        let tree = vec![fold(0, true, true), fold(1, true, false), fold(1, false, false), fold(0, false, false)];
         let areas = [Area::new(4, Shape::Tree(tree)), Area::new(1, Shape::List), Area::new(2, Shape::List)];
-        let step = |from, at, action| moved(&areas, true, from, at, action);
+        let step = |from, at, action| moved(&areas, Some(1), from, at, action);
         assert_eq!(step(0, None, Down), to(0, 0));
         assert_eq!(step(0, Some(0), Right), to(0, 1), "into the open folder");
         assert_eq!(step(0, Some(1), Right), Some(Move::Fold(1)), "a closed one opens");
@@ -643,6 +682,6 @@ mod tests {
         assert_eq!(step(1, None, Left), to(0, 1));
         assert_eq!(step(2, Some(1), Right), None, "a seek, as beside songs");
         let empty = [Area::new(4, Shape::Tree(vec![Fold::default(); 4])), Area::new(0, Shape::List), Area::new(0, Shape::List)];
-        assert_eq!(moved(&empty, true, 1, None, Down), None, "the folder shown has nothing yet");
+        assert_eq!(moved(&empty, Some(0), 1, None, Down), None, "the folder shown has nothing yet");
     }
 }

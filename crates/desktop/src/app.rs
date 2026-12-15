@@ -10696,9 +10696,10 @@ pub(crate) mod tests {
         assert_eq!(*heard.borrow(), ["page false", "page true", "song 0 0 -1"], "the page, then its song chosen");
     }
 
-    /// The artists' column: Enter shows the artist chosen beside it, and again opens its page.
+    /// The artists' column: Enter shows the artist's releases beside it and leads the keys to them, where Enter
+    /// opens an album; ← returns to the artist, where Enter again opens its page (a click and a double click).
     #[test]
-    fn the_keys_choose_an_artist_and_open_it() {
+    fn enter_on_an_artist_leads_to_its_albums() {
         use slint::platform::Key;
         let ui = shown_window(1280.0, 820.0);
         page_shortcuts(&ui);
@@ -10707,6 +10708,8 @@ pub(crate) mod tests {
         ui.on_choose_artist(move |id, _| seen.borrow_mut().push(format!("choose {id}")));
         let seen = heard.clone();
         ui.on_open_artist(move |c| seen.borrow_mut().push(format!("open {}", c.id)));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("album {}", c.id)));
         ui.set_artists(cards((1..=40).map(|n| Card { title: format!("Artist {n}").into(), id: format!("ar{n}").into(), kind: 1, ..Default::default() })));
         ui.set_view(View::Artists);
         ui.show().unwrap();
@@ -10714,10 +10717,23 @@ pub(crate) mod tests {
         chord(&ui, &[], Key::DownArrow);
         chord(&ui, &[], Key::DownArrow);
         chord(&ui, &[], Key::Return);
+        // The app shows the artist's releases beside.
         ui.set_artist_chosen("ar2".into());
+        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })) };
+        ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![shelf("Album", 5), shelf("Single", 2)])));
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (1, 0), "the first album");
+        keep_shot(&settled(&ui), "keys-artist-albums");
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!((pick.get_section(), pick.get_at()), (0, 1), "back on the artist shown");
         chord(&ui, &[], Key::Return);
         chord(&ui, &[], Key::RightArrow);
-        assert_eq!(*heard.borrow(), ["choose ar2", "open ar2", "seek 5000"]);
+        assert_eq!(*heard.borrow(), ["choose ar2", "album Album2", "open ar2", "seek 5000"]);
         chord(&ui, &[], Key::End);
         settled(&ui);
         let last = middle(&ui, "Artist 40").expect("the last is drawn");
