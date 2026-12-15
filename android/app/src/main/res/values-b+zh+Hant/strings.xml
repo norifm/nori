@@ -287,6 +287,7 @@
     <string name="settings_backup_working">正在處理…</string>
     <string name="settings_backup_saved">備份已儲存。</string>
     <string name="settings_backup_restored">已還原。</string>
+    <string name="settings_backup_not_paired">未恢復配對。</string>
     <string name="settings_backup_plugin_other">%1$s 已還原為 %2$s</string>
     <string name="settings_backup_plugin_file">%1$s 是從檔案安裝的：請重新安裝</string>
     <string name="settings_backup_plugin_unavailable">無法還原 %1$s。%2$s</string>
@@ -381,6 +382,12 @@
     <string name="settings_cast_original">投放原始檔案</string>
     <string name="settings_hint_cast_original">不使用等化器和 AutoMix。裝置必須能連到你的伺服器</string>
     <string name="settings_hint_remote_control">遙控、在其他裝置播放、Jam、群組工作階段、一起聽</string>
+    <string name="settings_your_devices">你的裝置</string>
+    <string name="settings_hint_your_devices">配對裝置、同步設定檔、重置配對</string>
+    <string name="settings_sync">使用同步伺服器</string>
+    <string name="settings_hint_sync">裝置配對和設定檔同步</string>
+    <string name="settings_sync_server">同步伺服器地址</string>
+    <string name="settings_hint_sync_server">自托管同步伺服器、自訂伺服器</string>
     <string name="settings_headphone_sound">耳機音效</string>
     <string name="settings_headphone_natural">自然</string>
     <string name="settings_headphone_wide">寬廣</string>
@@ -406,7 +413,6 @@
     <string name="jam_remote_songs">允許遠端歌曲</string>
     <string name="jam_remote_songs_line">訪客可要求外部來源的歌曲。</string>
     <string name="jam_auto_accept">自動接受點歌</string>
-    <string name="jam_auto_accept_line">新點的歌曲會直接加入播放佇列。</string>
     <string name="download_mobile_title">要使用行動數據下載嗎？</string>
     <string name="download_mobile_text">目前未連上 Wi-Fi。歌曲將使用行動數據下載。</string>
     <string name="download_mobile_yes">下載</string>

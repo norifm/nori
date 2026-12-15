@@ -644,7 +644,7 @@ interface notification {
     buttons: func(now: playing, nori: list<button>) -> option<list<button>>;
 }
 
-/// The account a provider's profile is signed in to. Added after the first plugins of API 7 and 8
+/// The account a provider's profile is signed in to. Added after the first plugins of this API
 /// were built: a plugin built before lacks it.
 interface account {
     /// The signed-in account's stable identifier: the same on every device and for as long as the
@@ -652,7 +652,7 @@ interface account {
     id: func() -> option<string>;
 }
 
-/// What nori requires of every plugin of API 7 and 8: what their first plugins had. nori looks up each
+/// What nori requires of every plugin of this API: what their first plugins had. nori looks up each
 /// extension point added since (`current`'s), and leaves it uncalled where a plugin lacks it.
 world plugin {
     import log;
@@ -719,6 +719,7 @@ world current {
     import cast;
     import bluetooth;
     import parts;
+    import home-filters;
 
     export lifecycle;
     export hooks;

@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn every_client_reaches_your_devices_from_other_devices() {
         let d = StoredPrefs::default();
-        let s = state(&d, Output::default(), &model());
+        let s = state(&d, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             let library = page(SettingsPage::Library, client, &d, &s, &facts());
             let devices = library.iter().find(|s| s.id == SectionId::Devices).expect("Other devices");

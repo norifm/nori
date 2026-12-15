@@ -196,11 +196,10 @@ pub fn older_api_package() -> PathBuf {
     checkout().join("crates/plugins/tests/data/test-api3.noriplugin")
 }
 
-/// The test plugin as nori 1.1.0's SDK built it, for this API (tests/data/test-1.1.noriplugin): fixture/
-/// at a2cd3745, built as [`older_api_package`] was. It has neither `account` nor the manifest's travel,
-/// added since, and runs here.
-pub fn built_by_nori_1_1() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/test-1.1.noriplugin")
+/// API 10 fixture built at 5b63b7e00 with the release profile and opt-level "z" for wasm32-wasip2.
+/// It predates the optional account export and travel settings.
+pub fn before_account_export() -> PathBuf {
+    checkout().join("crates/plugins/tests/data/test-api10.noriplugin")
 }
 
 /// Lays out [`older_api_package`] under plugins folder `dir` as an older nori left it installed: on, from

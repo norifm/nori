@@ -28,7 +28,7 @@ pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
 /// The `account` export, which a plugin built before it lacks.
-const ACCOUNT: &str = "nori:plugin/account@7.0.0";
+const ACCOUNT: &str = "nori:plugin/account@10.0.0";
 
 /// A plugin's exports: the `plugin` world's, which every plugin of this API has, and those added since,
 /// which a plugin built before lacks.

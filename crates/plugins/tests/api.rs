@@ -11,7 +11,7 @@ use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "1fe7c1dce9c64702032690a5e0f97fb8e842f006d60ec93f5813c2b7c5c82f09");
+const PINNED: (u32, &str) = (10, "f2de7b46c3d3c7e4f92dcd0d068e651a21d7fa0019b59a49609a250c292ac1df");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -42,13 +42,12 @@ fn the_wit_is_pinned_to_its_api() {
     assert_eq!(fingerprint(), pinned, "the WIT changed under API {api}: see this test's doc");
 }
 
-/// A plugin built by nori 1.1.0 (the real build, `testing::built_by_nori_1_1`) starts in this nori and
-/// answers, and what was added since reads as its defaults: each device signs in itself, no account, a
-/// jam only on the host's network. The plugin built now says its own.
+/// Plugins built before the optional account export keep signing in separately on each device
+/// and streaming jams on the host's network. New builds can opt in to sharing.
 #[test]
 fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
     let built = [
-        (nori_plugins::testing::built_by_nori_1_1(), (SignInCopy::EachDevice, GuestStreams::SameNetwork, None)),
+        (nori_plugins::testing::before_account_export(), (SignInCopy::EachDevice, GuestStreams::SameNetwork, None)),
         (nori_plugins::testing::fixture(""), (SignInCopy::Copied, GuestStreams::GuestLookup, Some("ada-account".to_string()))),
     ];
     for (from, said) in built {

@@ -106,11 +106,6 @@ With `EachDevice`, nori accepts a sign-in on another device only for the same ac
 With `HostAddress`, a guest who has the plugin looks the song up itself when the address fails. A
 lookup runs signed out. A guest who cannot get a song sees the queue and asks for songs.
 
-`plugin!` writes the manifest into the wasm's `nori:plugin` custom section. It adds the version from the
-crate's `Cargo.toml`, the API version, and the extension points named after the manifest. nori calls
-only those points. nori reads which host interfaces a plugin calls from the component's imports, so the
-manifest does not list them.
-
 ### Menu actions, places and device filters
 
 Use `MenuAction::new(id, glyph, kinds)` for a command. Choose `Song`, `Album`, `Artist`
