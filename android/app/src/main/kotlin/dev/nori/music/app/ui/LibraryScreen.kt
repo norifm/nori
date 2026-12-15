@@ -804,15 +804,28 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
 private fun Decades(vm: DecadesViewModel = viewModel()) {
     val load by vm.decades.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    var find by rememberSaveable { mutableStateOf("") }
+    var oldestFirst by rememberSaveable { mutableStateOf(false) }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { decades ->
-        val scroll = rememberLazyListState()
-        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
-            item {
-                GroupCard {
-                    decades.forEachIndexed { i, d ->
-                        GroupRow(remember(d.start) { say.decade(d.start.toInt()) }, { nav.decade(d.start.toInt()) }, value = "${d.songCount}", chevron = true, divider = i < decades.lastIndex)
+        val matches = found(decades, find) { listOf(say.decade(it.start.toInt())) }
+        val visible = if (oldestFirst) matches.asReversed() else matches
+        val scroll = key(oldestFirst) { rememberLazyListState() }
+        Column {
+            if (decades.size > 1) {
+                FindRow(find, { find = it }) {
+                    BarPill(true, { oldestFirst = !oldestFirst }, Modifier.semantics { contentDescription = say.sortByOrder(say.filterYear) }) {
+                        Text(say.filterYear, style = BAR_TEXT)
+                        Icon(if (oldestFirst) Iconoir.ArrowUp else Iconoir.ArrowDown, null, Modifier.padding(start = 4.dp).size(14.dp))
                     }
+                }
+                Spacer(Modifier.height(LIST_GAP))
+            }
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
+                else if (visible.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+                items(visible, key = { it.start.toInt() }) { d ->
+                    val year = d.start.toInt()
+                    NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
                 }
             }
         }
