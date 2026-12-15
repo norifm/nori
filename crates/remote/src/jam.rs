@@ -56,7 +56,7 @@ pub struct Jam {
 
 impl Jam {
     pub fn new(room: String, invite: String, host_id: String, host_name: String) -> Jam {
-        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, added: HashMap::new() }
+        Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, auto_accept: false, added: HashMap::new() }
     }
 
     /// Allows members to request songs from external providers in this room.

@@ -304,6 +304,7 @@ pub enum Cmd {
     JamNearby(bool),
     /// Lets the member waiting by this id into the jam (true), or refuses it.
     JamAdmit(String, bool),
+    JamAutoAccept(bool),
     Plugin(PluginCmd),
     /// Pairing and profile sync.
     Sync(SyncCmd),
@@ -454,6 +455,7 @@ impl Cmd {
             Cmd::JamAskFirst(on) => format!("room ask first {on}"),
             Cmd::JamNearby(on) => format!("room nearby {on}"),
             Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
+            Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
@@ -5162,6 +5164,9 @@ impl App {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
                 }
                 KeyCode::Char('a') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAutoAccept(!j.auto_accept)); }
+                }
+                KeyCode::Char('f') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAskFirst(!j.ask_first)); }
                 }
                 KeyCode::Char('n') => {

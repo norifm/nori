@@ -400,6 +400,7 @@ internal fun JamSettings(j: JamView) {
         RemoteViewModel.JamChoice(j.askFirst, j.along, j.remoteSongs, j.nearby), offered,
         vm::jamAskFirst, vm::jamAlong, vm::jamRemoteSongs, vm::jamNearby,
     )
+    JamSwitch(words(R.string.jam_auto_accept), words(R.string.jam_auto_accept_line), j.autoAccept, vm::jamAutoAccept)
 }
 
 /**

@@ -177,6 +177,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** Lets [member], who knocks under Ask me first, into the jam, or turns them away. */
     fun admit(member: String, yes: Boolean) = jamAct(Op.Admit(member, yes))
+    fun jamAutoAccept(on: Boolean) = remotes.jamAutoAccept(on)
 
     /** A jam op from here: the host's own, or a guest's sent to the host. */
     fun jamAct(op: Op) = remotes.ask({ it.jamAct(op) })

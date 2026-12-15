@@ -541,6 +541,10 @@ and refuses requests. With Ask me first on, a guest waits outside until the host
 decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
 A host on the web answers its guests' reads as a native host does.
 
+**Auto-accept song requests** applies to new requests from admitted guests. Pending requests still
+need a decision and external songs still need permission. In terminal jam settings, use `a` for
+auto-accept and `f` for **Ask me first**.
+
 ### Presence
 
 Nothing runs on a device that is not in a jam. The host's room keeps its connection on the audio's
@@ -606,9 +610,9 @@ plugin needed away from its network, or for the host why guests can't listen). `
 me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
 The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the
 jam starts; the client sets them on the jam it just opened, before anyone has the invite. Remote songs
-are octo-fiesta's providers', so every client shows that choice only when
-`Remote::jam_remote_songs_offered` says the profile's server is octo-fiesta: asked once per session at
-the server's root, which octo-fiesta answers with its own `{"status":"ok"}`.
+come from octo-fiesta's providers. `Remote::jam_remote_songs_offered` checks the server's root once
+per session. A LAN profile can also reveal provider songs in a guest's browse results. Neither check
+requests a stream.
 
 The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
 

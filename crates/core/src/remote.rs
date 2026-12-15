@@ -718,8 +718,6 @@ struct Peer {
 
 struct Hosted {
     jam: Jam,
-    // octo-fiesta hosts the relay. A LAN profile can also have an octo-fiesta member.
-    remote_songs_offered: bool,
     link: String,
     /// Guests may listen along.
     along: bool,
@@ -2413,8 +2411,8 @@ impl Remote {
     pub fn jam_remote_songs(self: Arc<Self>, on: bool) {
         {
             let mut i = self.inner.lock();
+            if on && !matches!(i.providers, providers::Providers::Known(true)) { return; }
             let Some(h) = i.hosted_mut() else { return };
-            if on && !h.remote_songs_offered { return; }
             h.jam.remote_songs(on);
         }
         self.publish();
@@ -2433,7 +2431,12 @@ impl Remote {
         let r = self.clone();
         self.spawn(async move {
             let yes = r.client.runs_octo_fiesta().await;
-            r.inner.lock().providers = providers::Providers::Known(yes);
+            {
+                let mut i = r.inner.lock();
+                if matches!(i.providers, providers::Providers::Asking) {
+                    i.providers = providers::Providers::Known(yes);
+                }
+            }
             r.shown.changed();
         });
         false
@@ -2460,6 +2463,16 @@ impl Remote {
             h.jam.ask_first(on);
         }
         self.publish();
+    }
+
+    /// Changes how this host handles new requests. Guests keep sending the same request.
+    pub fn jam_auto_accept(&self, on: bool) {
+        {
+            let mut i = self.inner.lock();
+            let Some(h) = i.hosted_mut() else { return };
+            h.jam.auto_accept = on;
+        }
+        self.shown.changed();
     }
 
     /// Listens along with the jam this guest is in (plays its host's music here, in step), or only shows it.
@@ -2539,7 +2552,7 @@ impl Remote {
             let queue = i.published.as_ref().map(|(s, _)| DeviceState { jam: None, ..s.clone() });
             let age_ms = i.published.as_ref().map_or(0, |(_, at)| (self.now() - at) / 1000);
             let guests = self.guests(Some(h));
-            return Some(JamView { hosting: true, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None });
+            return Some(JamView { hosting: true, remote_songs_offered: matches!(i.providers, providers::Providers::Known(true)), auto_accept: h.jam.auto_accept, remote_songs: st.remote_songs, link: Some(h.link.clone()), you: self.id.clone(), members: st.members, pending: st.pending, queue, age_ms, refused: None, along: h.along, nearby: h.nearby, listening: Listening::Watching, ask_first: st.ask_first, knocking: st.knocking, guests, waiting: false, host_gone: false, unplayable: Vec::new(), needs_plugin: None });
         }
         let in_room = i.room_jam.is_some();
         if i.joined().is_none() && !in_room {
@@ -3667,8 +3680,8 @@ impl Remote {
                 // Learn from actual results, without a probe or a request for a stream.
                 if hosted::has_provider_songs(&page) {
                     let mut i = self.inner.lock();
-                    if let Some(h) = i.hosted_mut().filter(|h| !h.remote_songs_offered) {
-                        h.remote_songs_offered = true;
+                    if !matches!(i.providers, providers::Providers::Known(true)) {
+                        i.providers = providers::Providers::Known(true);
                         drop(i);
                         self.shown.changed();
                     }
@@ -5780,21 +5793,21 @@ mod tests {
     fn acknowledged_seeks_wait_for_the_latest_position() {
         let old = DeviceState { seq: 1, index: Some(0), position_ms: 10_000, playing: true, ..Default::default() };
         let mut m = Mirrored::new("phone".into(), 0);
-        m.heard(&old, 0, "me");
+        m.heard(&old, 0, "me", None);
         m.foresee(1, &Op::Seek { ms: 15_000 }, 0);
         m.foresee(2, &Op::Seek { ms: 20_000 }, 10_000);
         // The phone queues both commands on its main thread before the player reports either.
         let accepted = DeviceState { seq: 2, obeyed: vec![Obeyed { from: "me".into(), id: 2 }], ..old };
-        m.heard(&accepted, 20_000, "me");
+        m.heard(&accepted, 20_000, "me", None);
         assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_000);
-        m.heard(&DeviceState { seq: 3, position_ms: 15_030, ..accepted.clone() }, 30_000, "me");
+        m.heard(&DeviceState { seq: 3, position_ms: 15_030, ..accepted.clone() }, 30_000, "me", None);
         assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_000);
-        m.heard(&DeviceState { seq: 4, position_ms: 20_020, ..accepted.clone() }, 40_000, "me");
+        m.heard(&DeviceState { seq: 4, position_ms: 20_020, ..accepted.clone() }, 40_000, "me", None);
         assert!(m.foreseen.is_empty());
         assert_eq!(m.shown.as_ref().unwrap().position_ms, 20_020);
 
         m.foresee(3, &Op::Seek { ms: 5_000 }, 50_000);
-        m.heard(&DeviceState { seq: 5, obeyed: vec![Obeyed { from: "me".into(), id: 3 }], ..accepted }, 60_000, "me");
+        m.heard(&DeviceState { seq: 5, obeyed: vec![Obeyed { from: "me".into(), id: 3 }], ..accepted }, 60_000, "me", None);
         assert!(m.forget(None, FORESEEN_US + 50_000), "an unfulfilled seek expires");
     }
 

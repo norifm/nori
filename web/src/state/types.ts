@@ -156,8 +156,7 @@ export type Jam = {
   along: boolean;
   remoteSongsOffered: boolean;
   remoteSongs: boolean;
-  /** The profile's server is octo-fiesta: "Allow remote songs" shows. */
-  remoteSongsOffered: boolean;
+  autoAccept: boolean;
   listening: string | null;
   asks: boolean;
   askFirst: boolean;

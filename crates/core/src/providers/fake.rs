@@ -289,7 +289,6 @@ fn someones(id: &str, saved: bool) -> crate::Playlist {
     crate::Playlist { id: id.into(), name: id.into(), owner: Some("someone".into()), starred: Some(saved), ..Default::default() }
 }
 
-struct Opens;
 struct Opens(Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>);
 
 impl ResolveStream for Opens {

@@ -908,7 +908,6 @@ export global Jam {
     // The jam's guests may listen along.
     in property <bool> along;
     callback set-along(bool);
-    in property <bool> remote-songs-offered;
     in property <bool> remote-songs;
     callback set-remote-songs(bool);
     // The profile's server is octo-fiesta: "Allow remote songs" shows.
@@ -930,6 +929,8 @@ export global Jam {
     in-out property <bool> start-along: true;
     in-out property <bool> start-remote-songs;
     in-out property <bool> start-nearby;
+    in property <bool> auto-accept;
+    callback set-auto-accept(bool);
     // A guest plays the jam here, in step with the host; why it cannot when it asked to.
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
@@ -6539,6 +6540,16 @@ component JamHeader inherits VerticalLayout {
                         Text { text: L10n.t("Anyone on your network can join"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.nearby; toggled(v) => { Jam.set-nearby(v); } }
+                }
+                if !Jam.guest: HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: L10n.t("Auto-accept song requests"); color: Theme.text; font-size: 13px; }
+                        Text { text: L10n.t("New requests go straight to the queue."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                    }
+                    Toggle { on: Jam.auto-accept; toggled(v) => { Jam.set-auto-accept(v); } }
                 }
                 HorizontalLayout {
                     padding-left: 8px;

@@ -2987,7 +2987,6 @@
     "Your profiles are too large to keep a copy on the sync server.": "Tus perfiles son demasiado grandes para guardar una copia en el servidor de sincronización.",
     "Your server didn't answer a guest. Guests can still ask for songs.": "Tu servidor no respondió a un invitado. Los invitados aún pueden pedir canciones.",
     "Your server didn’t answer a guest. Guests can still ask for songs.": "Tu servidor no respondió a un invitado. Los invitados aún pueden pedir canciones.",
-    "a  Ask me first: {value}": "a  Preguntarme antes: {value}",
     "enter {value} · {key} {other} · esc cancel": "entrar {value} · {key} {other} · esc cancelar",
     "n  Show to people nearby: {value}": "n  Mostrar a quien esté cerca: {value}",
     "nori and the sync server don’t understand each other. Sync stops until nori starts again.": "nori y el servidor de sincronización no se entienden. La sincronización se detiene hasta que nori vuelva a iniciarse.",
@@ -3001,6 +3000,7 @@
     "“%1$s” was removed on %2$s while %3$s changed it.": "“%1$s” se eliminó en %2$s mientras %3$s lo cambiaba.",
     "“%@” moved to another server. Choose its certificate again.": "“%@” se movió a otro servidor. Vuelve a elegir su certificado.",
     "↑ ↓ choose · enter pick · c continue · r restore · d pair · q quit": "↑ ↓ elegir · enter escoger · c continuar · r restaurar · d vincular · q salir",
-    "⏎ let in · d no": "⏎ dejar entrar · d no"
+    "⏎ let in · d no": "⏎ dejar entrar · d no",
+    "f  Ask me first: {value}": "f  Preguntarme antes: {value}"
   }
 }

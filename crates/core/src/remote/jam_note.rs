@@ -71,7 +71,9 @@ mod tests {
         let member = |id: &str, role| JamMember { id: id.into(), name: id.to_uppercase(), role };
         JamView {
             hosting,
+            remote_songs_offered: false,
             remote_songs: false,
+            auto_accept: false,
             link: None,
             you: "me".into(),
             members: vec![member("host", Role::Host), member("me", Role::Guest)],

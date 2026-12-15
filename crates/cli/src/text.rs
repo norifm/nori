@@ -2652,12 +2652,13 @@ pub fn jam_settings_back() -> &'static str {
 }
 
 /// The jam's settings, one line each; remote songs only where the server offers them (`Some`).
-pub fn room_settings(along: bool, remote_songs: Option<bool>, ask_first: bool, nearby: bool) -> Vec<String> {
+pub fn room_settings(along: bool, remote_songs: Option<bool>, ask_first: bool, nearby: bool, auto_accept: bool) -> Vec<String> {
     let state = |on| if on { tr("on") } else { tr("off") };
     let mut lines = vec![tr("l  Let guests listen along: {value}").replace("{value}", state(along))];
     lines.extend(remote_songs.map(|on| tr("r  Allow remote songs: {value}").replace("{value}", state(on))));
-    lines.push(tr("a  Ask me first: {value}").replace("{value}", state(ask_first)));
+    lines.push(tr("f  Ask me first: {value}").replace("{value}", state(ask_first)));
     lines.push(tr("n  Show to people nearby: {value}").replace("{value}", state(nearby)));
+    lines.push(tr("a  Auto-accept song requests: {value}").replace("{value}", state(auto_accept)));
     lines
 }
 

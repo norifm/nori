@@ -144,6 +144,9 @@ impl Transport for Relay {
         if let Some(body) = self.lrclib.lock().clone().filter(|_| request.url.starts_with("https://lrclib.net/api/get")) {
             return Ok(TransportResponse { status: 200, body: body.into_bytes(), headers: Vec::new() });
         }
+        if request.url == format!("{SERVER}/") && !self.navidrome.load(Ordering::Relaxed) {
+            return Ok(TransportResponse { status: 200, body: br#"{"status":"ok"}"#.to_vec(), headers: Vec::new() });
+        }
         // A Navidrome's share holds s1.
         if let Some(path) = request.url.strip_prefix(&format!("{SERVER}/share/")).filter(|_| self.navidrome.load(Ordering::Relaxed)) {
             self.asked.lock().push(format!("share {path}"));
@@ -1249,7 +1252,8 @@ fn a_jam_takes_requests_through_its_host() {
     dee.until("Dee's role", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.name == "Dee" && m.role == Role::Admin)));
 
     assert!(!view.remote_songs);
-    assert!(host.remote.jam_view().unwrap().remote_songs_offered);
+    host.remote.clone().jam_remote_songs_offered();
+    host.until("external providers detected", |r| r.jam_view().filter(|j| j.remote_songs_offered));
     host.remote.clone().jam_remote_songs(true);
     gus.until("provider permission", |r| r.jam_view().filter(|v| v.remote_songs));
 

@@ -75,6 +75,9 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let (changes, host_changed) = mpsc::channel();
     let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None, None);
     let link = block_on(host.clone().jam_open()).unwrap().unwrap();
+    assert!(!host.jam_view().unwrap().remote_songs_offered);
+    host.clone().jam_remote_songs(true);
+    assert!(!host.jam_view().unwrap().remote_songs);
     assert!(!link.contains("private-account") && !link.contains("private-cookie"));
     host.clone().serve(true);
     host.clone().serve(false);

@@ -87,6 +87,10 @@
         <input type="checkbox" class="switch" checked={j.remoteSongs} onchange={(e) => void act(() => ask("jam_remote_songs", e.currentTarget.checked))()} />
       </label>
     {/if}
+    <label class="row">
+      <span>{W.jamAutoAccept}<span class="sub line2">{W.jamAutoAcceptLine}</span></span>
+      <input type="checkbox" class="switch" checked={j.autoAccept} onchange={(e) => void act(() => ask("jam_auto_accept", e.currentTarget.checked))()} />
+    </label>
     <h4>{W.jamPeople}</h4>
     <ul class="members">
       {#each guests as m, ki (keyAt(guests, ki, (m) => m.id))}
