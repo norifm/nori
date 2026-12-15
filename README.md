@@ -42,7 +42,7 @@ For other builds, see the [latest release](https://github.com/norifm/nori/releas
 | Platform | Requires | File |
 |---|---|---|
 | Android phones and Android TV | Android 8.0 or later | `nori-music-<version>-arm64-v8a.apk` |
-| Windows | x86-64 | `nori-desktop-<version>-windows-x86_64.zip`, or `nori-cli-…` for the terminal app |
+| Windows | x86-64 | `nori-desktop-<version>-windows-x86_64-setup.exe` installs nori for your account and adds it to Start. Choose the desktop ZIP for a portable copy or the CLI ZIP for the terminal. |
 | macOS and Linux | x86-64 or ARM64 | `.dmg`, `.deb`, AppImage, Flatpak or an archive |
 | iPod touch, 6th generation | iOS 12.2 or later, jailbroken | `nori-ipod-<version>.ipa` |
 | Web (Docker) | Docker, modern browser | `ghcr.io/norifm/nori-web:latest` |
