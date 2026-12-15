@@ -918,6 +918,18 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     }
 }
 
+/// The Library's All page's order, as its sort menu names it.
+pub fn library_sort(sort: nori_core::browse::LibrarySort) -> &'static str {
+    use nori_core::browse::LibrarySort;
+    match sort {
+        LibrarySort::Favorite => tr("Favorites"),
+        LibrarySort::Recent => tr("Played"),
+        LibrarySort::Frequent => tr("Most played"),
+        LibrarySort::ByName => tr("Name"),
+        LibrarySort::Random => tr("Random"),
+    }
+}
+
 pub fn genre_sort(sort: nori_core::browse::GenreSort) -> &'static str {
     use nori_core::browse::GenreSort;
     match sort {

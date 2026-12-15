@@ -63,7 +63,7 @@ impl Core {
         }
     }
 
-    fn indexed_album_rows(&self) -> String {
+    pub(crate) fn indexed_album_rows(&self) -> String {
         if !self.is_group() {
             return "i.server=sid()".into();
         }
@@ -464,7 +464,7 @@ fn quoted(id: &str) -> String {
 
 /// Last-listened timestamp (epoch ms) of indexed song row `i`, combining this device's plays,
 /// synced server plays, and the song's `played` timestamp.
-const SONG_LAST_PLAYED: &str = "max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=i.server AND sp.song_id=i.id), 0), iso_ms(i.played))";
+pub(crate) const SONG_LAST_PLAYED: &str = "max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=i.server AND sp.song_id=i.id), 0), iso_ms(i.played))";
 
 /// Last-listened timestamp (epoch ms) of indexed album row `i`: the latest across its indexed songs.
 const ALBUM_LAST_PLAYED: &str = "coalesce((SELECT max(max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=s.server AND st.song_id=s.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=s.server AND sp.song_id=s.id), 0), iso_ms(s.played))) FROM items s WHERE s.server=i.server AND s.kind=2 AND s.album_id=i.id), 0)";
@@ -860,27 +860,27 @@ impl Core {
 }
 
 /// When each item was last heard, keyed by its source (`None` the profile's own) and id; epoch ms.
-type Played = std::collections::HashMap<(Option<String>, String), i64>;
+pub(crate) type Played = std::collections::HashMap<(Option<String>, String), i64>;
 
 /// One snapshot per profile. Album-only reads can skip decoding all the artist credits.
 pub(crate) struct Recent {
     revision: (u64, i64),
     selection: String,
-    albums: Played,
-    artists: ArtistsPlayed,
+    pub(crate) albums: Played,
+    pub(crate) artists: ArtistsPlayed,
     with_artists: bool,
 }
 
 /// The artists' latest play and play count, by id and by lowercase name.
 #[derive(Default)]
-struct ArtistsPlayed {
+pub(crate) struct ArtistsPlayed {
     by_id: std::collections::HashMap<(Option<String>, String), (i64, u64)>,
     by_name: std::collections::HashMap<(Option<String>, String), (i64, u64)>,
 }
 
 impl ArtistsPlayed {
     /// `artist`'s latest play (epoch ms) and play count: by its id, or by its name where songs name it alone.
-    fn of(&self, artist: &crate::Artist) -> (i64, u64) {
+    pub(crate) fn of(&self, artist: &crate::Artist) -> (i64, u64) {
         self.by_id
             .get(&(artist.source.clone(), artist.id.clone()))
             .or_else(|| self.by_name.get(&(artist.source.clone(), artist.name.to_lowercase())))
@@ -904,7 +904,7 @@ impl Core {
     /// Reuse history across library tabs and changes of sort order. The connection's own
     /// writes and other profiles' commits both invalidate it. The selected members can
     /// change without a database write.
-    fn recent(&self, with_artists: bool) -> Result<Arc<Recent>> {
+    pub(crate) fn recent(&self, with_artists: bool) -> Result<Arc<Recent>> {
         let selection = self.indexed_song_rows();
         let c = self.db.lock();
         let revision = crate::db_revision(&c)?;
@@ -994,7 +994,7 @@ impl Core {
     }
 
     /// Each playlist's last listen here.
-    fn playlists_played(&self) -> Result<Played> {
+    pub(crate) fn playlists_played(&self) -> Result<Played> {
         let mut played = Played::new();
         {
             let c = self.db.lock();

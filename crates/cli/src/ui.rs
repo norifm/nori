@@ -819,7 +819,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         _ => "",
     };
     let (order, favorites, chips) = match view {
-        View::All => (Some(crate::text::playlist_sort(l.library_sort)), false, Vec::new()),
+        View::All => (Some(crate::text::library_sort(l.library_sort)), false, Vec::new()),
         View::Albums => (Some(crate::text::album_sort(l.album_order.sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),

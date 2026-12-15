@@ -600,18 +600,60 @@ pub fn genre_sort_kept(sort: GenreSort) -> ListPref {
     ListPref { key: GENRES_SORT_KEY.into(), value: sort.name().into() }
 }
 
-/// All and Playlists share their orders, with separate defaults and saved choices.
-pub use PlaylistSort as LibrarySort;
-pub use playlist_sort_direction as library_sort_direction;
-
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_sorts() -> Vec<LibrarySort> {
-    vec![LibrarySort::Recent, LibrarySort::ByName]
+/// The orders of the Library's All page, each shelf taking it its own way
+/// ([`crate::overview::library_overview`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibrarySort {
+    /// The favorites, the newest starred first, then what was played last: what the account cares about
+    /// whether it stars things or not. Genres and decades, which nobody stars, by plays.
+    Favorite,
+    Recent,
+    Frequent,
+    ByName,
+    /// Shuffled once per opening of the page, so a star or a refresh leaves it in place.
+    Random,
 }
 
+impl LibrarySort {
+    const ALL: [LibrarySort; 5] = [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName, LibrarySort::Random];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LibrarySort::Favorite => "favorite",
+            LibrarySort::Recent => "recent",
+            LibrarySort::Frequent => "frequent",
+            LibrarySort::ByName => "name",
+            LibrarySort::Random => "random",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<LibrarySort> {
+        LibrarySort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The All page's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sorts() -> Vec<LibrarySort> {
+    LibrarySort::ALL.to_vec()
+}
+
+/// The way the All page runs in `sort`: names from A, the rest from the most.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sort_direction(sort: LibrarySort) -> SortDirection {
+    match sort {
+        LibrarySort::ByName => SortDirection::Ascending,
+        LibrarySort::Favorite | LibrarySort::Recent | LibrarySort::Frequent => SortDirection::Descending,
+        LibrarySort::Random => SortDirection::Shuffled,
+    }
+}
+
+/// The All page's order as it was left (Favorite the first time). Played and A–Z, kept from when it was
+/// one list, stay as they were.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sort_saved(prefs: std::collections::HashMap<String, String>) -> LibrarySort {
-    prefs.get(LIBRARY_SORT_KEY).and_then(|n| LibrarySort::of_name(n)).unwrap_or(LibrarySort::Recent)
+    prefs.get(LIBRARY_SORT_KEY).and_then(|n| LibrarySort::of_name(n)).unwrap_or(LibrarySort::Favorite)
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -1238,15 +1280,15 @@ pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, so
         .chain(starred.artists.into_iter().map(|artist| LibraryItem::Artist { artist }));
     let mut rows: Vec<(LibraryRow, i64)> = items
         .map(|item| {
-            let at = if sort == LibrarySort::Recent { played(&item) } else { 0 };
+            let at = if matches!(sort, LibrarySort::Recent | LibrarySort::Favorite | LibrarySort::Frequent) { played(&item) } else { 0 };
             (LibraryRow { pinned: library_pinned(prefs, &item, profile), item }, at)
         })
         .collect();
     rows.sort_by(|(a, ta), (b, tb)| {
         b.pinned.cmp(&a.pinned).then_with(|| match sort {
-            LibrarySort::Recent => by_last_listen((*ta, a.item.name()), (*tb, b.item.name()), reversed),
-            LibrarySort::ByName if reversed => nori_db::natural_cmp(b.item.name(), a.item.name()),
-            LibrarySort::ByName => nori_db::natural_cmp(a.item.name(), b.item.name()),
+            LibrarySort::Recent | LibrarySort::Favorite | LibrarySort::Frequent => by_last_listen((*ta, a.item.name()), (*tb, b.item.name()), reversed),
+            LibrarySort::ByName | LibrarySort::Random if reversed => nori_db::natural_cmp(b.item.name(), a.item.name()),
+            LibrarySort::ByName | LibrarySort::Random => nori_db::natural_cmp(a.item.name(), b.item.name()),
         })
     });
     rows.into_iter().map(|(r, _)| r).collect()

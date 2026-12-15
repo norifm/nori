@@ -25,6 +25,7 @@ pub mod car;
 pub mod playlist;
 pub mod library;
 pub mod home;
+pub mod overview;
 pub mod stage;
 pub mod update;
 pub mod support;

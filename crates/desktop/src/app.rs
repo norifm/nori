@@ -4569,7 +4569,7 @@ impl App {
     fn show_library_sorts(&self) {
         use nori_core::browse::{library_sort_direction, library_sorts};
         let ui = self.ui();
-        let (labels, ways, order) = sort_menu(&library_sorts(), self.library_sort, self.library_reversed, words::playlist_sort, library_sort_direction);
+        let (labels, ways, order) = sort_menu(&library_sorts(), self.library_sort, self.library_reversed, words::library_sort, library_sort_direction);
         ui.set_library_sorts(labels);
         ui.set_library_sort_ways(ways);
         ui.set_library_sort(order);
@@ -16998,7 +16998,7 @@ pub(crate) mod tests {
         let sorts = library_sorts();
         let picked = Rc::new(std::cell::Cell::new((LibrarySort::Recent, false)));
         let seen = picked.clone();
-        let (labels, ways, order) = sort_menu(&sorts, LibrarySort::Recent, false, words::playlist_sort, library_sort_direction);
+        let (labels, ways, order) = sort_menu(&sorts, LibrarySort::Recent, false, words::library_sort, library_sort_direction);
         ui.set_library_sorts(labels);
         ui.set_library_sort_ways(ways);
         ui.set_library_sort(order);

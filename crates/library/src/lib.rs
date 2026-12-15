@@ -12,6 +12,7 @@ pub mod imported;
 pub mod library;
 pub mod m3u;
 pub mod offer;
+pub mod overview;
 pub mod menus;
 pub mod merged;
 pub mod mixes;
