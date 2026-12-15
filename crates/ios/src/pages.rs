@@ -11,8 +11,9 @@ use nori_core::browse::{
     AlbumOrder, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
     next_album_page, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts,
     library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, sort_way,
-    AlbumSort, HomeShelf, LibraryItem, LibraryRow, LibrarySort, SortDirection, SortedList, SortPick,
+    AlbumSort, HomeShelf, LibrarySection, LibrarySort, SortDirection, SortedList, SortPick,
 };
+use nori_core::overview::{LibraryShelf, LibraryShelfItems};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
 use nori_core::numbers::{self, POINT};
@@ -452,17 +453,52 @@ fn shared_playlist_json(p: &Playlist) -> Value {
     v
 }
 
-fn library_page(rows: &[LibraryRow]) -> Value {
-    let items = rows.iter().map(|row| {
-        let mut item = match &row.item {
-            LibraryItem::Album { album } => album_json(album),
-            LibraryItem::Artist { artist } => artist_json(artist),
-            LibraryItem::Playlist { playlist } => playlist_json(playlist),
+/// How many of a shelf's items Library > All lists before its More row. Under the Library's title, chips
+/// and order bar, the 4-inch iPod touch shows about five 60-point rows at once: a shelf with its heading
+/// and More row is about a screen, so each flick brings the next section and the whole page stays a few
+/// screens long. The section's own page has the rest.
+const ALL_SHELF_ROWS: usize = 5;
+
+/// The key the app titles a shelf of `section` by (`Say.shelf`) and the Library page its More row opens;
+/// None for a section the iPod has no page for (Decades).
+fn shelf_page(section: LibrarySection) -> Option<(&'static str, i32)> {
+    match section {
+        LibrarySection::Playlists => Some(("playlists", PAGE_PLAYLISTS)),
+        LibrarySection::Albums => Some(("albums", PAGE_ALBUMS)),
+        LibrarySection::Artists => Some(("artists", PAGE_ARTISTS)),
+        LibrarySection::Songs => Some(("songs", PAGE_SONGS)),
+        LibrarySection::Genres => Some(("genres", PAGE_GENRES)),
+        _ => None,
+    }
+}
+
+/// Library > All as the app draws it: a titled list per shelf, in the core's order, of its first
+/// [`ALL_SHELF_ROWS`] items as their own pages list them, then a `more` row; `page` is the section's page.
+/// The songs shown are kept as one list for `token`, so a tap plays from them.
+fn library_page(token: u64, shelves: &[LibraryShelf]) -> Value {
+    let mut songs: Vec<Song> = Vec::new();
+    let mut sections = Vec::new();
+    for shelf in shelves {
+        let Some((key, page)) = shelf_page(shelf.section) else { continue };
+        let mut items: Vec<Value> = match &shelf.items {
+            LibraryShelfItems::Playlists { v } => v.iter().take(ALL_SHELF_ROWS).map(playlist_json).collect(),
+            LibraryShelfItems::Albums { v } => v.iter().take(ALL_SHELF_ROWS).map(album_json).collect(),
+            LibraryShelfItems::Artists { v } => v.iter().take(ALL_SHELF_ROWS).map(artist_json).collect(),
+            LibraryShelfItems::Genres { v } => v.iter().take(ALL_SHELF_ROWS).map(genre_json).collect(),
+            LibraryShelfItems::Songs { v } => {
+                let from = songs.len();
+                songs.extend(v.iter().take(ALL_SHELF_ROWS).cloned());
+                songs[from..].iter().enumerate().map(|(i, s)| song_json(s, from + i)).collect()
+            }
+            LibraryShelfItems::Decades { .. } => continue,
         };
-        item["pinned"] = json!(row.pinned);
-        item
-    }).collect();
-    json!({ "sections": [section("library", false, items)] })
+        items.push(json!({ "k": "more", "id": "" }));
+        let mut s = section(key, false, items);
+        s["page"] = json!(page);
+        sections.push(s);
+    }
+    let list = keep_list(token, songs, None);
+    json!({ "sections": sections, "list": list })
 }
 
 fn playlist_editable(client: &nori_core::client::Client, playlist: &Playlist) -> bool {
@@ -1030,10 +1066,12 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 Err(e) => send(token, &json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() })),
             }
         }
+        // `arg`: the shuffle's seed, one per opening of the page, so a star or a refresh keeps its order.
         PAGE_LIBRARY => {
             let (sort, reversed) = library_order(list_prefs());
-            with_session(|s| s.read_page(PageAsk::Library { sort, reversed }, move |answer| match answer {
-                Ok(PageGot::Library(rows)) => send(token, &library_page(&rows)),
+            let seed = arg.parse().unwrap_or(0);
+            with_session(|s| s.read_page(PageAsk::LibraryShelves { sort, reversed, seed }, move |answer| match answer {
+                Ok(PageGot::LibraryShelves(shelves)) => send(token, &library_page(token, &shelves)),
                 Err(PageFailed::Net(e)) => send_error(token, &e),
                 Err(PageFailed::Stored(e)) => send(token, &json!({ "error": crate::account::LOGIN_DATABASE, "detail": e.to_string() })),
                 _ => send(token, &json!({ "sections": [] })),
@@ -2498,24 +2536,6 @@ pub unsafe extern "C" fn nori_ios_playlist_pin(item: *const c_char, on: i32) {
     })
 }
 
-/// Pins a row in Library > All, or lets it go.
-///
-/// # Safety
-/// `item` is a NUL-terminated UTF-8 row reference.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_library_pin(kind: i32, item: *const c_char, on: i32) {
-    nori_core::door::door(|| {
-        let it = ItemRef::taken(&c_text(item));
-        let row = match kind {
-            PAGE_ALBUM => LibraryItem::Album { album: Album { id: it.id, source: it.source, ..Default::default() } },
-            PAGE_ARTIST => LibraryItem::Artist { artist: Artist { id: it.id, source: it.source, ..Default::default() } },
-            PAGE_PLAYLIST => LibraryItem::Playlist { playlist: it.playlist() },
-            _ => return,
-        };
-        with_session(|s| s.core.pin_to_library(row, on != 0));
-    })
-}
-
 /// The credits page's lists as JSON to free: `{core, data}`, each `[{name, what, copyright, licence,
 /// file}]` (`file` names `licences/<file>.txt` in the bundle, null for none). `data` carries what the app
 /// draws with too: Inter, Literata, the seal's and the seasons' Shippori Mincho, and Iconoir.
@@ -2855,41 +2875,56 @@ mod tests {
         }
     }
 
+    /// Library > All: a titled list per shelf the iPod has a page for, in the core's order, each its head
+    /// and a More row that names the section's page; the songs shown play from one kept list.
     #[test]
-    fn all_keeps_the_core_order_and_collection_refs() {
+    fn all_lists_each_shelfs_head_then_its_section() {
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
         let album = Album { id: "a".into(), name: "Zulu".into(), source: Some("away".into()), ..Default::default() };
-        let artist = Artist { id: "r".into(), name: "Ava".into(), ..Default::default() };
         let playlist = Playlist { id: "p".into(), mixed: true, name: "Mix".into(), ..Default::default() };
-        let page = library_page(&[
-            LibraryRow { item: LibraryItem::Album { album }, pinned: true },
-            LibraryRow { item: LibraryItem::Artist { artist }, pinned: false },
-            LibraryRow { item: LibraryItem::Playlist { playlist }, pinned: false },
+        let songs: Vec<Song> = (0..8).map(|i| song(&format!("s{i}"))).collect();
+        let shelf = |section, items| LibraryShelf { section, items };
+        let page = library_page(77, &[
+            shelf(LibrarySection::Playlists, LibraryShelfItems::Playlists { v: vec![playlist] }),
+            shelf(LibrarySection::Albums, LibraryShelfItems::Albums { v: vec![album] }),
+            shelf(LibrarySection::Songs, LibraryShelfItems::Songs { v: songs }),
+            shelf(LibrarySection::Decades, LibraryShelfItems::Decades { v: vec![nori_core::browse::Decade { start: 1990, song_count: 3 }] }),
+            shelf(LibrarySection::Genres, LibraryShelfItems::Genres { v: vec![nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 2, cover_art: None }] }),
         ]);
         let sections = page["sections"].as_array().unwrap();
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0]["grid"], false);
-        let items = sections[0]["items"].as_array().unwrap();
-        let rows: Vec<_> = items.iter().map(|r| (r["k"].as_str().unwrap(), r["t"].as_str().unwrap(), r["pinned"].as_bool().unwrap())).collect();
-        assert_eq!(rows, [("album", "Zulu", true), ("artist", "Ava", false), ("playlist", "Mix", false)]);
-        assert_eq!(ItemRef::taken(items[0]["ref"].as_str().unwrap()).source.as_deref(), Some("away"));
-        assert!(ItemRef::taken(items[2]["ref"].as_str().unwrap()).mixed);
+        let heads: Vec<_> = sections.iter().map(|s| (s["key"].as_str().unwrap(), s["page"].as_i64().unwrap() as i32, s["grid"].as_bool().unwrap())).collect();
+        assert_eq!(heads, [("playlists", PAGE_PLAYLISTS, false), ("albums", PAGE_ALBUMS, false), ("songs", PAGE_SONGS, false), ("genres", PAGE_GENRES, false)], "no page for decades here");
+        let kinds = |at: usize| sections[at]["items"].as_array().unwrap().iter().map(|r| r["k"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(kinds(0), ["playlist", "more"]);
+        assert_eq!(kinds(2), ["song", "song", "song", "song", "song", "more"], "the head of the shelf, then the rest a tap away");
+        let items = |at: usize| sections[at]["items"].as_array().unwrap().clone();
+        assert_eq!(ItemRef::taken(items(1)[0]["ref"].as_str().unwrap()).source.as_deref(), Some("away"));
+        assert!(ItemRef::taken(items(0)[0]["ref"].as_str().unwrap()).mixed);
+        let list = page["list"].as_u64().unwrap();
+        assert_eq!(items(2)[4]["i"], 4);
+        assert_eq!(list_songs(list).unwrap().0.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s0", "s1", "s2", "s3", "s4"], "a tap plays from the songs shown");
     }
 
     #[test]
     fn all_remembers_direction_apart_from_playlists() {
         let mut prefs = HashMap::new();
+        assert_eq!(library_order(prefs.clone()), (LibrarySort::Favorite, false), "the favorites first until another order is picked");
+        let all = ["favorite", "recent", "frequent", "name", "random"];
         for (name, sort, reversed, ways) in [
-            ("recent", LibrarySort::Recent, true, [1, 1]),
-            ("name", LibrarySort::ByName, false, [-1, 1]),
-            ("name", LibrarySort::ByName, true, [-1, -1]),
-            ("recent", LibrarySort::Recent, false, [-1, 1]),
+            ("recent", LibrarySort::Recent, false, [-1, -1, -1, 1, 0]),
+            ("recent", LibrarySort::Recent, true, [-1, 1, -1, 1, 0]),
+            ("name", LibrarySort::ByName, false, [-1, -1, -1, 1, 0]),
+            ("name", LibrarySort::ByName, true, [-1, -1, -1, -1, 0]),
+            ("random", LibrarySort::Random, false, [-1, -1, -1, 1, 0]),
+            ("random", LibrarySort::Random, false, [-1, -1, -1, 1, 0]),
         ] {
             keep_order(&mut prefs, PAGE_LIBRARY, name.into(), true).unwrap();
             assert_eq!(library_order(prefs.clone()), (sort, reversed));
-            assert_eq!(library_orders(prefs.clone()), json!({ "now": name, "all": ["recent", "name"], "ways": ways }));
+            assert_eq!(library_orders(prefs.clone()), json!({ "now": name, "all": all, "ways": ways }));
         }
         keep_order(&mut prefs, PAGE_PLAYLISTS, "name".into(), true).unwrap();
-        assert_eq!(library_order(prefs), (LibrarySort::Recent, false));
+        assert_eq!(library_order(prefs), (LibrarySort::Random, false));
     }
 
     #[test]

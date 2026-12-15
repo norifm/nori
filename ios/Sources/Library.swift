@@ -45,8 +45,17 @@ final class LibraryPage: UIViewController {
         guard chips.indices.contains(i) else { return }
         let (name, _, kind) = chips[i]
         UserDefaults.standard.set(Int(kind), forKey: LibraryPage.kept)
-        let page = PageController(kind: kind, title: name)
+        // All's Random order shuffles by a seed of each opening: a star or a refresh keeps its order.
+        let seed = kind == NORI_PAGE_LIBRARY ? String(UInt64.random(in: 1...UInt64.max)) : ""
+        let page = PageController(kind: kind, arg: seed, title: name)
         page.top = { PageController.noHeader }
+        // A shelf's section opens as its chip does, with its own order and bar. After the tap is done:
+        // the switch lets go of the page whose row was tapped.
+        page.opensSection = { [weak self] section in
+            guard let self, let at = self.chips.firstIndex(where: { $0.2 == section }) else { return false }
+            DispatchQueue.main.async { [weak self] in self?.show(at) }
+            return true
+        }
         let head = page.sized(self.head(chosen: i, page: page))
         page.additionalSafeAreaInsets.top = head.frame.height
         addChild(page)
