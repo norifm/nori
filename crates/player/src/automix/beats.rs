@@ -189,8 +189,13 @@ pub fn window(row: &TrackAnalysis, end: MixEnd, have: (i64, i64)) -> Option<(i64
     let (from, to) = match end {
         MixEnd::Intro => (start, (start + READ_MS).min(stop)),
         MixEnd::Outro => {
-            // Before a closing breakdown, as the classical end grid.
-            let stop = if row.exit_ms - start >= GRID_MS { row.exit_ms } else { stop };
+            // Usually leave on the closing breakdown. If the singer carries
+            // on through at least half a short coda, keep its beats too: the
+            // next song can supply the drums. Keep at least half the grid
+            // window before the breakdown to establish the tempo.
+            let coda = stop.saturating_sub(row.exit_ms);
+            let sung = (1..=GRID_MS / 2).contains(&coda) && row.vocal_end_ms >= stop - coda / 2;
+            let stop = if !sung && row.exit_ms - start >= GRID_MS { row.exit_ms } else { stop };
             ((stop - READ_MS).max(start), stop)
         }
     };
@@ -420,6 +425,10 @@ mod tests {
         assert_eq!(window(&r, MixEnd::Outro, (0, 30_000)), None);
         // Before a closing breakdown, where a mix leaves.
         assert_eq!(window(&TrackAnalysis { exit_ms: 180_000, ..r.clone() }, MixEnd::Outro, (110_000, 200_000)), Some((120_000, 180_000)));
+        let coda = TrackAnalysis { exit_ms: 190_000, vocal_end_ms: 197_900, ..r.clone() };
+        assert_eq!(window(&coda, MixEnd::Outro, (110_000, 200_000)), Some((138_000, 198_000)));
+        let stops = TrackAnalysis { vocal_end_ms: 190_100, ..coda };
+        assert_eq!(window(&stops, MixEnd::Outro, (110_000, 200_000)), Some((130_000, 190_000)));
         assert_eq!(window(&TrackAnalysis { silence_end_ms: 0, ..r }, MixEnd::Intro, (0, 40_000)), None);
 
         // Ends keep head and tail mono decimated.
