@@ -44,6 +44,12 @@ pub trait OneItem: Clone {
     /// have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
+    /// Candidate keys for [`merged`]. Two items that [`OneItem::same`] can match must share at least
+    /// one key. A shared key alone never establishes a match.
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::once(self.likeness())
+    }
+
     /// Its id in its source.
     fn id(&self) -> &str;
 
@@ -96,6 +102,12 @@ impl OneItem for Song {
         format!("{}\0{}", plain(&self.title), plain(&self.artist))
     }
 
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        let tags = (self.duration > 0 && !self.title.trim().is_empty() && !self.artist.trim().is_empty() && !self.album.trim().is_empty()).then(|| self.likeness());
+        let file = self.path.as_deref().filter(|_| self.size > 0).and_then(|path| folders(path).next()).map(|name| format!("{}\0{}", self.size, name));
+        tags.into_iter().chain(brainz_id(&self.music_brainz_id)).chain(file)
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -104,6 +116,10 @@ impl OneItem for Song {
         &self.source
     }
 
+}
+
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
 }
 
 /// How many folders at the end of two songs' paths, the file's name among them, are the same: a server
@@ -115,9 +131,6 @@ pub fn file_ending(a: &Song, b: &Song) -> usize {
         return 0;
     }
     let (Some(a), Some(b)) = (a.path.as_deref(), b.path.as_deref()) else { return 0 };
-    fn folders(path: &str) -> impl Iterator<Item = &str> {
-        path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
-    }
     folders(a).zip(folders(b)).take_while(|(a, b)| a == b).count()
 }
 
@@ -137,6 +150,10 @@ impl OneItem for Album {
 
     fn likeness(&self) -> String {
         format!("{}\0{}", plain(&self.name), plain(&self.artist))
+    }
+
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::once(self.likeness()).chain(brainz_id(&self.music_brainz_id))
     }
 
     fn id(&self) -> &str {
@@ -187,6 +204,10 @@ impl OneItem for Playlist {
         plain(&self.name)
     }
 
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::empty()
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -202,13 +223,34 @@ impl OneItem for Playlist {
 /// else the first listed, in the place the first took.
 pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
     let mut shown: Vec<(SourceKind, T)> = Vec::new();
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut keys = Vec::new();
     for list in lists {
         for item in list.items {
             let held = item.held(list.kind);
-            match shown.iter_mut().find(|(_, s)| s.same(&item)) {
-                Some(kept) if held < kept.0 => *kept = (held, item),
-                Some(_) => {}
-                None => shown.push((held, item)),
+            keys.clear();
+            keys.extend(item.merge_keys());
+            // Different keys can point at different matches. Keep the first in display order, even
+            // when a replacement added its keys later. Old keys are harmless: check the current copy.
+            let mut same = None;
+            for &i in keys.iter().filter_map(|k| by_key.get(k)).flatten() {
+                if same.is_none_or(|first| i < first) && shown[i].1.same(&item) {
+                    same = Some(i);
+                }
+            }
+            let at = match same {
+                Some(i) if held < shown[i].0 => {
+                    shown[i] = (held, item);
+                    i
+                }
+                Some(_) => continue,
+                None => {
+                    shown.push((held, item));
+                    shown.len() - 1
+                }
+            };
+            for key in keys.drain(..) {
+                by_key.entry(key).or_default().push(at);
             }
         }
     }
@@ -441,6 +483,36 @@ mod tests {
         let file = song("local-1", "Teardrop", "Massive Attack", "Mezzanine", 330);
         assert_eq!(ids(&merged(vec![list(Device, &[&file]), list(Library, &[&own])])), ["nd"], "a server's over a device's");
         assert_eq!(ids(&merged(vec![list(Service, &[&theirs]), list(Device, &[&file])])), ["local-1"], "a device's over a service's");
+    }
+
+    #[test]
+    fn merged_finds_the_first_match_and_tracks_the_current_copy() {
+        let first = Song { music_brainz_id: Some(" MB-1 ".into()), ..song("a", "One", "A", "B", 300) };
+        let second = song("b", "Two", "A", "B", 300);
+        // The device copy matches the second song by tags but the first by recording.
+        let device = Song {
+            source: Some("local".into()), music_brainz_id: Some("mb-1".into()), path: Some(r"C:\Music\01.flac".into()), size: 100, suffix: "FLAC".into(),
+            ..song("file", "Two", "A", "B", 300)
+        };
+        // Its file is now a match, and once the server replaces it the old recording no longer is.
+        let server = Song { path: Some("Music/01.flac".into()), size: 100, suffix: "flac".into(), ..song("server", "", "", "", 0) };
+        let again = Song { id: "again".into(), ..first.clone() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![first, second] },
+            Sourced { kind: Device, items: vec![device] },
+            Sourced { kind: Library, items: vec![server, again] },
+        ]);
+        assert_eq!(ids(&result), ["server", "b", "again"]);
+    }
+
+    #[test]
+    fn merged_albums_find_releases_even_with_different_names() {
+        let release = |name: &str, id: &str| Album { name: name.into(), artist: "Air".into(), music_brainz_id: Some(id.into()), ..Default::default() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![release("Moon Safari", "A"), release("Moon Safari", "B")] },
+            Sourced { kind: Library, items: vec![release("Moon Safari (Deluxe)", " a ")] },
+        ]);
+        assert_eq!(result.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Moon Safari (Deluxe)", "Moon Safari"]);
     }
 
     /// A list across sources is read a page at a time, each source on from where it stopped: in the list's

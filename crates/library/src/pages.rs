@@ -107,20 +107,26 @@ pub fn release_groups(albums: &[Album]) -> Vec<ReleaseGroup> {
     groups
 }
 
-/// Whether `hay` contains `needle` (as chars), ignoring case and accents; allocates nothing.
-fn contains_ignoring_case(hay: &str, needle: &[char]) -> bool {
-    let same = |a: char, b: char| a == b || crate::search::fold(a) == crate::search::fold(b) || upper(a) == upper(b) || lower(a) == lower(b);
-    let mut rest = hay;
-    loop {
-        let mut h = rest.chars();
-        if needle.iter().all(|&b| h.next().is_some_and(|a| same(a, b))) {
-            return true;
+// Fold the needle once per edit. Upper- and lowercase also match independently
+// (e.g. the two lowercase forms of sigma have the same uppercase).
+struct Letter {
+    folded: char,
+    upper: char,
+    lower: char,
+}
+
+impl Letter {
+    fn new(c: char) -> Self {
+        Self { folded: crate::search::fold(c), upper: upper(c), lower: lower(c) }
+    }
+
+    fn matches(&self, c: char) -> bool {
+        if c.is_ascii() {
+            let lower = c.to_ascii_lowercase();
+            lower == self.folded || lower == self.lower || c.to_ascii_uppercase() == self.upper
+        } else {
+            crate::search::fold(c) == self.folded || upper(c) == self.upper || lower(c) == self.lower
         }
-        let mut next = rest.chars();
-        if next.next().is_none() {
-            return false;
-        }
-        rest = next.as_str();
     }
 }
 
@@ -159,16 +165,30 @@ pub struct IndexView {
 /// Find text typed over a list: a row is kept when any of its fields contains it, ignoring case and accents; blank
 /// text keeps every row.
 pub struct Find {
-    query: Vec<char>,
+    query: Vec<Letter>,
 }
 
 impl Find {
     pub fn new(query: &str) -> Find {
-        Find { query: if query.trim().is_empty() { Vec::new() } else { query.chars().collect() } }
+        Find { query: if query.trim().is_empty() { Vec::new() } else { query.chars().map(Letter::new).collect() } }
+    }
+
+    fn contains(&self, field: &str) -> bool {
+        let Some((first, rest)) = self.query.split_first() else { return true };
+        let mut chars = field.chars();
+        while let Some(c) = chars.next() {
+            if first.matches(c) {
+                let mut tail = chars.clone();
+                if rest.iter().all(|letter| tail.next().is_some_and(|c| letter.matches(c))) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn keeps<S: AsRef<str>>(&self, fields: &[S]) -> bool {
-        self.query.is_empty() || fields.iter().any(|f| contains_ignoring_case(f.as_ref(), &self.query))
+        self.query.is_empty() || fields.iter().any(|f| self.contains(f.as_ref()))
     }
 
     pub fn keeps_song(&self, s: &Song) -> bool {
@@ -236,17 +256,22 @@ impl TextIndex {
 
     /// A search: rows whose first field contains `query`, then those where only a later one does.
     pub fn ranked(&self, query: String) -> Vec<u32> {
-        if query.trim().is_empty() {
+        let find = Find::new(&query);
+        if find.query.is_empty() {
             return Vec::new();
         }
-        let query: Vec<char> = query.chars().collect();
-        let hit = |i: usize, first: bool| {
-            let f = &self.rows[i];
-            let head = f.first().is_some_and(|h| contains_ignoring_case(h, &query));
-            if first { head } else { !head && f.iter().skip(1).any(|x| contains_ignoring_case(x, &query)) }
-        };
-        let n = self.rows.len();
-        (0..n).filter(|&i| hit(i, true)).chain((0..n).filter(|&i| hit(i, false))).map(|i| i as u32).collect()
+        let mut names = Vec::new();
+        let mut others = Vec::new();
+        for (i, fields) in self.rows.iter().enumerate() {
+            let Some((name, rest)) = fields.split_first() else { continue };
+            if find.contains(name) {
+                names.push(i as u32);
+            } else if find.keeps(rest) {
+                others.push(i as u32);
+            }
+        }
+        names.extend(others);
+        names
     }
 
     /// The rows `filter` keeps (all of them for a blank one), and the letters of the first field.
@@ -766,6 +791,22 @@ mod tests {
         let found = |q: &str| Find::new(q).keeps_song(&s);
         assert_eq!([found("JÓG"), found("bjö"), found("homogenic"), found(" ")], [true, true, false, true]);
         assert_eq!(song_index(vec![s.clone()]).view("homogenic".into()).rows, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn search_keeps_non_ascii_case_matches_and_each_row_once() {
+        let index = TextIndex::new(vec![
+            vec![],
+            vec!["B-side".into(), "Lódź".into()],
+            vec!["ŁÓDŹ".into(), "Lodz".into()],
+            vec!["LODZ".into()],
+            vec!["Σίγμα".into(), "夜".into()],
+        ]);
+        assert_eq!(index.ranked("lodz".into()), [2, 3, 1]);
+        assert_eq!(index.view("łódź".into()).rows, [1, 2, 3]);
+        assert_eq!(index.ranked("ς".into()), [4], "final sigma matches by uppercase");
+        assert_eq!(index.ranked("夜".into()), [4]);
+        assert!(index.ranked("lodz ".into()).is_empty());
     }
 
     #[test]
