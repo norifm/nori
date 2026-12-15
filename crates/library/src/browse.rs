@@ -1,6 +1,6 @@
 //! The browsing screens' rules: home shelves, list paging and orders, library sections, the stats page.
 
-use nori_model::{Album, Artist, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
+use nori_model::{Album, Artist, Genre, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
 use nori_settings::settings::{HomeRow, StoredPrefs};
 pub use nori_settings::settings::{home_rows_hidden, home_rows_moved, home_rows_toggled};
 pub use nori_settings::settings::LibrarySection;
@@ -392,6 +392,69 @@ pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
     }
 }
 
+/// The genres list's orders: most songs first, or alphabetical by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum GenreSort {
+    Songs,
+    ByName,
+}
+
+impl GenreSort {
+    const ALL: [GenreSort; 2] = [GenreSort::Songs, GenreSort::ByName];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GenreSort::Songs => "songs",
+            GenreSort::ByName => "name",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<GenreSort> {
+        GenreSort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The genres list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_sorts() -> Vec<GenreSort> {
+    GenreSort::ALL.to_vec()
+}
+
+/// The way the genres list runs in `sort`: song counts from the most, names from A.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_sort_direction(sort: GenreSort) -> SortDirection {
+    match sort {
+        GenreSort::Songs => SortDirection::Descending,
+        GenreSort::ByName => SortDirection::Ascending,
+    }
+}
+
+fn cmp_genre(name_a: &str, songs_a: u32, name_b: &str, songs_b: u32, sort: GenreSort, reversed: bool) -> std::cmp::Ordering {
+    match sort {
+        GenreSort::Songs => {
+            let count = if reversed { songs_a.cmp(&songs_b) } else { songs_b.cmp(&songs_a) };
+            count.then_with(|| nori_db::natural_cmp(name_a, name_b))
+        }
+        GenreSort::ByName if reversed => nori_db::natural_cmp(name_b, name_a),
+        GenreSort::ByName => nori_db::natural_cmp(name_a, name_b),
+    }
+}
+
+/// Orders `genres` by `sort`, turning the order around while `reversed`.
+/// Equal song counts always break alphabetically so the list stays stable.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn sort_genres(mut genres: Vec<Genre>, sort: GenreSort, reversed: bool) -> Vec<Genre> {
+    genres.sort_by(|a, b| cmp_genre(&a.name, a.song_count, &b.name, b.song_count, sort, reversed));
+    genres
+}
+
+/// Orders [`GenreTile`]s by `sort`, turning the order around while `reversed`.
+pub fn sort_genre_tiles(mut genres: Vec<GenreTile>, sort: GenreSort, reversed: bool) -> Vec<GenreTile> {
+    genres.sort_by(|a, b| cmp_genre(&a.name, a.song_count, &b.name, b.song_count, sort, reversed));
+    genres
+}
+
 /// Which way a list runs in one of its orders, for the client to mark beside the order's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -423,12 +486,14 @@ const ALBUMS_SORT_KEY: &str = "albums.sort";
 const SONGS_SORT_KEY: &str = "songs.sort";
 const ARTISTS_SORT_KEY: &str = "artists.sort";
 const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
+const GENRES_SORT_KEY: &str = "genres.sort";
 const LIBRARY_SORT_KEY: &str = "library.sort";
 const LIBRARY_REVERSED_KEY: &str = "library.reversed";
 const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
 const SONGS_REVERSED_KEY: &str = "songs.reversed";
 const ARTISTS_REVERSED_KEY: &str = "artists.reversed";
 const PLAYLISTS_REVERSED_KEY: &str = "playlists.reversed";
+const GENRES_REVERSED_KEY: &str = "genres.reversed";
 
 /// A long list whose order can be chosen and turned around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,6 +503,7 @@ pub enum SortedList {
     Songs,
     Artists,
     Playlists,
+    Genres,
     Library,
 }
 
@@ -493,6 +559,7 @@ fn reversed_key(list: SortedList) -> &'static str {
         SortedList::Songs => SONGS_REVERSED_KEY,
         SortedList::Artists => ARTISTS_REVERSED_KEY,
         SortedList::Playlists => PLAYLISTS_REVERSED_KEY,
+        SortedList::Genres => GENRES_REVERSED_KEY,
         SortedList::Library => LIBRARY_REVERSED_KEY,
     }
 }
@@ -519,6 +586,18 @@ pub fn playlist_sort_saved(prefs: std::collections::HashMap<String, String>) -> 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_sort_kept(sort: PlaylistSort) -> ListPref {
     ListPref { key: PLAYLISTS_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// The genres list's order as it was left (most songs first), kept by [`GenreSort::name`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_sort_saved(prefs: std::collections::HashMap<String, String>) -> GenreSort {
+    prefs.get(GENRES_SORT_KEY).and_then(|n| GenreSort::of_name(n)).unwrap_or(GenreSort::Songs)
+}
+
+/// The list setting that remembers the genres list's order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_sort_kept(sort: GenreSort) -> ListPref {
+    ListPref { key: GENRES_SORT_KEY.into(), value: sort.name().into() }
 }
 
 /// All and Playlists share their orders, with separate defaults and saved choices.
@@ -1571,5 +1650,35 @@ mod tests {
         assert!(!filter_value_matches("Ambient", "jazz"));
         assert!(filter_value_matches("Białas", "bialas"));
         assert_eq!(matching_choices(vec!["Automatic".into(), "Türkiye".into()], "turk"), [1]);
+    }
+
+    #[test]
+    fn genre_sort_orders_and_persists() {
+        use std::collections::HashMap;
+        assert_eq!(genre_sorts(), [GenreSort::Songs, GenreSort::ByName]);
+        assert_eq!(genre_sort_direction(GenreSort::Songs), SortDirection::Descending);
+        assert_eq!(genre_sort_direction(GenreSort::ByName), SortDirection::Ascending);
+        assert_eq!(genre_sort_saved(HashMap::new()), GenreSort::Songs);
+        assert_eq!(genre_sort_saved(HashMap::from([("genres.sort".into(), "bogus".into())])), GenreSort::Songs);
+        let kept = genre_sort_kept(GenreSort::ByName);
+        assert_eq!((kept.key.as_str(), kept.value.as_str()), ("genres.sort", "name"));
+        assert_eq!(genre_sort_saved(HashMap::from([(kept.key, kept.value)])), GenreSort::ByName);
+        let rev = sort_reversed_kept(SortedList::Genres, true);
+        assert_eq!((rev.key.as_str(), rev.value.as_str()), ("genres.reversed", "1"));
+        assert!(sort_reversed_saved(HashMap::from([(rev.key, rev.value)]), SortedList::Genres));
+
+        let g = |name: &str, song_count: u32| Genre { name: name.into(), song_count, album_count: 0 };
+        let list = vec![g("Rock", 10), g("ambient", 10), g("Rap", 400), g("Jazz", 2)];
+        let names = |v: Vec<Genre>| v.into_iter().map(|g| g.name).collect::<Vec<_>>();
+        assert_eq!(names(sort_genres(list.clone(), GenreSort::Songs, false)), ["Rap", "ambient", "Rock", "Jazz"]);
+        assert_eq!(names(sort_genres(list.clone(), GenreSort::Songs, true)), ["Jazz", "ambient", "Rock", "Rap"]);
+        assert_eq!(names(sort_genres(list.clone(), GenreSort::ByName, false)), ["ambient", "Jazz", "Rap", "Rock"]);
+        assert_eq!(names(sort_genres(list, GenreSort::ByName, true)), ["Rock", "Rap", "Jazz", "ambient"]);
+
+        let tiles = vec![
+            GenreTile { name: "Rock".into(), song_count: 10, cover_art: None },
+            GenreTile { name: "Rap".into(), song_count: 400, cover_art: None },
+        ];
+        assert_eq!(sort_genre_tiles(tiles, GenreSort::Songs, false)[0].name, "Rap");
     }
 }

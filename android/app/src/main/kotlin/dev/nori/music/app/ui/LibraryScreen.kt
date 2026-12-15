@@ -447,7 +447,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
         if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
         // The section stands as far under the chips as they stand under the places: a bar or a plate one
         // gap down, a list of rows at once, its rows' own air being that gap.
-        val startsWithRows = shown == LibrarySection.GENRES || shown == LibrarySection.RADIO
+        val startsWithRows = shown == LibrarySection.RADIO
         if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
         when (shown) {
             LibrarySection.ALL -> All()
@@ -1059,14 +1059,25 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
 @Composable
 private fun Genres(vm: GenresViewModel = viewModel()) {
     val load by vm.genres.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
+    val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    val sorts = remember { dev.nori.music.ffi.library.genreSorts() }
+    val sortNames = remember { sorts.map(say::genreSort) }
     var find by rememberSaveable { mutableStateOf("") }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
         val genres = found(all, find) { listOf(it.name) }
-        val scroll = rememberLazyListState()
+        val scroll = key(sort, reversed) { rememberLazyListState() }
         Column {
-            FindBar(find) { find = it }
+            if (all.isNotEmpty()) ListBar(
+                sortNames, sorts.indexOf(sort).coerceAtLeast(0),
+                dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
+                { vm.pick(sorts[it]) },
+                shuffle = null,
+                find = find, onFind = { find = it },
+            )
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (all.isNotEmpty() && genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
                 items(genres, key = { it.name }) { g ->
                     NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
                 }

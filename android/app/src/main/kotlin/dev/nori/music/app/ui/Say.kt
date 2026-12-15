@@ -28,6 +28,7 @@ import dev.nori.music.ffi.devices.OutputPort
 import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.DownloadAct
+import dev.nori.music.ffi.library.GenreSort
 import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.settings.LibrarySection
 import dev.nori.music.ffi.library.MixName
@@ -1248,6 +1249,12 @@ class Say(private val r: Resources) {
     fun playlistSort(s: PlaylistSort): String = when (s) {
         PlaylistSort.BY_NAME -> name
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
+    }
+
+    /** One of the genres list's orders (`browse::genre_sorts`). */
+    fun genreSort(s: GenreSort): String = when (s) {
+        GenreSort.SONGS -> songs
+        GenreSort.BY_NAME -> name
     }
 
     /** An All list row's line: what it is, then [detail] (its songs, its artist). */

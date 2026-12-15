@@ -918,6 +918,14 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     }
 }
 
+pub fn genre_sort(sort: nori_core::browse::GenreSort) -> &'static str {
+    use nori_core::browse::GenreSort;
+    match sort {
+        GenreSort::Songs => tr("Songs"),
+        GenreSort::ByName => tr("Name"),
+    }
+}
+
 /// The download queue on the Downloads page: "4 to go · 1 failed", or that nothing is downloading.
 pub fn download_queue(waiting: usize, failed: usize) -> String {
     let parts: Vec<String> = [(waiting > 0).then(|| tr("{waiting} to go").replace("{waiting}", &waiting.to_string())), (failed > 0).then(|| tr("{failed} failed").replace("{failed}", &failed.to_string()))].into_iter().flatten().collect();

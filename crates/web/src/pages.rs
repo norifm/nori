@@ -62,7 +62,12 @@ pub enum Ask {
         #[serde(default)]
         mixed: bool,
     },
-    Genres,
+    Genres {
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        reversed: bool,
+    },
     Genre { name: String },
     /// What an empty search offers to browse: the biggest genres and the decades, from the offline index.
     Browse,
@@ -123,7 +128,7 @@ impl Ask {
             Ask::ArtistAbout { id, .. } => Read::ArtistAbout { id },
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
-            Ask::Genres => Read::GenreList,
+            Ask::Genres { .. } => Read::GenreList,
             Ask::Folders => Read::FolderIndex,
             Ask::Folder { id, .. } => Read::FolderById { id },
             Ask::Albums { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
@@ -405,11 +410,13 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             client.clone().read_each_in(source, Read::FolderById { id }, |p| last = Some(p)).await.map_err(net_error)?;
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
-        Ask::Genres => {
+        Ask::Genres { sort, reversed } => {
             let mut last = None;
             client.read_each(Read::GenreList, |p| last = Some(p)).await.map_err(net_error)?;
             let Some(Page::Genres { v }) = last else { return Ok(Value::Null) };
-            let tiles: Vec<Value> = core.genres_listed(v).iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
+            let sort = sort.as_deref().and_then(nori_core::browse::GenreSort::of_name).unwrap_or(nori_core::browse::GenreSort::Songs);
+            let ordered = nori_core::browse::sort_genre_tiles(core.genres_listed(v), sort, reversed);
+            let tiles: Vec<Value> = ordered.iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
             return Ok(json!({ "genres": tiles }));
         }
         Ask::Artists { sort, reversed } => {

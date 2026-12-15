@@ -1249,14 +1249,37 @@ impl Nori {
         Ok(self.artist_sort())
     }
 
-    /// The current order and the menu for All or Playlists. Picking the current order reverses it.
+    /// The current order and the menu for All, Playlists, or Genres. Picking the current order reverses it.
     pub fn collection_order(&self, section: &str, pick: Option<String>) -> Result<String, JsValue> {
         use nori_core::browse::{
-            library_sort_kept, library_sort_saved, library_sorts, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts,
-            sort_picked, sort_reversed_kept, sort_reversed_saved, sort_way, SortDirection, SortPick, SortedList,
+            genre_sort_direction, genre_sort_kept, genre_sort_saved, genre_sorts, library_sort_kept, library_sort_saved, library_sorts,
+            playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved,
+            sort_way, SortDirection, SortPick, SortedList,
         };
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let lists = prefs.list_prefs.clone();
+        if section == "genres" {
+            let sorts = genre_sorts();
+            let mut sort = genre_sort_saved(lists);
+            let mut reversed = sort_reversed_saved(prefs.list_prefs.clone(), SortedList::Genres);
+            if let Some(name) = pick {
+                let at = sorts.iter().position(|s| s.name() == name).ok_or_else(|| error(format!("no {section} order {name}")))?;
+                let now = SortPick { order: sorts.iter().position(|&s| s == sort).unwrap_or(0) as u32, reversed };
+                sort = sorts[at];
+                reversed = sort_picked(now, at as u32, genre_sort_direction(sort) != SortDirection::Shuffled).reversed;
+                for kept in [genre_sort_kept(sort), sort_reversed_kept(SortedList::Genres, reversed)] {
+                    prefs.list_prefs.insert(kept.key, kept.value);
+                }
+                self.app.settings.put(prefs);
+            }
+            let way = match sort_way(genre_sort_direction(sort), reversed) {
+                SortDirection::Ascending => "up",
+                SortDirection::Descending => "down",
+                SortDirection::Shuffled => "",
+            };
+            let all: Vec<_> = sorts.into_iter().map(|s| s.name()).collect();
+            return Ok(json!({ "name": sort.name(), "reversed": reversed, "way": way, "all": all }).to_string());
+        }
         let (list, sorts, mut sort) = match section {
             "library" => (SortedList::Library, library_sorts(), library_sort_saved(lists)),
             "playlists" => (SortedList::Playlists, playlist_sorts(), playlist_sort_saved(lists)),

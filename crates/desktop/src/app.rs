@@ -252,7 +252,7 @@ struct Lists {
     albums: Vec<nori_core::Album>,
     artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
-    genres: Vec<Card>,
+    genres: Vec<nori_core::browse::GenreTile>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
     /// Others' playlists saved to the account's library, where its source keeps such.
@@ -837,6 +837,8 @@ pub struct App {
     artist_reversed: bool,
     playlist_sort: nori_core::browse::PlaylistSort,
     playlist_reversed: bool,
+    genre_sort: nori_core::browse::GenreSort,
+    genre_reversed: bool,
     /// The Library's All list as read.
     library: Vec<nori_core::browse::LibraryRow>,
     library_sort: LibrarySort,
@@ -1485,6 +1487,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             artist_reversed: false,
             playlist_sort: nori_core::browse::PlaylistSort::ByName,
             playlist_reversed: false,
+            genre_sort: nori_core::browse::GenreSort::Songs,
+            genre_reversed: false,
             library: Default::default(),
             library_sort: LibrarySort::Recent,
             library_reversed: false,
@@ -2159,6 +2163,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
+    on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
     on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
@@ -2895,7 +2900,13 @@ impl App {
                 self.read_songs();
                 None
             }
-            View::Genres => Some(Req::Page(PageAsk::Genres)),
+            View::Genres => {
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                self.genre_sort = nori_core::browse::genre_sort_saved(lists.clone());
+                self.genre_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Genres);
+                self.show_genre_sorts();
+                Some(Req::Page(PageAsk::Genres))
+            }
             View::Decades => Some(Req::Page(PageAsk::Decades)),
             View::Folders => Some(Req::Page(PageAsk::Folders)),
             View::Search => Some(Req::Page(PageAsk::Browse)),
@@ -3503,7 +3514,7 @@ impl App {
                 self.show_page_songs();
             }
             Data::Page(PageGot::Genres(v)) => {
-                self.lists.genres = v.iter().map(genre_card).collect();
+                self.lists.genres = v;
                 self.narrowed();
             }
             Data::Page(PageGot::Browse { genres, decades }) if shown => {
@@ -3973,7 +3984,8 @@ impl App {
         };
         put_cards(ui.get_playlists(), split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card).collect(), |m| ui.set_playlists(m));
         put_cards(ui.get_shared_playlists(), split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card).collect(), |m| ui.set_shared_playlists(m));
-        put_cards(ui.get_genres(), pick(&self.lists.genres), |m| ui.set_genres(m));
+        let ordered_genres: Vec<Card> = nori_core::browse::sort_genre_tiles(self.lists.genres.clone(), self.genre_sort, self.genre_reversed).iter().map(genre_card).collect();
+        put_cards(ui.get_genres(), pick(&ordered_genres), |m| ui.set_genres(m));
         self.show_folders();
         let library = self.library.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
         put_cards(ui.get_library_cards(), library.collect(), |m| ui.set_library_cards(m));
@@ -4124,6 +4136,24 @@ impl App {
         (self.playlist_sort, self.playlist_reversed) = (sort, reversed);
         self.keep_sort(playlist_sort_kept(sort), SortedList::Playlists, reversed);
         self.show_playlist_sorts();
+        self.narrowed();
+    }
+
+    fn show_genre_sorts(&self) {
+        use nori_core::browse::{genre_sort_direction, genre_sorts};
+        let ui = self.ui();
+        let (labels, ways, order) = sort_menu(&genre_sorts(), self.genre_sort, self.genre_reversed, words::genre_sort, genre_sort_direction);
+        ui.set_genre_sorts(labels);
+        ui.set_genre_sort_ways(ways);
+        ui.set_genre_sort(order);
+    }
+
+    fn sort_genres(&mut self, at: usize) {
+        use nori_core::browse::{genre_sort_direction, genre_sort_kept, genre_sorts};
+        let Some((sort, reversed)) = order_picked(&genre_sorts(), self.genre_sort, self.genre_reversed, at, genre_sort_direction) else { return };
+        (self.genre_sort, self.genre_reversed) = (sort, reversed);
+        self.keep_sort(genre_sort_kept(sort), SortedList::Genres, reversed);
+        self.show_genre_sorts();
         self.narrowed();
     }
 
@@ -15514,10 +15544,10 @@ pub(crate) mod tests {
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
-        for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts] {
+        for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts, AppWindow::set_genre_sorts] {
             set(&ui, strings(&["Name"]));
         }
-        for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways] {
+        for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways, AppWindow::set_genre_sort_ways] {
             set(&ui, ModelRc::new(VecModel::from(vec![1])));
         }
         ui.set_library_cards(cards(2));

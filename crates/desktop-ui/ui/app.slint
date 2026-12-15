@@ -10079,6 +10079,10 @@ export component AppWindow inherits Window {
     in property <[int]> playlist-sort-ways;
     in property <int> playlist-sort;
     callback playlist-sort-chosen(int);
+    in property <[string]> genre-sorts;
+    in property <[int]> genre-sort-ways;
+    in property <int> genre-sort;
+    callback genre-sort-chosen(int);
     in property <bool> songs-filter-offered;
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
@@ -12860,6 +12864,17 @@ export component AppWindow inherits Window {
                     }
                     lines-list := LineList {
                         pad: root.page-gutter;
+                        if root.view == View.genres && root.genre-sorts.length > 0 && root.genres.length > 0: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-bottom: 16px;
+                            ListBar {
+                                orders: root.genre-sorts;
+                                ways: root.genre-sort-ways;
+                                order: root.genre-sort;
+                                ordered(i) => { root.genre-sort-chosen(i); }
+                            }
+                        }
                         for g in root.view == View.genres ? root.genres : []: PlainLine {
                             opacity: waiting.answer;
                             text: g.title;

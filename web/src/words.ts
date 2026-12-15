@@ -215,6 +215,8 @@ export const W = localized({
   unpin: "Unpin",
   /** The playlists list's orders, by the core's names (`playlist_sorts`). */
   playlistSorts: { name: "Name", recent: "Played" } as Record<string, string>,
+  /** The genres list's orders, by the core's names (`genre_sorts`). */
+  genreSorts: { songs: "Songs", name: "Name" } as Record<string, string>,
   noLibrarySongs: "Your library has no songs yet",
   nothingPlayed: "Nothing played yet, or listening history is off in Settings, under Library",
   clearHistory: "Clear history",

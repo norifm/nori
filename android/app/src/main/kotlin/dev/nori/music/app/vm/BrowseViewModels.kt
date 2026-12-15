@@ -4,6 +4,7 @@ import dev.nori.music.data.key
 import android.app.Application
 import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.ArtistSort
+import dev.nori.music.ffi.library.GenreSort
 import dev.nori.music.ffi.library.LibraryFacets
 import dev.nori.music.ffi.library.LibraryFilter
 import dev.nori.music.ffi.library.LibraryRow
@@ -16,6 +17,11 @@ import dev.nori.music.ffi.library.artistSortDirection
 import dev.nori.music.ffi.library.artistSortKept
 import dev.nori.music.ffi.library.artistSortSaved
 import dev.nori.music.ffi.library.artistSorts
+import dev.nori.music.ffi.library.genreSortDirection
+import dev.nori.music.ffi.library.genreSortKept
+import dev.nori.music.ffi.library.genreSortSaved
+import dev.nori.music.ffi.library.genreSorts
+import dev.nori.music.ffi.library.sortGenres
 import dev.nori.music.ffi.library.libraryFilterEmpty
 import dev.nori.music.ffi.library.librarySortKept
 import dev.nori.music.ffi.library.librarySortSaved
@@ -699,7 +705,28 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {
-    val genres: StateFlow<Load<List<Genre>>> = eachOpening { nori.library.genres() }.asLoad()
+    private val _sort = MutableStateFlow(genreSortSaved(nori.settings.value.listPrefs))
+    val sort: StateFlow<GenreSort> = _sort
+    private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.GENRES))
+    val reversed: StateFlow<Boolean> = _reversed
+
+    fun pick(s: GenreSort) {
+        val sorts = genreSorts()
+        val now = sorts.indexOf(_sort.value).coerceAtLeast(0).toUInt()
+        val at = sorts.indexOf(s).coerceAtLeast(0).toUInt()
+        val picked = sortPicked(SortPick(now, _reversed.value), at, genreSortDirection(s) != SortDirection.SHUFFLED)
+        _sort.value = s
+        _reversed.value = picked.reversed
+        val kept = genreSortKept(s)
+        val turned = sortReversedKept(SortedList.GENRES, picked.reversed)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
+    }
+
+    val genres: StateFlow<Load<List<Genre>>> = combine(
+        eachOpening { nori.library.genres() },
+        _sort,
+        _reversed,
+    ) { list, s, rev -> sortGenres(list, s, rev) }.flowOn(Dispatchers.Default).asLoad()
 }
 
 /** The Library page's own: what the downloads weigh, for its row of places. */
