@@ -3104,6 +3104,19 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_intro_leaves_the_solo_singer_unfiltered() {
+        let a = TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 231_000, ..track(120.0) };
+        let b = TrackAnalysis { vocal_start_ms: 1_100, vocal_end_ms: 200_000, ..track(175.0) };
+        let p = blank(TransitionKind::MixRampFade, 225_000, 100, 11_000, String::new());
+        let mut p = shape_fade(p, Some(&a), Some(&b), &dj(), true, 16_000);
+        moves::dip_mids(&mut p, &dj());
+        let dip = p.mid_dip.unwrap().window;
+        assert!(p.in_delay_ms > 0 && dip.start_ms >= p.in_delay_ms);
+        assert!(dip.start_ms >= p.vocal_duck.unwrap().until_ms);
+        assert_eq!(dip.end_ms, p.out_fade_end_ms);
+    }
+
+    #[test]
     fn a_stop_does_not_snap_the_fader_shut_on_a_syllable() {
         let mut a = TrackAnalysis { stop_ms: 235_000, vocal_start_ms: 10_000, vocal_end_ms: 234_975, ..track(120.0) };
         let fade_end = |a: &TrackAnalysis| {
