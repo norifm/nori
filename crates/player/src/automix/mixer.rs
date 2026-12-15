@@ -1,6 +1,6 @@
 //! The transition mixer: the outgoing track's tail and the incoming track's start (already time-stretched) in,
-//! one stream out, mixed as a `TransitionPlan` says: gain curves and loudness trim, bass swap (4th-order
-//! Linkwitz-Riley high-pass crossfaded in on both decks), low- and high-pass sweeps on either deck, a mid dip, vocal
+//! one stream out, mixed as a `TransitionPlan` says: gain curves and loudness trim, bass swap with cascaded
+//! low shelves, low- and high-pass sweeps on either deck, a mid dip, vocal
 //! duck on the incoming deck, and an echo and a reverb on the outgoing deck's post-fader send.
 //!
 //! Past the end of the transition the output is the incoming stream untouched. Buffers are sized by
@@ -166,8 +166,7 @@ impl Shelf {
     }
 }
 
-/// A deck's lows during a bass swap: two low shelves at half the cut, together this far down when the deck has
-/// none (as far as a 4th-order high-pass at the cut takes them, and no further above it), dB.
+/// Combined attenuation of the two low shelves when the other deck owns the bass, dB.
 const SWAP_KILL_DB: f64 = -48.0;
 /// A deck's fader under this (-20 dB) is too quiet to take or keep all of a bass swap's lows: the other deck keeps a
 /// share of them, all of them once the fader is down.
@@ -307,6 +306,7 @@ const METER_FLOOR: f64 = 1e-8;
 /// Measure the low band before the swap shelves, including a short lead-in.
 struct BassCorrelation {
     active: Span,
+    cut: f64,
     low: Coef,
     state: [[[f64; 2]; MAX_CHANNELS]; 2],
     decay: f64,
@@ -319,6 +319,7 @@ impl BassCorrelation {
         let frames = 0.080 * rate;
         Self {
             active: Span { start: swap.start.saturating_sub((2.0 * frames) as u64), end: swap.end },
+            cut,
             low: Coef::pass(rate, cut, true),
             state: [[[0.0; 2]; MAX_CHANNELS]; 2],
             decay: (-1.0 / frames).exp(),
@@ -927,7 +928,8 @@ impl Mixer {
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
         self.bass = self.swap.filter(|_| p.kind.beat_matched()).map(|swap| BassCorrelation::new(rate, cut, swap));
-        (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut / 2.0), Shelf::at(rate, cut));
+        let closed = if self.bass.is_some() { db_to_gain(SWAP_KILL_DB).sqrt().cbrt() } else { 0.5 };
+        (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut * closed), Shelf::at(rate, cut));
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
             self.highs_shelf = Shelf::at(rate, h.hz as f64);
             (from(h.at_ms, h.len_ms), db_to_gain((h.db as f64).clamp(-30.0, 0.0)))
@@ -1246,7 +1248,17 @@ impl Mixer {
 
     /// One section of a deck's low shelf with `lows` of its lows heard, 0..1.
     fn swap_section(&self, lows: f64) -> Coef {
-        self.low_shelf.low(lows.max(db_to_gain(SWAP_KILL_DB)).sqrt())
+        let floor = db_to_gain(SWAP_KILL_DB);
+        let gain = lows.max(floor).sqrt();
+        // Where both decks share the bass, bring the low shelves up to meet
+        // the high shelf. A fixed center leaves a hump just below the crossover.
+        // A cube root moves the center one octave per 18 dB of cut per section,
+        // from the crossover down to about 0.4 times it at full attenuation.
+        let shelf = match &self.bass {
+            Some(bass) if lows > floor && lows < 1.0 => Shelf::at(self.rate, bass.cut * gain.cbrt()),
+            _ => self.low_shelf,
+        };
+        shelf.low(gain)
     }
 
     /// The fade gains at frame `p`, and how much what both decks play together is held down to one song's
@@ -2199,11 +2211,14 @@ mod tests {
         p.kind = TransitionKind::BeatMatched;
         (p.out_fade_start_ms, p.in_fade_end_ms) = (1000, 0);
         p.bass_swap = Some(BassSwap { at_ms: 250, len_ms: 500, cut_hz: 400.0 });
-        let a = sine(50.0, 48000);
-        let y = mix(&p, &a, &sine(80.0, 48000));
-        for part in y.chunks_exact(4800) {
-            let db = 20.0 * (rms(part) / rms(&a)).log10();
-            assert!(db.abs() < 0.6, "{db:+.2} dB");
+        // Check the sub-bass and the octave just below the crossover.
+        for (out, inc) in [(50.0, 80.0), (320.0, 300.0)] {
+            let a = sine(out, 48000);
+            let y = mix(&p, &a, &sine(inc, 48000));
+            for part in y.chunks_exact(4800) {
+                let db = 20.0 * (rms(part) / rms(&a)).log10();
+                assert!(db.abs() < 0.6, "{out} to {inc} Hz: {db:+.2} dB");
+            }
         }
     }
 
