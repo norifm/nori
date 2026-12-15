@@ -38,8 +38,7 @@ Identify any results or screenshots from older commits.
 ## Screenshots or recordings
 
 <!--
-Compare the same state side by side for each affected client. Use a Before | After table
-with small images (about 240 px wide for phones or 350 px for landscape).
-Add a short clip for motion or timing. Upload the files directly to GitHub and embed
-them here. Keep them out of Git.
+For each client, put Before on the left and After on the right in a table. Use <img> widths
+around 240 px for phones or 350 px for landscape. Put extra views and motion clips in <details>.
+Upload the files directly to GitHub and embed them here. Keep them out of Git.
 -->

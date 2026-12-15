@@ -92,17 +92,6 @@ With [GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-fil
 use `--attach` once per file. If you reference the same paths in your Markdown, GitHub CLI
 replaces them with the uploaded URLs. Never commit media made for PR review on any branch.
 
-After upload, use the attachment URLs in a table so both states fit on screen together.
-Capture the same viewport and data when possible. Keep the originals at full resolution
-and set the display width to about 240 px for phones or 350 px for landscape shots.
-Put extra states and recordings in a labeled `<details>` section below the comparison.
-
-```markdown
-| Before | After |
-| :---: | :---: |
-| <img width="240" alt="Totals overlap the chart" src="BEFORE_URL"> | <img width="240" alt="Totals above the chart" src="AFTER_URL"> |
-```
-
 ## Review and merge
 
 Check whether the change solves the reported problem and preserves existing behavior. Trace

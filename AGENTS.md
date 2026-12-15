@@ -116,14 +116,9 @@ and draft the [PR description](.github/pull_request_template.md) locally. Explai
 and include current evidence. Ask before opening even a draft PR unless explicitly requested.
 Squash using only the PR title and number.
 
-For visible changes, capture before and after screenshots for each affected client. Add a short
+For each visible change, show before and after screenshots side by side per client. Add a short
 clip for motion or timing. When authorized to publish, attach them directly to the PR
 (`--attach` in GitHub CLI). Never commit PR screenshots or recordings on any branch.
-
-Show matching states side by side in a two-column table, **Before** on the left and **After**
-on the right. Use `<img>` with descriptive alt text and a width around 240 px for phones or
-350 px for landscape shots so reviewers can compare both at a glance. Keep the original
-resolution in the attachment. Put extra states and clips under a labeled `<details>` section.
 
 Use Markdown links or images for local attachment paths. The CLI leaves bare paths in the
 description. Put each uploaded video URL on its own line under the matching label. After
