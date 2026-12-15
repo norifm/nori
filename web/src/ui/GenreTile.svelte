@@ -1,18 +1,22 @@
 <script lang="ts">
-  // A genre as Android's tile: its name in Literata on the surface, its songs counted under it, a cover of
-  // its songs at the end running into the paper. Opens the genre's songs. Search lays them in a grid, the
-  // Library's All page on a shelf.
+  // A genre or a decade as Android's tile: its name in Literata on the surface, its songs counted under it, a
+  // cover of its songs at the end running into the paper. Opens the genre's or the decade's songs. Search lays
+  // genres in a grid, the Library's All page both on a shelf. `mosaic`: covers drawn as a mix's in place of
+  // the genre's own (the core's); a decade has no picture of its own, so without one it has no art.
   import { href } from "../state/route.svelte";
-  import type { Genre } from "../state/types";
+  import type { Decade, Genre } from "../state/types";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
 
-  let { genre }: { genre: Genre } = $props();
+  let { genre, decade, mosaic = [] }: { genre?: Genre; decade?: Decade; mosaic?: string[] } = $props();
+  const to = $derived(genre ? href("genre", genre.name) : decade ? href("decade", String(decade.start)) : "");
+  const name = $derived(genre?.name ?? (decade ? W.decade(decade.start) : ""));
+  const songs = $derived(genre?.songCount ?? decade?.songCount ?? 0);
 </script>
 
-<a class="genre" href={href("genre", genre.name)}>
-  <span class="art"><Cover src={genre.cover} radius="0" /></span>
-  <span class="words"><span class="name clip">{genre.name}</span><span class="sub clip">{W.songCount(genre.songCount)}</span></span>
+<a class="genre" href={to} data-key-item>
+  {#if genre || mosaic.length}<span class="art"><Cover src={genre?.cover} {mosaic} radius="0" /></span>{/if}
+  <span class="words"><span class="name clip">{name}</span><span class="sub clip">{W.songCount(songs)}</span></span>
 </a>
 
 <style>
