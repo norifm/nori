@@ -3655,6 +3655,9 @@ component FolderSubLine inherits Rectangle {
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
+    // How many items the folder holds, its folders and songs, as [PlainLine]'s count; 0 while unknown,
+    // when it shows nothing, and fades in once read.
+    in property <int> count;
     callback clicked();
     callback menu(length, length);
     property <int> menu-asked: KeyPick.menu-asked;
@@ -3686,6 +3689,14 @@ component FolderSubLine inherits Rectangle {
             font-size: 14px;
             vertical-alignment: center;
             overflow: elide;
+        }
+        Text {
+            text: root.count > 0 ? "\{root.count}" : "";
+            color: Theme.dim;
+            font-size: 13px;
+            vertical-alignment: center;
+            opacity: root.count > 0 ? 1 : 0;
+            animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
         }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -13596,6 +13607,7 @@ export component AppWindow inherits Window {
                                                 folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
                                             }
                                         }
+                                        count: f.count;
                                         clicked => { root.open-subfolder(f.id, f.source); }
                                         menu(x, y) => { Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), x, y); }
                                     }

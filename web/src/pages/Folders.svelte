@@ -12,6 +12,8 @@
   import { W } from "../words";
   import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { motion, still } from "../ui/motion";
+  import { fade } from "svelte/transition";
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -45,9 +47,12 @@
 
   const keyOf = (f: Folder) => itemKey(f.id, f);
 
+  /** Reads folder `f`: one opened that is shown already, read ahead, is read again behind what it shows,
+   * as it may be a day old. */
   function fetchDir(f: Folder, readingAhead = false) {
     const k = keyOf(f);
-    if (loaded[k] || loading[k]) return;
+    const shown = !!loaded[k];
+    if (loading[k] || (shown && readingAhead)) return;
     loading = { ...loading, [k]: true };
     if (readingAhead) ahead = k;
     // A folder read ahead is taken as kept for a day (`Client::folder_ahead`).
@@ -58,12 +63,12 @@
           unreadable = { ...unreadable, [k]: true };
           return;
         }
-        loaded = { ...loaded, [k]: d };
+        if (d) loaded = { ...loaded, [k]: d };
         if (chosen && keyOf(chosen) === k) folderError = null;
       })
       .catch((e) => {
         if (readingAhead) unreadable = { ...unreadable, [k]: true };
-        if (chosen && keyOf(chosen) === k) folderError = e instanceof Error ? e.message : String(e);
+        if (!shown && chosen && keyOf(chosen) === k) folderError = e instanceof Error ? e.message : String(e);
       })
       .finally(() => {
         const next = { ...loading };
@@ -79,10 +84,14 @@
     return dir ? dir.folders.length > 0 : (f.holdsFolders ?? true);
   }
 
-  /** The first folder of open folders shown in the tree, top to bottom, that only reading it would tell
-   * whether it holds folders. Not the roots: a server that leaves out their counts lists artists there,
-   * which hold albums, and reading them all would ask the server once per artist each visit. */
+  /** The next folder to read ahead: the chosen folder's first, whose rows on the right count what each
+   * holds, then the folders of open folders shown in the tree, top to bottom, that only reading them would
+   * tell whether they hold folders. Not the roots: a server that leaves out their counts lists artists
+   * there, which hold albums, and reading them all would ask the server once per artist each visit. */
   function nextToReadAhead(): Folder | undefined {
+    const unread = (k: string) => !loaded[k] && !unreadable[k] && !loading[k];
+    const counted = subfolders.find((f) => unread(keyOf(f)));
+    if (counted) return counted;
     const seen = new Set<string>();
     function walk(f: Folder, root: boolean): Folder | undefined {
       const k = keyOf(f);
@@ -97,7 +106,7 @@
         }
         return undefined;
       }
-      return !root && f.holdsFolders == null && !unreadable[k] && !loading[k] ? f : undefined;
+      return !root && f.holdsFolders == null && unread(k) ? f : undefined;
     }
     for (const r of roots) {
       const hit = walk(r, true);
@@ -330,6 +339,8 @@
                       <button type="button" class="sub-row" {...folderMark(f.id, W.folderTitle(f.name), f)} onclick={() => openSubfolder(f)}>
                         <span class="sub-icon"><Icon name="folder" /></span>
                         <span class="clip sub-name">{W.folderTitle(f.name)}</span>
+                        <!-- How many items it holds once read; nothing until then. -->
+                        {#if loaded[keyOf(f)]}<span class="sub-count" in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{loaded[keyOf(f)].items}</span>{/if}
                         <span class="sub-arrow"><Icon name="nav-arrow-right" /></span>
                       </button>
                     </li>
@@ -526,6 +537,12 @@
     background: var(--press);
   }
   .sub-icon,
+  .sub-count {
+    flex: none;
+    color: var(--ink2);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
   .sub-arrow {
     display: grid;
     place-items: center;

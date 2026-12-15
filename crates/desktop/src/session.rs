@@ -75,9 +75,9 @@ pub enum Msg {
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
     PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),
-    /// A folder the Folders tree read ahead ([`Session::read_ahead`]), by source and id; None when it
-    /// could not be read.
-    FolderAhead(Option<String>, String, Option<Box<nori_core::Directory>>),
+    /// Folders the Folders tree read ahead ([`Session::read_ahead`]), each by source and id; None for one
+    /// that could not be read.
+    FolderAhead(Vec<(Option<String>, String, Option<Box<nori_core::Directory>>)>),
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
@@ -309,6 +309,11 @@ struct Ahead {
 /// another is unfolded finds the server free, not reading the one before it.
 const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long answers read ahead gather before the window is told, so it redraws once for them: kept and
+/// local folders answer in a millisecond, and a folder of a thousand is a thousand redraws of both panes
+/// otherwise. A slower answer, from the server, goes on its own.
+const AHEAD_GATHER: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// What is still to be read ahead is not read for a closed profile.
 impl Drop for Session {
     fn drop(&mut self) {
@@ -420,25 +425,40 @@ impl Session {
         }
         ahead.reading = true;
         let (state, client, send) = (self.ahead.clone(), self.client.clone(), self.sender());
-        nori_host::spawn("nori-read-ahead", move || loop {
-            let next = {
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(wait) = guard.used.and_then(|at| AHEAD_AFTER.checked_sub(at.elapsed())).filter(|w| !w.is_zero()) {
-                    drop(guard);
-                    std::thread::sleep(wait);
-                    continue;
+        nori_host::spawn("nori-read-ahead", move || {
+            let (mut gathered, mut since) = (Vec::new(), std::time::Instant::now());
+            let tell = |gathered: &mut Vec<_>| {
+                if !gathered.is_empty() {
+                    send(Msg::FolderAhead(std::mem::take(gathered)));
                 }
-                let ahead = &mut *guard;
-                let next = std::iter::from_fn(|| ahead.queue.pop_front()).find(|f| !ahead.read.contains(f));
-                ahead.reading = next.is_some();
-                if let Some(f) = &next {
-                    ahead.read.insert(f.clone());
-                }
-                next
             };
-            let Some((source, id)) = next else { return };
-            let read = block_on(client.clone().folder_ahead(source.clone(), id.clone()));
-            send(Msg::FolderAhead(source, id, read.ok().flatten().map(Box::new)));
+            loop {
+                let next = {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(wait) = guard.used.and_then(|at| AHEAD_AFTER.checked_sub(at.elapsed())).filter(|w| !w.is_zero()) {
+                        drop(guard);
+                        tell(&mut gathered);
+                        std::thread::sleep(wait);
+                        continue;
+                    }
+                    let ahead = &mut *guard;
+                    let next = std::iter::from_fn(|| ahead.queue.pop_front()).find(|f| !ahead.read.contains(f));
+                    ahead.reading = next.is_some();
+                    if let Some(f) = &next {
+                        ahead.read.insert(f.clone());
+                    }
+                    next
+                };
+                let Some((source, id)) = next else { return tell(&mut gathered) };
+                if gathered.is_empty() {
+                    since = std::time::Instant::now();
+                }
+                let read = block_on(client.clone().folder_ahead(source.clone(), id.clone()));
+                gathered.push((source, id, read.ok().flatten().map(Box::new)));
+                if since.elapsed() >= AHEAD_GATHER {
+                    tell(&mut gathered);
+                }
+            }
         });
     }
 

@@ -60,8 +60,8 @@ export type Decade = { start: number; songCount: number };
 /** A music folder entry (`Read::FolderIndex` or a subfolder of `Directory`); `holdsFolders` is null where
  * only reading it tells (`Artist::holds_folders`). */
 export type Folder = { id: string; name: string; source: string | null | undefined; holdsFolders?: boolean | null };
-/** One level of a folder tree (`Directory`). */
-export type Directory = { id: string; name: string; folders: Folder[]; songs: Song[] };
+/** One level of a folder tree (`Directory`); `items` counts its folders and songs (`Directory::item_count`). */
+export type Directory = { id: string; name: string; items: number; folders: Folder[]; songs: Song[] };
 /** Metadata filter over the Albums grid or Songs list (`browse::LibraryFilter`). */
 export type LibraryFilter = {
   genre?: string | null;

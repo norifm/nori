@@ -666,13 +666,20 @@ pub struct DiscTitle {
 }
 
 /// One level of the server's folder tree. A folder in it is an [`Artist`]; see [`Artist::holds_folders`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Directory {
     pub id: String,
     pub name: String,
     pub folders: Vec<Artist>,
     pub songs: Vec<Song>,
+}
+
+impl Directory {
+    /// How many items it holds, as a folder's row counts them: its folders and its songs.
+    pub fn item_count(&self) -> usize {
+        self.folders.len() + self.songs.len()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

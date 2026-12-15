@@ -393,6 +393,17 @@ impl FolderExplorer {
         self.names.get(key).cloned().unwrap_or_else(|| words::folder_title(&key.1))
     }
 
+    /// Keeps folder `key` as read; whether that changed what was kept.
+    fn keep(&mut self, key: FolderKey, d: nori_core::Directory) -> bool {
+        if self.loaded.get(&key) == Some(&d) {
+            return false;
+        }
+        self.names.insert(key.clone(), words::folder_title(&d.name));
+        self.listed(&d.folders);
+        self.loaded.insert(key, d);
+        true
+    }
+
     /// Keeps the names of folders as listed, and whether they hold folders where the listing says.
     fn listed(&mut self, folders: &[nori_core::Artist]) {
         for f in folders {
@@ -412,11 +423,24 @@ impl FolderExplorer {
         }
     }
 
-    /// The folders of open folders shown in the tree, top to bottom, that only reading them would tell
-    /// whether they hold folders. Not the roots: a server that leaves out their counts lists artists
-    /// there, which hold albums, and reading them all would ask the server once per artist each visit.
+    /// The chosen folder's folders as the right pane lists them, each with how many items it holds once
+    /// it is read (0 until then).
+    fn children_cards(&self) -> Vec<Card> {
+        let Some(d) = self.selected().and_then(|k| self.loaded.get(k)) else { return Vec::new() };
+        let count = |f: &nori_core::Artist| self.loaded.get(&(f.source.clone(), f.id.clone())).map_or(0, |c| c.item_count() as i32);
+        d.folders.iter().map(|f| Card { count: count(f), ..folder_card(f) }).collect()
+    }
+
+    /// The folders to read ahead, in order: the chosen folder's, whose rows on the right count what each
+    /// holds, then the folders of open folders shown in the tree, top to bottom, that only reading them
+    /// would tell whether they hold folders. Not the roots: a server that leaves out their counts lists
+    /// artists there, which hold albums, and reading them all would ask the server once per artist each
+    /// visit.
     fn to_read_ahead(&self) -> Vec<FolderKey> {
-        let mut out = Vec::new();
+        let unread = |key: &FolderKey| !self.loaded.contains_key(key) && !self.unreadable.contains(key) && !self.loading.contains(key);
+        let chosen = self.selected().and_then(|k| self.loaded.get(k)).map(|d| &d.folders[..]).unwrap_or_default();
+        let mut out: Vec<FolderKey> = chosen.iter().map(|f| (f.source.clone(), f.id.clone())).filter(|k| unread(k)).collect();
+        let mut taken: HashSet<FolderKey> = out.iter().cloned().collect();
         let mut seen = HashSet::new();
         let mut stack: Vec<(FolderKey, bool)> = self.roots.iter().rev().map(|r| ((r.source.clone(), r.id.clone()), true)).collect();
         while let Some((key, root)) = stack.pop() {
@@ -426,7 +450,7 @@ impl FolderExplorer {
             match self.loaded.get(&key) {
                 Some(d) if self.expanded.contains(&key) => stack.extend(d.folders.iter().rev().map(|f| ((f.source.clone(), f.id.clone()), false))),
                 Some(_) => {}
-                None if !root && !self.holds.contains_key(&key) && !self.unreadable.contains(&key) && !self.loading.contains(&key) => out.push(key),
+                None if !root && !self.holds.contains_key(&key) && unread(&key) && taken.insert(key.clone()) => out.push(key),
                 None => {}
             }
         }
@@ -3291,7 +3315,9 @@ impl App {
             ui.set_artist_sketch(ModelRc::new(VecModel::from(parts)));
         } else if let Req::Page(PageAsk::Folder(id, source)) = &req {
             if ui.get_view() == View::Folders {
-                if self.folders.selected().is_some_and(|(s, i)| i == id && s == source) {
+                // A folder shown already, read ahead, is read again behind what it shows.
+                let shown = self.folders.loaded.contains_key(&(source.clone(), id.clone()));
+                if !shown && self.folders.selected().is_some_and(|(s, i)| i == id && s == source) {
                     ui.set_folder_reading(true);
                     ui.set_folder_sketch(ModelRc::new(VecModel::from(parts)));
                 }
@@ -4802,25 +4828,53 @@ impl App {
         self.load(Req::Page(PageAsk::Artist(id, source)));
     }
 
-    /// Keeps folder `key` as read, and shows it where it is chosen or in the tree.
-    fn folder_read(&mut self, key: FolderKey, d: nori_core::Directory) {
-        self.folders.names.insert(key.clone(), words::folder_title(&d.name));
-        self.folders.listed(&d.folders);
-        self.folders.loaded.insert(key.clone(), d);
-        if self.folders.selected() == Some(&key) {
-            self.show_chosen_folder();
-        }
-        self.show_folders();
+    /// The chosen folder's folders on the right, each row set anew only where its count changed.
+    fn show_folder_children(&self) {
+        let ui = self.ui();
+        put_cards(ui.get_folder_children(), self.folders.children_cards(), |m| ui.set_folder_children(m));
     }
 
-    /// A folder the tree read ahead ([`Session::read_ahead`]).
-    fn folder_ahead(&mut self, key: FolderKey, d: Option<Box<nori_core::Directory>>) {
-        match d {
-            Some(d) => self.folder_read(key, *d),
-            None => {
-                self.folders.unreadable.insert(key);
+    /// Keeps folder `key` as read, and shows it where it is chosen, counted on the right, or in the tree;
+    /// read again unchanged, nothing is drawn anew.
+    fn folder_read(&mut self, key: FolderKey, d: nori_core::Directory) {
+        if self.folders.keep(key.clone(), d) {
+            self.show_folders_read(&[key]);
+        }
+    }
+
+    /// Folders the tree read ahead ([`Session::read_ahead`]), shown at once.
+    fn folders_ahead(&mut self, read: Vec<(Option<String>, String, Option<Box<nori_core::Directory>>)>) {
+        let mut changed = Vec::new();
+        for (source, id, d) in read {
+            let key = (source, id);
+            match d {
+                Some(d) => {
+                    if self.folders.keep(key.clone(), *d) {
+                        changed.push(key);
+                    }
+                }
+                None => {
+                    self.folders.unreadable.insert(key);
+                }
             }
         }
+        if !changed.is_empty() {
+            self.show_folders_read(&changed);
+        }
+    }
+
+    /// Shows what reading the folders `read` changed: the chosen one, the counts of its folders on the
+    /// right, the tree.
+    fn show_folders_read(&mut self, read: &[FolderKey]) {
+        let chosen = self.folders.selected().cloned();
+        let listed = chosen.as_ref().and_then(|k| self.folders.loaded.get(k)).map(|d| &d.folders[..]).unwrap_or_default();
+        let counted = read.iter().any(|key| listed.iter().any(|f| f.id == key.1 && f.source == key.0));
+        if chosen.as_ref().is_some_and(|c| read.contains(c)) {
+            self.show_chosen_folder();
+        } else if counted {
+            self.show_folder_children();
+        }
+        self.show_folders();
     }
 
     fn reset_folders(&mut self) {
@@ -4839,7 +4893,8 @@ impl App {
         let ui = self.ui();
         let find = nori_core::pages::Find::new(&self.find);
         let rows = self.folders.tree_rows(&find, !self.find.trim().is_empty());
-        ui.set_folder_tree(ModelRc::new(VecModel::from(rows)));
+        // Row by row, so an arrow that went only redraws its row.
+        show_in(ui.get_folder_tree(), rows, |m| ui.set_folder_tree(m));
         ui.set_folder_crumbs(ModelRc::new(VecModel::from(self.folders.crumbs())));
         self.read_ahead();
     }
@@ -4869,7 +4924,7 @@ impl App {
         if let Some(d) = self.folders.loaded.get(&key).cloned() {
             ui.set_folder_reading(false);
             ui.set_folder_caption(words::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()).into());
-            ui.set_folder_children(cards(d.folders.iter().map(folder_card)));
+            self.show_folder_children();
             self.folders.songs = d.songs;
             self.show_folder_songs();
         } else {
@@ -4900,11 +4955,10 @@ impl App {
         self.ui().set_failed("".into());
         self.show_chosen_folder();
         self.show_folders();
-        if !self.folders.loaded.contains_key(&key) {
-            self.folders.loading.insert(key);
-            self.load(Req::Page(PageAsk::Folder(id, source)));
-            self.read_ahead();
-        }
+        // One read ahead shows at once, and is read again behind it: it may be a day old.
+        self.folders.loading.insert(key);
+        self.load(Req::Page(PageAsk::Folder(id, source)));
+        self.read_ahead();
     }
 
     fn open_subfolder(&mut self, id: String, source: Option<String>) {
@@ -7489,7 +7543,7 @@ impl App {
                 self.mirror();
                 self.account_changed();
             }
-            Msg::FolderAhead(source, id, d) => self.folder_ahead((source, id), d),
+            Msg::FolderAhead(read) => self.folders_ahead(read),
             Msg::Cover { key, image, colours, shown } => self.cover(key, &image, colours, shown),
             // A keystroke may have changed the field since the host sent this answer.
             Msg::Search(v) => {
@@ -10117,6 +10171,18 @@ pub(crate) mod tests {
         f.loading.clear();
         f.expanded.remove(&key("ann"));
         assert!(ahead(&f).is_empty(), "folding a folder drops its folders from the reading");
+
+        // The chosen folder's folders are read first, open or not, even where their listing says what they
+        // hold: their rows on the right count their items, 0 (nothing shown) until read.
+        let cy = nori_core::Directory { id: "cy".into(), folders: vec![folder("deep", None), folder("known", Some(0)), folder("first", None)], ..Default::default() };
+        f.loaded.insert(key("cy"), cy);
+        f.trail = vec![key("cy")];
+        f.expanded.insert(key("ann"));
+        assert_eq!(ahead(&f), ["deep", "known", "second"], "the chosen folder's first, then the tree's, each once");
+        let counts = |f: &FolderExplorer| f.children_cards().iter().map(|c| (c.id.to_string(), c.count)).collect::<Vec<_>>();
+        assert_eq!(counts(&f), [("deep".into(), 0), ("known".into(), 0), ("first".into(), 1)]);
+        f.loaded.insert(key("deep"), nori_core::Directory { folders: vec![folder("a", None)], songs: vec![Song::default(); 2], ..Default::default() });
+        assert_eq!(counts(&f)[0], ("deep".into(), 3), "its folders and its songs");
     }
 
     /// The test plugin's song action is on the songs' menus alone, and its page's rows on the devices panel.

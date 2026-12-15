@@ -635,6 +635,7 @@ fn page(client: &Client, p: Page) -> Value {
         Page::DirectoryPage { v } => json!({
             "id": v.id,
             "name": v.name,
+            "items": v.item_count(),
             "folders": v.folders.iter().map(folder).collect::<Value>(),
             "songs": songs(core, &v.songs),
         }),
