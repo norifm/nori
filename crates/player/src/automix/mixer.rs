@@ -265,7 +265,7 @@ struct Meter {
     /// A high-pass at the bass swap's cut, when there is one: only the highs are held then.
     band: Option<Coef>,
     /// Outgoing before and after, incoming before and after.
-    state: [[f64; 2]; 4],
+    state: [[[f64; 2]; MAX_CHANNELS]; 4],
     power: [f64; 4],
     /// The smoothing's step per frame.
     k: f64,
@@ -273,19 +273,22 @@ struct Meter {
 
 impl Meter {
     fn new(rate: f64, cut: Option<f64>) -> Self {
-        Meter { band: cut.map(|hz| Coef::pass(rate, hz, false)), state: [[0.0; 2]; 4], power: [0.0; 4], k: 1.0 - (-1.0 / (METER_S * rate)).exp() }
+        Meter { band: cut.map(|hz| Coef::pass(rate, hz, false)), state: [[[0.0; 2]; MAX_CHANNELS]; 4], power: [0.0; 4], k: 1.0 - (-1.0 / (METER_S * rate)).exp() }
     }
 
     /// Feeds one frame of one deck, before (`at` 0 outgoing, 2 incoming) or after (1, 3) its processing, in samples
     /// `per_full` of full scale each.
     #[inline]
     fn feed(&mut self, at: usize, x: &[f64], per_full: f64) {
-        let mono = x.iter().sum::<f64>() * per_full;
-        let y = match &self.band {
-            Some(c) => c.run(&mut self.state[at], mono),
-            None => mono,
-        };
-        self.power[at] += self.k * (y * y - self.power[at]);
+        // A wide stereo pad can disappear in a mono sum. Measure channel power
+        // independently and apply one linked gain to preserve the stereo image.
+        let mut energy = 0.0;
+        for (&sample, state) in x.iter().zip(&mut self.state[at]) {
+            let y = self.band.as_ref().map_or(sample, |c| c.run(state, sample));
+            energy += y * y;
+        }
+        let power = energy * per_full * per_full / x.len() as f64;
+        self.power[at] += self.k * (power - self.power[at]);
     }
 
     /// The share of each deck's power heard, (outgoing, incoming); all of it while too quiet to tell.
@@ -299,6 +302,49 @@ impl Meter {
 const METER_S: f64 = 0.03;
 /// Below this power, in full scale, a deck is too quiet to measure.
 const METER_FLOOR: f64 = 1e-8;
+
+/// Beat alignment says when a kick hits, not whether the bass notes add in phase.
+/// Measure the low band before the swap shelves, including a short lead-in.
+struct BassCorrelation {
+    active: Span,
+    low: Coef,
+    state: [[[f64; 2]; MAX_CHANNELS]; 2],
+    decay: f64,
+    energy: [f64; 3],
+}
+
+impl BassCorrelation {
+    fn new(rate: f64, cut: f64, swap: Span) -> Self {
+        // Several cycles of even a low bass note. Start two time constants early.
+        let frames = 0.080 * rate;
+        Self {
+            active: Span { start: swap.start.saturating_sub((2.0 * frames) as u64), end: swap.end },
+            low: Coef::pass(rate, cut, true),
+            state: [[[0.0; 2]; MAX_CHANNELS]; 2],
+            decay: (-1.0 / frames).exp(),
+            energy: [0.0; 3],
+        }
+    }
+
+    fn feed(&mut self, out: &[f64], inc: &[f64]) {
+        let [mut aa, mut bb, mut ab] = self.energy.map(|e| e * self.decay);
+        for (c, (&x, &y)) in out.iter().zip(inc).enumerate() {
+            let a = self.low.run(&mut self.state[0][c], x);
+            let b = self.low.run(&mut self.state[1][c], y);
+            aa += a * a;
+            bb += b * b;
+            ab += a * b;
+        }
+        self.energy = [aa, bb, ab];
+    }
+
+    fn positive(&self) -> f64 {
+        let [aa, bb, ab] = self.energy;
+        let scale = (aa * bb).sqrt();
+        // Never try to undo phase cancellation by boosting a near-null.
+        if scale > 0.0 { (ab / scale).clamp(0.0, 1.0) } else { 1.0 }
+    }
+}
 
 /// A low- or high-pass sweep on one deck, two cascaded Butterworth sections per channel.
 #[derive(Clone, Copy)]
@@ -732,8 +778,7 @@ pub struct Mixer {
     gap_db: f64,
     trim_span: Span,
     swap: Option<Span>,
-    /// The kicks are beat-matched, so the lows of both decks land together and add up.
-    matched: bool,
+    bass: Option<BassCorrelation>,
     low_shelf: Shelf,
     /// Two cascaded sections per deck per channel: [deck][section][channel].
     swap_state: [[[[f64; 2]; MAX_CHANNELS]; 2]; 2],
@@ -791,7 +836,7 @@ impl Mixer {
             gap_db: 0.0,
             trim_span: Span::default(),
             swap: None,
-            matched: false,
+            bass: None,
             low_shelf: Shelf::default(),
             swap_state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2],
             hold_shelf: Shelf::default(),
@@ -880,8 +925,8 @@ impl Mixer {
         self.gap_db = trim(glide.1 - glide.0, p.in_gain_db as f64);
         self.trim_span = Span { start: frames(glide.0), end: frames(glide.1) };
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
-        self.matched = p.kind.beat_matched();
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
+        self.bass = self.swap.filter(|_| p.kind.beat_matched()).map(|swap| BassCorrelation::new(rate, cut, swap));
         (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut / 2.0), Shelf::at(rate, cut));
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
             self.highs_shelf = Shelf::at(rate, h.hz as f64);
@@ -972,6 +1017,10 @@ impl Mixer {
     pub fn seek(&mut self, frames: u64) {
         self.pos = frames.min(self.len);
         self.fades = FadeRun::default();
+        if let Some(bass) = &mut self.bass {
+            bass.energy.fill(0.0);
+            bass.state = [[[0.0; 2]; MAX_CHANNELS]; 2];
+        }
         let (rate, pos) = (self.rate, self.pos);
         for f in [&mut self.low_pass, &mut self.high_pass, &mut self.in_low_pass, &mut self.in_high_pass].into_iter().flatten() {
             if pos >= f.on_from {
@@ -1084,6 +1133,13 @@ impl Mixer {
         }
         for f in [&mut self.in_high_pass, &mut self.in_low_pass].into_iter().flatten() {
             f.run_stereo_run(rate, entry, p0, i);
+        }
+        if let Some(bass) = &mut self.bass {
+            let start = bass.active.start.saturating_sub(p0) as usize;
+            let end = bass.active.end.saturating_sub(p0) as usize;
+            for (a, b) in o.iter().zip(i.iter()).take(end).skip(start) {
+                bass.feed(a, b);
+            }
         }
         let run = self.fades;
         let (from, to) = (run.from, run.to);
@@ -1202,15 +1258,16 @@ impl Mixer {
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
         let held = 1.0 / (out * out * heard_out + inc * inc * heard_in).sqrt().max(1.0);
         let (trim_out, trim_in) = trims(self.gap_db, self.trim_span.progress(p));
-        // Beat-matched kicks land together and add up, so their lows change hands at equal gain. Other lows add in
-        // power: they change hands at equal power. Either way the lows are held to one song's under the faders, and a
-        // deck too quiet to be heard has none to give or take: the other deck keeps them.
+        // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
             let swapped = raised_cos(s.progress(p));
             let heard = |fader: f64| (fader / SWAP_HEARD).min(1.0);
             let (own_out, own_in) = (1.0 - swapped * heard(inc), 1.0 - (1.0 - swapped) * heard(out));
-            let (lows_out, lows_in) = if self.matched {
-                let lows = out * own_out + inc * own_in;
+            let (lows_out, lows_in) = if let Some(bass) = &self.bass {
+                // Power of the sum (Fink, Holters & Zölzer, DAFx 2016). Identical
+                // kicks add at equal gain, independent bass lines at equal power.
+                let (a, b) = (out * own_out, inc * own_in);
+                let lows = (a * a + b * b + 2.0 * bass.positive() * a * b).sqrt();
                 let k = if lows > 0.0 { (out + inc).min(1.0) / lows } else { 1.0 };
                 (k * own_out, k * own_in)
             } else {
@@ -1267,9 +1324,10 @@ impl Mixer {
         let ramps = |w: Option<Span>| w.map_or([0; 4], |w| [w.start, w.start + ramp, w.end.saturating_sub(ramp), w.end]);
         let bends = [o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end];
         let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
-        // The run before it ended here on the same gains, unless a meter has heard more since.
+        // Interpolate to the latest measurement over one run. Stepping straight
+        // to it at a run boundary can click on a sharp attack.
         let last = self.fades;
-        let from = if self.meter.is_none() && last.end == p && last.start < p { last.to } else { self.fades_at(p) };
+        let from = if last.end == p && last.start < p { last.to } else { self.fades_at(p) };
         FadeRun { start: p, end, from, to: self.fades_at(end) }
     }
 
@@ -1353,6 +1411,9 @@ impl Mixer {
         if let Some(m) = self.meter.as_mut() {
             m.feed(1, &o[..ch], per_full);
             m.feed(3, &i[..ch], per_full);
+        }
+        if let Some(bass) = self.bass.as_mut().filter(|b| (b.active.start..b.active.end).contains(&p)) {
+            bass.feed(&o[..ch], &i[..ch]);
         }
         // The lows go to one deck at a time, so only the highs are held to one song's power, by a shelf
         // that is no filter at all once nothing is held.
@@ -2115,6 +2176,35 @@ mod tests {
         let y = mix(&p, &x, &rev);
         let level = rms(&y[9600..43200]) / rms(&x[9600..43200]);
         assert!((20.0 * level.log10()).abs() < 0.3, "{:.2} dB against the outgoing song alone", 20.0 * level.log10());
+    }
+
+    #[test]
+    fn a_wide_filtered_intro_does_not_pull_down_the_outgoing_song() {
+        let mut p = plan();
+        (p.out_fade_start_ms, p.in_fade_end_ms) = (1000, 0);
+        p.in_low_pass = Some(Sweep { start_ms: 0, end_ms: 1000, from_hz: 200.0, to_hz: 200.0 });
+        let mut out: Vec<_> = sine(440.0, 48000).into_iter().flat_map(|x| [x, x]).collect();
+        let wide: Vec<_> = sine(4000.0, 48000).into_iter().flat_map(|x| [x, -x]).collect();
+        let level = rms(&out);
+        let mut mixer = Mixer::new(48000, 2);
+        mixer.configure(&p);
+        mixer.process(&mut out, &wide);
+        let db = 20.0 * (rms(&out[43200..52800]) / level).log10();
+        assert!(db.abs() < 0.3, "{db:+.2} dB");
+    }
+
+    #[test]
+    fn different_bass_notes_keep_their_level_on_a_matched_beat() {
+        let mut p = plan();
+        p.kind = TransitionKind::BeatMatched;
+        (p.out_fade_start_ms, p.in_fade_end_ms) = (1000, 0);
+        p.bass_swap = Some(BassSwap { at_ms: 250, len_ms: 500, cut_hz: 400.0 });
+        let a = sine(50.0, 48000);
+        let y = mix(&p, &a, &sine(80.0, 48000));
+        for part in y.chunks_exact(4800) {
+            let db = 20.0 * (rms(part) / rms(&a)).log10();
+            assert!(db.abs() < 0.6, "{db:+.2} dB");
+        }
     }
 
     /// A deck too quiet to measure counts in full in either sample format: an incoming deck of a couple of 16-bit steps,
