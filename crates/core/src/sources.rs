@@ -316,6 +316,27 @@ impl Client {
         }
     }
 
+    /// Revalidate expired pages before consuming their offsets. If a
+    /// source moved an album across the page boundary, even a fresh next
+    /// page may now skip an album. Mark it stale on disk and in memory so
+    /// closing and reopening the grid cannot restore the old boundary.
+    async fn album_list_page(&self, first: &Read, from: u32, size: u32) -> NetResult<Option<Page>> {
+        let read = from_offset(first, from);
+        let stored = self.read_stored(read.clone())?;
+        if stored.fresh {
+            return Ok(stored.page);
+        }
+        let answer = self.read_refresh(read, stored.digest).await?;
+        if let (Some(Page::Albums { v: old }), Some(Page::Albums { v: new })) = (&stored.page, &answer) {
+            if old.iter().map(|a| &a.id).ne(new.iter().map(|a| &a.id)) {
+                if let Some((key, _)) = kept_as(&from_offset(first, from.saturating_add(size))) {
+                    self.core.cache_stale(&key)?;
+                }
+            }
+        }
+        Ok(answer.or(stored.page))
+    }
+
     /// A page of a list of albums across the sources ([`ListMerge`]): each source read on from where the
     /// list's earlier pages left it, in the list's order. The first page starts the list anew. An error
     /// only when the page is empty and a source failed.
@@ -333,7 +354,7 @@ impl Client {
         let mut failed = None;
         while let Some((at, from)) = list.wants(offset + size) {
             let (id, c) = lanes[at];
-            let albums = match c.cached_or_fetched(from_offset(&first, from)).await {
+            let albums = match c.album_list_page(&first, from, size as u32).await {
                 Ok(page) => page.map(|p| match id {
                     Some(id) => stamped(p, id),
                     None => p,
@@ -1083,6 +1104,61 @@ pub(crate) mod tests {
         assert_eq!(page(4), [yt("Fakes")]);
         let asked: Vec<bool> = wire.asked().iter().map(|u| u.contains("offset=2")).collect();
         assert_eq!(asked, [false, true], "the server asked for its first page, then on from where it stopped: {:?}", wire.asked());
+    }
+
+    #[test]
+    fn album_grid_refreshes_a_stale_page_before_using_its_offset() {
+        use crate::browse::{AlbumOrder, AlbumSort, LibraryFilter};
+        let (c, wire) = merged();
+        let reply = |names: &[&str]| {
+            let albums: Vec<_> = names.iter().map(|name| serde_json::json!({"id":name,"name":name,"artist":"Ann"})).collect();
+            wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","albumList2":{"album":albums}}}).to_string());
+        };
+        let page = |offset| {
+            let mut shown = Vec::new();
+            let order = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
+            block(c.read_album_grid(order, false, LibraryFilter::default(), offset, 2, |p| {
+                shown.extend(p.albums().into_iter().map(|a| a.name));
+            })).unwrap();
+            shown
+        };
+        reply(&["Aardvark", "Abel"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        assert_eq!(wire.asked().len(), 1, "fresh pages need no network");
+        c.core.cache_stale("page:albums/").unwrap();
+
+        // Removing the first album moves Acorn onto the first page. Using
+        // the old first page with the live second page would skip Acorn.
+        reply(&["Abel", "Acorn"]);
+        reply(&["Alder", "Ash"]);
+        let first = page(0);
+        let second = page(2);
+        assert_eq!([first, second].concat(), ["Abel", "Acorn", "Alder", "Ash"]);
+
+        // Only the first page expires. A newly inserted album shifts the
+        // next page even though that page is still inside its cache window.
+        let first = Read::AlbumList { kind: AlbumSort::ByName, size: 2, offset: 0, genre: None };
+        c.core.cache_stale(&kept_as(&first).unwrap().0).unwrap();
+        reply(&["Aardvark", "Abel"]);
+        reply(&["Acorn", "Alder"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"]);
+        assert_eq!(page(0), ["Aardvark", "Abel"], "reopen before requesting the next page");
+        assert_eq!(page(2), ["Acorn", "Alder"]);
+        assert_eq!(wire.asked().len(), 5);
+        c.core.cache_stale("page:albums/").unwrap();
+        wire.fail(crate::transport::FailureKind::Connect);
+        assert_eq!(page(0), ["Aardvark", "Abel"], "a failed refresh still shows the stored page");
+
+        // Other callers such as Home and the car still get the refreshed list.
+        reply(&["Abel", "Acorn"]);
+        let mut shelf = Vec::new();
+        block(c.read_each(first.clone(), |p| shelf.extend(p.albums().into_iter().map(|a| a.name)))).unwrap();
+        assert_eq!(shelf, ["Abel", "Acorn"]);
+        c.core.cache_stale("page:albums/").unwrap();
+        reply(&["Aardvark", "Abel"]);
+        let answer = block(c.read_now(first)).unwrap();
+        assert_eq!(answer.albums().into_iter().map(|a| a.name).collect::<Vec<_>>(), ["Aardvark", "Abel"]);
     }
 
     /// A profile of several sources has one Home, from what is kept: its rows across every source, the
