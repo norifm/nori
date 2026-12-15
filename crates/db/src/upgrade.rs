@@ -31,7 +31,9 @@ pub(crate) fn items(c: &Connection) -> rusqlite::Result<()> {
     };
     let tx = c.unchecked_transaction()?;
     tx.execute_batch("ALTER TABLE items RENAME TO items_json;")?;
-    for index in ["items_genre", "items_artist", "items_year", "items_duration", "items_created", "items_plays", "items_starred", "items_rated", "items_title_natural", "items_artist_natural", "items_album_natural"] {
+    // The old album sort expression and today's album_id lookup share a name.
+    // Drop it only while replacing the JSON table, never on a normal profile open.
+    for index in ["items_title", "items_by_artist", "items_album", "items_genre", "items_artist", "items_year", "items_duration", "items_created", "items_plays", "items_starred", "items_rated", "items_title_natural", "items_artist_natural", "items_album_natural"] {
         tx.execute_batch(&format!("DROP INDEX IF EXISTS {index};"))?;
     }
     tx.execute_batch(items::TABLE)?;

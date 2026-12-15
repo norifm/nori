@@ -29,16 +29,17 @@ fn fixture(dir: &nori_testdir::TempDir) -> String {
     path
 }
 
-/// The first leaf page of `table`.
-fn leaf(path: &str, table: &str) -> u64 {
+/// The first leaf page of `table` and its size in bytes.
+fn leaf(path: &str, table: &str) -> (u64, u64) {
     let c = nori_core::db::open_app(path).unwrap();
-    c.query_row("SELECT pageno FROM dbstat WHERE name=?1 AND pagetype='leaf' ORDER BY path", [table], |r| r.get::<_, i64>(0)).unwrap() as u64
+    let sql = "SELECT pageno, pgsize FROM dbstat WHERE name=?1 AND pagetype='leaf' ORDER BY path";
+    c.query_row(sql, [table], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))).unwrap()
 }
 
-fn scribble(path: &str, page: u64) {
+fn scribble(path: &str, (page, size): (u64, u64)) {
     let mut f = OpenOptions::new().write(true).open(path).unwrap();
-    f.seek(SeekFrom::Start((page - 1) * 4096)).unwrap();
-    f.write_all(&(0..4096).map(|i| (i * 7 + 13) as u8).collect::<Vec<_>>()).unwrap();
+    f.seek(SeekFrom::Start((page - 1) * size)).unwrap();
+    f.write_all(&(0..size).map(|i| (i * 7 + 13) as u8).collect::<Vec<_>>()).unwrap();
 }
 
 fn aside(dir: &nori_testdir::TempDir) -> usize {

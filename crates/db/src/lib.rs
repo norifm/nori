@@ -31,8 +31,10 @@ impl rusqlite::ToSql for ItemKind {
 
 /// One database for the app. Per-server rows carry the profile id in `server`; a connection filters by
 /// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read mapped,
-/// not copied in by a system call each.
+/// not copied in by a system call each. 8 KiB leaf pages reduce index page splits
+/// during imports. Existing databases retain their original page size.
 const PRAGMAS: &str = "
+PRAGMA page_size=8192;
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
@@ -65,9 +67,12 @@ CREATE TABLE IF NOT EXISTS kept_songs(server TEXT NOT NULL, playlist TEXT NOT NU
 CREATE INDEX IF NOT EXISTS kept_songs_song ON kept_songs(server, song);
 CREATE TABLE IF NOT EXISTS kept_brought(server TEXT NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, song)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, UNIQUE(server, path));
+CREATE INDEX IF NOT EXISTS local_scan ON local_files(server, path, size, modified, fingerprint);
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_matches(server TEXT NOT NULL, song_source TEXT NOT NULL, song_id TEXT NOT NULL, file_source TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(server, song_source, song_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS copy_by_file ON copy_matches(server, file_source, file_id);
+CREATE TABLE IF NOT EXISTS copy_rows(server TEXT NOT NULL, item INTEGER NOT NULL, PRIMARY KEY(server, item)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS imported_playlists(server TEXT NOT NULL, mixed INTEGER NOT NULL, id TEXT NOT NULL, link TEXT NOT NULL, songs TEXT NOT NULL, checked_ms INTEGER NOT NULL, PRIMARY KEY(server, mixed, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scrobbles_waiting(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, account TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL, track INTEGER NOT NULL, at_ms INTEGER NOT NULL);
 ";
@@ -167,9 +172,9 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 26] = [
+const SERVER_TABLES: [&str; 27] = [
     "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
-    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists", "copy_matches",
+    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists", "copy_matches", "copy_rows",
 ];
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
@@ -186,16 +191,35 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.create_scalar_function("iso_ms", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
         Ok(ctx.get::<Option<String>>(0)?.as_deref().map_or(0, iso_ms))
     })?;
+    let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC;
+    c.create_scalar_function("same_leaf", 2, flags, |ctx| {
+        fn name(path: &str) -> Option<&[u8]> {
+            path.as_bytes().rsplit(|&b| b == b'/' || b == b'\\').find(|s| !s.is_empty())
+        }
+        let a = ctx.get_raw(0).as_str_or_null()?.and_then(name);
+        let b = ctx.get_raw(1).as_str_or_null()?.and_then(name);
+        Ok(a.is_some() && a == b)
+    })?;
+    c.create_scalar_function("compatible_ids", 2, flags, |ctx| {
+        let a = ctx.get_raw(0).as_str()?.trim();
+        let b = ctx.get_raw(1).as_str()?.trim();
+        Ok(a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b))
+    })?;
     c.create_collation("natural_order", natural_cmp)?;
     drop_old_analysis(&c)?;
     c.execute_batch(APP_SCHEMA)?;
-    drop_old_sort_indexes(&c)?;
     upgrade::items(&c)?;
     upgrade::downloads(&c)?;
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
     add_download_columns(&c)?;
+    // Older downloads acquire `named` above. Only pre-1.3 names can collide across profiles.
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS downloads_legacy ON downloads(id) WHERE coalesce(named, 0)=0;
+         CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
+         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;",
+    )?;
     c.execute_batch(SCHEMA)?;
     add_kept_columns(&c)?;
     if !has_table(&c, "local_sealed")? {
@@ -308,11 +332,6 @@ fn drop_old_analysis(c: &Connection) -> rusqlite::Result<()> {
         c.execute_batch("DROP TABLE track_analysis")?;
     }
     Ok(())
-}
-
-/// Drops the song sort indexes from before the natural order (`natural_cmp`).
-fn drop_old_sort_indexes(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("DROP INDEX IF EXISTS items_title; DROP INDEX IF EXISTS items_by_artist; DROP INDEX IF EXISTS items_album;")
 }
 
 /// Parses an ISO-8601 / RFC 3339 timestamp (as Subsonic `played` sends) into epoch milliseconds; 0 on invalid.
@@ -579,28 +598,171 @@ fn restore_cache(c: &Connection, raised: Option<i64>) {
     }
 }
 
+/// A batch changes many sort-index pages. Avoid checkpointing the same
+/// pages on nearly every commit. Keep the larger threshold local to imports
+/// and target at most 32 MiB, accounting for the existing file's page size.
+fn bulk_checkpoint(c: &Connection) -> rusqlite::Result<Option<i64>> {
+    let current: i64 = c.prepare_cached("PRAGMA wal_autocheckpoint")?.query_row([], |r| r.get(0))?;
+    let size: i64 = c.prepare_cached("PRAGMA page_size")?.query_row([], |r| r.get(0))?;
+    let pages = 32 * 1024 * 1024 / size;
+    if current != 1000 || pages <= current {
+        return Ok(None);
+    }
+    c.execute_batch(&format!("PRAGMA wal_autocheckpoint={pages}"))?;
+    Ok(Some(current))
+}
+
+/// An opaque revision for file matching. Change it in the same transaction as the rows,
+/// including changes made while a group is closed. An old index starts with no revision.
+pub const SONG_REVISION: &str = "index.song_revision";
+
+fn songs_changed(c: &Connection, bounds: Option<(u32, i64, i64)>) -> rusqlite::Result<()> {
+    // Rotate the generation, but leave a starting point for the next append.
+    let generation = c.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+    let (totals, last) = match bounds {
+        Some((count, start, end)) => (Some(SongTotals { start, count }), end),
+        None => (None, c.query_row("SELECT coalesce(max(rowid),0) FROM items", [], |r| r.get(0))?),
+    };
+    SongAppend { generation, previous: None, first: last, last, totals }.save(c)
+}
+
+/// The latest append range lets a mirror skip other profiles' rows inserted
+/// since the last scan. Across multiple batches, start after the previous high
+/// water mark. Any edit or prune replaces the cursor with a fresh revision.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SongAppend {
+    generation: String,
+    previous: Option<i64>,
+    first: i64,
+    last: i64,
+    // Known from the first import or the walk at the end of a sync.
+    // Other profiles and non-song rows can leave holes in the range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totals: Option<SongTotals>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SongTotals {
+    start: i64,
+    count: u32,
+}
+
+impl SongAppend {
+    fn totals(&self) -> Option<&SongTotals> {
+        self.totals.as_ref().filter(|t| t.start > 0 && t.start <= self.first && self.first <= self.last
+            && t.count > 0 && i64::from(t.count) <= self.last - t.start + 1)
+    }
+
+    fn save(&self, c: &Connection) -> rusqlite::Result<()> {
+        kv_put(c, SONG_REVISION, &serde_json::to_string(self).expect("append bounds are plain data"))
+    }
+}
+
+/// Exact song count and enclosing row range. Older indexes and edits
+/// fall back to the stored rows until the next complete sync.
+pub fn song_bounds(revision: &str) -> Option<(u32, i64, i64)> {
+    let cursor: SongAppend = serde_json::from_str(revision).ok()?;
+    let totals = cursor.totals()?;
+    Some((totals.count, totals.start, cursor.last))
+}
+
+pub fn appended_after(previous: &str, current: &str) -> Option<i64> {
+    let old: SongAppend = serde_json::from_str(previous).ok()?;
+    let new: SongAppend = serde_json::from_str(current).ok()?;
+    if old.generation != new.generation || new.last < old.last {
+        return None;
+    }
+    if new.previous == Some(old.last) && old.last < new.first && new.first <= new.last {
+        return Some(new.first - 1);
+    }
+    Some(old.last)
+}
+
 /// Stores the items in the index; the rowids of those it keeps.
 pub fn index(c: &mut Connection, artists: &[Artist], albums: &[Album], songs: &[Song]) -> rusqlite::Result<Vec<i64>> {
+    index_batch(c, artists, albums, songs, |_, _| {})
+}
+
+/// Notify the initial mirror check only about a complete, newly inserted page.
+/// A missing predecessor means this page started an empty song index. The
+/// revision chain excludes edits, partial pages and writes from other sessions.
+pub fn index_batch(
+    c: &mut Connection, artists: &[Artist], albums: &[Album], songs: &[Song],
+    appended: impl FnOnce(Option<&str>, String),
+) -> rusqlite::Result<Vec<i64>> {
     let total = artists.len() + albums.len() + songs.len();
+    let mut batch = None;
     let raised = if total >= 256 { raise_cache(c)? } else { None };
+    let mut checkpoint = None;
     let stored = c.transaction().and_then(|tx| {
         let mut rows = Vec::with_capacity(total);
         let mut scratch = items::IndexScratch::default();
         items::upsert_all(&tx, artists, &mut rows, &mut scratch)?;
         items::upsert_all(&tx, albums.iter().filter(|a| !a.is_external), &mut rows, &mut scratch)?;
         items::upsert_all(&tx, songs.iter().filter(|s| !s.is_external), &mut rows, &mut scratch)?;
+        if scratch.matching_changed {
+            songs_changed(&tx, None)?;
+        } else if let Some((first, last)) = scratch.added {
+            let before = kv_get(&tx, SONG_REVISION)?;
+            let prior = before.as_deref().and_then(|v| serde_json::from_str::<SongAppend>(v).ok());
+            let totals = u32::try_from(scratch.inserted_songs).ok().and_then(|added| {
+                if scratch.first_songs {
+                    return Some(SongTotals { start: first, count: added });
+                }
+                let old = prior.as_ref().filter(|old| old.last < first)?.totals()?;
+                Some(SongTotals { start: old.start, count: old.count.checked_add(added)? })
+            });
+            let (generation, previous) = match prior {
+                Some(old) if old.last < first => (old.generation, Some(old.last)),
+                _ => (tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?, None),
+            };
+            let cursor = SongAppend { generation, previous, first, last, totals };
+            let revision = serde_json::to_string(&cursor).expect("append bounds are plain data");
+            kv_put(&tx, SONG_REVISION, &revision)?;
+            if scratch.inserted_songs == songs.len() && (scratch.first_songs || before.is_some()) {
+                batch = Some((if scratch.first_songs { None } else { before }, revision));
+            }
+        }
+        if scratch.inserted_songs >= 256 {
+            checkpoint = bulk_checkpoint(&tx)?;
+        }
         tx.commit()?;
         Ok(rows)
     });
+    if let Some(pages) = checkpoint {
+        if let Err(e) = c.execute_batch(&format!("PRAGMA wal_autocheckpoint={pages}")) {
+            alog::info(&format!("db: checkpoint limit not restored: {e}"));
+        }
+    }
     restore_cache(c, raised);
+    if let Some((before, revision)) = batch.filter(|_| stored.is_ok()) {
+        appended(before.as_deref(), revision);
+    }
     stored
 }
 
 /// Deletes this server's index rows other than `kept`.
 pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
-    let mut stale = tx.prepare("SELECT rowid FROM items WHERE server=sid()")?.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
-    stale.retain(|r| !kept.contains(r));
+    // Already walking the covering index. Recover bounds for older libraries
+    // and edited songs here, without allocating a row list for retained items.
+    let mut stale = Vec::new();
+    let (mut start, mut end) = (i64::MAX, i64::MIN);
+    let mut count = 0usize;
+    {
+        let mut st = tx.prepare("SELECT rowid, kind FROM items WHERE server=sid()")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            if !kept.contains(&id) {
+                stale.push(id);
+            } else if row.get::<_, i64>(1)? == ItemKind::Song as i64 {
+                start = start.min(id);
+                end = end.max(id);
+                count += 1;
+            }
+        }
+    }
     stale.sort_unstable();
     let raised = if stale.len() >= 256 { raise_cache(&tx)? } else { None };
     // The search rows first, then the items, so their B-trees' working sets don't evict each other.
@@ -608,7 +770,13 @@ pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
         let mut delete = tx.prepare(sql)?;
         stale.iter().try_for_each(|&rowid| delete.execute([rowid]).map(drop))
     });
-    let pruned = deleted.and_then(|()| tx.commit());
+    let pruned = deleted.and_then(|()| {
+        let bounds = u32::try_from(count).ok().filter(|&n| n != 0).map(|n| (n, start, end));
+        if !stale.is_empty() || kv_get(&tx, SONG_REVISION)?.as_deref().and_then(song_bounds) != bounds {
+            songs_changed(&tx, bounds)?;
+        }
+        tx.commit()
+    });
     restore_cache(c, raised);
     pruned
 }
@@ -664,17 +832,25 @@ fn load<T>(c: &Connection, sql: &str, rowids: &[i64], read: fn(&rusqlite::Row, u
 }
 
 pub fn count(c: &Connection, kind: ItemKind) -> rusqlite::Result<u32> {
-    c.query_row("SELECT count(*) FROM items WHERE server=sid() AND kind=?1", [kind], |r| r.get(0))
+    if kind == ItemKind::Song {
+        if let Some((count, _, _)) = kv_get(c, SONG_REVISION)?.as_deref().and_then(song_bounds) {
+            return Ok(count);
+        }
+    }
+    c.prepare_cached("SELECT count(*) FROM items WHERE server=sid() AND kind=?1")?.query_row([kind], |r| r.get(0))
 }
 
 /// Drops what came from the server account: the index, cached reads, queued writes, the saved queue and
 /// the account's play history; for local files, what the scans kept of them and their seals.
 pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(
+    let tx = c.unchecked_transaction()?;
+    tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'mix_draws');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'mix_draws', 'index.synced_state', 'index.state_checked_ms');
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
-    )
+    )?;
+    songs_changed(&tx, None)?;
+    tx.commit()
 }
 
 /// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
@@ -928,11 +1104,17 @@ mod tests {
         let path = dir.join("sort.db").to_string_lossy().into_owned();
         {
             let c = Connection::open(&path).unwrap();
-            c.execute_batch("CREATE TABLE items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, UNIQUE(server, kind, id)); CREATE INDEX items_title ON items(server, json_extract(json,'$.title') COLLATE NOCASE) WHERE kind=2;").unwrap();
+            c.execute_batch("CREATE TABLE items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, UNIQUE(server, kind, id)); CREATE INDEX items_title ON items(server, json_extract(json,'$.title') COLLATE NOCASE) WHERE kind=2; CREATE INDEX items_album ON items(server, json_extract(json,'$.album') COLLATE NOCASE) WHERE kind=2;").unwrap();
         }
         let c = open(&path, "s").unwrap();
         let indexes: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'items_title%'").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         assert_eq!(indexes, ["items_title_key"]);
+        let schema = |c: &Connection| c.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        let column: String = c.query_row("SELECT name FROM pragma_index_info('items_album') WHERE seqno=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(column, "album_id");
+        let before = schema(&c);
+        let reopened = open(&path, "other").unwrap();
+        assert_eq!(schema(&reopened), before, "opening another profile must not rebuild indexes");
     }
 
     /// A profile reads its other sources' rows with its own once told of them, each row saying its source;
@@ -1147,6 +1329,115 @@ mod tests {
         }
     }
 
+    #[test]
+    fn append_bounds_skip_other_profiles_and_expire_on_edits_and_deletions() {
+        let dir = nori_testdir::TempDir::new("index-append");
+        let path = dir.join("library.db").to_string_lossy().into_owned();
+        let mut c = open(&path, "local").unwrap();
+        let mut other = open(&path, "server").unwrap();
+        let revision = |c: &Connection| kv_get(c, SONG_REVISION).unwrap().unwrap();
+        let add = |c: &mut Connection, id: &str, title: &str| {
+            index(c, &[], &[], &[Song { id: id.into(), title: title.into(), ..Default::default() }]).unwrap()[0]
+        };
+        let one = add(&mut c, "one", "One");
+        let first = revision(&c);
+        add(&mut other, "remote", "Other");
+        let two = add(&mut c, "two", "Two");
+        assert_eq!(appended_after(&first, &revision(&c)), Some(two - 1));
+        let three = add(&mut c, "three", "Three");
+        let third = revision(&c);
+        assert_eq!(song_bounds(&third), Some((3, one, three)));
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 3);
+        assert_eq!(appended_after(&first, &third), Some(one));
+        add(&mut c, "one", "Edited");
+        let edited = revision(&c);
+        assert_eq!(song_bounds(&edited), None);
+        assert_eq!(appended_after(&third, &edited), None);
+        let four = add(&mut c, "four", "Four");
+        assert_eq!(appended_after(&edited, &revision(&c)), Some(four - 1));
+        let fourth = revision(&c);
+        prune(&mut c, &HashSet::from([one, two])).unwrap();
+        add(&mut c, "five", "Five");
+        assert_eq!(appended_after(&fourth, &revision(&c)), None);
+        assert_eq!(song_bounds(&revision(&c)).unwrap().0, 3);
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 3);
+
+        clear_library(&c).unwrap();
+        let a = Song { id: "a".into(), ..Default::default() };
+        let b = Song { id: "b".into(), ..Default::default() };
+        let ignored = Song { id: "external".into(), is_external: true, ..Default::default() };
+        let rows = index(&mut c, &[], &[], &[a.clone(), a.clone(), ignored]).unwrap();
+        let more = index(&mut c, &[], &[], &[a, b]).unwrap();
+        assert_eq!(song_bounds(&revision(&c)), Some((2, rows[0], more[1])));
+        prune(&mut c, &HashSet::from([rows[0]])).unwrap();
+        assert_eq!(song_bounds(&revision(&c)).unwrap().0, 1);
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 1);
+        kv_delete(&c, SONG_REVISION).unwrap();
+        let new = add(&mut c, "new", "New");
+        assert_eq!(song_bounds(&revision(&c)), None, "an older index may have uncounted rows");
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 2);
+        let kept = HashSet::from([rows[0], new]);
+        add(&mut other, "remote2", "Another");
+        prune(&mut c, &kept).unwrap();
+        let recovered = revision(&c);
+        assert_eq!(song_bounds(&recovered), Some((2, rows[0], new)));
+        prune(&mut c, &kept).unwrap();
+        assert_eq!(revision(&c), recovered);
+        let mut bad: SongAppend = serde_json::from_str(&recovered).unwrap();
+        bad.totals.as_mut().unwrap().count = u32::MAX;
+        bad.save(&c).unwrap();
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 2);
+        prune(&mut c, &kept).unwrap();
+        assert_eq!(song_bounds(&revision(&c)), Some((2, rows[0], new)));
+    }
+
+    #[test]
+    fn bulk_append_preserves_ids_and_search_across_mixed_pages() {
+        let mut c = open("", "s").unwrap();
+        let make = |i| Song {
+            id: format!("s{i}"), title: format!("Song {i}"), artist: "Band".into(),
+            album: "Record".into(), ..Song::default()
+        };
+        let mut songs: Vec<_> = (0..205).map(make).collect();
+        songs[3].path = Some("Disc/3.flac".into());
+        songs[3].music_brainz_id = Some("abc".into());
+        songs[3].genres = vec!["Jazz".into(), "Bop".into()];
+        let first = index(&mut c, &[], &[], &songs).unwrap();
+        assert_eq!(first.len(), songs.len());
+        let empty: bool = c.query_row("SELECT path IS NULL AND music_brainz_id IS NULL AND genres IS NULL FROM items WHERE id='s103'", [], |r| r.get(0)).unwrap();
+        assert!(empty, "a missing field must clear the previous chunk's binding");
+
+        // One all-new chunk, then a collision with a stored ID and another
+        // with an earlier song on the same page. Last value wins, in place.
+        let mut page: Vec<_> = (205..420).map(make).collect();
+        page[143] = Song { title: "Renamed".into(), ..make(3) };
+        page[182] = Song { title: "Final".into(), ..make(211) };
+        let rows = index(&mut c, &[], &[], &page).unwrap();
+        assert_eq!(rows.len(), page.len());
+        assert_eq!(rows[143], first[3]);
+        assert_eq!(rows[182], rows[6]);
+        assert_eq!(search(&c, "renamed", 10).unwrap().songs[0].id, "s3");
+        assert_eq!(search(&c, "final", 10).unwrap().songs[0].id, "s211");
+        assert!(search(&c, "song 211", 10).unwrap().songs.is_empty());
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 418);
+        assert!(song_bounds(&kv_get(&c, SONG_REVISION).unwrap().unwrap()).is_none());
+        let mut read = c.prepare("SELECT id FROM items WHERE rowid=?1").unwrap();
+        for (row, song) in rows.iter().zip(page) {
+            assert_eq!(read.query_row([row], |r| r.get::<_, String>(0)).unwrap(), song.id);
+        }
+    }
+
+    #[test]
+    fn failed_bulk_append_rolls_back_the_whole_page() {
+        let mut c = open("", "s").unwrap();
+        c.execute_batch("CREATE TEMP TRIGGER stop BEFORE INSERT ON items WHEN new.id='s150' BEGIN SELECT RAISE(ABORT, 'stop'); END;").unwrap();
+        let page: Vec<_> = (0..250).map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), ..Song::default() }).collect();
+        assert!(index_batch(&mut c, &[], &[], &page, |_, _| panic!("uncommitted page")).is_err());
+        assert_eq!(count(&c, ItemKind::Song).unwrap(), 0);
+        assert_eq!(c.query_row("SELECT count(*) FROM fts", [], |r| r.get::<_, u32>(0)).unwrap(), 0);
+        assert!(kv_get(&c, SONG_REVISION).unwrap().is_none());
+    }
+
     /// Steps of SQLite's virtual machine `index` takes for `songs`.
     fn index_steps(c: &mut Connection, songs: &[Song]) -> (Vec<i64>, u64) {
         let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1179,10 +1470,15 @@ mod tests {
         let mut big = open(&big_path, "s").unwrap();
         let mut other = open(&big_path, "t").unwrap();
         let mut rows = Vec::new();
+        let checkpoint = |c: &Connection| c.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get::<_, i64>(0)).unwrap();
+        let limit = checkpoint(&big);
         for page in (0..8000).step_by(500) {
             rows.extend(index(&mut big, &[], &[], &songs(page..page + 500, 0)).unwrap());
         }
+        assert_eq!(checkpoint(&big), limit);
+        other.execute_batch("PRAGMA wal_autocheckpoint=750").unwrap();
         let theirs = index(&mut other, &[], &[], &songs(0..8000, 0)).unwrap();
+        assert_eq!(checkpoint(&other), 750);
         for (page, plays) in [(0..64, 0), (0..64, 4), (0..500, 0), (0..500, 9)] {
             let (_, few) = index_steps(&mut small, &songs(page.clone(), plays));
             let (got, many) = index_steps(&mut big, &songs(page.clone(), plays));

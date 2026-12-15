@@ -125,7 +125,12 @@ A shorter file can be valid after an interrupted checkpoint if the write-ahead l
 contains every missing page. Otherwise nori must repair the file before SQLite reads past
 the end and returns zeros. See `open_check_perf` in `crates/db/tests/perf.rs`.
 
-SQLite normally checkpoints after 1,000 WAL pages. Small writes can stay in `nori.db-wal` for
+SQLite normally checkpoints after 1,000 WAL pages. New databases use 8 KiB pages. When
+committing a large page of new songs, nori temporarily raises the default checkpoint
+threshold to 32 MiB to avoid repeatedly writing the same sort indexes. It restores the
+previous threshold after the commit. This threshold does not cap the file size.
+
+Small writes can stay in `nori.db-wal` for
 hours. To limit potential loss if that log is damaged, `Settings::checkpoint` schedules a passive
 checkpoint on the writer thread when the app goes into the background (`Session::in_sight(false)`
 or Android `onStop`) and at desktop or terminal shutdown (`Root::closed`).
