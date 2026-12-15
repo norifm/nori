@@ -447,7 +447,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
         if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
         // The section stands as far under the chips as they stand under the places: a bar or a plate one
         // gap down, a list of rows at once, its rows' own air being that gap.
-        val startsWithRows = shown == LibrarySection.GENRES || shown == LibrarySection.RADIO
+        val startsWithRows = shown == LibrarySection.RADIO
         if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
         when (shown) {
             LibrarySection.ALL -> All()
