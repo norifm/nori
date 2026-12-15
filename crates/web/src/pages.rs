@@ -559,10 +559,10 @@ fn albums(core: &Core, v: &[Album]) -> Value {
     v.iter().map(|a| album(core, a)).collect()
 }
 
-/// A folder of the tree, with whether it holds folders where its listing says (null: only reading it
-/// tells).
+/// A folder of the tree, with whether it holds folders and how many items, where its listing says (null:
+/// only reading it tells).
 fn folder(f: &Artist) -> Value {
-    json!({ "id": f.id, "name": f.name, "source": f.source, "holdsFolders": f.holds_folders() })
+    json!({ "id": f.id, "name": f.name, "source": f.source, "holdsFolders": f.holds_folders(), "items": f.folder_items() })
 }
 
 fn artists(core: &Core, v: &[Artist]) -> Value {

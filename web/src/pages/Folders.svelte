@@ -85,12 +85,13 @@
   }
 
   /** The next folder to read ahead: the chosen folder's first, whose rows on the right count what each
-   * holds, then the folders of open folders shown in the tree, top to bottom, that only reading them would
-   * tell whether they hold folders. Not the roots: a server that leaves out their counts lists artists
-   * there, which hold albums, and reading them all would ask the server once per artist each visit. */
+   * holds where their listing does not say, then the folders of open folders shown in the tree, top to
+   * bottom, that only reading them would tell whether they hold folders. Not the roots: a server that
+   * leaves out their counts lists artists there, which hold albums, and reading them all would ask the
+   * server once per artist each visit. */
   function nextToReadAhead(): Folder | undefined {
     const unread = (k: string) => !loaded[k] && !unreadable[k] && !loading[k];
-    const counted = subfolders.find((f) => unread(keyOf(f)));
+    const counted = subfolders.find((f) => f.items == null && unread(keyOf(f)));
     if (counted) return counted;
     const seen = new Set<string>();
     function walk(f: Folder, root: boolean): Folder | undefined {
@@ -339,8 +340,8 @@
                       <button type="button" class="sub-row" {...folderMark(f.id, W.folderTitle(f.name), f)} onclick={() => openSubfolder(f)}>
                         <span class="sub-icon"><Icon name="folder" /></span>
                         <span class="clip sub-name">{W.folderTitle(f.name)}</span>
-                        <!-- How many items it holds once read; nothing until then. -->
-                        {#if loaded[keyOf(f)]}<span class="sub-count" in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{loaded[keyOf(f)].items}</span>{/if}
+                        <!-- How many items it holds, as read or listed; nothing until known. -->
+                        {#if (loaded[keyOf(f)]?.items ?? f.items) != null}<span class="sub-count" in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{loaded[keyOf(f)]?.items ?? f.items}</span>{/if}
                         <span class="sub-arrow"><Icon name="nav-arrow-right" /></span>
                       </button>
                     </li>

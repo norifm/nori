@@ -555,6 +555,12 @@ pub struct Artist {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source: Option<String>,
+    /// For a folder, the songs it holds itself, not those in its folders, where the source says (the
+    /// device's folders, counted as listed); see [`Artist::folder_items`]. A name of nori's own: no
+    /// server sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub folder_song_count: Option<u32>,
 }
 
 impl Artist {
@@ -568,6 +574,12 @@ impl Artist {
     /// with a Subsonic folder's subfolders.
     pub fn holds_folders(&self) -> Option<bool> {
         self.album_count.map(|n| n > 0)
+    }
+
+    /// For a folder: how many items it holds, its folders and its own songs, as
+    /// [`Directory::item_count`] counts them once it is read; None when only reading it would tell.
+    pub fn folder_items(&self) -> Option<usize> {
+        Some(self.album_count? as usize + self.folder_song_count? as usize)
     }
 }
 

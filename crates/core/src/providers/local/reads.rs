@@ -116,7 +116,10 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::FolderIndex => {
             let roots = if folders.is_empty() { common_folder(c)?.into_iter().collect() } else { folders.to_vec() };
-            let roots = roots.iter().map(|r| Ok(Artist { album_count: Some(folders_in(c, r, SEPARATOR)?.len() as u32), ..folder(r, SEPARATOR) }));
+            let roots = roots.iter().map(|r| {
+                let (folders, own) = folders_in(c, r, SEPARATOR)?;
+                Ok(Artist { album_count: Some(folders.len() as u32), folder_song_count: Some(own), ..folder(r, SEPARATOR) })
+            });
             Page::Artists { v: roots.collect::<rusqlite::Result<_>>()? }
         }
         Read::FolderById { id } => {
@@ -210,26 +213,36 @@ fn under(dir: &str, sep: char) -> (String, String) {
     (format!("{dir}{sep}"), format!("{dir}{after}"))
 }
 
-/// The folders in folder `dir` that hold music, each with the count of those in it as its
-/// `album_count` ([`Artist::holds_folders`]), so a tree knows which open further before reading them.
-fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Vec<Artist>> {
+/// The folders in folder `dir` that hold music, each with what it holds in turn, its folders as its
+/// `album_count` and its own songs as its `folder_song_count` ([`Artist::folder_items`]), all from one
+/// pass over the paths under `dir`: a tree knows which open further, and a list how much each holds,
+/// before reading them. Also how many songs `dir` holds itself.
+fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<(Vec<Artist>, u32)> {
     let (from, to) = under(dir.trim_end_matches(sep), sep);
     let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
-    let mut below: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (sub, rest) in paths.iter().filter_map(|p| p[from.len()..].split_once(sep)) {
-        let inner = below.entry(sub).or_default();
-        if let Some((deeper, _)) = rest.split_once(sep) {
-            inner.insert(deeper);
+    // Each folder in it: the folders in that one, and its own songs.
+    let mut below: BTreeMap<&str, (BTreeSet<&str>, u32)> = BTreeMap::new();
+    let mut own = 0;
+    for rest in paths.iter().map(|p| &p[from.len()..]) {
+        let Some((sub, rest)) = rest.split_once(sep) else {
+            own += 1;
+            continue;
+        };
+        let (folders, songs) = below.entry(sub).or_default();
+        match rest.split_once(sep) {
+            Some((deeper, _)) => _ = folders.insert(deeper),
+            None => *songs += 1,
         }
     }
-    Ok(below.into_iter().map(|(sub, inner)| Artist { album_count: Some(inner.len() as u32), ..folder(&format!("{from}{sub}"), sep) }).collect())
+    let folders = below.into_iter().map(|(sub, (folders, songs))| Artist { album_count: Some(folders.len() as u32), folder_song_count: Some(songs), ..folder(&format!("{from}{sub}"), sep) });
+    Ok((folders.collect(), own))
 }
 
 /// The folder at `dir`, its folders separated by `sep`: the folders in it that hold music, and its own
 /// songs.
 fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory> {
     let dir = dir.trim_end_matches(sep);
-    let folders = folders_in(c, dir, sep)?;
+    let (folders, _) = folders_in(c, dir, sep)?;
     let (from, to) = under(dir, sep);
     // SQLite counts a text's characters, not its bytes.
     let mut own = songs(c, "AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0 ORDER BY disc_number, track, path", params![from, to, sep.to_string()])?;
@@ -265,6 +278,28 @@ pub(super) fn path(core: &Core, id: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A folder's listing counts what each of its folders holds in the same pass over its paths: as many
+    /// statements for a hundred folders as for one, where a read of each would be a hundred more.
+    #[test]
+    fn a_folder_counts_its_folders_in_one_pass() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+        let statements = |folders: usize| {
+            let mut c = db::open("", "l").unwrap();
+            let song = |n: usize, path: String| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(path), ..Song::default() };
+            let songs: Vec<Song> = (0..folders).flat_map(|n| [song(2 * n, format!("/m/f{n}/a.flac")), song(2 * n + 1, format!("/m/f{n}/deep/b.flac"))]).collect();
+            db::index(&mut c, &[], &[], &songs).unwrap();
+            STATEMENTS.store(0, Ordering::Relaxed);
+            // nori-db builds rusqlite with its `trace` feature.
+            c.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, Ordering::Relaxed)));
+            let d = directory(&c, "/m", '/').unwrap();
+            c.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+            assert_eq!(d.folders.iter().map(|f| f.folder_items()).collect::<Vec<_>>(), vec![Some(2); folders], "a folder and a song in each");
+            STATEMENTS.load(Ordering::Relaxed)
+        };
+        assert_eq!(statements(100), statements(1));
+    }
+
     /// A folder lists the folders under it and its own songs, with Windows' separator as with others,
     /// and with names whose characters take more than a byte.
     #[test]
@@ -275,10 +310,13 @@ mod tests {
             let song = |n: u32, rest: &str| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(at(rest)), ..Song::default() };
             db::index(&mut c, &[], &[], &[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]).unwrap();
             // Each folder with whether it holds folders in turn, so a tree marks only those as opening.
-            let shown = |d: Directory| (d.name, d.folders.iter().map(|f| (f.name.clone(), f.holds_folders())).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
+            let shown = |d: Directory| (d.name, d.folders.iter().map(|f| (f.name.clone(), f.holds_folders(), f.folder_items())).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
             let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-            assert_eq!(shown(directory(&c, dir, sep).unwrap()), ("日本".to_string(), vec![("ab".to_string(), Some(true))], s(&["t1"])), "{dir}");
-            assert_eq!(shown(directory(&c, &at("ab"), sep).unwrap()), ("ab".to_string(), vec![("cd".to_string(), Some(false))], s(&["t2"])), "{dir}");
+            assert_eq!(shown(directory(&c, dir, sep).unwrap()), ("日本".to_string(), vec![("ab".to_string(), Some(true), Some(2))], s(&["t1"])), "{dir}");
+            assert_eq!(shown(directory(&c, &at("ab"), sep).unwrap()), ("ab".to_string(), vec![("cd".to_string(), Some(false), Some(1))], s(&["t2"])), "{dir}");
+            // What a folder's row counts before it is read is what its read holds.
+            let cd = directory(&c, &at("ab/cd"), sep).unwrap();
+            assert_eq!(cd.item_count(), 1, "{dir}");
         }
     }
 }

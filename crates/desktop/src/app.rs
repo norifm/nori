@@ -423,23 +423,23 @@ impl FolderExplorer {
         }
     }
 
-    /// The chosen folder's folders as the right pane lists them, each with how many items it holds once
-    /// it is read (0 until then).
+    /// The chosen folder's folders as the right pane lists them, each with how many items it holds: as
+    /// read, else as listed where the listing says (the device's folders), else 0 until read.
     fn children_cards(&self) -> Vec<Card> {
         let Some(d) = self.selected().and_then(|k| self.loaded.get(k)) else { return Vec::new() };
-        let count = |f: &nori_core::Artist| self.loaded.get(&(f.source.clone(), f.id.clone())).map_or(0, |c| c.item_count() as i32);
+        let count = |f: &nori_core::Artist| self.loaded.get(&(f.source.clone(), f.id.clone())).map(nori_core::Directory::item_count).or(f.folder_items()).unwrap_or(0) as i32;
         d.folders.iter().map(|f| Card { count: count(f), ..folder_card(f) }).collect()
     }
 
     /// The folders to read ahead, in order: the chosen folder's, whose rows on the right count what each
-    /// holds, then the folders of open folders shown in the tree, top to bottom, that only reading them
-    /// would tell whether they hold folders. Not the roots: a server that leaves out their counts lists
-    /// artists there, which hold albums, and reading them all would ask the server once per artist each
-    /// visit.
+    /// holds where their listing does not say, then the folders of open folders shown in the tree, top
+    /// to bottom, that only reading them would tell whether they hold folders. Not the roots: a server
+    /// that leaves out their counts lists artists there, which hold albums, and reading them all would
+    /// ask the server once per artist each visit.
     fn to_read_ahead(&self) -> Vec<FolderKey> {
         let unread = |key: &FolderKey| !self.loaded.contains_key(key) && !self.unreadable.contains(key) && !self.loading.contains(key);
         let chosen = self.selected().and_then(|k| self.loaded.get(k)).map(|d| &d.folders[..]).unwrap_or_default();
-        let mut out: Vec<FolderKey> = chosen.iter().map(|f| (f.source.clone(), f.id.clone())).filter(|k| unread(k)).collect();
+        let mut out: Vec<FolderKey> = chosen.iter().filter(|f| f.folder_items().is_none()).map(|f| (f.source.clone(), f.id.clone())).filter(|k| unread(k)).collect();
         let mut taken: HashSet<FolderKey> = out.iter().cloned().collect();
         let mut seen = HashSet::new();
         let mut stack: Vec<(FolderKey, bool)> = self.roots.iter().rev().map(|r| ((r.source.clone(), r.id.clone()), true)).collect();
@@ -10172,15 +10172,17 @@ pub(crate) mod tests {
         f.expanded.remove(&key("ann"));
         assert!(ahead(&f).is_empty(), "folding a folder drops its folders from the reading");
 
-        // The chosen folder's folders are read first, open or not, even where their listing says what they
-        // hold: their rows on the right count their items, 0 (nothing shown) until read.
-        let cy = nori_core::Directory { id: "cy".into(), folders: vec![folder("deep", None), folder("known", Some(0)), folder("first", None)], ..Default::default() };
+        // The chosen folder's folders are read first, open or not, even where their listing says whether
+        // they hold folders: their rows on the right count their items, 0 (nothing shown) until read or
+        // where their listing counts them (the device's folders), which are not read.
+        let listed = nori_core::Artist { folder_song_count: Some(4), ..folder("listed", Some(1)) };
+        let cy = nori_core::Directory { id: "cy".into(), folders: vec![folder("deep", None), folder("known", Some(0)), folder("first", None), listed], ..Default::default() };
         f.loaded.insert(key("cy"), cy);
         f.trail = vec![key("cy")];
         f.expanded.insert(key("ann"));
-        assert_eq!(ahead(&f), ["deep", "known", "second"], "the chosen folder's first, then the tree's, each once");
+        assert_eq!(ahead(&f), ["deep", "known", "second"], "the chosen folder's first, then the tree's, each once; not one its listing counts");
         let counts = |f: &FolderExplorer| f.children_cards().iter().map(|c| (c.id.to_string(), c.count)).collect::<Vec<_>>();
-        assert_eq!(counts(&f), [("deep".into(), 0), ("known".into(), 0), ("first".into(), 1)]);
+        assert_eq!(counts(&f), [("deep".into(), 0), ("known".into(), 0), ("first".into(), 1), ("listed".into(), 5)], "read, or as listed");
         f.loaded.insert(key("deep"), nori_core::Directory { folders: vec![folder("a", None)], songs: vec![Song::default(); 2], ..Default::default() });
         assert_eq!(counts(&f)[0], ("deep".into(), 3), "its folders and its songs");
     }
