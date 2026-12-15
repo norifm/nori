@@ -43,7 +43,7 @@ PRAGMA mmap_size=268435456;
 ";
 
 pub(crate) const SCHEMA: &str = "
-CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3');
+CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3', content='', contentless_delete=1);
 CREATE TABLE IF NOT EXISTS cache(server TEXT NOT NULL, key TEXT NOT NULL, body BLOB NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(server TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, endpoint TEXT NOT NULL, params TEXT NOT NULL, queued_ms INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER NOT NULL DEFAULT 0);
@@ -220,7 +220,12 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
          CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;",
     )?;
+    let new_search = !has_table(&c, "fts")?;
     c.execute_batch(SCHEMA)?;
+    if new_search {
+        // Write larger search blocks and merge less often during paged imports.
+        c.execute_batch("INSERT INTO fts(fts, rank) VALUES('pgsz', 8000), ('automerge', 8)")?;
+    }
     add_kept_columns(&c)?;
     if !has_table(&c, "local_sealed")? {
         let tx = c.transaction()?;
@@ -589,10 +594,11 @@ fn raise_cache(c: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(Some(cur))
 }
 
-/// Restores the limit [`raise_cache`] replaced and releases the extra pages.
+/// Restoring the limit evicts excess pages. Keep the remaining hot index
+/// pages for the next sync batch instead of flushing the entire cache.
 fn restore_cache(c: &Connection, raised: Option<i64>) {
     if let Some(cur) = raised {
-        if let Err(e) = c.execute_batch(&format!("PRAGMA cache_size = {cur}; PRAGMA shrink_memory;")) {
+        if let Err(e) = c.execute_batch(&format!("PRAGMA cache_size = {cur};")) {
             alog::info(&format!("db: page cache not restored: {e}"));
         }
     }
@@ -1389,6 +1395,39 @@ mod tests {
         assert_eq!(count(&c, ItemKind::Song).unwrap(), 2);
         prune(&mut c, &kept).unwrap();
         assert_eq!(song_bounds(&revision(&c)), Some((2, rows[0], new)));
+    }
+
+    #[test]
+    fn search_survives_tag_edits_and_reused_rowids_in_both_layouts() {
+        for legacy in [false, true] {
+            let dir = nori_testdir::TempDir::new("index-search");
+            let path = dir.join("search.db").to_string_lossy().into_owned();
+            if legacy {
+                open_app(&path).unwrap().execute_batch(
+                    "CREATE VIRTUAL TABLE fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3')"
+                ).unwrap();
+            }
+            let mut c = open(&path, "s").unwrap();
+            assert_eq!(has_table(&c, "fts_content").unwrap(), legacy);
+            let mut song = Song { id: "s1".into(), title: "Rain".into(), artist: "Alice".into(), album: "Spring".into(), ..Song::default() };
+            let rows = index(&mut c, &[], &[], std::slice::from_ref(&song)).unwrap();
+            assert_eq!(search(&c, "ra ali spr", 5).unwrap().songs.len(), 1);
+            song.artist = "Émile".into();
+            song.album = "Winter".into();
+            index(&mut c, &[], &[], std::slice::from_ref(&song)).unwrap();
+            drop(c);
+
+            let mut c = open(&path, "s").unwrap();
+            assert!(search(&c, "ali", 5).unwrap().songs.is_empty());
+            assert!(search(&c, "spr", 5).unwrap().songs.is_empty());
+            assert_eq!(search(&c, "em win", 5).unwrap().songs[0].id, "s1");
+            prune(&mut c, &HashSet::new()).unwrap();
+            let next = Song { id: "s2".into(), title: "Sunrise".into(), ..Song::default() };
+            assert_eq!(index(&mut c, &[], &[], &[next]).unwrap(), rows);
+            assert!(search(&c, "ra", 5).unwrap().songs.is_empty());
+            assert_eq!(search(&c, "sun", 5).unwrap().songs[0].id, "s2");
+            c.execute_batch("INSERT INTO fts(fts) VALUES('integrity-check')").unwrap();
+        }
     }
 
     #[test]

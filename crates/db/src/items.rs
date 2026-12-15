@@ -808,18 +808,26 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
                     COPY_FIELDS.contains(name) && !r.get_ref(i + 1).is_ok_and(|v| cols[i].matches(v))
                 });
             }
-            Ok((r.get::<_, i64>(0)?, unchanged))
+            // The fields in write_text are exactly the naturally sorted fields.
+            // New contentless FTS indexes keep tokens, so compare the original
+            // values here before overwriting them in items.
+            let same_text = unchanged || T::SORTED_IDX.iter().all(|&i| r.get_ref(i + 1).is_ok_and(|v| cols[i].matches(v)));
+            Ok((r.get::<_, i64>(0)?, unchanged, same_text))
         }).optional()?;
         let rowid = match old {
-            Some((rowid, true)) => rowid,
+            Some((rowid, true, _)) => rowid,
             // A changed row is written whole with its sort keys; its search text unless it holds it.
-            Some((rowid, false)) => {
+            Some((rowid, false, same_text)) => {
                 update.clear_bindings();
                 update.raw_bind_parameter(1, rowid)?;
                 bind_row::<T>(&mut update, 2, cols, &mut scratch.keys)?;
                 update.raw_execute()?;
                 item.write_text(&mut scratch.fts);
-                let held = fts_find.query_row([rowid], |r| Ok(r.get_ref(0)?.as_bytes().is_ok_and(|t| t == scratch.fts.as_bytes()))).optional()?;
+                let held = fts_find.query_row([rowid], |r| Ok(match r.get_ref(0)? {
+                    ValueRef::Null => same_text,
+                    ValueRef::Text(text) => text == scratch.fts.as_bytes(),
+                    _ => false,
+                })).optional()?;
                 if held != Some(true) {
                     fts_replace.execute(rusqlite::params![rowid, scratch.fts.as_str()])?;
                 }

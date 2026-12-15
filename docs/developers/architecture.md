@@ -116,6 +116,11 @@ Each app stores settings, profile data and the searchable library index in `nori
 Multiple profiles can have connections to that same SQLite database. This matters when
 [repairing corruption](#recovering-a-damaged-database) or switching profiles.
 
+Search joins FTS5 results to `items` by row ID. New databases use a contentless FTS5
+index with delete support. Read the original text from `items` because `fts.text` returns
+NULL for those indexes. Existing databases keep their stored search text. Both layouts
+support prefix search and update the index in the same transaction as the item.
+
 #### Startup checks and checkpoints
 
 `Settings::open` calls `nori_db::repair::ready` before a profile opens. The fast check reads
