@@ -183,26 +183,92 @@ impl History {
     }
 }
 
+/// Android's monotone cubic curve, in a 690 by 100 view box. Flat tangents at
+/// turns keep the line inside the hourly samples, even beside a single spike.
+fn listening_curve(hours: &[f32]) -> String {
+    use std::fmt::Write;
+    if hours.len() != 24 || !hours.iter().any(|&v| v > 0.0) {
+        return String::new();
+    }
+    let y = |i: usize| 100.0 * (1.0 - hours[i]);
+    let slope = |i: usize| {
+        if i == 0 || i + 1 == hours.len() {
+            return 0.0;
+        }
+        let (a, b) = (y(i) - y(i - 1), y(i + 1) - y(i));
+        if a * b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 }
+    };
+    let mut path = format!("M0 {:.2}", y(0));
+    for i in 1..hours.len() {
+        let x = i * 30;
+        write!(path, " C{} {:.2} {} {:.2} {x} {:.2}", x - 20, y(i - 1) + slope(i - 1) / 3.0, x - 10, y(i) - slope(i) / 3.0, y(i)).unwrap();
+    }
+    path
+}
+
 /// Shows the listening stats `page`; `server`: how the server account's plays stood when asked for.
 fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_history: Option<nori_core::browse::ServerHistory>) {
-    let fmt = |n: u32| n.to_string();
-    let server = page.source == nori_core::browse::StatsSource::ServerAccount;
-    ui.set_stats_plays(fmt(page.stats.plays).into());
-    ui.set_stats_headline(words::stats_headline(page).into());
-    ui.set_stats_note(if server { words::stats_server_note(server_history) } else { "" }.into());
-    ui.set_stats_plates(ModelRc::new(VecModel::from(page.tiles.iter().map(|t| crate::StatPlate { value: fmt(t.value).into(), label: words::stat_kind(t.kind).into() }).collect::<Vec<_>>())));
-    ui.set_stats_hours(ModelRc::new(VecModel::from(page.hours.clone())));
-    ui.set_stats_habit(words::stats_habit(page).unwrap_or_default().into());
+    use nori_core::browse::{ServerHistory, StatKind, StatsSource};
+    let server = page.source == StatsSource::ServerAccount;
     let st = &page.stats;
-    let line = |title: &str, sub: String, plays: u32, art: &Option<String>| crate::RankLine { title: title.into(), sub: sub.into(), count: fmt(plays).into(), art: art.clone().unwrap_or_default().into() };
-    let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|t| line(&t.name, if timed { nori_core::numbers::clock(t.listened_ms / 1000, false) } else { String::new() }, t.plays, &t.cover_art)).collect::<Vec<_>>();
+    let mut covers = Vec::<SharedString>::new();
+    for id in st.top_songs.iter().filter_map(|t| t.song.cover_art.as_deref()) {
+        if !id.is_empty() && !covers.iter().any(|s| s == id) {
+            covers.push(id.into());
+            if covers.len() == 3 {
+                break;
+            }
+        }
+    }
+    let mut music = Vec::new();
+    let mut activity = Vec::new();
+    let mut has_activity = page.busiest_hour.is_some();
+    for tile in &page.tiles {
+        match tile.kind {
+            StatKind::Songs | StatKind::Artists | StatKind::Albums => music.push(words::stats_count(tile)),
+            StatKind::Skips | StatKind::ActiveDays | StatKind::DayStreak => {
+                has_activity |= tile.value > 0;
+                activity.push(words::stats_count(tile));
+            }
+        }
+    }
+    ui.set_stats_summary(crate::ListeningSummary {
+        plays: words::stats_plays(st.plays).into(),
+        time: if server { SharedString::default() } else { words::stats_time(st.listened_ms).into() },
+        music: music.join(if covers.is_empty() { "  ·  " } else { "\n" }).into(),
+        covers: ModelRc::new(VecModel::from(covers)),
+        activity: if has_activity { activity.join("  ·  ").into() } else { SharedString::default() },
+        day: page.busiest_weekday.map(words::stats_day).unwrap_or_default().into(),
+        peak_label: page.busiest_hour.map(words::stats_hour).unwrap_or_default().into(),
+        peak: page.busiest_hour.unwrap_or_default() as i32,
+        curve: listening_curve(&page.hours).into(),
+        note: if server { words::stats_server_note(server_history) } else { "" }.into(),
+        warning: server && matches!(server_history, Some(ServerHistory::Unavailable | ServerHistory::Unreached)),
+    });
+    let line = |title: &str, sub: String, plays: u32, art: Option<&str>| crate::RankLine {
+        title: title.into(),
+        sub: sub.into(),
+        count: plays.to_string().into(),
+        art: art.unwrap_or_default().into(),
+    };
+    let songs = st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, t.song.cover_art.as_deref()));
+    let artists = st.top_artists.iter().map(|t| {
+        let time = if server { String::new() } else { nori_core::numbers::clock(t.listened_ms / 1000, false) };
+        line(&t.name, time, t.plays, None)
+    });
+    let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref()));
+    let genres = st.top_genres.iter().map(|t| line(&t.name, String::new(), t.plays, None));
     let tops = [
-        (words::top_songs(), st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, &t.song.cover_art)).collect::<Vec<_>>(), false),
-        (words::top_artists(), entries(&st.top_artists, !server), true),
-        (words::top_albums(), entries(&st.top_albums, false), false),
-        (words::top_genres(), entries(&st.top_genres, false), false),
+        (words::top_songs(), songs.collect::<Vec<_>>()),
+        (words::top_artists(), artists.collect()),
+        (words::top_albums(), albums.collect()),
+        (words::top_genres(), genres.collect()),
     ];
-    let tops = tops.into_iter().filter(|(_, rows, _)| !rows.is_empty()).map(|(title, rows, round)| crate::TopList { title: title.into(), rows: ModelRc::new(VecModel::from(rows)), round });
+    let tops = tops.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| crate::TopList {
+        title: title.into(),
+        artwork: rows.iter().any(|row| !row.art.is_empty()),
+        rows: ModelRc::new(VecModel::from(rows)),
+    });
     ui.set_stats_tops(ModelRc::new(VecModel::from(tops.collect::<Vec<_>>())));
     ui.set_stats_ready(true);
 }
@@ -4642,6 +4708,7 @@ impl App {
     }
 
     fn read_stats(&mut self) {
+        self.start_at(Spot::default());
         let req = self.stats_req();
         self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Stats { .. })));
         self.load(req);
@@ -10563,6 +10630,10 @@ pub(crate) mod tests {
                 let shown = selected(&ui);
                 assert_eq!(shown.len(), 1, "{view:?} {picked}: {what} drawn as the one selected: {shown:?}");
                 let (top, foot) = shown[0];
+                if matches!(view, View::Favorites | View::Downloads) {
+                    let player = 820.0 - ui.global::<crate::Chrome>().get_bottom_room();
+                    assert!(top >= ui.global::<crate::Frame>().get_head_end() && foot <= player, "{view:?}: {what} between the title and player");
+                }
                 assert!(top >= 0.0 && foot <= 820.0, "{view:?} {picked}: {what} in the window: {top}..{foot}");
             }
             chord(&ui, &[], Key::Escape);
@@ -11937,32 +12008,20 @@ pub(crate) mod tests {
         let mut titles = Vec::new();
         for (view, title) in [(View::Albums, "Library"), (View::Artists, "Library"), (View::Songs, "Library"), (View::Playlists, "Library"), (View::Favorites, "Favorites")] {
             ui.set_view(view);
-            settle();
+            let before = settle();
             let field: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Field").filter(|e| e.is_valid() && e.size().width > 0.0).map(|e| (e.absolute_position().x, e.size().width)).collect();
             assert_eq!(field, [(1280.0 - 40.0 - 226.0, 226.0)], "{view:?}'s find field");
             titles.push((view, title, x_of(title)));
             if matches!(view, View::Albums | View::Favorites) {
+                let title_at = middle(&ui, title);
                 let at = slint::LogicalPosition::new(600.0, 400.0);
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -70.0 });
                 let shot = settle();
                 let w = shot.width() as usize;
-                let paper = shot.as_slice()[w * 4 + 4];
-                // Only the fixed head (Library title on Library sections, shortcuts and find field) may draw over the scrolled page.
-                let start = if view == View::Albums {
-                    i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Library")
-                        .find(|e| e.is_valid())
-                        .map(|e| (e.absolute_position().x + e.size().width).ceil() as usize + 4)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                let end = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PlacePill")
-                    .map(|e| e.absolute_position().x as usize)
-                    .fold(field[0].0 as usize, usize::min);
-                let head = (0..124).flat_map(|y| (start..end).map(move |x| (x, y)));
-                let drawn = head.filter(|&(x, y)| shot.as_slice()[y * w + x] != paper).count();
-                assert_eq!(drawn, 0, "{view:?} scrolled leaves its head clear");
+                assert_eq!(middle(&ui, title), title_at, "{view:?} keeps its title beside Find");
+                let head = ui.global::<crate::Frame>().get_head_end() as usize * w;
+                assert!(before.as_slice()[..head] == shot.as_slice()[..head], "{view:?} scrolled leaves its head clear");
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 70.0 });
                 settle();
             }
@@ -15748,6 +15807,37 @@ pub(crate) mod tests {
         assert!(at().0 < wide.0 - 300.0);
     }
 
+    #[test]
+    fn settings_scroll_below_the_title_and_start_each_category_at_the_top() {
+        let ui = testing_window();
+        ui.set_view(View::Settings);
+        ui.set_settings_tabs(words_model(["Playback", "Sound"]));
+        ui.set_settings(ModelRc::new(VecModel::from((0..30).map(|i| crate::SettingRow {
+            kind: 1, title: format!("Setting {i}").into(), enabled: true, ..Default::default()
+        }).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        for width in [1280.0, 1000.0] {
+            ui.window().set_size(slint::LogicalSize::new(width, 720.0));
+            let chrome = ui.global::<crate::Chrome>();
+            let span = (width - 168.0).min(1040.0);
+            chrome.set_top_x((width - span) / 2.0);
+            chrome.set_top_w(span);
+            ui.set_settings_tab(0);
+            settled(&ui);
+            let at = |label| middle(&ui, label).unwrap().1;
+            let (title, tab, row) = (at("Settings"), at("Sound"), at("Setting 3"));
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(width * 0.6, 450.0), delta_x: 0.0, delta_y: -100.0,
+            });
+            settled(&ui);
+            assert!(at("Setting 3") < row);
+            assert_eq!((at("Settings"), at("Sound")), (title, tab));
+            ui.set_settings_tab(1);
+            settled(&ui);
+            assert_eq!(at("Setting 3"), row);
+        }
+    }
+
     /// Settings stand as one block in the pills' column, centered in the window: on a window wide enough for
     /// a rail and the column (1280 px), the categories one under another at the pill's left edge with the
     /// column ending at its right edge; on a narrower one, chips in a line under the title, over the column in
@@ -16292,8 +16382,7 @@ pub(crate) mod tests {
         Image::from_rgba8(px)
     }
 
-    /// The listening stats, opened from History as on Android: the chips choose whose plays and how far back;
-    /// a wide window sets the plates beside the plays and the top lists two across, a narrow one under them.
+    /// Listening opens from History. Wide windows pair the summary and day, narrow ones lead with songs.
     #[test]
     fn listening_stats_lay_out_for_the_window() {
         use nori_core::browse::{StatsPeriod, StatsSource};
@@ -16330,31 +16419,71 @@ pub(crate) mod tests {
                 paint(theme);
                 scrolled(0.0);
                 keep_shot(&settled(&ui), &format!("stats-{w}x{h}-{name}"));
+                let controls = || ["Listening", "This device", "Year"].map(|label| middle(&ui, label).unwrap());
+                let top = controls();
                 scrolled(420.0);
                 keep_shot(&settled(&ui), &format!("stats-{w}x{h}-{name}-lower"));
+                assert_eq!(controls(), top);
             }
             scrolled(0.0);
             settled(&ui);
-            let (plays, days) = (middle(&ui, "1284").unwrap(), middle(&ui, "active days").unwrap());
-            assert!(days.0 > plays.0 + 300.0 && (days.1 - plays.1).abs() < 120.0, "{w}: the plates beside the plays");
+            let (plays, peak) = (middle(&ui, "1,284 plays").unwrap(), middle(&ui, "Most around 21:00").unwrap());
+            assert!(peak.0 > plays.0 + 300.0 && (peak.1 - plays.1).abs() < 120.0, "{w}: the chart beside the plays");
         }
+        let mut mixed = stats_sample(StatsSource::Device);
+        mixed.stats.top_songs[1].song.cover_art = None;
+        mixed.stats.top_albums[1].cover_art = None;
+        show_stats(&ui, &mixed, None);
+        keep_shot(&settled(&ui), "stats-mixed");
         ui.window().set_size(slint::LogicalSize::new(1280.0, 2400.0));
         settled(&ui);
         let (songs, artists, albums) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "Top artists").unwrap(), middle(&ui, "Top albums").unwrap());
         assert!(artists.0 > songs.0 && artists.1 == songs.1 && albums.1 > songs.1, "the top lists two across");
-        assert!(middle(&ui, "skips").is_some() && middle(&ui, "Most around 21:00, mostly on Fridays").is_some());
-        click(&ui, "All devices");
+        let left = |label| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap().absolute_position().x;
+        assert_eq!(left("Glass Harbour"), left("Paper Moon"));
+        assert_eq!(left("Night Swim"), left("Blue Hour"));
+        assert_eq!(ui.get_stats_tops().iter().map(|top| top.artwork).collect::<Vec<_>>(), [true, false, true, false]);
+        assert!(middle(&ui, "21:00").is_none() && middle(&ui, "06").is_none());
+        assert!(middle(&ui, "211 skips  ·  214 active days  ·  19-day streak").is_some());
+        assert!(middle(&ui, "Most plays on Fridays").is_some());
+        choose_option(&ui, "This device", 1);
         click(&ui, "Week");
 
         ui.window().set_size(slint::LogicalSize::new(900.0, 2400.0));
         show_stats(&ui, &stats_sample(StatsSource::ServerAccount), Some(nori_core::browse::ServerHistory::Current));
         ui.set_stats_source(1);
+        ui.set_stats_period(0);
+        keep_shot(&settled(&ui), "stats-server");
+        let (songs, day, artists) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "When you listen").unwrap(), middle(&ui, "Top artists").unwrap());
+        assert!(songs.1 < day.1 && day.1 < artists.1, "narrow: songs, day, then the remaining lists");
+        assert!(middle(&ui, "214 active days  ·  19-day streak").is_some());
+        assert!(ui.get_stats_summary().time.is_empty());
+        choose_option(&ui, "All devices", 0);
+        click(&ui, "Year");
+        assert_eq!(*did.borrow(), ["stats", "source 1", "period 0", "source 0", "period 2"]);
+
+        ui.set_stats_source(0);
+        ui.set_stats_period(2);
+        for (width, peak) in [(720.0, 0), (1600.0, 23)] {
+            ui.window().set_size(slint::LogicalSize::new(width, 1200.0));
+            let mut stats = stats_sample(StatsSource::Device).stats;
+            stats.plays = 1_234_567;
+            stats.plays_per_hour.fill(0);
+            stats.plays_per_hour[peak] = 1;
+            for t in &mut stats.top_songs {
+                t.song.cover_art = None;
+            }
+            show_stats(&ui, &nori_core::browse::StatsPage::new(StatsSource::Device, stats), None);
+            keep_shot(&settled(&ui), &format!("stats-peak-{peak}"));
+            assert!(middle(&ui, &format!("Most around {peak}:00")).is_some());
+            assert!(!ui.get_stats_tops().row_data(0).unwrap().artwork);
+        }
+        ui.set_stats_source(1);
+        let empty = nori_core::browse::StatsPage::new(StatsSource::ServerAccount, Default::default());
+        show_stats(&ui, &empty, Some(nori_core::browse::ServerHistory::Unavailable));
         settled(&ui);
-        let (plays, songs_plate) = (middle(&ui, "1284").unwrap(), middle(&ui, "songs").unwrap());
-        assert!(songs_plate.1 > plays.1 + 60.0, "narrow: the plates under the plays");
-        assert!(middle(&ui, "skips").is_none(), "the server counts no skips");
-        assert!(middle(&ui, "Top artists").unwrap().1 > middle(&ui, "Top songs").unwrap().1, "narrow: one list under another");
-        assert_eq!(*did.borrow(), ["stats", "source 1", "period 0"]);
+        assert!(middle(&ui, "0 plays").is_some() && middle(&ui, "When you listen").is_none());
+        assert!(ui.get_stats_summary().warning && ui.get_stats_summary().covers.row_count() == 0);
     }
 
     #[test]
