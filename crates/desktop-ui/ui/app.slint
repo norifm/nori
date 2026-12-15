@@ -157,10 +157,17 @@ export struct Card {
     pinned: bool,
 }
 
-// A number the listening stats count, and what it counts.
-export struct StatPlate {
-    value: string,
-    label: string,
+export struct ListeningSummary {
+    plays: string,
+    time: string,
+    music: string,
+    covers: [string],
+    activity: string,
+    day: string,
+    peak: int,
+    curve: string,
+    note: string,
+    warning: bool,
 }
 
 // A place in a top list of the listening stats: what it is, under it its artist or time heard, how often it
@@ -9830,7 +9837,7 @@ component TopColumn inherits VerticalLayout {
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
-            Art {
+            if r.art != "": Art {
                 y: (parent.height - self.height) / 2;
                 width: 44px;
                 height: 44px;
@@ -9864,75 +9871,141 @@ component TopColumn inherits VerticalLayout {
     }
 }
 
-// The listening stats' plays in large type, what they are, and where the server's come from.
-component StatsHeadline inherits VerticalLayout {
-    in property <string> plays;
-    in property <string> headline;
-    in property <string> note;
-    alignment: start;
-    spacing: 2px;
-    Text {
-        text: root.plays;
-        color: Theme.text;
-        font-size: 64px;
-        font-weight: 700;
-        letter-spacing: -1.5px;
+// The most-played song leads the stack. Reuse the artwork from the ranked rows.
+component ListeningTotals inherits HorizontalLayout {
+    in property <ListeningSummary> summary;
+    in property <int> rev;
+    pure callback art(string, int, int) -> image;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 6px;
+        Text {
+            text: root.summary.plays;
+            color: Theme.text;
+            font-size: 34px;
+            font-weight: 700;
+            letter-spacing: -0.8px;
+            wrap: word-wrap;
+        }
+        if root.summary.time != "": Text {
+            text: root.summary.time;
+            color: Theme.text;
+            font-size: 16px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.summary.music;
+            color: Theme.dim;
+            font-size: 15px;
+            wrap: word-wrap;
+        }
     }
-    Text {
-        text: root.headline;
-        color: Theme.dim;
-        font-size: 17px;
-        font-weight: 500;
-        wrap: word-wrap;
-    }
-    if root.note != "": Text {
-        text: root.note;
-        color: Theme.dim;
-        font-size: 13px;
-        wrap: word-wrap;
-    }
-}
-
-// The listening stats' numbers on plates: three to a row, the rest sharing the second row.
-component StatPlates inherits Rectangle {
-    in property <[StatPlate]> plates;
-    property <length> gap: 10px;
-    property <length> tall: 84px;
-    property <int> first: min(3, root.plates.length);
-    property <int> second: max(0, root.plates.length - 3);
-    height: root.plates.length > 3 ? 2 * root.tall + root.gap : root.plates.length > 0 ? root.tall : 0;
-    for p[i] in root.plates: Rectangle {
-        property <int> across: i < 3 ? root.first : root.second;
-        width: (root.width - (self.across - 1) * root.gap) / self.across;
-        x: (i < 3 ? i : i - 3) * (self.width + root.gap);
-        y: i < 3 ? 0 : root.tall + root.gap;
-        height: root.tall;
-        border-radius: 16px;
-        background: Theme.fill;
-        VerticalLayout {
-            padding: 16px;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: p.value;
-                color: Theme.text;
-                font-size: 26px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                text: p.label;
-                color: Theme.dim;
-                font-size: 13px;
-                overflow: elide;
+    if root.summary.covers.length > 0: stack := Rectangle {
+        property <length> side: min(154px, root.width * 0.28);
+        property <length> step: self.side * 0.21;
+        width: self.side * 1.16 + self.step * (root.summary.covers.length - 1);
+        min-height: self.side * 1.16;
+        for i in root.summary.covers.length: Rectangle {
+            property <int> place: root.summary.covers.length - 1 - i;
+            x: stack.side * 0.08 + self.place * stack.step;
+            y: (stack.height - self.height) / 2;
+            width: stack.side;
+            height: self.width;
+            transform-rotation: (self.place - (root.summary.covers.length - 1) / 2) * 11deg;
+            border-radius: 14px;
+            background: Theme.ground;
+            Art {
+                width: parent.width - 4px;
+                height: self.width;
+                source: root.art(root.summary.covers[parent.place], 0, root.rev);
             }
         }
     }
 }
 
-// The listening stats, as Android's (from History): whose plays and how far back, the plays in large type with
-// what else they count on plates, the listening day as 24 bars and when it peaks, then the top lists. A wide
-// window sets the plates beside the plays and the top lists two across.
+component ListeningDay inherits VerticalLayout {
+    in property <ListeningSummary> summary;
+    spacing: 4px;
+    SectionTitle { text: L10n.t("When you listen"); }
+    if root.summary.day != "": Text {
+        text: root.summary.day;
+        color: Theme.dim;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    if root.summary.curve != "": plot := Rectangle {
+        height: 128px;
+        property <length> inset: 9px;
+        property <length> span: self.width - 2 * self.inset;
+        property <length> peak-x: self.inset + self.span * root.summary.peak / 23;
+        Text {
+            x: clamp(plot.peak-x - self.width / 2, 0px, plot.width - self.width);
+            y: 1px;
+            text: (root.summary.peak < 10 ? "0" : "") + root.summary.peak + ":00";
+            color: Theme.accent;
+            font-weight: 600;
+            font-size: 14px;
+        }
+        line := Rectangle {
+            x: plot.inset;
+            y: 25px;
+            width: plot.span;
+            height: 78px;
+            Path {
+                width: 100%;
+                height: 100%;
+                fit: fill;
+                viewbox-width: 690;
+                viewbox-height: 100;
+                commands: root.summary.curve + " L690 100 L0 100 Z";
+                fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.18), Theme.accent.with-alpha(0.01));
+            }
+            Path {
+                width: 100%;
+                height: 100%;
+                fit: fill;
+                viewbox-width: 690;
+                viewbox-height: 100;
+                commands: root.summary.curve;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                fill: transparent;
+            }
+            Rectangle {
+                x: plot.peak-x - plot.inset - 0.5px;
+                width: 1px;
+                background: Theme.accent.with-alpha(0.24);
+            }
+            Rectangle {
+                x: plot.peak-x - plot.inset - self.width / 2;
+                y: -self.height / 2;
+                width: 12px;
+                height: self.width;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: Theme.ground;
+                background: Theme.accent;
+            }
+        }
+        for tick in [0, 6, 12, 18, 23]: Text {
+            x: plot.inset + plot.span * tick / 23 - self.width / 2;
+            y: line.y + line.height + 7px;
+            text: (tick < 10 ? "0" : "") + tick;
+            color: Theme.dim;
+            font-size: 12px;
+        }
+    }
+    Text {
+        text: root.summary.activity;
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+}
+
 component StatsView inherits Remembered {
     in property <[SketchPart]> sketch;
     in property <float> sketch-shown;
@@ -9942,12 +10015,7 @@ component StatsView inherits Remembered {
     in property <[string]> periods;
     in property <int> period;
     in property <bool> ready;
-    in property <string> plays;
-    in property <string> headline;
-    in property <string> note;
-    in property <[StatPlate]> plates;
-    in property <[float]> hours;
-    in property <string> habit;
+    in property <ListeningSummary> summary;
     in property <[TopList]> tops;
     in property <int> rev;
     pure callback art(string, int, int) -> image;
@@ -9956,6 +10024,7 @@ component StatsView inherits Remembered {
     property <length> gutter: Frame.gutter(self.width);
     property <bool> wide: self.width - 2 * self.gutter >= 880px;
     property <int> across: root.wide ? 2 : 1;
+    property <bool> has-activity: root.summary.activity != "";
     content-height: page.preferred-height;
     page := VerticalLayout {
         width: root.width;
@@ -9964,7 +10033,7 @@ component StatsView inherits Remembered {
         padding-top: Chrome.top-room + 8px;
         padding-bottom: 100px;
         HorizontalLayout {
-            padding-bottom: 18px;
+            padding-bottom: 8px;
             Text {
                 text: L10n.t("Listening");
                 color: Theme.text;
@@ -9972,29 +10041,45 @@ component StatsView inherits Remembered {
                 font-size: 34px;
                 font-weight: 700;
                 letter-spacing: -0.5px;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Chooser {
+                y: (parent.height - self.height) / 2;
+                options: root.sources;
+                chosen: root.source;
+                picked(i) => { root.source-chosen(i); }
             }
         }
         HorizontalLayout {
             alignment: start;
-            spacing: 8px;
-            padding-bottom: 30px;
-            for s[i] in root.sources: Chip {
-                text: s;
-                lit: i == root.source;
-                clicked => { root.source-chosen(i); }
-            }
-            Rectangle {
-                width: 17px;
-                Rectangle {
-                    width: 1px;
-                    height: 20px;
-                    background: Theme.hairline;
+            spacing: 28px;
+            padding-bottom: 12px;
+            for p[i] in root.periods: Rectangle {
+                height: 40px;
+                width: label.preferred-width;
+                accessible-role: tab;
+                accessible-label: p;
+                accessible-checkable: true;
+                accessible-checked: i == root.period;
+                accessible-action-default => { root.period-chosen(i); }
+                label := Text {
+                    text: p;
+                    color: i == root.period ? Theme.accent : hit.has-hover ? Theme.text : Theme.dim;
+                    font-size: 15px;
+                    font-weight: 600;
                 }
-            }
-            for p[i] in root.periods: Chip {
-                text: p;
-                lit: i == root.period;
-                clicked => { root.period-chosen(i); }
+                if i == root.period: Rectangle {
+                    y: parent.height - self.height;
+                    width: 30px;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                }
+                hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.period-chosen(i); }
+                }
             }
         }
         if root.sketch-shown > 0: Rectangle {
@@ -10007,100 +10092,74 @@ component StatsView inherits Remembered {
                 opacity: root.sketch-shown;
             }
         }
-        if root.ready && root.wide: HorizontalLayout {
-            opacity: root.answer;
-            spacing: 48px;
-            padding-bottom: 44px;
-            StatsHeadline {
-                width: 36%;
-                plays: root.plays;
-                headline: root.headline;
-                note: root.note;
-            }
-            StatPlates {
-                horizontal-stretch: 1;
-                plates: root.plates;
-            }
+        if root.ready && root.summary.warning: Text {
+            text: root.summary.note;
+            color: Theme.dim;
+            font-size: 14px;
+            wrap: word-wrap;
         }
-        if root.ready && !root.wide: VerticalLayout {
+        if root.ready: VerticalLayout {
             opacity: root.answer;
-            spacing: 20px;
-            padding-bottom: 36px;
-            StatsHeadline {
-                plays: root.plays;
-                headline: root.headline;
-                note: root.note;
-            }
-            StatPlates {
-                plates: root.plates;
-            }
-        }
-        // Twenty-four bars: the shape of a listening day says more than its busiest hour alone.
-        if root.ready && root.habit != "": VerticalLayout {
-            opacity: root.answer;
-            padding-bottom: 44px;
-            SectionTitle {
-                text: L10n.t("When you listen");
-            }
-            Rectangle {
-                height: 12px;
-            }
-            chart := Rectangle {
-                height: root.wide ? 150px : 104px;
-                property <length> step: self.width / 24;
-                property <length> bar: min(self.step * 0.62, 24px);
-                for share[h] in root.hours: Rectangle {
-                    x: h * chart.step + (chart.step - chart.bar) / 2;
-                    width: chart.bar;
-                    border-radius: self.width / 2;
-                    background: Theme.text.with-alpha(0.12);
-                    if share > 0: Rectangle {
-                        y: parent.height * (1 - share);
-                        height: parent.height * share;
-                        border-radius: parent.border-radius;
-                        background: Theme.text;
-                    }
+            padding-top: 12px;
+            padding-bottom: 20px;
+            spacing: 24px;
+            HorizontalLayout {
+                spacing: 48px;
+                ListeningTotals {
+                    width: root.wide && root.has-activity ? (parent.width - 48px) / 2 : parent.width;
+                    summary: root.summary;
+                    rev: root.rev;
+                    art(a, s, r) => { return root.art(a, s, r); }
+                }
+                if root.wide && root.has-activity: ListeningDay {
+                    horizontal-stretch: 1;
+                    summary: root.summary;
                 }
             }
             Rectangle {
-                height: 22px;
-                for tick in [0, 6, 12, 18, 23]: Text {
-                    x: tick * chart.step + (chart.step - self.width) / 2;
-                    y: 6px;
-                    text: (tick < 10 ? "0" : "") + tick;
-                    color: Theme.dim;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-            }
-            Text {
-                text: root.habit;
-                color: Theme.dim;
-                font-size: 14px;
+                height: 1px;
+                background: Theme.hairline;
             }
         }
-        for row in root.ready ? ceil(root.tops.length / root.across) : 0: top-row := HorizontalLayout {
+        if root.ready && !root.wide && root.has-activity && root.tops.length == 0: ListeningDay {
             opacity: root.answer;
-            property <int> at: row * root.across;
-            // Two across share the row evenly, whatever their names' widths.
-            property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
-            spacing: 48px;
-            padding-bottom: 32px;
-            TopColumn {
-                width: top-row.column;
-                list: root.tops[top-row.at];
-                rev: root.rev;
-                art(a, s, r) => { return root.art(a, s, r); }
+            summary: root.summary;
+        }
+        for row in root.ready ? ceil(root.tops.length / root.across) : 0: VerticalLayout {
+            top-row := HorizontalLayout {
+                opacity: root.answer;
+                property <int> at: row * root.across;
+                // Two across share the row evenly, whatever their names' widths.
+                property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
+                spacing: 48px;
+                padding-bottom: 32px;
+                TopColumn {
+                    width: top-row.column;
+                    list: root.tops[top-row.at];
+                    rev: root.rev;
+                    art(a, s, r) => { return root.art(a, s, r); }
+                }
+                if root.wide && top-row.at + 1 < root.tops.length: TopColumn {
+                    width: top-row.column;
+                    list: root.tops[top-row.at + 1];
+                    rev: root.rev;
+                    art(a, s, r) => { return root.art(a, s, r); }
+                }
+                if root.wide && top-row.at + 1 >= root.tops.length: Rectangle {
+                    horizontal-stretch: 1;
+                }
             }
-            if root.wide && top-row.at + 1 < root.tops.length: TopColumn {
-                width: top-row.column;
-                list: root.tops[top-row.at + 1];
-                rev: root.rev;
-                art(a, s, r) => { return root.art(a, s, r); }
+            if !root.wide && root.has-activity && row == 0: ListeningDay {
+                opacity: root.answer;
+                summary: root.summary;
+                padding-bottom: 32px;
             }
-            if root.wide && top-row.at + 1 >= root.tops.length: Rectangle {
-                horizontal-stretch: 1;
-            }
+        }
+        if root.ready && !root.summary.warning && root.summary.note != "": Text {
+            text: root.summary.note;
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
         }
     }
 }
@@ -10535,21 +10594,14 @@ export component AppWindow inherits Window {
     callback play-downloaded-artist(string, string, string);
     callback play-downloaded-playlist(string, string, bool);
     callback clear-history();
-    // The listening stats (view stats, opened from History): the chips of whose plays and how far back with the
-    // one chosen, whether the page is read, the plays and the words under them, the numbers on plates, the
-    // listening day (each hour's share of the busiest; no habit: nothing played) and the top lists.
+    // History opens Listening. Its source and period apply to the summary and every ranking.
     callback open-stats();
     in property <[string]> stats-sources;
     in property <int> stats-source;
     in property <[string]> stats-periods;
     in property <int> stats-period;
     in property <bool> stats-ready;
-    in property <string> stats-plays;
-    in property <string> stats-headline;
-    in property <string> stats-note;
-    in property <[StatPlate]> stats-plates;
-    in property <[float]> stats-hours;
-    in property <string> stats-habit;
+    in property <ListeningSummary> stats-summary;
     in property <[TopList]> stats-tops;
     callback stats-source-chosen(int);
     callback stats-period-chosen(int);
@@ -13741,12 +13793,7 @@ export component AppWindow inherits Window {
                         periods: root.stats-periods;
                         period: root.stats-period;
                         ready: root.stats-ready;
-                        plays: root.stats-plays;
-                        headline: root.stats-headline;
-                        note: root.stats-note;
-                        plates: root.stats-plates;
-                        hours: root.stats-hours;
-                        habit: root.stats-habit;
+                        summary: root.stats-summary;
                         tops: root.stats-tops;
                         rev: root.covers-rev;
                         art(a, s, r) => { return root.art(a, s, r); }
