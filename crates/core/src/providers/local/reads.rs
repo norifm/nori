@@ -84,20 +84,13 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             let starred = "AND starred=1 ORDER BY name_key";
             Page::StarredPage { v: Starred::new(artists(c, starred, [])?, albums(c, starred, [])?, songs(c, "AND starred=1 ORDER BY title_key", [])?) }
         }
-        Read::GenreList => {
-            let sql = format!(
-                "SELECT genre_each.value AS g, count(*), count(DISTINCT album_id) FROM items i, {} WHERE server=sid() AND kind=2 AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY g COLLATE NOCASE",
-                db::items::EACH_GENRE
-            );
-            let v = db::decoded(c.prepare_cached(&sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?, "local genres")?;
-            Page::Genres { v }
-        }
+        Read::GenreList => Page::Genres { v: genres(c, "i.server=sid()")? },
         Read::Search { query, songs: s, albums: a, artists: r } => {
             let mut v: SearchResult = db::search(c, &query, s.max(a).max(r).max(0) as u32)?;
             v.songs.truncate(s.max(0) as usize);
             v.albums.truncate(a.max(0) as usize);
             v.artists.truncate(r.max(0) as usize);
-            v.playlists = nori_library::search::matching_playlists(playlists(c)?.into_iter().map(|(list, _)| list).collect(), &query);
+            v.playlists = nori_library::search::matching_playlists(playlists(c)?, &query);
             Page::Found { v }
         }
         Read::SongPage { offset, count } => Page::Found { v: SearchResult { songs: songs(c, "ORDER BY title_key LIMIT ?1 OFFSET ?2", params![count, offset])?, ..Default::default() } },
@@ -107,10 +100,19 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             Page::Songs { v: songs(c, &format!("AND {} ORDER BY artist_key, album_key, disc_number, track LIMIT ?2 OFFSET ?3", db::items::has_genre("?1")), params![genre, count, offset])? }
         }
         Read::SongById { id } => Page::OneSong { v: songs(c, "AND id=?1", [&id])?.pop() },
-        Read::PlaylistList => Page::Playlists { v: playlists(c)?.into_iter().map(|(list, _)| list).collect() },
+        Read::PlaylistList => Page::Playlists { v: playlists(c)? },
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
-            let Some((list, songs)) = playlists(c)?.into_iter().find(|(l, _)| l.id == id) else { return Ok(None) };
-            Page::PlaylistPage { v: PlaylistDetail::new(list, songs) }
+            let Some(found) = found_playlists(c)?.into_iter().find(|p| nori_local::playlist::id(&p.path) == id) else { return Ok(None) };
+            let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
+            let mut listed = Vec::new();
+            let mut decoded = db::Undecodable::new("local playlist");
+            for key in &found.songs {
+                if let Some(song) = decoded.kept(st.query_row([key], |r| items::song(r, 0)).optional())?.flatten() {
+                    listed.push(song);
+                }
+            }
+            let list = summary(found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
+            Page::PlaylistPage { v: PlaylistDetail::new(list, listed) }
         }
         Read::FolderIndex => {
             let roots = if folders.is_empty() { common_folder(c)?.into_iter().collect() } else { folders.to_vec() };
@@ -125,6 +127,15 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
     Ok(Some(page))
 }
 
+pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {
+    let sql = format!(
+        "SELECT genre_each.value AS g, count(*), count(DISTINCT json_array(i.server, i.album_id)) FILTER (WHERE i.album_id IS NOT NULL)
+         FROM items i, {} WHERE {rows} AND kind=2 AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY g COLLATE NOCASE",
+        db::items::EACH_GENRE
+    );
+    db::decoded(c.prepare_cached(&sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?, "local genres")
+}
+
 fn album_songs(c: &Connection, id: &str) -> rusqlite::Result<Vec<Song>> {
     songs(c, "AND album_id=?1 ORDER BY disc_number, track, title_key", [id])
 }
@@ -135,21 +146,37 @@ fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Resu
     db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
 }
 
-/// The playlists the sync found, with their songs as the index has them.
-pub(crate) fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
-    let found: Vec<Found> = db::kv_get(c, PLAYLISTS)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+fn found_playlists(c: &Connection) -> Result<Vec<Found>> {
+    Ok(db::kv_get(c, PLAYLISTS)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+}
+
+fn summary(found: Found, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
+    let mut list = Playlist { id: nori_local::playlist::id(&found.path), name: found.name, ..Default::default() };
+    let mut count = 0;
+    for (duration, cover) in tracks {
+        count += 1;
+        list.duration = list.duration.saturating_add(duration);
+        list.cover_art = list.cover_art.or(cover);
+    }
+    list.song_count = Some(count);
+    list
+}
+
+/// Search and the playlist picker need metadata only. Read it once per playlist in
+/// playlist order, including repeated tracks, without constructing every Song.
+pub(crate) fn playlists(c: &Connection) -> Result<Vec<Playlist>> {
+    let found = found_playlists(c)?;
     let mut out = Vec::with_capacity(found.len());
-    for f in found {
-        let listed: Vec<Song> = f.songs.iter().filter_map(|id| songs(c, "AND id=?1", [id]).ok()?.pop()).collect();
-        let list = Playlist {
-            id: nori_local::playlist::id(&f.path),
-            name: f.name,
-            song_count: Some(listed.len() as u32),
-            duration: listed.iter().fold(0, |n, s| s.duration.saturating_add(n)),
-            cover_art: listed.iter().find_map(|s| s.cover_art.clone()),
-            ..Default::default()
-        };
-        out.push((list, listed));
+    if !found.is_empty() {
+        let mut st = c.prepare_cached(
+            "SELECT coalesce(i.duration,0), i.cover_art FROM json_each(?1) p CROSS JOIN items i
+             ON i.server=sid() AND i.kind=2 AND i.id=p.value ORDER BY p.key"
+        )?;
+        for f in found {
+            let ids = serde_json::to_string(&f.songs).expect("song ids are strings");
+            let rows = st.query_map([ids], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            out.push(summary(f, db::decoded(rows, "local playlist")?.into_iter()));
+        }
     }
     Ok(out)
 }

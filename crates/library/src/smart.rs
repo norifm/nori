@@ -609,7 +609,7 @@ pub fn tables(root: &Node) -> &'static str {
 pub fn run(c: &Connection, def: &Def, downloaded: &[String], offset: usize, limit: usize, count_all: bool, now_ms: i64) -> rusqlite::Result<(Vec<Song>, usize)> {
     let mut cp = Compiler { args: Vec::new(), downloaded, downloaded_arg: None, now_ms };
     let cond = cp.node(&def.root);
-    let from = format!("{} WHERE {} AND {cond}", tables(&def.root), mixes::SONGS);
+    let from = format!("{} WHERE {} AND {cond}", tables(&def.root), mixes::songs(c)?);
     let cap = def.limit.map(|l| l as usize);
     // A time budget needs the walk from the start; otherwise SQL skips to the page.
     let windowed = def.limit_ms.is_none();

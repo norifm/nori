@@ -232,6 +232,13 @@ pub enum LibraryState {
     At(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    All,
+    Files,
+    Changed,
+}
+
 /// The [`LibraryState`] read before the index's last full sync.
 const SYNCED_STATE: &str = "index.synced_state";
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
@@ -1178,6 +1185,68 @@ impl Client {
         self.resolvers()
     }
 
+    async fn sync_sources(&self, scan: Scan) -> NetResult<crate::IngestStats> {
+        struct Syncing<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Syncing<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        self.syncing.store(true, std::sync::atomic::Ordering::Release);
+        let _syncing = Syncing(&self.syncing);
+        let others = self.core.others();
+        if others.is_empty() {
+            return self.sync_source().await;
+        }
+        let _import = if self.core.is_group() { crate::copies::capture(&others) } else { None };
+        let mut total = crate::IngestStats::default();
+        let mut synced = false;
+        let mut err = None;
+        let add = |total: &mut crate::IngestStats, s: crate::IngestStats| {
+            total.artists += s.artists;
+            total.albums += s.albums;
+            total.songs += s.songs;
+            total.skipped_files += s.skipped_files;
+            total.pictures_failed += s.pictures_failed;
+        };
+        let doubted = scan == Scan::Changed && self.core.session.index_doubted();
+        let own = std::iter::once(self).filter(|c| !c.core.is_group());
+        for c in own.chain(others.iter().map(|(_, c)| &**c)) {
+            let r = c.core.rules();
+            if !r.indexed && !r.rescans {
+                continue;
+            }
+            if !r.rescans {
+                match scan {
+                    Scan::Files => continue,
+                    Scan::Changed if c.core.kv_get(SYNCED_STATE).is_some() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => continue,
+                    _ => {}
+                }
+            }
+            match c.sync_source().await {
+                Ok(s) => {
+                    add(&mut total, s);
+                    synced = true;
+                }
+                Err(e) => {
+                    err.get_or_insert(e);
+                }
+            }
+        }
+        if synced {
+            self.match_copies_again();
+            if self.core.is_group() {
+                let size = self.core.index_size()?;
+                total = crate::IngestStats { skipped_files: total.skipped_files, pictures_failed: total.pictures_failed, ..size };
+            }
+        }
+        match (synced, err) {
+            (true, _) => Ok(total),
+            (false, Some(e)) => Err(e),
+            (false, None) => self.sync_source().await,
+        }
+    }
+
     /// [`Provider::sync`] of this client's own source; the library's state read before it is kept once it
     /// succeeds, for [`Client::sync_due`] to compare with.
     async fn sync_source(&self) -> NetResult<crate::IngestStats> {
@@ -1187,7 +1256,15 @@ impl Client {
         if let Err(e) = self.index_playlists().await {
             crate::alog::info(&format!("offline index: a playlist could not be kept: {e}"));
         }
-        let synced = provider.sync(self).await?;
+        let synced = match provider.sync(self).await {
+            Ok(stats) => stats,
+            Err(error) => {
+                // A failed refresh can leave a partial index. Retry the state check
+                // on the next resume even if we just asked the server.
+                let _ = crate::db::kv_delete(&self.core.db.lock(), STATE_CHECKED);
+                return Err(error);
+            }
+        };
         if let Some(LibraryState::At(state)) = before {
             self.core.kv_put(SYNCED_STATE, &state);
         }
@@ -1219,60 +1296,20 @@ impl Client {
 
     /// Fills the offline index from the profile's source (and any other indexed sources it merges); what it holds after.
     pub async fn sync_library(&self) -> NetResult<crate::IngestStats> {
-        struct Syncing<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for Syncing<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, std::sync::atomic::Ordering::Release);
-            }
-        }
-        self.syncing.store(true, std::sync::atomic::Ordering::Release);
-        let _syncing = Syncing(&self.syncing);
-        let others = self.core.others();
-        if others.is_empty() {
-            return self.sync_source().await;
-        }
-        let mut total = crate::IngestStats::default();
-        let mut synced = false;
-        let mut err = None;
-        let add = |total: &mut crate::IngestStats, s: crate::IngestStats| {
-            total.artists += s.artists;
-            total.albums += s.albums;
-            total.songs += s.songs;
-            total.skipped_files += s.skipped_files;
-            total.pictures_failed += s.pictures_failed;
+        self.sync_sources(Scan::All).await
+    }
+
+    /// An automatic scan of device files must not force a full sync of every server in the group.
+    /// Without files, the caller has already checked the server with sync_due.
+    pub async fn sync_automatic(&self, offline: bool) -> NetResult<crate::IngestStats> {
+        let scan = if !self.core.any_rescans() {
+            Scan::All
+        } else if offline || self.transport.network() != crate::transport::Network::Unmetered {
+            Scan::Files
+        } else {
+            Scan::Changed
         };
-        let own_rules = self.core.rules();
-        if own_rules.indexed || own_rules.rescans {
-            match self.sync_source().await {
-                Ok(s) => {
-                    add(&mut total, s);
-                    synced = true;
-                }
-                Err(e) => err = Some(e),
-            }
-        }
-        for (_, c) in others {
-            let r = c.core.rules();
-            if r.indexed || r.rescans {
-                match c.sync_source().await {
-                    Ok(s) => {
-                        add(&mut total, s);
-                        synced = true;
-                    }
-                    Err(e) => {
-                        err.get_or_insert(e);
-                    }
-                }
-            }
-        }
-        if synced {
-            self.match_copies_again();
-        }
-        match (synced, err) {
-            (true, _) => Ok(total),
-            (false, Some(e)) => Err(e),
-            (false, None) => self.sync_source().await,
-        }
+        self.sync_sources(scan).await
     }
 
     /// Whether the offline index should be synced now: a library of files to read again, or a source
@@ -1280,10 +1317,13 @@ impl Client {
     /// asked at most once an hour, at once after a song would not play from its source; one still
     /// scanning is asked again next time. On a metered network a changed library waits.
     pub async fn sync_due(&self) -> bool {
+        if self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
         if self.core.any_rescans() {
             return true;
         }
-        if self.metered() || self.offline() || self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+        if self.transport.network() != crate::transport::Network::Unmetered {
             return false;
         }
         let doubted = self.core.session.index_doubted();

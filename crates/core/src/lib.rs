@@ -169,6 +169,21 @@ impl Account {
     }
 }
 
+/// SQLite counts this connection's writes separately from commits on other profiles' connections.
+fn db_revision(c: &Connection) -> rusqlite::Result<(u64, i64)> {
+    let version = c.prepare_cached("PRAGMA data_version")?.query_row([], |r| r.get(0))?;
+    Ok((c.total_changes(), version))
+}
+
+/// Keep just the opening page. Its SQL includes the sort, star filter and visible member rows.
+struct FirstSongs {
+    sql: String,
+    args: (u32, u32, u32),
+    revision: (u64, i64),
+    songs: Vec<Song>,
+    read: usize,
+}
+
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Core {
     /// The saved profile it is the core of, by what its rows are kept under (`settings::server_db_id`).
@@ -212,6 +227,9 @@ pub struct Core {
     provider: RwLock<providers::Installed>,
     /// The profile's other sources, in order (sources.rs).
     sources: RwLock<Vec<sources::Source>>,
+    recent: Mutex<Option<Arc<browse::Recent>>>,
+    first_songs: Mutex<Option<FirstSongs>>,
+    import_files: Mutex<Option<copies::ImportFiles>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
     /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
@@ -409,6 +427,9 @@ impl Core {
             rules_shown: RwLock::new(None),
             provider: RwLock::default(),
             sources: RwLock::default(),
+            recent: Mutex::default(),
+            first_songs: Mutex::default(),
+            import_files: Mutex::default(),
             album_lists: Mutex::default(),
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
@@ -450,6 +471,9 @@ impl Core {
             for (_, member) in self.others() {
                 let size = member.core.index_size()?;
                 (all.artists, all.albums, all.songs) = (all.artists + size.artists, all.albums + size.albums, all.songs + size.songs);
+            }
+            if let Some(view) = self.copy_view() {
+                all.songs = all.songs.saturating_sub(view.matched);
             }
             return Ok(all);
         }
@@ -589,7 +613,7 @@ impl Core {
         }
         let c = self.db.lock();
         if let Ok(Some(body)) = c
-            .prepare_cached("SELECT body FROM cache WHERE server=sid() AND key LIKE 'page:playlists%' ORDER BY ts DESC LIMIT 1")
+            .prepare_cached("SELECT body FROM cache WHERE server=sid() AND key GLOB 'page:playlists*' ORDER BY ts DESC LIMIT 1")
             .and_then(|mut st| rusqlite::OptionalExtension::optional(st.query_row([], |r| r.get::<_, Vec<u8>>(0))))
         {
             if let Some(v) = providers::subsonic::wire::playlists(&body) {
@@ -597,7 +621,7 @@ impl Core {
             }
         }
         if let Ok(local) = providers::local::reads::playlists(&c) {
-            out.extend(local.into_iter().map(|(list, _)| list));
+            out.extend(local);
         }
         search::distinct(out, Keyed::key)
     }
@@ -607,11 +631,30 @@ impl Core {
     pub(crate) fn songs_read(&self, sort: &str, descending: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32, limit: u32) -> Result<(Vec<Song>, usize)> {
         let sql = browse::songs_sql(self.indexed_members().as_deref(), sort, descending, starred_only, year_to > 0);
         let c = self.db.lock();
+        let args = (year_from, year_to, limit);
+        let revision = if offset == 0 && limit <= browse::SONG_PAGE { Some(db_revision(&c)?) } else { None };
+        if let Some(revision) = revision {
+            let cache = self.first_songs.lock();
+            if let Some(page) = cache.as_ref().filter(|p| p.revision == revision && p.args == args && p.sql == sql) {
+                return Ok((page.songs.clone(), page.read));
+            }
+        }
+
         let mut st = c.prepare_cached(&sql)?;
-        let map = |r: &rusqlite::Row| db::items::song(r, 0);
-        let rows: Vec<_> = if year_to > 0 { st.query_map(params![offset, limit, year_from, year_to], map)?.collect() } else { st.query_map(params![offset, limit], map)?.collect() };
-        let read = rows.len();
-        Ok((db::decoded(rows, "songs")?, read))
+        let mut rows = if year_to > 0 { st.query(params![offset, limit, year_from, year_to])? } else { st.query(params![offset, limit])? };
+        let mut songs = Vec::with_capacity(limit.min(browse::SONG_PAGE) as usize);
+        let mut decoded = db::Undecodable::new("songs");
+        let mut read = 0;
+        while let Some(row) = rows.next()? {
+            read += 1;
+            if let Some(song) = decoded.kept(db::items::song(row, 0))? {
+                songs.push(song);
+            }
+        }
+        if let Some(revision) = revision {
+            *self.first_songs.lock() = Some(FirstSongs { sql, args, revision, songs: songs.clone(), read });
+        }
+        Ok((songs, read))
     }
 
     /// The profile now plays from `ident` (a server and user); the library goes when that changed.
@@ -805,5 +848,7 @@ impl Core {
     }
 }
 
+#[cfg(test)]
+mod song_page_tests;
 #[cfg(test)]
 pub mod tests;

@@ -416,7 +416,7 @@ class Nori private constructor(private val context: Context) {
      * profile opens, and after a song would not play. Only files new or changed are read; nothing polls.
      */
     fun syncWhenDue() {
-        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncDue()) library.sync() } }
+        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncDue()) library.sync(automatic = true) } }
     }
 
     /**
