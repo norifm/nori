@@ -19,7 +19,7 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 ended: ok
 read_each ArtistIndex
-page artists [ar1] #5172220f52a6d47c
+page artists [ar1] #d28f3ca18026edba
 ended: ok
 asked getArtists&musicFolderId=7
 read_each AlbumById { id: "al1" }
@@ -27,15 +27,15 @@ page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 ended: ok
 asked getAlbum&id=al1
 read_each ArtistById { id: "ar1" }
-page artist ar1 [al1/2] [] #c5f5c1b4a09551fd
+page artist ar1 [al1/2] [] #ed0a8540860bac1d
 ended: ok
 asked getArtist&id=ar1
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1] #7a6131b19c6ed4d9
+page about Some("http://m") [ar1] #114f2b8b9e61028a
 ended: ok
 asked getArtistInfo2&id=ar1&count=10
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1] #7a6131b19c6ed4d9
+page about Some("http://m") [ar1] #114f2b8b9e61028a
 ended: ok
 asked getArtistInfo2&id=ar1&count=100
 read_each TopSongs { name: "A", id: Some("ar1") }
@@ -51,7 +51,7 @@ page playlist p1/0 [s1/200] #ab445dccc3827caf
 ended: ok
 asked getPlaylist&id=p1
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 ended: ok
 asked getStarred2&musicFolderId=7
 read_each GenreList
@@ -67,11 +67,11 @@ page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 asked getLyricsBySongId&id=s1&enhanced=true
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 asked getIndexes&musicFolderId=7
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 ended: ok
 asked getMusicDirectory&id=d1
 read_each HomeFeed
@@ -83,20 +83,20 @@ stored AlbumList { kind: Starred, size: 20, offset: 0, genre: None }: albums [al
 stored AlbumList { kind: ByGenre, size: 20, offset: 0, genre: Some("Rock") }: albums [al1/2,al2*/1] #f80d6a3fc90c4856 digest=true fresh=true
 stored AlbumsByYear { from: 2000, to: 2010, size: 20, offset: 0 }: albums [al1/2,al2*/1] #f80d6a3fc90c4856 digest=true fresh=true
 stored FavouriteAlbums { size: 20 }: albums [al1/2,al2*/1] #f80d6a3fc90c4856 digest=true fresh=true
-stored ArtistIndex: artists [ar1*] #36a088ceefece84f digest=true fresh=true
+stored ArtistIndex: artists [ar1*] #524d7b5ff3e9a4ce digest=true fresh=true
 stored AlbumById { id: "al1" }: album al1/2 [s1/200,s2*/180] #b0703678c3c59301 digest=true fresh=true
-stored ArtistById { id: "ar1" }: artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e digest=true fresh=true
-stored ArtistAbout { id: "ar1" }: about Some("http://m") [ar1*] #e4ee1867bd65c204 digest=true fresh=true
-stored SimilarArtists { id: "ar1" }: about Some("http://m") [ar1*] #e4ee1867bd65c204 digest=true fresh=true
+stored ArtistById { id: "ar1" }: artist ar1* [al1/2] [] #289bd2d14b12be79 digest=true fresh=true
+stored ArtistAbout { id: "ar1" }: about Some("http://m") [ar1*] #56d984585561955b digest=true fresh=true
+stored SimilarArtists { id: "ar1" }: about Some("http://m") [ar1*] #56d984585561955b digest=true fresh=true
 stored TopSongs { name: "A", id: Some("ar1") }: songs [s1/200] #9b14d5f9fdcab0e9 digest=true fresh=true
 stored PlaylistList: playlists [p1/Some(1)] #157a044edcfee51b digest=true fresh=true
 stored PlaylistById { id: "p1" }: playlist p1/0 [s1/200] #ab445dccc3827caf digest=true fresh=true
-stored StarredItems: starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2 digest=true fresh=true
+stored StarredItems: starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5 digest=true fresh=true
 stored GenreList: genres [Rock:9,Jazz:1] #51661f63a458e397 digest=true fresh=true
 stored RadioList: stations [r1] #1138e27d000362dc digest=true fresh=true
 stored LyricsBySong { song_id: "s1" }: lyrics synced=true lines=1 #6c8ce2a474f6df7e digest=true fresh=true
-stored FolderIndex: artists [d1] #4f8d48f95cd11634 digest=true fresh=true
-stored FolderById { id: "d1" }: folder d1 [d2] [s1/200] #34dd276bfdab1005 digest=true fresh=true
+stored FolderIndex: artists [d1] #e755180c645dccf9 digest=true fresh=true
+stored FolderById { id: "d1" }: folder d1 [d2] [s1/200] #3cddaaea946c4d42 digest=true fresh=true
 stored HomeFeed: feed  #ef0697f9bdeeb4b1 digest=true fresh=true
 == read again while fresh: nothing asked
 read_each AlbumList { kind: Newest, size: 20, offset: 0, genre: None }
@@ -115,19 +115,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #9b14d5f9fdcab0e9
@@ -139,7 +139,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1/200] #ab445dccc3827caf
 ended: ok
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -151,10 +151,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -176,19 +176,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #9b14d5f9fdcab0e9
@@ -200,7 +200,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1/200] #ab445dccc3827caf
 ended: ok
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -212,10 +212,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -259,19 +259,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al2*/1] #a98ea794bac83dcd
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #9b14d5f9fdcab0e9
@@ -283,7 +283,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1/200] #ab445dccc3827caf
 ended: ok
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -296,10 +296,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -348,18 +348,18 @@ ended: ok
 asked ping
 asked ping
 read_now Search { query: "a", songs: 5, albums: 5, artists: 5 }
-page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #ce0c1584342a9258
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #4dc56f020bcc11fb
 stored Search { query: "a", songs: 5, albums: 5, artists: 5 }: none digest=false fresh=false
 read_each Search { query: "a", songs: 5, albums: 5, artists: 5 }
-page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #ce0c1584342a9258
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #4dc56f020bcc11fb
 ended: ok
 asked search3&query=a&songCount=5&albumCount=5&artistCount=5&musicFolderId=7
 asked search3&query=a&songCount=5&albumCount=5&artistCount=5&musicFolderId=7
 read_now SongPage { offset: 0, count: 10 }
-page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #ce0c1584342a9258
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #4dc56f020bcc11fb
 stored SongPage { offset: 0, count: 10 }: none digest=false fresh=false
 read_each SongPage { offset: 0, count: 10 }
-page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #ce0c1584342a9258
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #4dc56f020bcc11fb
 ended: ok
 asked search3&query=&songCount=10&songOffset=0&albumCount=0&artistCount=0&musicFolderId=7
 asked search3&query=&songCount=10&songOffset=0&albumCount=0&artistCount=0&musicFolderId=7
@@ -455,15 +455,15 @@ page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 read_now FavouriteAlbums { size: 20 }
 page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 read_now ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 read_now AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 read_now ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 read_now ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 read_now SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 read_now TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #9b14d5f9fdcab0e9
 read_now PlaylistList
@@ -471,7 +471,7 @@ page playlists [p1/Some(1)] #157a044edcfee51b
 read_now PlaylistById { id: "p1" }
 page playlist p1/0 [s1/200] #ab445dccc3827caf
 read_now StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 read_now GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
 read_now RadioList
@@ -479,9 +479,9 @@ page stations [r1] #1138e27d000362dc
 read_now LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 read_now FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 read_now FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 read_now HomeFeed
 page feed  #ef0697f9bdeeb4b1
 kept sssssssssssssssssssF
@@ -524,19 +524,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2,al2*/1] #f80d6a3fc90c4856
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #b0703678c3c59301
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #9b14d5f9fdcab0e9
@@ -548,7 +548,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1/200] #ab445dccc3827caf
 ended: ok
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s2*/180] 1 #97f49197a082f5f2
+page starred [ar1*] [al2*/1] [s2*/180] 1 #ddc67209101b4ba5
 ended: ok
 read_each GenreList
 page genres [Pop:3] #1f6516e1210f60c6
@@ -561,10 +561,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1/200] #34dd276bfdab1005
+page folder d1 [d2] [s1/200] #3cddaaea946c4d42
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -575,7 +575,7 @@ star s1: ok
 asked star&id=s1
 kept FsFFsFssFFFFssFFFFFF
 read_each StarredItems
-page starred [ar1*] [al2*/1] [s1*/200,s2*/180] 2 #56d0a20aea5dca14
+page starred [ar1*] [al2*/1] [s1*/200,s2*/180] 2 #9115aecf5006158b
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
@@ -592,14 +592,14 @@ asked unstar&albumId=al2
 kept FsFFsFssFFFFssFFFFFF
 stored FavouriteAlbums { size: 20 }: albums [al1/2] #752510361db61ddf digest=true fresh=false
 stored AlbumList { kind: Starred, size: 20, offset: 0, genre: None }: albums [al1/2,al2/1] #d46cdf69d506f04e digest=true fresh=false
-stored StarredItems: starred [ar1*] [] [s1*/200,s2*/180] 2 #dfc0b08a4bf6cc37 digest=true fresh=false
+stored StarredItems: starred [ar1*] [] [s1*/200,s2*/180] 2 #3f4e3e7fa73eb90f digest=true fresh=false
 == offline: a heart is queued and the favourites show it
 star s9: ok
 pending 1
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
-stored StarredItems: starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c digest=true fresh=false
+stored StarredItems: starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf digest=true fresh=false
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
@@ -625,7 +625,7 @@ asked star&id=s9
 asked createPlaylist&name=x&songId=s1
 asked scrobble&id=s1&submission=true&time=5
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 asked getStarred2&musicFolderId=7
 == each write and what it leaves kept
@@ -645,19 +645,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -669,7 +669,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -681,10 +681,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -708,19 +708,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -732,7 +732,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -744,10 +744,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -771,19 +771,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -795,7 +795,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -807,10 +807,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -834,19 +834,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -858,7 +858,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -870,10 +870,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -897,19 +897,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -921,7 +921,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -933,10 +933,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -960,19 +960,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -984,7 +984,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -996,10 +996,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1023,19 +1023,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1047,7 +1047,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1059,10 +1059,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1086,19 +1086,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1110,7 +1110,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1122,10 +1122,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1149,19 +1149,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1173,7 +1173,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1185,10 +1185,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1212,19 +1212,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1236,7 +1236,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1248,10 +1248,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1275,19 +1275,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1299,7 +1299,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1311,10 +1311,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1338,19 +1338,19 @@ read_each FavouriteAlbums { size: 20 }
 page albums [al1/2] #752510361db61ddf
 ended: ok
 read_each ArtistIndex
-page artists [ar1*] #36a088ceefece84f
+page artists [ar1*] #524d7b5ff3e9a4ce
 ended: ok
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #ffe56872c9885968
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #e74ee2fc0c2ccf7e
+page artist ar1* [al1/2] [] #289bd2d14b12be79
 ended: ok
 read_each ArtistAbout { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each SimilarArtists { id: "ar1" }
-page about Some("http://m") [ar1*] #e4ee1867bd65c204
+page about Some("http://m") [ar1*] #56d984585561955b
 ended: ok
 read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #8849f3c45ed7a1ee
@@ -1362,7 +1362,7 @@ read_each PlaylistById { id: "p1" }
 page playlist p1/0 [s1*/200] #988b16d587c5b76e
 ended: ok
 read_each StarredItems
-page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #5e432a2503eb820c
+page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #777a0866e3412edf
 ended: ok
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
@@ -1374,10 +1374,10 @@ read_each LyricsBySong { song_id: "s1" }
 page lyrics synced=true lines=1 #6c8ce2a474f6df7e
 ended: ok
 read_each FolderIndex
-page artists [d1] #4f8d48f95cd11634
+page artists [d1] #e755180c645dccf9
 ended: ok
 read_each FolderById { id: "d1" }
-page folder d1 [d2] [s1*/200] #bbda1fcce28695b9
+page folder d1 [d2] [s1*/200] #4f669b99b6520a80
 ended: ok
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
@@ -1386,7 +1386,7 @@ ended: ok
 star refused: ok
 asked unstar&id=s2
 kept FsFFsFssFFFFssFFFFFF
-stored StarredItems: starred [ar1*] [] [s1*/200,s9*/90] 2 #6fc212db40fad603 digest=true fresh=false
+stored StarredItems: starred [ar1*] [] [s1*/200,s9*/90] 2 #b30e08d5949740f4 digest=true fresh=false
 == Home's refresh drops the lists
 kept -----FssFFF-s-FFFFFs
 == a page the server no longer has is dropped
