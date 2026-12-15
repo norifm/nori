@@ -405,9 +405,10 @@ mod tests {
         assert_eq!(titles(&v.songs), ["Down", "Opening"]);
 
         let Page::Artists { v: roots } = read(&c, Read::FolderIndex) else { panic!() };
-        assert_eq!(roots.len(), 1);
+        assert_eq!(roots.iter().map(crate::Artist::holds_folders).collect::<Vec<_>>(), [Some(true)], "a root says it holds folders");
         let Page::DirectoryPage { v: top } = read(&c, Read::FolderById { id: roots[0].id.clone() }) else { panic!() };
         assert_eq!((top.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), top.songs.len()), (vec!["Ann", "Hits"], 0), "folders without music are left out");
+        assert_eq!(top.folders[1].holds_folders(), Some(false), "a folder of songs only says so before it is read");
         let Page::DirectoryPage { v: hits } = read(&c, Read::FolderById { id: top.folders[1].id.clone() }) else { panic!() };
         assert_eq!(titles(&hits.songs), ["Up", "Down"]);
     }

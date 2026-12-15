@@ -1,10 +1,11 @@
 //! The open server profile (nori-host's session), its reports worded as [`Msg`]s for the UI thread, and
 //! the pages' reads.
 
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use nori_core::cache_policy::{Page, Read};
 use nori_core::lyrics_follow::LyricsNow;
@@ -74,6 +75,9 @@ pub enum Msg {
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
     PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),
+    /// Folders the Folders tree read ahead ([`Session::read_ahead`]), each by source and id; None for one
+    /// that could not be read.
+    FolderAhead(Vec<(Option<String>, String, Option<Box<nori_core::Directory>>)>),
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
@@ -288,6 +292,34 @@ pub struct Session {
     pub id: u64,
     host: nori_host::session::Session,
     tx: Tx,
+    ahead: Arc<Mutex<Ahead>>,
+}
+
+/// The folders still to read ahead, by source and id, whether a thread is reading them, those read
+/// already (a list asked again before the tree heard of the last answers names those again), and when
+/// the tree was last used ([`Session::folders_used`]).
+#[derive(Default)]
+struct Ahead {
+    queue: VecDeque<(Option<String>, String)>,
+    reading: bool,
+    read: HashSet<(Option<String>, String)>,
+    used: Option<std::time::Instant>,
+}
+
+/// How long the Folders tree is left alone before folders are read ahead: a folder opened right after
+/// another is unfolded finds the server free, not reading the one before it.
+const AHEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long answers read ahead gather before the window is told, so it redraws once for them: kept and
+/// local folders answer in a millisecond, and a folder of a thousand is a thousand redraws of both panes
+/// otherwise. A slower answer, from the server, goes on its own.
+const AHEAD_GATHER: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What is still to be read ahead is not read for a closed profile.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).queue.clear();
+    }
 }
 
 impl std::ops::Deref for Session {
@@ -331,6 +363,7 @@ impl Session {
             #[cfg(target_os = "macos")]
             widgets: crate::macos_widgets::start(host.clone(), tx.clone(), id),
             id, host, tx,
+            ahead: Arc::default(),
         })
     }
 
@@ -374,6 +407,63 @@ impl Session {
                 })
             }
         }
+    }
+
+    /// The Folders tree was used: reading ahead waits until it is left alone ([`AHEAD_AFTER`]).
+    pub fn folders_used(&self) {
+        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).used = Some(std::time::Instant::now());
+    }
+
+    /// Reads `folders` (by source and id) in the background, in order and one at a time, in place of
+    /// those still waiting from before, each answer coming as [`Msg::FolderAhead`]: the Folders tree
+    /// learns which folders hold folders before they are opened. One at a time, so a long list costs the
+    /// server no burst, only once the tree is left alone ([`Session::folders_used`]), and an empty list
+    /// while a folder opened is read leaves the server to that read; folders folded away, or a tab left,
+    /// are dropped by the next call. Kept a day ([`Client::folder_ahead`]).
+    pub fn read_ahead(&self, folders: Vec<(Option<String>, String)>) {
+        let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
+        let ahead = &mut *ahead;
+        ahead.queue = folders.into_iter().filter(|f| !ahead.read.contains(f)).collect();
+        if ahead.reading || ahead.queue.is_empty() {
+            return;
+        }
+        ahead.reading = true;
+        let (state, client, send) = (self.ahead.clone(), self.client.clone(), self.sender());
+        nori_host::spawn("nori-read-ahead", move || {
+            let (mut gathered, mut since) = (Vec::new(), std::time::Instant::now());
+            let tell = |gathered: &mut Vec<_>| {
+                if !gathered.is_empty() {
+                    send(Msg::FolderAhead(std::mem::take(gathered)));
+                }
+            };
+            loop {
+                let next = {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(wait) = guard.used.and_then(|at| AHEAD_AFTER.checked_sub(at.elapsed())).filter(|w| !w.is_zero()) {
+                        drop(guard);
+                        tell(&mut gathered);
+                        std::thread::sleep(wait);
+                        continue;
+                    }
+                    let ahead = &mut *guard;
+                    let next = std::iter::from_fn(|| ahead.queue.pop_front()).find(|f| !ahead.read.contains(f));
+                    ahead.reading = next.is_some();
+                    if let Some(f) = &next {
+                        ahead.read.insert(f.clone());
+                    }
+                    next
+                };
+                let Some((source, id)) = next else { return tell(&mut gathered) };
+                if gathered.is_empty() {
+                    since = std::time::Instant::now();
+                }
+                let read = block_on(client.clone().folder_ahead(source.clone(), id.clone()));
+                gathered.push((source, id, read.ok().flatten().map(Box::new)));
+                if since.elapsed() >= AHEAD_GATHER {
+                    tell(&mut gathered);
+                }
+            }
+        });
     }
 
     /// Requests a cover at `px` square, with its page colours where `colours`, derived off this thread; its

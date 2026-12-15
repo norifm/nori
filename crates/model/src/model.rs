@@ -555,12 +555,31 @@ pub struct Artist {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source: Option<String>,
+    /// For a folder, the songs it holds itself, not those in its folders, where the source says (the
+    /// device's folders, counted as listed); see [`Artist::folder_items`]. A name of nori's own: no
+    /// server sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub folder_song_count: Option<u32>,
 }
 
 impl Artist {
     /// A provider's artist, not yet in the library.
     pub fn is_provider(&self) -> bool {
         self.is_external || is_provider_id(&self.id)
+    }
+
+    /// For a folder ([`Directory::folders`], `Read::FolderIndex`): whether it holds folders, by the
+    /// count of them its listing gives as `album_count`. None when only reading it would tell, as
+    /// with a Subsonic folder's subfolders.
+    pub fn holds_folders(&self) -> Option<bool> {
+        self.album_count.map(|n| n > 0)
+    }
+
+    /// For a folder: how many items it holds, its folders and its own songs, as
+    /// [`Directory::item_count`] counts them once it is read; None when only reading it would tell.
+    pub fn folder_items(&self) -> Option<usize> {
+        Some(self.album_count? as usize + self.folder_song_count? as usize)
     }
 }
 
@@ -658,14 +677,21 @@ pub struct DiscTitle {
     pub title: String,
 }
 
-/// One level of the server's folder tree.
-#[derive(Debug, Clone, Default)]
+/// One level of the server's folder tree. A folder in it is an [`Artist`]; see [`Artist::holds_folders`].
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Directory {
     pub id: String,
     pub name: String,
     pub folders: Vec<Artist>,
     pub songs: Vec<Song>,
+}
+
+impl Directory {
+    /// How many items it holds, as a folder's row counts them: its folders and its songs.
+    pub fn item_count(&self) -> usize {
+        self.folders.len() + self.songs.len()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -82,6 +82,12 @@ pub enum Ask {
         #[serde(default)]
         source: Option<String>,
     },
+    /// A folder read ahead for the tree's arrows, as [`Ask::Folder`] answers it (`Client::folder_ahead`).
+    FolderAhead {
+        id: String,
+        #[serde(default)]
+        source: Option<String>,
+    },
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
     /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
     Songs {
@@ -131,7 +137,7 @@ impl Ask {
             Ask::Genres { .. } => Read::GenreList,
             Ask::Folders => Read::FolderIndex,
             Ask::Folder { id, .. } => Read::FolderById { id },
-            Ask::Albums { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
+            Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -402,13 +408,17 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let mut last = None;
             client.read_each(Read::FolderIndex, |p| last = Some(p)).await.map_err(net_error)?;
             let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
-            let folders: Vec<Value> = v.iter().map(|f| json!({ "id": f.id, "name": f.name, "source": f.source })).collect();
+            let folders: Vec<Value> = v.iter().map(folder).collect();
             return Ok(json!({ "folders": folders }));
         }
         Ask::Folder { id, source } => {
             let mut last = None;
             client.clone().read_each_in(source, Read::FolderById { id }, |p| last = Some(p)).await.map_err(net_error)?;
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
+        }
+        Ask::FolderAhead { id, source } => {
+            let dir = client.clone().folder_ahead(source, id).await.map_err(net_error)?;
+            return Ok(dir.map_or(Value::Null, |v| page(client, Page::DirectoryPage { v })));
         }
         Ask::Genres { sort, reversed } => {
             let mut last = None;
@@ -549,6 +559,12 @@ fn albums(core: &Core, v: &[Album]) -> Value {
     v.iter().map(|a| album(core, a)).collect()
 }
 
+/// A folder of the tree, with whether it holds folders and how many items, where its listing says (null:
+/// only reading it tells).
+fn folder(f: &Artist) -> Value {
+    json!({ "id": f.id, "name": f.name, "source": f.source, "holdsFolders": f.holds_folders(), "items": f.folder_items() })
+}
+
 fn artists(core: &Core, v: &[Artist]) -> Value {
     v.iter().map(|a| artist(core, a)).collect()
 }
@@ -619,7 +635,8 @@ fn page(client: &Client, p: Page) -> Value {
         Page::DirectoryPage { v } => json!({
             "id": v.id,
             "name": v.name,
-            "folders": v.folders.iter().map(|f| json!({ "id": f.id, "name": f.name, "source": f.source })).collect::<Value>(),
+            "items": v.item_count(),
+            "folders": v.folders.iter().map(folder).collect::<Value>(),
             "songs": songs(core, &v.songs),
         }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),

@@ -258,6 +258,7 @@ pub fn artist(r: &Row, at: usize) -> rusqlite::Result<Artist> {
         starred: flag(r, g(5))?,
         is_external: flag(r, g(6))?,
         source: None,
+        folder_song_count: None,
     };
     Ok(in_source(artist, r.get_ref(g(7))?.as_str_or_null()?))
 }
