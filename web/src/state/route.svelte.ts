@@ -1,6 +1,7 @@
 // The page shown, by its address (`#/album/<id>`): read from the hash whenever it changes.
 
 import { ui } from "./ui.svelte";
+import { ITEM } from "./items";
 import type { Kept } from "./types";
 
 /** Pages under the Library tab on a phone. */
@@ -55,8 +56,56 @@ class Route {
 
 export const route = new Route();
 route.read();
+
+// Where each step of the history was left, kept on its entry: the page's scroll and the item that had the
+// focus (its place among the page's items), so Back and Forward find the page as it was, as the desktop's
+// do. A new step starts at the top. Kept a little after the page moves, and at once on a press, which may
+// be the one leaving it.
+history.scrollRestoration = "manual";
+let keeping: ReturnType<typeof setTimeout> | undefined;
+function keepNow() {
+  clearTimeout(keeping);
+  keeping = undefined;
+  const main = document.getElementById("main");
+  if (!main) return;
+  const focused = document.activeElement;
+  const item = focused instanceof HTMLElement && main.contains(focused) ? [...main.querySelectorAll(ITEM)].indexOf(focused) : -1;
+  try {
+    history.replaceState({ ...history.state, scroll: main.scrollTop, item }, "");
+  } catch {
+    // A browser's cap on how often an entry changes: the next keeps it.
+  }
+}
+const keepSoon = () => (keeping ??= setTimeout(keepNow, 300));
+const keepPressed = () => keeping !== undefined && keepNow();
+addEventListener("scroll", keepSoon, { capture: true, passive: true });
+addEventListener("focusin", keepSoon);
+addEventListener("pointerdown", keepPressed, { capture: true });
+addEventListener("keydown", keepPressed, { capture: true });
+
+/** Scrolls the page back to `scroll` and gives item `item` the focus again, once the page has drawn that far;
+ * three seconds at most. */
+function restore(scroll: number, item: number) {
+  let tries = 0;
+  const again = () => {
+    const main = document.getElementById("main");
+    if (!main) return;
+    main.scrollTop = scroll;
+    const reached = Math.abs(main.scrollTop - scroll) < 2;
+    const el = item >= 0 ? main.querySelectorAll<HTMLElement>(ITEM)[item] : undefined;
+    if (reached && (item < 0 || el)) return el?.focus({ preventScroll: true });
+    if (tries++ < 60) setTimeout(again, 50);
+  };
+  again();
+}
+
 addEventListener("hashchange", () => {
+  // What was pending was the page left's, kept on its entry already at the press that left it.
+  clearTimeout(keeping);
+  keeping = undefined;
   route.read();
+  const kept = history.state as { scroll?: number; item?: number } | null;
+  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1);
   scrollTo(0, 0);
   document.getElementById("main")?.scrollTo(0, 0);
 });
