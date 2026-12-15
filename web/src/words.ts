@@ -207,11 +207,11 @@ export const W = localized({
   /** The songs list's orders, by the core's names (`song_sorts`). */
   songSorts: { TITLE: "Title", ARTIST: "Artist", ALBUM: "Album", YEAR: "Year", ADDED: "Added", RECENT: "Played", PLAYS: "Most played", LONGEST: "Longest" } as Record<string, string>,
   /** The artists list's orders, by the core's names (`artist_sorts`). */
-  artistSorts: { name: "Name", recent: "Played", frequent: "Most played" } as Record<string, string>,
+  artistSorts: { name: "Name", recent: "Played", frequent: "Most played", favorite: "Favorites" } as Record<string, string>,
   /** The All page's orders, by the core's names (`library_sorts`). */
   librarySorts: { favorite: "Favorites", recent: "Played", frequent: "Most played", name: "Name", random: "Random" } as Record<string, string>,
   /** The playlists list's orders, by the core's names (`playlist_sorts`). */
-  playlistSorts: { name: "Name", recent: "Played" } as Record<string, string>,
+  playlistSorts: { name: "Name", recent: "Played", favorite: "Favorites" } as Record<string, string>,
   /** The genres list's orders, by the core's names (`genre_sorts`). */
   genreSorts: { songs: "Songs", name: "Name" } as Record<string, string>,
   noLibrarySongs: "Your library has no songs yet",

@@ -1244,12 +1244,14 @@ class Say(private val r: Resources) {
         ArtistSort.BY_NAME -> name
         ArtistSort.RECENT -> r.getString(R.string.sort_played)
         ArtistSort.FREQUENT -> r.getString(R.string.sort_most_played)
+        ArtistSort.FAVORITE -> starredFavourites
     }
 
     /** One of the playlists list's orders (`browse::playlist_sorts`). */
     fun playlistSort(s: PlaylistSort): String = when (s) {
         PlaylistSort.BY_NAME -> name
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
+        PlaylistSort.FAVORITE -> starredFavourites
     }
 
     /** One of the All page's orders (`browse::library_sorts`). */

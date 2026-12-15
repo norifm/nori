@@ -314,23 +314,26 @@ pub fn album_sorts() -> Vec<AlbumSort> {
     ]
 }
 
-/// The artists list's orders: alphabetical, last listened, or most played.
+/// The artists list's orders: alphabetical, last listened, most played, or the favorites first (the
+/// newest starred first, then the last listened, as the All page's Favorite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ArtistSort {
     ByName,
     Recent,
     Frequent,
+    Favorite,
 }
 
 impl ArtistSort {
-    const ALL: [ArtistSort; 3] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent];
+    const ALL: [ArtistSort; 4] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent, ArtistSort::Favorite];
 
     pub fn name(self) -> &'static str {
         match self {
             ArtistSort::ByName => "name",
             ArtistSort::Recent => "recent",
             ArtistSort::Frequent => "frequent",
+            ArtistSort::Favorite => "favorite",
         }
     }
 
@@ -350,25 +353,28 @@ pub fn artist_sorts() -> Vec<ArtistSort> {
 pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
     match sort {
         ArtistSort::ByName => SortDirection::Ascending,
-        ArtistSort::Recent | ArtistSort::Frequent => SortDirection::Descending,
+        ArtistSort::Recent | ArtistSort::Frequent | ArtistSort::Favorite => SortDirection::Descending,
     }
 }
 
-/// The playlists list's orders: alphabetical, or last listened.
+/// The playlists list's orders: alphabetical, last listened, or the favorites first (the pinned, then
+/// those saved to the account, then the last listened, as the All page's Favorite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PlaylistSort {
     ByName,
     Recent,
+    Favorite,
 }
 
 impl PlaylistSort {
-    const ALL: [PlaylistSort; 2] = [PlaylistSort::ByName, PlaylistSort::Recent];
+    const ALL: [PlaylistSort; 3] = [PlaylistSort::ByName, PlaylistSort::Recent, PlaylistSort::Favorite];
 
     pub fn name(self) -> &'static str {
         match self {
             PlaylistSort::ByName => "name",
             PlaylistSort::Recent => "recent",
+            PlaylistSort::Favorite => "favorite",
         }
     }
 
@@ -388,7 +394,7 @@ pub fn playlist_sorts() -> Vec<PlaylistSort> {
 pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
     match sort {
         PlaylistSort::ByName => SortDirection::Ascending,
-        PlaylistSort::Recent => SortDirection::Descending,
+        PlaylistSort::Recent | PlaylistSort::Favorite => SortDirection::Descending,
     }
 }
 

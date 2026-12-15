@@ -2064,6 +2064,7 @@ pub fn artist_sort(sort: nori_core::browse::ArtistSort) -> &'static str {
         ArtistSort::ByName => tr("Name"),
         ArtistSort::Recent => tr("Played"),
         ArtistSort::Frequent => tr("Most played"),
+        ArtistSort::Favorite => tr("Favorites"),
     }
 }
 
@@ -2073,6 +2074,7 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     match sort {
         PlaylistSort::ByName => tr("Name"),
         PlaylistSort::Recent => tr("Played"),
+        PlaylistSort::Favorite => tr("Favorites"),
     }
 }
 

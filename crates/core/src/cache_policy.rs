@@ -503,6 +503,7 @@ impl Client {
         let mut page = match (read, page) {
             (_, Page::StarredPage { v }) => {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
+                *self.core.artists_starred.lock() = v.artists.iter().filter_map(|a| Some((a.id.clone(), a.starred_at?))).collect();
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
             }
             (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },

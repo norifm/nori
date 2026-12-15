@@ -200,6 +200,9 @@ pub struct Core {
     stars: Mutex<stars::Marks>,
     /// The favourites the source listed last, under this session's marks.
     listed: Mutex<stars::Ids>,
+    /// When each artist the source listed last among the favourites was starred, by id, where it said:
+    /// the artists list, which lists no dates, goes by them in its Favorite order.
+    artists_starred: Mutex<std::collections::HashMap<String, i64>>,
     /// The favourites kept on this device (favorites.rs).
     here: Mutex<stars::Ids>,
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
@@ -415,6 +418,7 @@ impl Core {
             board: Mutex::new(board),
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),
+            artists_starred: Mutex::default(),
             here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),

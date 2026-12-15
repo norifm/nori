@@ -123,6 +123,18 @@ fn album_key(a: &Album) -> (&Option<String>, &str) {
     (&a.source, &a.id)
 }
 
+/// `playlists` in the Favorite order, whole: the pinned (`pins`, of profile `profile`) in their order, then
+/// those saved to the account, then by last listen (`played`), turned around when `reversed`.
+pub fn playlists_favorite_first(playlists: Vec<Playlist>, pins: &[ItemKey], profile: &str, reversed: bool, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
+    ranked(playlists, LibrarySort::Favorite, reversed, 0, |p| Rank {
+        name: Cow::Borrowed(&p.name),
+        pin: pins.iter().position(|k| *k == playlist_pin(p, profile)),
+        starred: p.starred == Some(true),
+        played: played(p),
+        ..Default::default()
+    })
+}
+
 /// The playlists shelf of `playlists`: under Favorite the pinned (`pins`, of profile `profile`) lead in
 /// their order, then those saved to the account; `played` is a playlist's last listen.
 pub fn overview_playlists(playlists: Vec<Playlist>, pins: &[ItemKey], profile: &str, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {

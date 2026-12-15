@@ -790,12 +790,22 @@ impl Core {
         }
         let history = self.recent(true)?;
         let plays = &history.artists;
+        if sort == ArtistSort::Favorite {
+            let dates = self.artists_starred.lock().clone();
+            return Ok(crate::overview::ranked(artists, LibrarySort::Favorite, reversed, 0, |a| crate::overview::Rank {
+                name: std::borrow::Cow::Borrowed(&a.name),
+                starred: self.starred(crate::client::Starrable::Artist, &a.id, a.starred),
+                starred_at: a.starred_at.or_else(|| dates.get(&a.id).copied()),
+                played: plays.of(a).0,
+                ..Default::default()
+            }));
+        }
         let metric = |a: &crate::Artist| {
             let (ts, plays) = plays.of(a);
             match sort {
                 ArtistSort::Recent => ts as u64,
                 ArtistSort::Frequent => plays,
-                ArtistSort::ByName => 0,
+                ArtistSort::ByName | ArtistSort::Favorite => 0,
             }
         };
         artists.sort_by(|a, b| {
@@ -819,6 +829,11 @@ impl Core {
             return Ok(playlists);
         }
         let played = self.playlists_played()?;
+        if sort == PlaylistSort::Favorite {
+            let pins = self.session.settings.prefs(|p| p.pinned_playlists.clone());
+            let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
+            return Ok(crate::overview::playlists_favorite_first(playlists, &pins, &self.id, reversed, at));
+        }
         playlists.sort_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
@@ -1396,6 +1411,29 @@ pub(crate) mod tests {
         assert!(mix[0].id == "a" && mix.iter().all(|s| s.id != "b"), "an instant mix");
         let albums: Vec<String> = core.albums_indexed(AlbumSort::ByName, false, 0, 50).unwrap().into_iter().map(|a| a.id).collect();
         assert_eq!(albums, ["al-a"]);
+    }
+
+    /// Artists and playlists in their Favorite order: the favorites first, the newest starred (or the
+    /// pinned) leading, then the last listened, then the rest by name.
+    #[test]
+    fn artists_and_playlists_put_the_favorites_first() {
+        let session: std::sync::Arc<nori_queue::Session> = Default::default();
+        session.settings.open("").unwrap();
+        let core = Core::new(String::new(), "t".into(), session).unwrap();
+        let artist = |id: &str, name: &str, starred: bool| crate::Artist { id: id.into(), name: name.into(), starred, ..Default::default() };
+        let artists = vec![artist("a", "Air", false), artist("b", "Bjork", true), artist("c", "Cocteau Twins", true), artist("d", "Daft Punk", false)];
+        // The favorites' read dated them; the artists list says only that they are starred.
+        *core.artists_starred.lock() = [("b".to_string(), 100), ("c".to_string(), 200)].into();
+        let ids = |v: Vec<crate::Artist>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.artists_in_order(artists.clone(), ArtistSort::Favorite, false).unwrap()), ["c", "b", "a", "d"]);
+        assert_eq!(ids(core.artists_in_order(artists, ArtistSort::Favorite, true).unwrap()), ["b", "c", "a", "d"], "the oldest favorite first");
+
+        let playlist = |id: &str, name: &str| crate::Playlist { id: id.into(), name: name.into(), ..Default::default() };
+        let playlists = vec![playlist("p1", "Alpha"), playlist("p2", "Beta"), playlist("p3", "Gamma"), crate::Playlist { starred: Some(true), ..playlist("p4", "Saved") }];
+        core.pin_playlist("p3".into(), crate::sources::PlaylistAt::Source { source: None }, true);
+        core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'p2', 2000)", []).unwrap();
+        let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.playlists_in_order(playlists, PlaylistSort::Favorite, false).unwrap()), ["p3", "p4", "p2", "p1"]);
     }
 
     #[test]
