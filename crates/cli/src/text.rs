@@ -1577,6 +1577,11 @@ pub fn search_title(t: crate::app::SearchTitle) -> &'static str {
 }
 
 /// A decade by its first year: "1990s".
+/// The decades, as a heading.
+pub fn decades() -> &'static str {
+    tr("Decades")
+}
+
 pub fn decade(start: u32) -> String {
     format!("{start}s")
 }
@@ -1863,7 +1868,6 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Edit(nori_core::menus::PlaylistEdit::Remove) => tr("Remove from playlist").into(),
         MenuAct::EditPlaylist => edit_playlist().into(),
         MenuAct::DeletePlaylist => tr("Delete playlist").into(),
-        MenuAct::LibraryPin(on) => if *on { pin() } else { unpin() }.into(),
         MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
         MenuAct::Plugin(e, _) => e.label.clone(),
     }
@@ -2713,26 +2717,6 @@ pub fn on() -> &'static str {
 }
 pub fn off() -> &'static str {
     tr("Off")
-}
-
-/// What an item on the All list is, beside its name.
-pub fn library_item_kind(kind: nori_core::browse::LibraryKind) -> &'static str {
-    use nori_core::browse::LibraryKind;
-    match kind {
-        LibraryKind::Playlists => tr("Playlist"),
-        LibraryKind::Albums => tr("Album"),
-        LibraryKind::Artists => tr("Artist"),
-    }
-}
-
-pub fn pinned() -> &'static str {
-    tr("Pinned")
-}
-pub fn pin() -> &'static str {
-    tr("Pin")
-}
-pub fn unpin() -> &'static str {
-    tr("Unpin")
 }
 
 #[cfg(test)]

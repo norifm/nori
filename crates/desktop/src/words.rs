@@ -872,6 +872,21 @@ pub fn lyrics_origin(origin: &nori_core::lyrics_sources::LyricsOrigin, plugin_na
 }
 
 /// A Home shelf's title.
+/// A Library section's name, as the All page's shelf of it says it.
+pub fn library_section(section: nori_core::settings::LibrarySection) -> &'static str {
+    use nori_core::settings::LibrarySection as S;
+    match section {
+        S::Albums => tr("Albums"),
+        S::Artists => tr("Artists"),
+        S::Songs => tr("Songs"),
+        S::Playlists => tr("Playlists"),
+        S::Genres => tr("Genres"),
+        S::Decades => tr("Decades"),
+        // No shelf of the All page stands for these.
+        _ => "",
+    }
+}
+
 pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
     use nori_core::settings::HomeRow;
     match row {
@@ -2292,17 +2307,6 @@ pub fn support_every_month() -> &'static str {
 /// The Filter's switch, and its chip, narrowing a list to its favorites.
 pub fn favorites_only() -> &'static str {
     tr("Favorites")
-}
-
-/// An item's line on the Library's All list: what it is, then its own line ("Album · Artist").
-pub fn library_line(kind: nori_core::browse::LibraryKind, line: &str) -> String {
-    use nori_core::browse::LibraryKind;
-    let kind = match kind {
-        LibraryKind::Playlists => tr("Playlist"),
-        LibraryKind::Albums => tr("Album"),
-        LibraryKind::Artists => tr("Artist"),
-    };
-    if line.is_empty() { kind.into() } else { format!("{kind} · {line}") }
 }
 
 #[cfg(test)]

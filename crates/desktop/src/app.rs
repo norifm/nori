@@ -1013,8 +1013,10 @@ pub struct App {
     playlist_reversed: bool,
     genre_sort: nori_core::browse::GenreSort,
     genre_reversed: bool,
-    /// The Library's All list as read.
-    library: Vec<nori_core::browse::LibraryRow>,
+    /// The Library's All page as read: a shelf per section.
+    library: Vec<nori_core::overview::LibraryShelf>,
+    /// The All page's shuffle, drawn anew each time the page opens, so a refresh keeps it.
+    library_seed: u64,
     library_sort: LibrarySort,
     library_reversed: bool,
     /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
@@ -1199,14 +1201,11 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
     ui.global::<crate::Go>().on_card_menu(move |card, picture, x, y| {
         let Some(m) = main.upgrade() else { return };
         if card.kind != 3 {
-            let mut pin = 0;
             app.with(|a| {
-                pin = a.menu_pin(&card);
                 m.set_menu_add_album((card.kind == 0 || card.kind == 7) && a.session.as_ref().is_some_and(|s| s.rules().playlists));
                 m.set_menu_download(card.kind == 7 && a.session.as_ref().is_some_and(|s| s.rules().downloads));
                 m.set_menu_editable(card.kind == 2 && a.editable(&card_playlist(&card)));
             });
-            m.set_menu_pin(pin);
             return m.invoke_card_menu_at(card, picture, x, y);
         }
         let mut found = false;
@@ -1710,8 +1709,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             genre_sort: nori_core::browse::GenreSort::Songs,
             genre_reversed: false,
             library: Default::default(),
-            library_sort: LibrarySort::Recent,
+            library_sort: LibrarySort::Favorite,
             library_reversed: false,
+            library_seed: 0,
             filter_for_albums: true,
             filter_picking: None,
             filter_query: String::new(),
@@ -2155,6 +2155,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         menu.with(|a| lines = a.home_song_menu(shelf.max(0) as usize, i.max(0) as usize));
         lines
     });
+    let menu = h.clone();
+    ui.on_library_song_menu(move |shelf, i| {
+        let mut lines = ModelRc::default();
+        menu.with(|a| lines = a.library_song_menu(shelf.max(0) as usize, i.max(0) as usize));
+        lines
+    });
     on!(ui.on_back, h, |a| a.back());
     on!(ui.on_forward, h, |a| a.forward());
     on!(ui.on_note_act, h, |a| a.note_act());
@@ -2491,7 +2497,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
     on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
-    on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
+    on!(ui.on_library_shelf_opened, h, |a, at| a.library_shelf_opened(at.max(0) as usize));
+    on!(ui.on_library_song, h, |a, shelf, i, how| a.library_song(shelf.max(0) as usize, i.max(0) as usize, how));
     on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
     on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
     on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
@@ -2514,6 +2521,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
+    on!(ui.on_play_decade, h, |a, start| a.play_fetch(Fetch::Decade(start as u32)));
     on!(ui.on_choose_folder, h, |a, id, source| a.go_folder(id.into(), source_of(&source), None));
     on!(ui.on_toggle_folder, h, |a, id, source| a.toggle_folder(id.into(), source_of(&source)));
     on!(ui.on_open_subfolder, h, |a, id, source| a.open_subfolder(id.into(), source_of(&source)));
@@ -3231,6 +3239,8 @@ impl App {
             }
             View::All => {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                // A new shuffle each time the page opens; its refreshes keep it.
+                self.library_seed = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0);
                 self.library_sort = nori_core::browse::library_sort_saved(lists.clone());
                 self.library_reversed = nori_core::browse::sort_reversed_saved(lists, SortedList::Library);
                 self.show_library_sorts();
@@ -3339,7 +3349,7 @@ impl App {
                 ui.set_loading(true);
                 ui.set_sketch(ModelRc::new(VecModel::from(parts)));
             }
-        } else if !parts.is_empty() || matches!(req, Req::Page(PageAsk::Library { .. } | PageAsk::Browse)) {
+        } else if !parts.is_empty() || matches!(req, Req::Page(PageAsk::LibraryShelves { .. } | PageAsk::Browse)) {
             ui.set_loading(true);
             ui.set_sketch(ModelRc::new(VecModel::from(parts)));
         }
@@ -3810,7 +3820,7 @@ impl App {
                 self.lists.playlists = v;
                 self.narrowed();
             }
-            Data::Page(PageGot::Library(v)) => {
+            Data::Page(PageGot::LibraryShelves(v)) => {
                 if req != self.library_req() {
                     return;
                 }
@@ -4396,8 +4406,8 @@ impl App {
         let ordered_genres: Vec<Card> = nori_core::browse::sort_genre_tiles(self.lists.genres.clone(), self.genre_sort, self.genre_reversed).iter().map(genre_card).collect();
         put_cards(ui.get_genres(), pick(&ordered_genres), |m| ui.set_genres(m));
         self.show_folders();
-        let library = self.library.iter().filter(|r| find.keeps(&[&library_item_name(&r.item)])).map(library_card);
-        put_cards(ui.get_library_cards(), library.collect(), |m| ui.set_library_cards(m));
+        let shelves: Vec<Shelf> = self.library.iter().map(|s| library_shelf(s, &find)).filter(|s| s.cards.row_count() > 0).collect();
+        ui.set_library_shelves(ModelRc::new(VecModel::from(shelves)));
         self.show_favorites();
         self.show_songs();
         self.show_page_songs();
@@ -4585,31 +4595,47 @@ impl App {
     }
 
     fn library_req(&self) -> Req {
-        Req::Page(PageAsk::Library { sort: self.library_sort, reversed: self.library_reversed })
+        Req::Page(PageAsk::LibraryShelves { sort: self.library_sort, reversed: self.library_reversed, seed: self.library_seed })
     }
 
-    /// The All list's item card `c` stands for, if the list holds it.
-    fn library_row(&self, c: &Card) -> Option<&nori_core::browse::LibraryRow> {
-        self.library.iter().find(|r| {
-            let card = library_card(r);
-            (card.kind, &card.id, &card.source) == (c.kind, &c.id, &c.source)
-        })
+    /// Opens the section the All page's shelf `at` stands for, in that section's own order.
+    fn library_shelf_opened(&mut self, at: usize) {
+        use nori_core::settings::LibrarySection as S;
+        let view = match self.library.get(at).map(|s| s.section) {
+            Some(S::Playlists) => View::Playlists,
+            Some(S::Albums) => View::Albums,
+            Some(S::Artists) => View::Artists,
+            Some(S::Songs) => View::Songs,
+            Some(S::Genres) => View::Genres,
+            Some(S::Decades) => View::Decades,
+            _ => return,
+        };
+        self.go(view);
     }
 
-    /// What card `c`'s menu offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
-    fn menu_pin(&self, c: &Card) -> i32 {
-        match self.library_row(c) {
-            Some(r) => if r.pinned { 2 } else { 1 },
-            None => 0,
+    /// The songs of the All page's shelf `shelf`.
+    fn library_songs(&self, shelf: usize) -> &[Song] {
+        match self.library.get(shelf).map(|s| &s.items) {
+            Some(nori_core::overview::LibraryShelfItems::Songs { v }) => v,
+            _ => &[],
         }
     }
 
-    /// Pins card `c`'s item to the top of the All list, or unpins it, and reads the list again.
-    fn pin_card(&mut self, c: &Card) {
-        let Some(row) = self.library_row(c).cloned() else { return };
-        let Some(s) = &self.session else { return };
-        s.core.pin_to_library(row.item, !row.pinned);
-        self.load(self.library_req());
+    /// Plays the All page's songs shelf `shelf` from song `i` (`how` -1), or does menu line `how` to that song.
+    fn library_song(&mut self, shelf: usize, i: usize, how: i32) {
+        let songs = self.library_songs(shelf).to_vec();
+        let Some(one) = songs.get(i).cloned() else { return };
+        match how {
+            -1 => self.on_session(|s| s.play(songs, i, false, None)),
+            _ => self.song_act(one, how),
+        }
+    }
+
+    fn library_song_menu(&self, shelf: usize, i: usize) -> ModelRc<SongGo> {
+        match self.library_songs(shelf).get(i) {
+            Some(one) => ModelRc::new(VecModel::from(self.menu_lines(one.clone(), false, None))),
+            None => ModelRc::default(),
+        }
     }
 
     fn load_facets_if_needed(&self, albums: bool) {
@@ -9997,27 +10023,25 @@ fn folder_card(f: &nori_core::Artist) -> Card {
     Card { id: f.id.as_str().into(), title: words::folder_title(&f.name).into(), source: card_source(&f.source), ..Default::default() }
 }
 
-/// An item's name on the All list, which the find field keeps it by.
-fn library_item_name(item: &nori_core::browse::LibraryItem) -> String {
-    use nori_core::browse::LibraryItem;
-    match item {
-        LibraryItem::Playlist { playlist } => playlist.name.clone(),
-        LibraryItem::Album { album } => album.name.clone(),
-        LibraryItem::Artist { artist } => artist.name.clone(),
-    }
+/// A decade's card: its name and songs; its first year is what it opens.
+fn decade_card(d: &nori_core::browse::Decade) -> Card {
+    Card { id: d.start.to_string().into(), title: words::decade(d.start).into(), sub: words::songs(d.song_count as usize).into(), kind: 8, year: d.start as i32, count: d.song_count as i32, ..Default::default() }
 }
 
-/// An All list row's card: the item's own card, its line led by what it is and the pin when pinned.
-fn library_card(r: &nori_core::browse::LibraryRow) -> Card {
-    use nori_core::browse::{LibraryItem, LibraryKind};
-    let (kind, mut card) = match &r.item {
-        LibraryItem::Playlist { playlist } => (LibraryKind::Playlists, playlist_card(playlist)),
-        LibraryItem::Album { album } => (LibraryKind::Albums, album_card(album)),
-        LibraryItem::Artist { artist } => (LibraryKind::Artists, artist_card(artist)),
+/// The All page's shelf `s` as the page shows it, its cards those `find` keeps: songs as rows, the rest as
+/// cards, under its section's name.
+fn library_shelf(s: &nori_core::overview::LibraryShelf, find: &nori_core::pages::Find) -> Shelf {
+    use nori_core::overview::LibraryShelfItems as I;
+    let (shape, shown): (ShelfShape, Vec<Card>) = match &s.items {
+        I::Playlists { v } => (ShelfShape::Cards, v.iter().map(playlist_card).collect()),
+        I::Albums { v } => (ShelfShape::Cards, v.iter().map(album_card).collect()),
+        I::Artists { v } => (ShelfShape::Cards, v.iter().map(artist_card).collect()),
+        I::Songs { v } => (ShelfShape::Songs, v.iter().map(song_card).collect()),
+        I::Genres { v } => (ShelfShape::Cards, v.iter().map(genre_card).collect()),
+        I::Decades { v } => (ShelfShape::Cards, v.iter().map(decade_card).collect()),
     };
-    card.sub = words::library_line(kind, &card.sub).into();
-    card.pinned = r.pinned;
-    card
+    let found = shown.into_iter().filter(|c| find.keeps(&[c.title.as_str()]));
+    Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape }
 }
 
 fn artist_card(a: &nori_core::Artist) -> Card {
@@ -10865,7 +10889,7 @@ pub(crate) mod tests {
         ui.set_search_albums(many("Found", 0));
         ui.set_search_artists(many("Singer", 1));
         ui.set_search_playlists(many("List", 2));
-        ui.set_library_cards(many("Pinned", 0));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), loaded: true, shape: ShelfShape::Cards, cards: many("Kept", 0) }])));
         ui.set_shelf_cards(many("Fed", 0));
         ui.set_albums(many("Album", 0));
         ui.set_artists(many("Artist", 1));
@@ -16989,16 +17013,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_all_list_offers_only_sorting_and_the_album_filter_holds_favorites() {
+    fn the_all_page_offers_its_orders_over_a_shelf_per_section_and_the_album_filter_holds_favorites() {
         use i_slint_backend_testing::ElementHandle;
         use nori_core::browse::{library_sort_direction, library_sorts};
-        let card = |id: &str, title: &str, sub: &str, kind: i32, pinned: bool| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, pinned, ..Default::default() };
+        let card = |id: &str, title: &str, sub: &str, kind: i32| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, ..Default::default() };
+        let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards };
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
-        let picked = Rc::new(std::cell::Cell::new((LibrarySort::Recent, false)));
+        let picked = Rc::new(std::cell::Cell::new((LibrarySort::Favorite, false)));
         let seen = picked.clone();
-        let (labels, ways, order) = sort_menu(&sorts, LibrarySort::Recent, false, words::library_sort, library_sort_direction);
+        let (labels, ways, order) = sort_menu(&sorts, LibrarySort::Favorite, false, words::library_sort, library_sort_direction);
         ui.set_library_sorts(labels);
         ui.set_library_sort_ways(ways);
         ui.set_library_sort(order);
@@ -17006,27 +17031,39 @@ pub(crate) mod tests {
             let (sort, reversed) = seen.get();
             seen.set(order_picked(&sorts, sort, reversed, at as usize, library_sort_direction).unwrap());
         });
-        ui.set_library_cards(ModelRc::new(VecModel::from(vec![
-            card("pl-1", "Road trip", "Playlist · 18 songs", 2, true),
-            card("al-1", "Blue Hour", "Album · Nori Sessions", 0, false),
-            card("ar-1", "Alpha Waves", "Artist", 1, false),
-            card("pl-2", "Late night", "Playlist · 9 songs", 2, false),
+        let opened = Rc::new(std::cell::Cell::new(-1));
+        let open = opened.clone();
+        ui.on_library_shelf_opened(move |at| open.set(at));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![
+            shelf("Playlists", vec![card("pl-1", "Road trip", "18 songs", 2), card("pl-2", "Late night", "9 songs", 2)]),
+            shelf("Albums", vec![card("al-1", "Blue Hour", "Nori Sessions", 0)]),
+            shelf("Artists", vec![card("ar-1", "Alpha Waves", "", 1)]),
+            shelf("Decades", vec![card("1990", "1990s", "4 songs", 8)]),
         ])));
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
         let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).count();
-        assert_eq!(bar_pills(), 1, "only the sort menu above the mixed list");
-        choose_option(&ui, "Played", 1);
-        assert_eq!(picked.get(), (LibrarySort::ByName, false));
-        ui.set_library_sort(1);
+        assert_eq!(bar_pills(), 1, "only the order above the shelves");
+        let (_, playlists_y) = middle(&ui, "Playlists").expect("the playlists' shelf");
+        let (_, albums_y) = middle(&ui, "Albums").filter(|(_, y)| *y > playlists_y).expect("the albums' shelf under it");
+        assert!(albums_y > playlists_y);
+        // Under the section chips of the same name.
+        let title = ElementHandle::find_by_accessible_label(&ui, "Albums").max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y)).expect("the albums' shelf");
+        let (p, size) = (title.absolute_position(), title.size());
+        press(ui.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
         settled(&ui);
-        choose_option(&ui, "Name", 1);
+        assert_eq!(opened.get(), 1, "a shelf's title opens its section");
+        choose_option(&ui, "Favorites", 3);
+        assert_eq!(picked.get(), (LibrarySort::ByName, false));
+        ui.set_library_sort(3);
+        settled(&ui);
+        choose_option(&ui, "Name", 3);
         assert_eq!(picked.get(), (LibrarySort::ByName, true));
         ui.set_album_sorts(strings(&["Title"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));
         ui.set_albums_filter_offered(true);
-        ui.set_albums(ModelRc::new(VecModel::from(vec![card("al-1", "Blue Hour", "Nori Sessions · 2026", 0, false)])));
+        ui.set_albums(ModelRc::new(VecModel::from(vec![card("al-1", "Blue Hour", "Nori Sessions · 2026", 0)])));
         ui.set_view(View::Albums);
         let bar = settled(&ui);
         keep_shot(&bar, "albums-bar");
@@ -17057,7 +17094,7 @@ pub(crate) mod tests {
         for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways, AppWindow::set_genre_sort_ways] {
             set(&ui, ModelRc::new(VecModel::from(vec![1])));
         }
-        ui.set_library_cards(cards(2));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: cards(0), loaded: true, shape: ShelfShape::Cards }])));
         ui.set_albums(cards(0));
         ui.set_artists(cards(1));
         ui.set_playlists(cards(2));

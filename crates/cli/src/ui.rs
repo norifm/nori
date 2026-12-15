@@ -302,6 +302,7 @@ fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool,
         Item::Playlist(p) | Item::DownloadedPlaylist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
         Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
         Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
+        Item::Decade(d) => (crate::text::decade(d.start), String::new(), crate::text::count(d.song_count as u64, "song", "songs")),
         Item::Folder(f) => (tags.named(&crate::text::folder_title(&f.name), &f.source), String::new(), String::from("/")),
         Item::Artist(a) | Item::DownloadedArtist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
     };
@@ -764,7 +765,7 @@ fn starred(item: &Item, seals: &Seals, stars: bool) -> bool {
             Item::Artist(a) | Item::DownloadedArtist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
             Item::Song(songs, at) => seals.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
             Item::Playlist(p) => p.starred.is_some_and(|listed| seals.starred(Starrable::Playlist, &p.key(), listed)),
-            Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) | Item::Folder(_) => false,
+            Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) | Item::Decade(_) | Item::Folder(_) => false,
         }
 }
 
@@ -828,7 +829,8 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     };
     let filtered = !chips.is_empty();
     let caption = match &loaded {
-        Ok(Some(n)) => crate::text::count(*n as u64, one, many) + if more { "+" } else { "" },
+        // The All page's shelves are each a section's head: no count stands for them.
+        Ok(Some(n)) if view != View::All => crate::text::count(*n as u64, one, many) + if more { "+" } else { "" },
         _ => String::new(),
     };
     let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
@@ -855,6 +857,15 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
             let title = if shared { crate::text::shared_playlists() } else { crate::text::my_playlists() };
             Line::from(Span::styled(title, bold().fg(t.ink)))
         }
+        LibLine::Section(k) => {
+            let section = l.all.ready().and_then(|v| v.get(k)).map(|s| s.section);
+            // Decades have no section of their own here: their heading names them alone.
+            let title = match section {
+                Some(nori_core::settings::LibrarySection::Decades) => crate::text::decades(),
+                s => s.and_then(crate::app::section_view).map_or("", View::name),
+            };
+            Line::from(Span::styled(title, bold().fg(t.ink)))
+        }
         LibLine::Shelf(start) => {
             let a = &albums[start];
             let n = albums[start..].iter().take_while(|x| x.artist_id == a.artist_id && x.artist == a.artist).count();
@@ -862,8 +873,8 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         }
         LibLine::Entry(k) => match view {
             View::All => {
-                let rows = l.all.ready().map_or(&[][..], Vec::as_slice);
-                all_line(&rows[k], w, t, starred(&crate::app::library_item(&rows[k].item), seals, stars), tags)
+                let Some(item) = l.all.ready().and_then(|v| v.iter().flat_map(|s| &s.items).nth(k)) else { return Line::from("") };
+                item_line(item, w, t, starred(item, seals, stars), false, tags)
             }
             View::Songs => {
                 let v = l.songs.ready().map_or(&[][..], Vec::as_slice);
@@ -906,19 +917,6 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::All => &mut l.all_sel,
         _ => &mut l.playlists_sel,
     } = sel;
-}
-
-/// A line of the All list: the item as anywhere else, what it is (pinned) beside its name.
-fn all_line(r: &nori_core::browse::LibraryRow, w: usize, t: &Theme, starred: bool, tags: Tags) -> Line<'static> {
-    use nori_core::browse::{LibraryItem, LibraryKind};
-    let kind = match &r.item {
-        LibraryItem::Playlist { .. } => LibraryKind::Playlists,
-        LibraryItem::Album { .. } => LibraryKind::Albums,
-        LibraryItem::Artist { .. } => LibraryKind::Artists,
-    };
-    let what = crate::text::library_item_kind(kind);
-    let what = if r.pinned { format!("{} · {what}", crate::text::pinned()) } else { what.to_string() };
-    item_line_led(&crate::app::library_item(&r.item), w, t, starred, false, tags, &what)
 }
 
 /// What this device played, newest first.

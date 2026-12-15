@@ -153,8 +153,6 @@ export struct Card {
     new: bool,
     // A provider's, not in the library yet: the cloud leads its line, as Android's.
     remote: bool,
-    // Pinned to the top of the Library's All list: the pin leads its line.
-    pinned: bool,
 }
 
 export struct ListeningSummary {
@@ -2637,17 +2635,13 @@ component CollectionMenu inherits PopupWindow {
     in property <bool> editable;
     callback edit;
     callback remove;
-    // Pin (1) or Unpin (2) on the Library's All list, or neither (0).
-    in property <int> pin;
-    callback pinned;
     property <bool> jams: Jam.on && !Jam.hosting && !Jam.guest;
     property <[PluginMenuEntry]> extra: PluginMenus.entries(root.kind, root.id, PluginMenus.rev);
     // Each line's place for the keys, in the order they stand.
     property <int> at-next: Jam.guest ? 0 : root.can-shuffle ? 2 : 1;
     property <int> at-album: root.at-next + 2;
     property <int> at-download: root.at-album + (root.add-album ? 1 : 0);
-    property <int> at-pin: root.at-download + (root.can-download ? 1 : 0);
-    property <int> at-jam: root.at-pin + (root.pin > 0 ? 1 : 0);
+    property <int> at-jam: root.at-download + (root.can-download ? 1 : 0);
     property <int> at-extra: root.at-jam + (root.jams ? 1 : 0);
     property <int> at-edit: root.at-extra + root.extra.length;
     property <int> lines: root.at-edit + (root.editable ? 2 : 0);
@@ -2690,29 +2684,22 @@ component CollectionMenu inherits PopupWindow {
                     icon: Icons.playlist;
                     text: L10n.t("Add to queue");
                     key-at: root.at-next + 1;
-                    divider: root.add-album || root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
+                    divider: root.add-album || root.can-download || root.jams || root.extra.length > 0;
                     clicked => { root.queue(false); root.close(); }
                 }
                 if root.add-album: MenuLine {
                     icon: Icons.plus-circle;
                     text: L10n.t("Add to playlist");
                     key-at: root.at-album;
-                    divider: root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
+                    divider: root.can-download || root.jams || root.extra.length > 0;
                     clicked => { root.pick-album(); root.close(); }
                 }
                 if root.can-download: MenuLine {
                     icon: Icons.download;
                     text: L10n.t("Download");
                     key-at: root.at-download;
-                    divider: root.pin > 0 || root.jams || root.extra.length > 0;
-                    clicked => { root.download(); root.close(); }
-                }
-                if root.pin > 0: MenuLine {
-                    icon: Icons.pin;
-                    text: root.pin == 2 ? L10n.t("Unpin") : L10n.t("Pin");
-                    key-at: root.at-pin;
                     divider: root.jams || root.extra.length > 0;
-                    clicked => { root.pinned(); root.close(); }
+                    clicked => { root.download(); root.close(); }
                 }
                 if root.jams: MenuLine {
                     icon: Icons.community;
@@ -2888,7 +2875,7 @@ component CardView inherits Moving {
             border-color: Theme.accent;
         }
     }
-    property <bool> marked: root.card.remote || root.card.pinned;
+    property <bool> marked: root.card.remote;
     property <bool> mark-title: root.marked && root.card.sub == "";
     property <length> mark-space: 18px;
     title-line := Text {
@@ -2915,7 +2902,7 @@ component CardView inherits Moving {
         property <length> line-width: root.mark-title ? title-line.preferred-width : sub-line.preferred-width;
         x: root.words-x + (root.round ? max(0px, (root.words-w - root.mark-space - self.line-width) / 2) : 0px);
         y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
-        glyph: root.card.remote ? Icons.cloud-download : Icons.pin;
+        glyph: Icons.cloud-download;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
@@ -10494,15 +10481,16 @@ export component AppWindow inherits Window {
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
     callback songs-filter-removed(string);
-    // The Library's All list, with pinned cards first.
-    in property <[Card]> library-cards;
+    // The Library's All page: a shelf per section, each the head of it in the page's order. A shelf's title
+    // opens its section; a song card plays its shelf's songs from it (`library-song`, as `home-song`).
+    in property <[Shelf]> library-shelves;
+    callback library-shelf-opened(int);
+    callback library-song(int, int, int);
+    callback library-song-menu(int, int) -> [SongGo];
     in property <[string]> library-sorts;
     in property <[int]> library-sort-ways;
     in property <int> library-sort;
     callback library-sort-chosen(int);
-    // What the card menu open offers on the All list: 0 nothing, 1 Pin, 2 Unpin.
-    in property <int> menu-pin;
-    callback pin-card(Card);
     // The filter sheet for Albums and Songs: the favorites alone, where the profile has them, and the metadata.
     in-out property <bool> meta-filter-open;
     in property <bool> meta-filter-favorites-offered;
@@ -10535,6 +10523,7 @@ export component AppWindow inherits Window {
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
     callback open-decade(int);
+    callback play-decade(int);
     // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
     // subfolders and songs on the right. Folder actions live in the right-click context menu.
     in property <[FolderNode]> folder-tree;
@@ -10891,7 +10880,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12825,7 +12814,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.view == View.all || (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
+                if (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     cards-grid := Grid {
                         keyed: true;
@@ -12837,13 +12826,11 @@ export component AppWindow inherits Window {
                         pad: root.page-gutter;
                         card-pad: Frame.gutter(root.width - root.dock-w);
                         was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
-                        orders: root.view == View.all ? root.library-sorts : root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
-                        ways: root.view == View.all ? root.library-sort-ways : root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
-                        order: root.view == View.all ? root.library-sort : root.view == View.albums ? root.album-sort : root.playlist-sort;
+                        orders: root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
+                        ways: root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
+                        order: root.view == View.albums ? root.album-sort : root.playlist-sort;
                         ordered(i) => {
-                            if root.view == View.all {
-                                root.library-sort-chosen(i);
-                            } else if root.view == View.albums {
+                            if root.view == View.albums {
                                 root.album-sort-chosen(i);
                             } else {
                                 root.playlist-sort-chosen(i);
@@ -12857,7 +12844,7 @@ export component AppWindow inherits Window {
                         shuffled => { root.shuffle-library(true); }
                         action: root.view == View.playlists ? L10n.t("Import playlist") : "";
                         acted => { root.import-open = true; }
-                        cards: root.view == View.all ? root.library-cards : root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
+                        cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
                         more: root.view == View.shelf && root.shelf-more;
@@ -12872,7 +12859,7 @@ export component AppWindow inherits Window {
                                 root.shelf-song(root.shown-shelf, c.id);
                             } else if c.kind == 4 {
                                 root.open-mix(c.id);
-                            } else if (root.view == View.albums || root.view == View.shelf || root.view == View.all) && c.kind == 0 {
+                            } else if (root.view == View.albums || root.view == View.shelf) && c.kind == 0 {
                                 root.open-album(c);
                             } else {
                                 root.open-playlist(c);
@@ -12885,7 +12872,7 @@ export component AppWindow inherits Window {
                                 root.play-artist(c.id, c.source);
                             } else if c.kind == 4 {
                                 root.play-mix(c.id);
-                            } else if (root.view == View.albums || root.view == View.shelf || root.view == View.all) && c.kind == 0 {
+                            } else if (root.view == View.albums || root.view == View.shelf) && c.kind == 0 {
                                 root.play-album(c.id, c.source);
                             } else {
                                 root.play-playlist(c.id, c.source, c.mixed);
@@ -12895,6 +12882,139 @@ export component AppWindow inherits Window {
                     Veil {
                         scrolled: -cards-grid.content-y;
                         solid: root.view == View.shelf ? Chrome.top-room : Frame.library-head-end;
+                    }
+                }
+
+                // The All page: the order, then a shelf per section, the head of each in that order.
+                if root.view == View.all: Fade {
+                    if waiting.sketch > 0: PageSketch {
+                        y: Frame.library-bar-y;
+                        width: parent.width;
+                        pad: root.page-gutter;
+                        parts: root.sketch;
+                        fill: parent.height - self.y;
+                        opacity: waiting.sketch;
+                    }
+                    all-flick := Remembered {
+                        content-height: all-shelves.preferred-height;
+                        all-shelves := VerticalLayout {
+                            width: parent.width;
+                            padding-bottom: 100px;
+                            Rectangle { height: Frame.library-bar-y; }
+                            HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                padding-bottom: 24px;
+                                ListBar {
+                                    orders: root.library-sorts;
+                                    ways: root.library-sort-ways;
+                                    order: root.library-sort;
+                                    ordered(i) => { root.library-sort-chosen(i); }
+                                }
+                            }
+                            for shelf[index] in root.library-shelves: all-row := VerticalLayout {
+                                property <length> top: self.y + all-shelves.y + all-flick.content-y;
+                                property <bool> on-screen: self.top + self.height > 0px && self.top < all-flick.height;
+                                // The keys' sections, a shelf each.
+                                property <int> picked: KeyPick.section == index ? KeyPick.at : -1;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        all-flick.reveal(self.y, self.height, Frame.library-head-end);
+                                    }
+                                }
+                                all-shelf := ShelfView {
+                                    flow: root.slide-flow;
+                                    lag: root.page-lag;
+                                    swing: root.slide-swing;
+                                    opacity: waiting.answer;
+                                    pad: root.page-gutter;
+                                    to-pad: root.gutter-to;
+                                    from-pad: root.gutter-from;
+                                    least: Frame.least;
+                                    shape: shelf.shape;
+                                    title: shelf.title;
+                                    more: true;
+                                    show-all => { root.library-shelf-opened(index); }
+                                    count: shelf.cards.length;
+                                    live: all-row.on-screen;
+                                    picked: all-row.picked;
+                                    // Albums, artists, playlists, genres and decades as cards, each opening and
+                                    // playing as what it is.
+                                    if shelf.shape != ShelfShape.songs: Rectangle {
+                                        for slot in all-shelf.slots: CardView {
+                                            property <int> i: all-shelf.first + slot;
+                                            property <Card> c: shelf.cards[self.i];
+                                            x: floor((all-shelf.gap + self.i * all-shelf.step) / 1phx) * 1phx;
+                                            side: all-shelf.side;
+                                            card: self.c;
+                                            round: self.c.kind == 1;
+                                            picture: root.art(self.c.art, 0, root.covers-rev);
+                                            picked: all-row.picked == self.i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                // A decade has no menu.
+                                                if self.picked && self.c.kind != 8 {
+                                                    Go.card-menu(self.c, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
+                                            open => {
+                                                if self.c.kind == 1 {
+                                                    root.open-artist(self.c);
+                                                } else if self.c.kind == 2 {
+                                                    root.open-playlist(self.c);
+                                                } else if self.c.kind == 6 {
+                                                    root.open-genre(self.c.id);
+                                                } else if self.c.kind == 8 {
+                                                    root.open-decade(self.c.year);
+                                                } else {
+                                                    root.open-album(self.c);
+                                                }
+                                            }
+                                            play => {
+                                                if self.c.kind == 2 {
+                                                    root.play-playlist(self.c.id, self.c.source, self.c.mixed);
+                                                } else if self.c.kind == 6 {
+                                                    root.play-genre(self.c.id);
+                                                } else if self.c.kind == 8 {
+                                                    root.play-decade(self.c.year);
+                                                } else {
+                                                    root.play-album(self.c.id, self.c.source);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Songs as rows, a column of them at a time, as Home's.
+                                    if shelf.shape == ShelfShape.songs: Rectangle {
+                                        for slot in all-shelf.slots: all-songs := Rectangle {
+                                            property <int> column: all-shelf.first + slot;
+                                            property <int> count: min(all-shelf.rows, shelf.cards.length - self.column * all-shelf.rows);
+                                            x: floor((all-shelf.gap + self.column * all-shelf.step) / 1phx) * 1phx;
+                                            width: all-shelf.side;
+                                            height: all-shelf.band;
+                                            for r in self.count: ShelfSong {
+                                                at: all-songs.column * all-shelf.rows + r;
+                                                rows: all-shelf.rows;
+                                                step: all-shelf.step;
+                                                drop: all-shelf.drop;
+                                                x: self.dx;
+                                                y: r * all-shelf.drop + self.dy;
+                                                width: all-songs.width;
+                                                card: shelf.cards[self.at];
+                                                picture: root.art(self.card.art, 0, root.covers-rev);
+                                                picked: all-row.picked == self.at;
+                                                play => { root.library-song(index, self.at, -1); }
+                                                menu => { return root.library-song-menu(index, self.at); }
+                                                act(kind, id) => { root.library-song(index, self.at, kind); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Veil {
+                        scrolled: -all-flick.content-y;
+                        solid: Frame.library-head-end;
                     }
                 }
 
@@ -15518,7 +15638,6 @@ export component AppWindow inherits Window {
             round: root.menu-card.kind == 1;
             title: root.menu-card.title;
             line: root.menu-card.sub;
-            pin: root.menu-pin;
             editable: root.menu-editable;
             add-album: root.menu-add-album;
             can-shuffle: root.menu-card.kind == 7;
@@ -15537,7 +15656,6 @@ export component AppWindow inherits Window {
             }
             edit => { root.search-preview-open = false; root.edit-playlist(root.menu-card); }
             remove => { root.search-preview-open = false; root.confirm-delete(root.menu-card); }
-            pinned => { root.pin-card(root.menu-card); }
             play => {
                 root.search-preview-open = false;
                 if root.menu-card.kind == 0 {

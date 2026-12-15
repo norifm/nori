@@ -597,7 +597,7 @@ pub fn newer_places(shown: Vec<String>, fresh: Vec<String>) -> Vec<Option<u32>> 
     row_keys(fresh).into_iter().map(|k| was.get(&k).copied()).collect()
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Starred {
     pub artists: Vec<Artist>,
