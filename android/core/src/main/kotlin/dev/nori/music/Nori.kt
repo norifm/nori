@@ -1,6 +1,8 @@
 package dev.nori.music
 
 import android.content.Context
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import dev.nori.music.data.Library
@@ -12,6 +14,7 @@ import dev.nori.music.ffi.CurrentClient
 import dev.nori.music.ffi.queue.Session
 import dev.nori.music.ffi.net.NetProfile
 import dev.nori.music.net.Http
+import dev.nori.music.net.NetworkWatch
 import dev.nori.music.net.lifted
 import dev.nori.music.playback.BitPerfect
 import dev.nori.music.playback.Outputs
@@ -89,7 +92,21 @@ class Nori private constructor(private val context: Context) {
      */
     val opens: kotlinx.coroutines.flow.Flow<Pair<String, Core>> =
         openings(settings.prefs.map { it.activeServerId }, openedCore) { withContext(Dispatchers.IO) { runCatching { core } } }
-    private val lazyHttp = lazy { Http(context) { group -> dev.nori.music.ffi.settings.groupMembers(settings.value.servers, group) }.also { it.configure(settings.value.server) } }
+    private val lazyHttp = lazy {
+        Http(context) { group -> dev.nori.music.ffi.settings.groupMembers(settings.value.servers, group) }.also {
+            it.configure(settings.value.server)
+            // Share the existing watch. A listen may still be waiting after playback stops.
+            it.watch.hear(object : NetworkWatch.Follower<Network, NetworkCapabilities> {
+                override fun available(network: Network) = retryPending()
+                override fun unblocked(network: Network) = retryPending()
+            })
+        }
+    }
+
+    private fun retryPending() {
+        mainScope.launch(Dispatchers.IO) { logged("replaying pending writes") { clientNow?.flushPending() } }
+    }
+
     private val lazySources = lazy { MediaSources(context, ::client, http, settings) }
 
     /**

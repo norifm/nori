@@ -1093,6 +1093,14 @@ impl Handle {
             self.core.session.settings.clone().checkpoint();
         }
         if seen {
+            if !self.offline {
+                let client = self.client.clone();
+                self.run(async move {
+                    if let Err(e) = client.flush_pending().await {
+                        nori_core::alog::info(&format!("replaying pending writes: {e}"));
+                    }
+                });
+            }
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
             if self.core.any_rescans() {
                 self.rescan();

@@ -2,6 +2,7 @@
 """Package native desktop and terminal binaries without rebuilding them."""
 import argparse
 import hashlib
+import os
 import platform
 import shutil
 import subprocess
@@ -15,6 +16,15 @@ import pe
 from app import sign
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def windows_setup(stage, output, version):
+    # The installer and portable ZIP carry the same executable and its app-local runtime.
+    compiler = shutil.which("ISCC.exe") or Path(os.environ.get("ProgramFiles(x86)", "")) / "Inno Setup 6/ISCC.exe"
+    setup = output / f"{stage.name}-setup.exe"
+    subprocess.run([compiler, "/Qp", f"/DStage={stage.resolve()}", f"/DNoriVersion={version}",
+                    f"/O{output.resolve()}", f"/F{setup.stem}", ROOT / "tools/host-release/windows.iss"], check=True)
+    return setup
 
 
 def package(binaries, output, version, system, arch):
@@ -54,6 +64,8 @@ def package(binaries, output, version, system, arch):
                 with tarfile.open(archive, "w:gz") as tar:
                     tar.add(stage, arcname=name)
             artifacts.append(archive)
+            if system == "windows" and arch == "x86_64" and client == "desktop":
+                artifacts.append(windows_setup(stage, output, version))
             if system == "linux" and (Path("/etc/debian_version").exists()):
                 deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[arch]
                 deb_version = version.replace("-", "~", 1)

@@ -62,13 +62,25 @@ impl Core {
     /// What a Genres page lists of the server's `genres`: those with songs, by name, each with a cover of
     /// its songs where the index has one.
     pub fn genres_listed(&self, genres: Vec<crate::Genre>) -> Vec<GenreTile> {
+        // Every cover from one pass over the songs: `genre_cover` scans them all, once per genre.
+        let covers = self.genre_covers().unwrap_or_default();
         let mut out: Vec<GenreTile> = genres
             .into_iter()
             .filter(|g| g.song_count > 0)
-            .map(|g| GenreTile { cover_art: self.genre_cover(g.name.clone()).ok().flatten(), name: g.name, song_count: g.song_count })
+            .map(|g| GenreTile { cover_art: covers.get(&g.name.to_ascii_lowercase()).cloned(), name: g.name, song_count: g.song_count })
             .collect();
         out.sort_by(|a, b| db::natural_cmp(&a.name, &b.name));
         out
+    }
+
+    /// Each genre's cover of its indexed songs, as [`Core::genre_cover`] picks it, by the genre's name in
+    /// ASCII lowercase: the case `COLLATE NOCASE` ignores.
+    fn genre_covers(&self) -> Result<std::collections::HashMap<String, String>> {
+        let sql = genre_covers_sql(&self.indexed_rows());
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&sql)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| r.map(|(genre, cover)| (genre.to_ascii_lowercase(), cover))).collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
     /// Sets what the app offers over this profile; its songs are measured only where the rules say.
@@ -283,7 +295,10 @@ impl Client {
         } else if reversed {
             each(Page::Albums { v: self.core.albums_indexed(sort, reversed, offset, size)? });
         } else {
-            self.read_each(Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None }, each).await?;
+            // The next group offset depends on the albums actually shown. Finish
+            // revalidating expired source pages before advancing that offset.
+            let read = Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None };
+            self.read_each(read, each).await?;
         }
         Ok(())
     }
@@ -663,6 +678,17 @@ fn genres_sql(rows: &str) -> String {
     )
 }
 
+/// [`Core::genre_covers`]' query: each genre with a cover. A song's `genre` is the first of its `genres`, so
+/// each genre's songs here are those `has_genre` finds.
+fn genre_covers_sql(rows: &str) -> String {
+    format!(
+        "SELECT genre_each.value AS g, {GENRE_COVER} AS cover FROM items i, {}
+         WHERE {rows} AND kind={} AND g IS NOT NULL GROUP BY g COLLATE NOCASE HAVING cover IS NOT NULL",
+        db::items::EACH_GENRE,
+        db::ItemKind::Song as i64
+    )
+}
+
 /// The song kind written out, so the partial year index (db.rs `items_year`) serves the count.
 fn decades_sql(rows: &str) -> String {
     format!("SELECT (year / 10) * 10 AS d, count(*) FROM items i WHERE {rows} AND kind={} AND year > 0 GROUP BY d ORDER BY d DESC", db::ItemKind::Song as i64)
@@ -1011,11 +1037,31 @@ pub(crate) mod tests {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let mut jazz = song("d", "T", "A", "B", "Jazz", 1990);
         jazz.cover_art = Some("jazz-cover".into());
-        db::index(&mut core.db.lock(), &[], &[], &[jazz]).unwrap();
+        let both: Song = serde_json::from_str(r#"{"id":"both","title":"T","genre":"Electronic","genres":[{"name":"Electronic"},{"name":"Techno"}],"coverArt":"both-cover"}"#).unwrap();
+        db::index(&mut core.db.lock(), &[], &[], &[jazz, both]).unwrap();
         let genre = |name: &str, song_count| crate::Genre { name: name.into(), song_count, album_count: 1 };
-        let listed = core.genres_listed(vec![genre("Rock 10", 3), genre("Polka", 0), genre("rock 9", 2), genre("Jazz", 1)]);
+        let listed = core.genres_listed(vec![genre("Rock 10", 3), genre("Polka", 0), genre("rock 9", 2), genre("JAZZ", 1), genre("techno", 1)]);
         let got: Vec<(&str, u32, Option<&str>)> = listed.iter().map(|t| (t.name.as_str(), t.song_count, t.cover_art.as_deref())).collect();
-        assert_eq!(got, [("Jazz", 1, Some("jazz-cover")), ("rock 9", 2, None), ("Rock 10", 3, None)]);
+        assert_eq!(got, [("JAZZ", 1, Some("jazz-cover")), ("rock 9", 2, None), ("Rock 10", 3, None), ("techno", 1, Some("both-cover"))], "tag case aside, a song's later genres too");
+        for t in &listed {
+            assert_eq!(core.genre_cover(t.name.clone()).unwrap(), t.cover_art, "{}: the cover its page shows", t.name);
+        }
+    }
+
+    #[test]
+    fn genres_find_their_covers_in_one_pass() {
+        // A query per genre scans every song each time: a minute for a thousand genres in a large library.
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let songs: Vec<Song> = (0..200).map(|k| Song { cover_art: Some(format!("c{k}")), ..song(&format!("s{k}"), "T", "A", "B", &format!("G{k}"), 1990) }).collect();
+        db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
+        let genres: Vec<crate::Genre> = (0..200).map(|k| crate::Genre { name: format!("g{k}"), song_count: 1, album_count: 1 }).collect();
+        static STATEMENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        // nori-db builds rusqlite with its `trace` feature.
+        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let listed = core.genres_listed(genres);
+        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+        assert!(listed.iter().all(|t| t.cover_art.as_deref() == Some(&format!("c{}", &t.name[1..]))));
+        assert_eq!(STATEMENTS.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

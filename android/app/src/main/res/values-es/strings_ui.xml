@@ -747,15 +747,14 @@
     <string name="stats_month">Mes</string>
     <string name="stats_year">Año</string>
     <string name="stats_all_time">Siempre</string>
-    <string name="stats_headline">reproducciones · %1$s de escucha</string>
+    <string name="stats_time">%1$s de escucha</string>
     <string name="stats_this_device">Este dispositivo</string>
     <string name="stats_all_devices">Todos los dispositivos</string>
-    <string name="stats_server_headline">reproducciones en tu cuenta del servidor</string>
     <string name="stats_server_unreached">Tu servidor no respondió. Se muestran las reproducciones obtenidas antes.</string>
     <string name="stats_server_unavailable">Tu servidor no comparte el historial de escucha. Requiere Navidrome 0.59 o superior e inicio de sesión con contraseña.</string>
     <string name="stats_server_since">Navidrome cuenta las reproducciones desde que se actualizó a 0.59, sin saltos ni tiempo escuchado.</string>
     <string name="stats_habit">Sobre todo hacia las %1$d:00</string>
-    <string name="stats_habit_day">Sobre todo hacia las %1$d:00, más %2$s</string>
+    <string name="stats_day">Escuchas más música %1$s</string>
     <string-array name="stats_weekdays">
         <item>los lunes</item>
         <item>los martes</item>
@@ -765,12 +764,26 @@
         <item>los sábados</item>
         <item>los domingos</item>
     </string-array>
-    <string name="stat_songs">canciones</string>
-    <string name="stat_artists">artistas</string>
-    <string name="stat_albums">álbumes</string>
-    <string name="stat_skips">saltos</string>
-    <string name="stat_active_days">días activos</string>
-    <string name="stat_day_streak">días seguidos</string>
+    <plurals name="stats_plays">
+        <item quantity="one">%s reproducción</item>
+        <item quantity="other">%s reproducciones</item>
+    </plurals>
+    <plurals name="stat_artists">
+        <item quantity="one">%d artista</item>
+        <item quantity="other">%d artistas</item>
+    </plurals>
+    <plurals name="stat_skips">
+        <item quantity="one">%d salto</item>
+        <item quantity="other">%d saltos</item>
+    </plurals>
+    <plurals name="stat_active_days">
+        <item quantity="one">%d día activo</item>
+        <item quantity="other">%d días activos</item>
+    </plurals>
+    <plurals name="stat_day_streak">
+        <item quantity="one">Racha de %d día</item>
+        <item quantity="other">Racha de %d días</item>
+    </plurals>
     <string name="about_title">nori %1$s</string>
     <string name="about_build">%1$s %2$s  ·  %3$s  ·  Android %4$s (API %5$d)</string>
     <string name="about_debug">debug</string>

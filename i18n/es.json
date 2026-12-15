@@ -143,6 +143,26 @@
       "one": "%d canción",
       "other": "%d canciones"
     },
+    "stat_active_days": {
+      "one": "%d día activo",
+      "other": "%d días activos"
+    },
+    "stat_artists": {
+      "one": "%d artista",
+      "other": "%d artistas"
+    },
+    "stat_day_streak": {
+      "one": "Racha de %d día",
+      "other": "Racha de %d días"
+    },
+    "stat_skips": {
+      "one": "%d salto",
+      "other": "%d saltos"
+    },
+    "stats_plays": {
+      "one": "%s reproducción",
+      "other": "%s reproducciones"
+    },
     "stop_all_text": {
       "one": "%d canción sin terminar de descargar sale de la cola. Las ya descargadas se quedan.",
       "other": "%d canciones sin terminar de descargar salen de la cola. Las ya descargadas se quedan."
@@ -235,6 +255,7 @@
     "%1$s is on %2$s, so it takes only songs from there": "%1$s está en %2$s, así que solo admite canciones de ahí",
     "%1$s key": "Clave de %1$s",
     "%1$s left": "Quedan %1$s",
+    "%1$s listened": "%1$s de escucha",
     "%1$s s": "%1$s s",
     "%1$s signed you out. Sign in again to see your library and likes.": "%1$s cerró tu sesión. Vuelve a iniciarla para ver tu biblioteca y tus me gusta.",
     "%1$s turned the code down. Scan the one it shows now.": "%1$s rechazó el código. Escanea el que muestra ahora.",
@@ -1303,6 +1324,7 @@
     "Most played": "Lo más escuchado",
     "Most played albums": "Álbumes más escuchados",
     "Most played songs": "Canciones más escuchadas",
+    "Most plays on %1$s": "Escuchas más música %1$s",
     "Motion": "Movimiento",
     "Mouse": "Ratón",
     "Mouse off: the terminal selects text": "Ratón desactivado: el terminal selecciona texto",

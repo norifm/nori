@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use nori_model::{is_provider_id, Album, ItemKey, Keyed, Playlist, SearchResult, Song};
+use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
 
 /// No song, album, artist or playlist.
 pub fn found_nothing(r: &SearchResult) -> bool {
@@ -26,16 +26,22 @@ pub fn distinct<T, K: Hash + Eq>(list: impl IntoIterator<Item = T>, key: impl Fn
 
 /// The server's answer to `query` ranked, the first of each repeated id kept (merged provider results
 /// repeat ids).
-pub fn search_ranked(result: SearchResult, query: &str) -> SearchResult {
-    ranked(
-        SearchResult {
-            artists: distinct(result.artists, Keyed::key),
-            albums: distinct(result.albums, Keyed::key),
-            songs: distinct(result.songs, Keyed::key),
-            playlists: distinct(result.playlists, Keyed::key),
-        },
-        query,
-    )
+pub fn search_ranked(mut result: SearchResult, query: &str) -> SearchResult {
+    // Borrow source and id until we know what to retain. No key strings to clone per row.
+    fn keep_first<T: crate::merged::OneItem>(items: &mut Vec<T>) {
+        let mut seen = HashSet::with_capacity(items.len());
+        let keep: Vec<bool> = items.iter().map(|item| seen.insert((item.source(), item.id()))).collect();
+        if seen.len() != items.len() {
+            let mut keep = keep.into_iter();
+            items.retain(|_| keep.next().unwrap());
+        }
+    }
+
+    keep_first(&mut result.artists);
+    keep_first(&mut result.albums);
+    keep_first(&mut result.songs);
+    keep_first(&mut result.playlists);
+    ranked(result, query)
 }
 
 /// The answer ordered around its top song, as a music app's search reads: songs whose title and artist
@@ -44,59 +50,57 @@ pub fn search_ranked(result: SearchResult, query: &str) -> SearchResult {
 /// singles named so before the record it is on), that artist's other albums next, then albums named as
 /// asked. Ties keep the source's order, which a provider such as YouTube ranks by popularity itself.
 pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
-    let q = words(query);
-    let answers = |text: &str| {
-        let w = words(text);
-        q.iter().all(|q| w.iter().any(|w| w.starts_with(q.as_str())))
-    };
-    r.songs.sort_by_cached_key(|s| (!answers(&format!("{} {}", s.title, s.artist)), Reverse(s.play_count)));
+    let mut q = QueryWords::new(query);
+    r.songs.sort_by_cached_key(|s| (!q.matches(&s.title, &s.artist), Reverse(s.play_count)));
     let top = r.songs.first();
-    let top_source = top.and_then(|s| s.source.clone());
-    let top_album = top.and_then(|s| Some(ItemKey { source: s.source.clone(), id: s.album_id.clone()? }));
-    let top_artists: Vec<String> = top.map(|s| s.artists.iter().map(|a| a.id.clone()).chain(s.artist_id.clone()).filter(|id| !id.is_empty()).collect()).unwrap_or_default();
-    if let Some(album) = top.and_then(album_of).filter(|a| !r.albums.iter().any(|b| b.key() == a.key())) {
+    let top_source = top.and_then(|s| s.source.as_deref());
+    let top_album = top.and_then(|s| s.album_id.as_deref());
+    let is_top_album = |a: &Album| a.source.as_deref() == top_source && top_album == Some(a.id.as_str());
+    if let Some(album) = top.filter(|_| !r.albums.iter().any(is_top_album)).and_then(album_of) {
         r.albums.insert(0, album);
     }
-    let by_top = |source: &Option<String>, id: &Option<String>| *source == top_source && id.as_ref().is_some_and(|id| top_artists.contains(id));
+    let by_top = |source: &Option<String>, id: &str| {
+        !id.is_empty() && source.as_deref() == top_source && top.is_some_and(|s| s.artist_id.as_deref() == Some(id) || s.artists.iter().any(|a| a.id == id))
+    };
     r.albums.sort_by_cached_key(|a| {
-        let place = if top_album == Some(a.key()) {
+        let place = if is_top_album(a) {
             0
-        } else if by_top(&a.source, &a.artist_id) {
+        } else if a.artist_id.as_deref().is_some_and(|id| by_top(&a.source, id)) {
             1
-        } else if answers(&a.name) {
+        } else if q.matches(&a.name, "") {
             2
         } else {
             3
         };
         (place, Reverse(a.play_count))
     });
-    r.artists.sort_by_cached_key(|a| (!by_top(&a.source, &Some(a.id.clone())), !answers(&a.name)));
-    r.playlists.sort_by_cached_key(|p| Reverse(playlist_score(&p.name, &q)));
+    r.artists.sort_by_cached_key(|a| (!by_top(&a.source, &a.id), !q.matches(&a.name, "")));
+    r.playlists.sort_by_cached_key(|p| Reverse(q.playlist_score(&p.name)));
     r
-}
-
-/// How well playlist `name` matches query words `q`: 3 exact words, 2 every query word starts a word
-/// of `name`, 1 every query word appears anywhere in the folded name (e.g. "mix" in "Artistmixes"),
-/// 0 neither.
-fn playlist_score(name: &str, q: &[String]) -> u8 {
-    let score = answering(name, q);
-    if score > 0 || q.is_empty() {
-        return score;
-    }
-    let plain = folded(&crate::merged::plain(name));
-    u8::from(q.iter().all(|w| plain.contains(w.as_str())))
 }
 
 /// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
 /// best matches first while keeping ties in their original order.
 pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist> {
-    let q = words(query);
-    if q.is_empty() {
+    let mut q = QueryWords::new(query);
+    if q.words.is_empty() {
         return Vec::new();
     }
-    let mut matched: Vec<Playlist> = playlists.into_iter().filter(|p| playlist_score(&p.name, &q) > 0).collect();
-    matched.sort_by_cached_key(|p| Reverse(playlist_score(&p.name, &q)));
-    matched
+    // Only three nonzero scores. Group in source order so each name is scored once.
+    let mut exact = Vec::new();
+    let mut prefixes = Vec::new();
+    let mut substrings = Vec::new();
+    for p in playlists {
+        match q.playlist_score(&p.name) {
+            3 => exact.push(p),
+            2 => prefixes.push(p),
+            1 => substrings.push(p),
+            _ => {}
+        }
+    }
+    exact.extend(prefixes);
+    exact.extend(substrings);
+    exact
 }
 
 /// The album `song` is on, as far as the song tells it.
@@ -116,9 +120,64 @@ fn album_of(song: &Song) -> Option<Album> {
     })
 }
 
-/// `text` as words, lowercased and without accents, as the index splits and folds it.
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(folded).collect()
+/// Keep the folded query and reuse one buffer for every candidate on the page.
+struct QueryWords {
+    words: Vec<String>,
+    text: String,
+}
+
+impl QueryWords {
+    fn new(query: &str) -> Self {
+        let words = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(folded).collect();
+        Self { words, text: String::new() }
+    }
+
+    fn append(&mut self, text: &str) {
+        if text.is_ascii() {
+            self.text.extend(text.bytes().map(|b| if b.is_ascii_alphanumeric() { b.to_ascii_lowercase() as char } else { ' ' }));
+        } else {
+            self.text.extend(text.chars().map(|c| if c.is_alphanumeric() { fold(c) } else { ' ' }));
+        }
+    }
+
+    fn prefixes(&self) -> bool {
+        self.words.iter().all(|q| self.text.split_ascii_whitespace().any(|w| w.starts_with(q.as_str())))
+    }
+
+    fn matches(&mut self, title: &str, artist: &str) -> bool {
+        self.text.clear();
+        self.append(title);
+        if !artist.is_empty() {
+            self.text.push(' ');
+            self.append(artist);
+        }
+        self.prefixes()
+    }
+
+    /// 3 for the same words, 2 for word prefixes, 0 otherwise.
+    fn answering(&mut self, name: &str) -> u8 {
+        if self.words.is_empty() || !self.matches(name, "") {
+            0
+        } else if self.text.split_ascii_whitespace().eq(self.words.iter()) {
+            3
+        } else {
+            2
+        }
+    }
+
+    /// A substring (e.g. "mix" in "Artistmixes") ranks below any word match.
+    fn playlist_score(&mut self, name: &str) -> u8 {
+        let score = self.answering(name);
+        if score > 0 || self.words.is_empty() {
+            return score;
+        }
+        // Query words cannot span punctuation. Reuse the folded words unless a Unicode
+        // case conversion may differ from plain() (e.g. Greek final sigma or dotted I).
+        if !name.is_ascii() && name.chars().any(|c| !c.is_ascii() && c.to_lowercase().ne([c])) {
+            self.text = folded(&crate::merged::plain(name));
+        }
+        u8::from(self.words.iter().all(|w| self.text.contains(w.as_str())))
+    }
 }
 
 /// `text` in lower case, its Latin letters without their accents ([`fold`]).
@@ -368,32 +427,19 @@ pub const SONGS_BESIDE_TOP: usize = 4;
 /// The most cards a row of All holds: its kind's chip shows them all.
 pub const SHELF_MOST: usize = 10;
 
-/// How well `name` answers the query's words `q`: 3 the same words, 2 every word of the query starts
-/// one of its words, 0 neither.
-fn answering(name: &str, q: &[String]) -> u8 {
-    let w = words(name);
-    if !q.is_empty() && w == q {
-        3
-    } else if !q.is_empty() && q.iter().all(|q| w.iter().any(|w| w.starts_with(q.as_str()))) {
-        2
-    } else {
-        0
-    }
-}
-
 /// The results page of `r` (ranked already, [`ranked`]) for `query`. The top result is the top song,
 /// unless an artist, album or playlist answers the query better by its name than the song does by its
 /// title (a song that answers only with its artist's name counts 1): then the first that answers best,
 /// artists before albums before playlists. With nothing answering it is still the top song, or the first
 /// of the other kinds.
 pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
-    let q = words(query);
-    let best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (answering(n, &q), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
+    let mut q = QueryWords::new(query);
     let song = r.songs.first().map(|s| {
-        let by_title = answering(&s.title, &q);
-        let score = if by_title > 0 { by_title } else if answering(&format!("{} {}", s.title, s.artist), &q) > 0 { 1 } else { 0 };
+        let by_title = q.answering(&s.title);
+        let score = if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
+    let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
     let others = [
         (SearchKind::Artists, best(&mut r.artists.iter().map(|a| a.name.as_str()))),
         (SearchKind::Albums, best(&mut r.albums.iter().map(|a| a.name.as_str()))),
@@ -695,6 +741,16 @@ mod tests {
         // A query naming the artist and the song finds it by both.
         let r = ranked(SearchResult { songs: vec![song("cover", "Eminem Rap God karaoke", ("k", "Karaoke"), "k", 0), song("real", "Rap God", eminem, "mmlp2", 0)], ..Default::default() }, "eminem rap god");
         assert_eq!(ids(&r.songs, |s| &s.id), ["cover", "real"], "equally answered: the source's order");
+    }
+
+    #[test]
+    fn playlist_scores_keep_ties_and_unicode_substrings() {
+        let list = named(&["Mixology", "Artistmixes", "Mix!", "Mi-X", "Night Mix", "MIX", "ΟΔΟΣ", "xİx", "xix"], |id, name| Playlist { id, name, ..Default::default() });
+        let found = |q: &str| matching_playlists(list.clone(), q).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(found("mix"), ["Mix!", "MIX", "Mixology", "Night Mix", "Artistmixes"], "no match across punctuation");
+        assert_eq!(found("mi mi"), ["Mixology", "Mix!", "Mi-X", "Night Mix", "MIX", "Artistmixes"], "a prefix may match the same word twice");
+        assert_eq!(found("ος"), ["ΟΔΟΣ"], "a final sigma lowercases in context");
+        assert_eq!(found("ix"), ["Mixology", "Artistmixes", "Mix!", "Night Mix", "MIX", "xix"], "a lowercased dotted I keeps its dot");
     }
 
     #[test]

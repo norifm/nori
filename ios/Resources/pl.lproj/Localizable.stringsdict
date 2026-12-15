@@ -662,6 +662,106 @@
       <string>%d utworu</string>
     </dict>
   </dict>
+  <key>stat_active_days</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d aktywny dzień</string>
+      <key>few</key>
+      <string>%d aktywne dni</string>
+      <key>many</key>
+      <string>%d aktywnych dni</string>
+      <key>other</key>
+      <string>%d aktywnego dnia</string>
+    </dict>
+  </dict>
+  <key>stat_artists</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d wykonawca</string>
+      <key>few</key>
+      <string>%d wykonawców</string>
+      <key>many</key>
+      <string>%d wykonawców</string>
+      <key>other</key>
+      <string>%d wykonawcy</string>
+    </dict>
+  </dict>
+  <key>stat_day_streak</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d dzień z rzędu</string>
+      <key>few</key>
+      <string>%d dni z rzędu</string>
+      <key>many</key>
+      <string>%d dni z rzędu</string>
+      <key>other</key>
+      <string>%d dnia z rzędu</string>
+    </dict>
+  </dict>
+  <key>stat_skips</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d pominięcie</string>
+      <key>few</key>
+      <string>%d pominięcia</string>
+      <key>many</key>
+      <string>%d pominięć</string>
+      <key>other</key>
+      <string>%d pominięcia</string>
+    </dict>
+  </dict>
+  <key>stats_plays</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%s odtworzenie</string>
+      <key>few</key>
+      <string>%s odtworzenia</string>
+      <key>many</key>
+      <string>%s odtworzeń</string>
+      <key>other</key>
+      <string>%s odtworzenia</string>
+    </dict>
+  </dict>
   <key>stop_all_text</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

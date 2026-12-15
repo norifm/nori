@@ -1,0 +1,50 @@
+name: Windows installer
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-installer.yml
+      - .github/workflows/host-release.yml
+      - tools/host-release/windows.iss
+      - tools/host-release/package.py
+      - tools/host-release/pe.py
+      - docs/brand/nori.ico
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install, upgrade and remove a test package
+        shell: pwsh
+        run: |
+          # Use small PE binaries to exercise packaging without building both Rust clients.
+          Copy-Item "$env:SystemRoot\System32\where.exe" nori-cli.exe
+          $app = "$env:LOCALAPPDATA\Programs\nori"
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'nori.lnk'
+          $shell = New-Object -ComObject WScript.Shell
+          function Run-Setup($program) {
+            $process = Start-Process $program -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+            if ($process.ExitCode) { throw "$program exited with $($process.ExitCode)" }
+          }
+          foreach ($version in '1.2.3-beta.1','1.2.3') {
+            $binary = if ($version -eq '1.2.3') { 'hostname.exe' } else { 'where.exe' }
+            Copy-Item "$env:SystemRoot\System32\$binary" nori-desktop.exe -Force
+            python tools/host-release/package.py --binaries . --output packages --version $version
+            if ($LASTEXITCODE) { throw 'Packaging failed' }
+            Run-Setup ".\packages\nori-desktop-$version-windows-x86_64-setup.exe"
+            if (!(Test-Path $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne "$app\nori-desktop.exe") {
+              throw 'Invalid Start menu shortcut'
+            }
+            if ((Get-FileHash "$app\nori-desktop.exe").Hash -ne (Get-FileHash nori-desktop.exe).Hash) {
+              throw 'Installed binary differs from input'
+            }
+          }
+          Set-Content "$app\unrelated.txt" 'keep'
+          Run-Setup "$app\unins000.exe"
+          if ((Test-Path $shortcut) -or (Test-Path "$app\nori-desktop.exe") -or !(Test-Path "$app\unrelated.txt")) {
+            throw 'Unexpected files after uninstall'
+          }

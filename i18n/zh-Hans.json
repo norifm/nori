@@ -110,6 +110,21 @@
     "songs": {
       "other": "%d 首歌"
     },
+    "stat_active_days": {
+      "other": "活跃 %d 天"
+    },
+    "stat_artists": {
+      "other": "%d 位艺人"
+    },
+    "stat_day_streak": {
+      "other": "连续 %d 天"
+    },
+    "stat_skips": {
+      "other": "跳过 %d 次"
+    },
+    "stats_plays": {
+      "other": "播放 %s 次"
+    },
     "stop_all_text": {
       "other": "%d 首未下载完成的歌曲将移出队列。已下载的歌曲会保留。"
     },
@@ -195,6 +210,7 @@
     "%1$s is on %2$s, so it takes only songs from there": "%1$s 位于 %2$s，因此只接受来自那里的歌曲",
     "%1$s key": "%1$s 密钥",
     "%1$s left": "剩余 %1$s",
+    "%1$s listened": "已听 %1$s",
     "%1$s s": "%1$s 秒",
     "%1$s signed you out. Sign in again to see your library and likes.": "%1$s 已将你退出登录。重新登录即可查看音乐库和喜欢的内容。",
     "%1$s turned the code down. Scan the one it shows now.": "%1$s 拒绝了此配对码。请扫描它现在显示的配对码。",
@@ -1263,6 +1279,7 @@
     "Most played": "最常播放",
     "Most played albums": "最常播放的专辑",
     "Most played songs": "最常播放的歌曲",
+    "Most plays on %1$s": "%1$s听歌最多",
     "Motion": "动画",
     "Mouse": "鼠标",
     "Mouse off: the terminal selects text": "鼠标已关闭：终端选择文本",

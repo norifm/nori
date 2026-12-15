@@ -116,7 +116,7 @@ and draft the [PR description](.github/pull_request_template.md) locally. Explai
 and include current evidence. Ask before opening even a draft PR unless explicitly requested.
 Squash using only the PR title and number.
 
-For visible changes, capture before and after screenshots for each affected client. Add a short
+For each visible change, show before and after screenshots side by side per client. Add a short
 clip for motion or timing. When authorized to publish, attach them directly to the PR
 (`--attach` in GitHub CLI). Never commit PR screenshots or recordings on any branch.
 

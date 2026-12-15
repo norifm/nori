@@ -406,10 +406,32 @@ class WindowsPackaging(unittest.TestCase):
             root = Path(temporary)
             for client in ("desktop", "cli"):
                 (root / f"nori-{client}.exe").write_bytes(client.encode())
-            with patch.object(packager["pe"], "runtime_needed", return_value=[]), patch.object(Path, "write_text", windows_text):
+
+            def compile_setup(command, *, check):
+                self.assertTrue(check)
+                self.assertEqual(command[-1], tools / "windows.iss")
+                self.assertIn(f"/DNoriVersion={VERSION}", command)
+                stage = Path(next(arg.removeprefix("/DStage=") for arg in command[1:-1] if arg.startswith("/DStage=")))
+                name = next(arg[2:] for arg in command[1:-1] if arg.startswith("/F"))
+                self.assertEqual(name, f"nori-desktop-{VERSION}-windows-x86_64-setup")
+                self.assertIn(f"/O{root.resolve()}", command)
+                with zipfile.ZipFile(root / f"{stage.name}.zip") as portable:
+                    self.assertEqual({p.name: p.read_bytes() for p in stage.iterdir()},
+                                     {Path(n).name: portable.read(n) for n in portable.namelist()})
+                self.assertEqual((stage / "nori-desktop.exe").read_bytes(), b"desktop")
+                self.assertEqual((stage / "vcruntime140.dll").read_bytes(), b"runtime")
+                (root / f"{name}.exe").write_bytes(b"setup")
+
+            (root / "vcruntime140.dll").write_bytes(b"runtime")
+            with (patch.object(packager["pe"], "runtime_needed", return_value=["vcruntime140.dll"]),
+                  patch.object(packager["pe"], "runtime_folder", return_value=root),
+                  patch.object(subprocess, "run", side_effect=compile_setup) as compiler,
+                  patch.object(Path, "write_text", windows_text)):
                 packager["package"](root, root, VERSION, "windows", "x86_64")
-            expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in root.glob("*.zip")]
-            self.assertEqual(len(expected), 2)
+            compiler.assert_called_once()
+            artifacts = [*root.glob("*.zip"), *root.glob("*-setup.exe")]
+            self.assertEqual(len(artifacts), 3)
+            expected = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n".encode() for p in artifacts]
             self.assertCountEqual((root / "SHA256SUMS-windows-x86_64").read_bytes().splitlines(keepends=True), expected)
 
 
