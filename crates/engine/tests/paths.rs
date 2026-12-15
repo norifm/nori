@@ -2597,6 +2597,59 @@ fn count_read_after_a_join_is_the_next_songs() {
     }
 }
 
+/// A Pixel 8 playing Opus reset its timestamp about two seconds before the expected join.
+/// The previous reading can be much older. A later handoff must not replay that song.
+#[test]
+fn early_opus_join_keeps_the_song_the_chip_is_playing() {
+    let Some(d) = encoder() else { return };
+    let opus = |name, hz| made(&d, name, 12, hz, &["-c:a", "libopus", "-b:a", "96k"], "opus");
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &opus("a", 440)), ("b", &opus("b", 660))]);
+    let fake = Fake::new(&[(Coding::Opus, Support::Gapless)]);
+    fake.restart_counts_at_joins();
+    fake.pace(Some(1.0));
+    fake.0.lock().stamps = true;
+    let songs = ["b", "a", "b"].map(|id| (id.into(), "opus".into(), 12_000));
+    let rig = Rig::new(server, songs.into(), app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(written_up_to(&rig, &fake, 30 * 48_000));
+    let joins = fake.0.lock().joins.clone().unwrap();
+    // Two zero readings close to the join, then the original count returns.
+    rig.run(8_500);
+    fake.advance(8_500 * 48);
+    rig.run(100);
+    fake.0.lock().frozen_stamp = Some(0);
+    fake.advance(100 * 48);
+    rig.run(400);
+    fake.0.lock().frozen_stamp = None;
+    fake.advance(400 * 48);
+    rig.run(10);
+    assert!(!rig.heard_song("a") && rig.engine.status().position_ms == 9_000);
+
+    // The chip starts the next song early, first by 2 s and then by 3.6 s.
+    for (i, early_ms) in [2_000, 3_600].into_iter().enumerate() {
+        let in_song = fake.0.lock().counted();
+        rig.run(12_000 - in_song / 48 - early_ms);
+        let head = fake.0.lock().head;
+        fake.advance(joins[i] - head + 40 * 48);
+        rig.run(100);
+        fake.advance(100 * 48);
+        rig.run(10);
+        let s = rig.engine.status();
+        assert!(s.offloaded() && s.index == Some(i + 1) && (130..=160).contains(&s.position_ms), "{s:?} {:?}", fake.notes());
+        rig.run(5_860);
+        fake.advance(5_860 * 48);
+        rig.run(10);
+    }
+    fake.tear_down();
+    assert!(rig.wait(5, |r| r.card.heard.lock().len() >= 48_000));
+    assert!(rig.events.lock().contains(&Event::Placed { index: 2, ms: 6_000 }), "{:?}", rig.events.lock());
+    // Count rising zero crossings on the left channel in the first half second on the CPU.
+    let crossings = rig.card.heard.lock()[..48_000].windows(3).step_by(2).filter(|w| w[0] <= 0.0 && w[2] > 0.0).count();
+    assert!((320..=340).contains(&crossings), "expected half a second of b at 660 Hz, got {crossings} cycles");
+    rig.engine.stop();
+}
+
 /// A count that runs on from the open but lags the clock (the output stood still a while and plays on
 /// from where it stopped, as a cast device rebuffering does) is where the output is: the first song plays
 /// on there, though counted from the join it lags by it would be on the next song.
