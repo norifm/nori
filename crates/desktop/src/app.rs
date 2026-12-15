@@ -338,7 +338,7 @@ impl FolderExplorer {
             }
             let name = me.name_of(key);
             let loaded = me.loaded.get(key);
-            let has_children = loaded.map_or(true, |d| !d.folders.is_empty());
+            let has_children = loaded.is_none_or(|d| !d.folders.is_empty());
             let expanded = me.expanded.contains(key);
             let selected = me.selected() == Some(key);
             if !filtering {
@@ -3525,7 +3525,7 @@ impl App {
                     self.folders.names.insert((f.source.clone(), f.id.clone()), words::folder_title(&f.name));
                 }
                 self.folders.roots = v;
-                let still_root = self.folders.trail.first().is_some_and(|r| self.folders.roots.iter().any(|f| &f.id == &r.1 && &f.source == &r.0));
+                let still_root = self.folders.trail.first().is_some_and(|r| self.folders.roots.iter().any(|f| f.id == r.1 && f.source == r.0));
                 if !still_root {
                     self.folders.trail.clear();
                     self.folders.songs.clear();
