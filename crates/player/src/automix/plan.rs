@@ -578,7 +578,7 @@ fn separate_in_fade(p: &mut TransitionPlan, s: &AutoMixSettings, sung_both: bool
 /// Timed words already tell us where the line ends.
 fn vocal_release(a: &TrackAnalysis) -> i64 {
     let last = a.vocal_end_ms;
-    if last == 0 || !a.vocals.is_empty() || (a.mixramp_end_ms > 0 && a.mixramp_end_ms <= last) {
+    if last == 0 || !a.vocals.is_empty() {
         return last;
     }
     let bar = bar_ms(a).round() as i64;
@@ -591,7 +591,7 @@ fn vocal_release(a: &TrackAnalysis) -> i64 {
     };
     let mut end = a.silence_end_ms;
     for limit in [a.stop_ms, a.mixramp_end_ms, a.gap_ms] {
-        if limit > last {
+        if limit > 0 {
             end = end.min(limit);
         }
     }
@@ -3096,6 +3096,9 @@ mod tests {
         assert_eq!(first(&a), 236_000);
         a.mixramp_end_ms = 233_000;
         assert_eq!(first(&a), 233_000);
+        a.stop_ms = a.vocal_end_ms - 100;
+        assert_eq!(first(&a), 230_000, "a ringing note after a stop gets no extra bar");
+        a.stop_ms = 0;
         a.vocals.push(crate::types::VocalSpan { start_ms: 229_200, end_ms: 230_000 });
         assert_eq!(first(&a), 230_000);
     }
