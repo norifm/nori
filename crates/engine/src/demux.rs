@@ -37,8 +37,10 @@ use crate::mpeg::{Frame, Frames};
 use crate::panic_words;
 use crate::source::{Loader, Tried};
 
-/// Opus pre-roll after a seek, dropped by the decoder (80 ms, RFC 7845).
-const OPUS_PRE_ROLL: i64 = 3840;
+/// Opus decodes at 48 kHz even when the input rate in the header differs.
+const OPUS_RATE: u32 = 48_000;
+/// Decode at least 80 ms before an Opus seek target (RFC 7845).
+const OPUS_PRE_ROLL_MS: i64 = 80;
 /// Frames read before an MP4 seek target for the decoder to warm up: two AAC frames.
 const AAC_WARM_UP: i64 = 2048;
 /// Times a song is reopened after its length turned out shorter than promised (`Demuxed::start`).
@@ -316,7 +318,7 @@ pub struct CodedSong {
     pub padding: u32,
     /// The codec header (Opus's `OpusHead`).
     pub setup: Option<Box<[u8]>>,
-    /// First packet's frame in the song (after a seek, the packet it landed in).
+    /// First audible frame in the song, after any Opus pre-skip.
     pub from_frame: i64,
 }
 
@@ -451,17 +453,10 @@ impl WavData {
     }
 }
 
-/// The song frame of a `codec` packet's first decoded sample, stamped `pts`: the decoder drops the
-/// first frames after a reset (MP3 filterbank, Opus pre-roll). An MP3 without a LAME header
-/// (`delay_known`) is stamped from its first decoded sample.
+/// After an MP3 reset the decoder drops its filterbank delay. Without a LAME header
+/// the packet is already stamped from its first decoded sample.
 fn song_frame(codec: Option<Codec>, delay_known: bool, pts: i64) -> i64 {
-    let origin = if codec == Some(Codec::Mp3) && !delay_known { MP3_DECODER_DELAY as i64 } else { 0 };
-    let dropped = match codec {
-        Some(Codec::Mp3) => MP3_DECODER_DELAY as i64,
-        Some(Codec::Opus) => OPUS_PRE_ROLL,
-        _ => 0,
-    };
-    pts - origin + dropped
+    if codec == Some(Codec::Mp3) && delay_known { pts + MP3_DECODER_DELAY as i64 } else { pts }
 }
 
 /// A read to retry later, not a failure.
@@ -596,9 +591,12 @@ impl Stream {
         let reader = symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
         let track = reader.default_track(TrackType::Audio).ok_or("The container has no audio track")?;
         let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The container has no audio track")?;
-        let rate = params.sample_rate.ok_or("The audio track has no sample rate")?;
-        let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
         let codec = Codec::of(params.codec);
+        let rate = match codec {
+            Some(Codec::Opus) => OPUS_RATE,
+            _ => params.sample_rate.ok_or("The audio track has no sample rate")?,
+        };
+        let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
         let delay_known = track.delay.is_some();
         // The platform decodes what it can when playing.
         let later = match codec {
@@ -647,7 +645,7 @@ impl Stream {
                     None => (0, 0),
                 },
                 // Pre-skip is in the header the output reads.
-                (Coding::Opus, None) => (0, track_padding.unwrap_or(0)),
+                (Coding::Opus, None) => (0, track_padding.or_else(|| discards.last().map(|&(_, frames)| frames)).unwrap_or(0)),
                 (Coding::Flac, None) => (0, 0),
                 (Coding::Aac, None) => (track_delay.unwrap_or(0), track_padding.unwrap_or(0)),
             };
@@ -721,8 +719,13 @@ impl Stream {
         };
         match landed {
             Some(ts) => (d.skip_to, d.frame) = (ts as i64, None),
+            None if codec == Some(Codec::Opus) && mp4.is_none() => d.start_opus(from_ms.max(0))?,
             None if from_ms > 0 => d.seek(from_ms, seek_mode)?,
             None => {}
+        }
+        if d.ended {
+            // A failed seek can leave the reader back at the start. Never prime it there.
+            return Ok(d);
         }
         if packets {
             // The first packet says where reading starts after a seek.
@@ -744,6 +747,62 @@ impl Stream {
         }
         d.settled = true;
         Ok(d)
+    }
+
+    /// Start a fresh Opus decoder before the requested frame. Its normal pre-skip
+    /// applies once, just as at the start of the file. The remaining warm-up is
+    /// trimmed by next() or included in the header sent to the audio chip.
+    fn start_opus(&mut self, ms: i64) -> Result<(), String> {
+        let frames_per_ms = i64::from(OPUS_RATE / 1000);
+        let target = ms.saturating_mul(frames_per_ms);
+        let mut start = 0;
+        if ms > OPUS_PRE_ROLL_MS {
+            let before = ms - OPUS_PRE_ROLL_MS;
+            let reader = self.reader.container().ok_or("missing Opus container")?;
+            if reader.format_info().format == FORMAT_ID_MKV {
+                // A WebM cue with a relative block position can land in the next cluster.
+                // Count compressed packets, leaving room for the packet crossing the cut.
+                let limit = before.saturating_mul(frames_per_ms) - Codec::Opus.max_frames() as i64;
+                while start <= limit {
+                    let Some(packet) = self.reader.next_packet(self.track).map_err(|e| e.to_string())? else {
+                        self.ended = true;
+                        self.frame = None;
+                        return Ok(());
+                    };
+                    let padding = packet.trim_end + crate::webm::discarded(&self.discards, packet.pts) as i64;
+                    start += (crate::offload::opus_samples(packet.data) as i64 - padding).max(0);
+                }
+            } else {
+                let to = SeekTo::Time { time: Time::from_millis(before), track_id: Some(self.track) };
+                match reader.seek(SeekMode::Accurate, to) {
+                    Ok(s) => start = self.ticks.frames(s.actual_ts.get()).max(0),
+                    Err(e) if past_end(&e) => {
+                        self.ended = true;
+                        self.frame = None;
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        self.skip_to = target;
+        self.frame = Some(start);
+        if let Some(song) = &mut self.coded {
+            let Some(skip) = song.setup.as_deref_mut().filter(|h| h.starts_with(b"OpusHead")).and_then(|h| h.get_mut(10..12)) else {
+                self.coded = None;
+                return Ok(());
+            };
+            let delay = i64::from(u16::from_le_bytes([skip[0], skip[1]]));
+            let Ok(trim) = u16::try_from((target - start).saturating_add(delay)) else {
+                // The header cannot represent this much pre-skip. Decode on the CPU.
+                self.coded = None;
+                return Ok(());
+            };
+            skip.copy_from_slice(&trim.to_le_bytes());
+            song.from_frame = target;
+            self.frame = Some(start - delay);
+        }
+        Ok(())
     }
 
     fn seek(&mut self, ms: i64, mode: SeekMode) -> Result<(), String> {
@@ -804,12 +863,22 @@ impl Stream {
                 continue;
             }
             let (pts, dur) = (header.pts.get(), header.dur.get() as i64);
-            // The audible part: an MP4's stamps include delay and padding; elsewhere the packet's trims
-            // say it (symphonia 0.6.1 counts them inside `dur`).
+            // An MP4's stamps include delay and padding. WebM can omit packet durations
+            // entirely, so count Opus samples from the packet and apply each trim once.
             let (start, frames) = match self.mp4 {
                 Some((delay, end)) => {
                     let (from, to) = (pts.max(delay), (pts + dur).min(end));
                     (from - delay, (to - from).max(0))
+                }
+                None if self.codec == Some(Codec::Opus) => {
+                    let start = self.frame.unwrap_or(0);
+                    let padding = header.trim_end.get() as i64 + crate::webm::discarded(&self.discards, pts) as i64;
+                    let end = start + (crate::offload::opus_samples(&self.buf) as i64 - padding).max(0);
+                    self.frame = Some(end);
+                    let audible = start.max(self.skip_to);
+                    self.at_us = audible * 1_000_000 / self.format.rate as i64;
+                    self.packet_frames = (end - audible).max(0) as u64;
+                    return true;
                 }
                 None => {
                     let trim_end = header.trim_end.get() as i64 + crate::webm::discarded(&self.discards, pts) as i64;
@@ -1792,24 +1861,46 @@ mod tests {
         assert!(webm == ogg, "{} bytes from WebM, {} from Ogg", webm.len(), ogg.len());
     }
 
-    /// Opened half way, WebM's millisecond stamps put the place about where Ogg's frame stamps do (each
-    /// lands on its own packet).
+    /// Seeking into the pre-roll or the last packet must keep the requested audio too.
     #[test]
     fn webm_opus_opens_half_way_as_ogg_opus() {
-        let open = |bytes: &'static [u8], hint| {
-            let mut d = Demuxed::open(Box::new(io::Cursor::new(bytes)), Some(hint), 500, None, Encoding::Pcm16, Platform::default()).unwrap();
-            assert!(d.fill());
-            let at = d.at_us();
-            let mut out = d.buffer().to_vec();
-            while d.fill() {
-                out.extend_from_slice(d.buffer());
+        for (hint, bytes) in [("webm", include_bytes!("../testdata/tone440.webm").as_slice()), ("opus", include_bytes!("../../player/testdata/tone440.opus").as_slice())] {
+            let open = |ms| Demuxed::open(Box::new(io::Cursor::new(bytes)), Some(hint), ms, None, Encoding::Pcm16, Platform::default()).unwrap();
+            let whole = decoded(open(0));
+            for ms in [0, 1, 80, 81, 500, 987, 999] {
+                let mut d = open(ms);
+                assert!(d.fill(), "{hint} at {ms} ms");
+                assert_eq!(d.at_us(), ms * 1_000, "{hint} at {ms} ms");
+                let mut out = d.buffer().to_vec();
+                out.extend(decoded(d));
+                let tail = &whole[ms as usize * 48 * 4..];
+                assert_eq!(out.len(), tail.len(), "{hint} at {ms} ms");
+                // After the decoder settles the waveform should be in phase with uninterrupted playback.
+                if ms == 500 {
+                    let samples = out.as_chunks::<2>().0.iter().zip(tail.as_chunks::<2>().0);
+                    let error: u64 = samples.map(|(&x, &y)| u64::from(i16::from_le_bytes(x).abs_diff(i16::from_le_bytes(y)))).sum();
+                    let mean = error / (out.len() / 2) as u64;
+                    assert!(mean < 50, "{hint} mean sample error {mean}");
+                }
+
+                let mut raw = Demuxed::open_packets(Box::new(io::Cursor::new(bytes)), Some(hint), ms, None).unwrap();
+                let song = raw.coded().unwrap();
+                assert_eq!(song.from_frame, ms * 48);
+                let head = song.setup.as_deref().unwrap();
+                let skip = u16::from_le_bytes([head[10], head[11]]);
+                let trim = u64::from(skip) + u64::from(song.padding);
+                let (mut sent, mut heard) = (0, 0);
+                while raw.packet() {
+                    sent += crate::offload::opus_samples(raw.buffer());
+                    heard += raw.packet_frames();
+                }
+                assert_eq!(sent - trim, heard, "{hint} at {ms} ms");
+                assert_eq!(heard * 4, tail.len() as u64, "{hint} at {ms} ms");
             }
-            (at, out)
-        };
-        let (webm_at, webm) = open(include_bytes!("../testdata/tone440.webm"), "webm");
-        let (ogg_at, ogg) = open(include_bytes!("../../player/testdata/tone440.opus"), "opus");
-        assert!((500_000..700_000).contains(&ogg_at) && webm_at.abs_diff(ogg_at) <= 40_000, "about the same place: {webm_at} and {ogg_at} µs");
-        assert!(webm.len().abs_diff(ogg.len()) <= 4 * 48 * 40, "about the same music from there: {} and {} bytes", webm.len(), ogg.len());
+            assert!(!open(1_000).fill());
+            assert!(!open(6_000).fill());
+            assert!(!Demuxed::open_packets(Box::new(io::Cursor::new(bytes)), Some(hint), 6_000, None).unwrap().packet());
+        }
     }
 
     /// tone440.webm with four bytes of its second cluster broken: its container fails part way.

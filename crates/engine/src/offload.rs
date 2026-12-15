@@ -64,6 +64,11 @@ pub trait OffloadOutput: Send {
     /// playing as media3 does; counted like [`OffloadOutput::head`]. Preferred to the play head, which
     /// never moves on some phones.
     fn timestamp(&mut self) -> Option<u64>;
+    /// The frame the platform actually reported for the last timestamp, before extrapolation.
+    /// Outputs that report the count directly can use the timestamp itself.
+    fn timestamp_anchor(&self) -> Option<u64> {
+        None
+    }
     /// The platform asked for more since last asked (`onDataRequest`): the track has room.
     fn data_requested(&mut self) -> bool;
     /// Everything written up to the last end of stream was played.
@@ -165,6 +170,9 @@ const END_LOOK_MS: i64 = 100;
 const PRESENTED_NEAR_US: i64 = 3_000_000;
 /// How far the play head may run ahead of the clock since playing began (start latency), ms.
 const CLOCK_SLACK_MS: i64 = 500;
+/// On a Pixel 8 the Opus count restarted about 2 s early, with successive joins up to 3.6 s early.
+/// Allow this only for a confirmed restart at the next song.
+const EARLY_JOIN_MS: i64 = 4_000;
 /// A reading may step back this far without meaning anything, ms: Android's extrapolated timestamp
 /// jitters by a few frames between anchors. A restart at a join drops a whole song, far more.
 const JITTER_MS: i64 = 100;
@@ -776,6 +784,27 @@ impl Offload {
         let clock = self.out.restarts_at_joins().then_some(by_clock);
         // Away from a join, a restart is plausible only after an end of stream or a pause.
         let restart = self.t.eos_at.is_some() || self.t.resumed;
+        // A reset just ahead of the clock can otherwise be counted from the last reading,
+        // which may be tens of seconds old. Wait for the new count to advance before
+        // accepting the join. A single dip or a standby reset must not skip a song.
+        let early = if clock.is_some() && !self.t.resumed && raw < count.last / 2 {
+            let limit = by_clock + (EARLY_JOIN_MS * rate / 1000) as u64;
+            self.t.placed.iter().map(|p| p.start).find(|&s| s > count.base).filter(|&s| s + raw > most && s + raw <= limit)
+        } else {
+            None
+        };
+        let (raw, join, restart, most) = if let Some(start) = early {
+            // Android can run one bad timestamp on by the clock across several reads.
+            // Compare the hardware readings, then use the extrapolated time for playback.
+            let measured = stamp.and_then(|_| self.out.timestamp_anchor()).unwrap_or(raw);
+            if count.lower.is_some_and(|lower| measured > lower) {
+                (raw, Some(start), false, start + raw)
+            } else {
+                (measured, None, false, most)
+            }
+        } else {
+            (raw, join, restart, most)
+        };
         let was = self.t.heard_at;
         let last = count.last;
         let read = count.read(raw, join, restart, jitter, clock, most);
