@@ -360,6 +360,7 @@ struct Card {
     /// Set by a test: the device dies at its next pull, reporting `failure`.
     die: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
+    warning: Option<String>,
     block: Vec<i16>,
     floats: Vec<f32>,
     /// Frames it holds before playing them deep ([`Extra::hold_ms`]) and now, and those it holds.
@@ -544,6 +545,10 @@ impl AudioOutput for Recorder {
         self.card.lock().float
     }
 
+    fn take_warning(&mut self) -> Option<String> {
+        self.card.lock().warning.take()
+    }
+
     fn failed(&mut self) -> Option<String> {
         self.card.lock().failure.lock().take()
     }
@@ -631,6 +636,7 @@ impl Rig {
             underruns: underruns.clone(),
             die: die.clone(),
             failure: Arc::default(),
+            warning: None,
             block: Vec::new(),
             floats: Vec::new(),
             deep: hold_ms.unwrap_or(0) * RATE as usize / 1000,
@@ -974,6 +980,18 @@ fn playing_is_said_once_the_music_is_heard() {
         assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize), "it plays");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_output_warning_is_logged_without_interrupting_the_song() {
+    let a = music(15.0, 71);
+    let live = Live::new(prefs_off());
+    let rig = playing(&[("a", &a)], live.clone(), Settings::default());
+    rig.card.lock().warning = Some("late callback".into());
+    assert!(rig.wait_for(20, Rig::ended));
+    assert_eq!(live.0.lock().log.iter().filter(|l| l.contains("late callback")).count(), 1);
+    assert_eq!(rig.opened.load(Ordering::Relaxed), 1);
+    assert_eq!(rig.heard.lock().len(), a.len());
 }
 
 #[test]

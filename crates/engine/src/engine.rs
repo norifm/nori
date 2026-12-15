@@ -2916,6 +2916,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 return;
             }
         }
+        if let Some(message) = self.p.sink.track.take_warning() {
+            self.p.app.log(&message);
+        }
         if let Some(message) = self.p.sink.track.take_failure() {
             self.p.app.log(&format!("the output failed: {message}"));
             (self.events)(Event::Error { id: None, kind: PlaybackError::Output, message });
