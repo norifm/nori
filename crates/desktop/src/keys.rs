@@ -26,7 +26,9 @@ pub enum Action {
     Search,
     /// Index into [`GO`].
     Go(u8),
-    /// The one of [`GO`] before or after the one shown, as the terminal's `[` and `]` step the library's.
+    /// The page's chip before or after the one chosen (Search's kinds, the downloads' kinds, the stats' periods,
+    /// Settings' categories), else the one of [`GO`] before or after the one shown, as the terminal's `[` and
+    /// `]` step.
     SectionBack,
     SectionOn,
     Settings,
@@ -342,7 +344,7 @@ pub fn words(a: Action) -> &'static str {
         Repeat => tr("Repeat: off, all, one"),
         Search => tr("Find in this list, or search"),
         Go(_) => tr("Home, All, Albums, Artists, Songs, Playlists, Genres, Decades, Folders, Favorites"),
-        SectionBack | SectionOn => tr("The section before or after"),
+        SectionBack | SectionOn => tr("The page's kind, tab or period before or after, or the section"),
         Settings => tr("Settings"),
         Back | Forward => tr("Back or forward"),
         Queue => tr("Playing Next"),
@@ -483,7 +485,7 @@ mod tests {
         let view = &sheet[1].1;
         let go = view.iter().find(|(_, w)| w.starts_with("Home,")).expect("the sections' row");
         assert_eq!(go.0, if MAC { "⌘1 … ⌘0 · 1 … 0" } else { "Ctrl+1 … Ctrl+0 · 1 … 0" });
-        let step = view.iter().find(|(_, w)| *w == "The section before or after").unwrap();
+        let step = view.iter().find(|(_, w)| *w == "The page's kind, tab or period before or after, or the section").unwrap();
         assert_eq!(step.0, "[ ]");
         let seek = sheet[0].1.iter().find(|(_, w)| *w == "Back or forward 5 seconds").unwrap();
         assert_eq!(seek.0, "← →");

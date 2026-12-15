@@ -1188,6 +1188,34 @@ fn go_step(tabs: &LibraryTabs, view: View, on: bool) -> Option<View> {
     if on { keys::GO[at + 1..].iter().copied().find(offered) } else { keys::GO[..at].iter().rev().copied().find(offered) }
 }
 
+/// A page's own row of chips, which `[` and `]` step through before the sections: how many it has, the one
+/// chosen, and how one is chosen, as a click on it. Search's kinds, the downloads' kinds, the stats' periods
+/// and Settings' categories, as the terminal's `[` and `]` step its.
+struct ChipRow {
+    len: usize,
+    at: usize,
+    pick: fn(&AppWindow, i32),
+}
+
+impl ChipRow {
+    fn of(m: &AppWindow) -> Option<ChipRow> {
+        let row = |len: usize, at: i32, pick| (len > 1).then(|| ChipRow { len, at: at.clamp(0, len as i32 - 1) as usize, pick });
+        match m.get_view() {
+            View::Search => row(m.get_search_chips().row_count(), m.get_search_chip(), |m, i| m.invoke_search_chip_picked(i)),
+            View::Downloads => row(m.get_downloads_chips().row_count(), m.get_downloads_chip(), |m, i| m.invoke_downloads_chip_picked(i)),
+            View::Stats => row(m.get_stats_periods().row_count(), m.get_stats_period(), |m, i| m.invoke_stats_period_chosen(i)),
+            // Support stands in Settings' rail.
+            View::Settings | View::Support => row(m.get_settings_tabs().row_count(), m.get_settings_tab(), |m, i| m.invoke_settings_tab_chosen(i)),
+            _ => None,
+        }
+    }
+
+    /// The chip before (`on` false) or after the one chosen; none past the ends.
+    fn step(&self, on: bool) -> Option<usize> {
+        if on { (self.at + 1 < self.len).then_some(self.at + 1) } else { self.at.checked_sub(1) }
+    }
+}
+
 fn first_library_section(tabs: &LibraryTabs) -> View {
     [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders, View::Downloads, View::History]
         .into_iter()
@@ -1797,6 +1825,13 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
             }
             m.set_full_player(false);
             m.invoke_go(view);
+        }
+        // The page's chips first, then the sections; past a row's ends the key is taken and nothing moves.
+        SectionBack | SectionOn if !m.get_full_player() && ChipRow::of(m).is_some() => {
+            let Some(row) = ChipRow::of(m) else { return false };
+            if let Some(to) = row.step(action == SectionOn) {
+                (row.pick)(m, to as i32);
+            }
         }
         SectionBack | SectionOn if !m.get_full_player() => match go_step(&m.get_library_tabs(), m.get_view(), action == SectionOn) {
             Some(view) => m.invoke_go(view),
@@ -9991,6 +10026,46 @@ pub(crate) mod tests {
         assert_eq!(back(View::Home), None, "the first");
         assert_eq!(on(View::Page), None);
         assert_eq!(on(View::Downloads), None, "Downloads has no number");
+    }
+
+    /// [ and ] step a page's own chips first, as the terminal's do: Search's kinds, the downloads' kinds, the
+    /// stats' periods, Settings' categories; at a row's ends they stay, and elsewhere they step the sections.
+    #[test]
+    fn brackets_step_a_pages_chips() {
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_search_chip_picked(move |i| seen.borrow_mut().push(format!("kind {i}")));
+        let seen = heard.clone();
+        ui.on_downloads_chip_picked(move |i| seen.borrow_mut().push(format!("downloads {i}")));
+        let seen = heard.clone();
+        ui.on_stats_period_chosen(move |i| seen.borrow_mut().push(format!("period {i}")));
+        let seen = heard.clone();
+        ui.on_settings_tab_chosen(move |i| seen.borrow_mut().push(format!("category {i}")));
+        let words = |n: usize| ModelRc::new(VecModel::from((0..n).map(|i| SharedString::from(format!("Chip {i}"))).collect::<Vec<_>>()));
+        ui.set_search_chips(words(4));
+        ui.set_search_chip(1);
+        ui.set_downloads_chips(words(3));
+        ui.set_downloads_chip(2);
+        ui.set_stats_periods(words(3));
+        ui.set_stats_period(0);
+        ui.set_settings_tabs(words(5));
+        ui.set_settings_tab(3);
+        ui.set_library_tabs(LibraryTabs { albums: true, artists: true, ..Default::default() });
+        ui.show().unwrap();
+        for (view, keys) in [(View::Search, ["]", "["]), (View::Downloads, ["]", "["]), (View::Stats, ["[", "]"]), (View::Support, ["]", "["]), (View::Albums, ["]", "["])] {
+            ui.set_view(view);
+            settled(&ui);
+            for key in keys {
+                chord(&ui, &[], key);
+            }
+        }
+        assert_eq!(
+            *heard.borrow(),
+            ["kind 2", "kind 0", "downloads 1", "period 1", "category 4", "category 2", "go Artists", "go Home"],
+            "the downloads' last and the stats' first stay"
+        );
     }
 
     /// The page's keys run the shortcuts' table on every platform, not only from the macOS menu bar: search
