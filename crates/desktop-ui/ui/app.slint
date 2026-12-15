@@ -682,6 +682,7 @@ export global Frame {
     out property <length> gap: 22px;
     out property <length> least: 150px;
     out property <length> title-y: Chrome.top-room + 8px;
+    out property <length> find-width: 226px;
     // A library section's first thing (its bar, or its list where it has none): as far under the title's line
     // (`head-end`, the places and find field) on every section.
     out property <length> bar-y: Chrome.top-room + 64px;
@@ -4959,25 +4960,13 @@ component Heading inherits VerticalLayout {
     }
 }
 
-// A page's head in a layout: its title on the title's line, and the room under it to `Frame.bar-y`,
-// or empty room to `Frame.library-bar-y` under the Library hub's pinned title and chips.
-component PageHead inherits Rectangle {
-    in property <string> title;
-    in property <length> pad;
-    in property <bool> library-head;
-    height: root.library-head ? Frame.library-bar-y : Frame.bar-y;
-    if !root.library-head: Text {
-        x: root.pad;
-        y: Frame.title-y;
-        width: root.width - 2 * root.pad;
-        overflow: elide;
-        text: root.title;
-        color: Theme.text;
-        font-family: Type.title;
-        font-size: 34px;
-        font-weight: 700;
-        letter-spacing: -0.5px;
-    }
+component PageTitle inherits Text {
+    color: Theme.text;
+    font-family: Type.title;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    overflow: elide;
 }
 
 // A text field: a rounded well, a magnifier or another icon, the placeholder until something is typed.
@@ -8657,28 +8646,6 @@ component EqualizerPage inherits Flickable {
         padding-right: root.width - Frame.column-x(root.width) - Frame.column-w(root.width);
         padding-bottom: 110px;
         spacing: 12px;
-        HorizontalLayout {
-            padding-top: Frame.title-y;
-            padding-bottom: 10px;
-            spacing: 12px;
-            Text {
-                text: L10n.t("Equalizer");
-                color: Theme.text;
-                font-family: Type.title;
-                font-size: 34px;
-                font-weight: 700;
-                letter-spacing: -0.5px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    on: root.on;
-                    toggled(v) => { root.set("eq", v ? "true" : "false"); }
-                }
-            }
-        }
         if root.bypass != "": Rectangle {
             border-radius: 10px;
             background: Theme.danger.with-alpha(0.2);
@@ -10011,7 +9978,7 @@ component ListeningDay inherits VerticalLayout {
     }
 }
 
-component StatsView inherits Remembered {
+component StatsView inherits Rectangle {
     in property <[SketchPart]> sketch;
     in property <float> sketch-shown;
     in property <float> answer: 1;
@@ -10030,24 +9997,18 @@ component StatsView inherits Remembered {
     property <bool> wide: self.width - 2 * self.gutter >= 880px;
     property <int> across: root.wide ? 2 : 1;
     property <bool> has-activity: root.summary.activity != "";
-    content-height: page.preferred-height;
-    page := VerticalLayout {
+    filters := VerticalLayout {
+        y: 0;
+        height: self.preferred-height;
         width: root.width;
         padding-left: root.gutter;
         padding-right: root.gutter;
         padding-top: Chrome.top-room + 8px;
-        padding-bottom: 100px;
         HorizontalLayout {
             padding-bottom: 8px;
-            Text {
+            PageTitle {
                 text: L10n.t("Listening");
-                color: Theme.text;
-                font-family: Type.title;
-                font-size: 34px;
-                font-weight: 700;
-                letter-spacing: -0.5px;
                 horizontal-stretch: 1;
-                overflow: elide;
             }
             Chooser {
                 y: (parent.height - self.height) / 2;
@@ -10087,84 +10048,95 @@ component StatsView inherits Remembered {
                 }
             }
         }
-        if root.sketch-shown > 0: Rectangle {
-            height: 0;
-            PageSketch {
-                y: 0;
-                width: parent.width;
-                parts: root.sketch;
-                fill: root.height;
-                opacity: root.sketch-shown;
-            }
-        }
-        if root.ready && root.summary.warning: Text {
-            text: root.summary.note;
-            color: Theme.dim;
-            font-size: 14px;
-            wrap: word-wrap;
-        }
-        if root.ready: VerticalLayout {
-            opacity: root.answer;
-            padding-top: 12px;
-            padding-bottom: 20px;
-            spacing: 24px;
-            HorizontalLayout {
-                spacing: 48px;
-                ListeningTotals {
-                    width: root.wide && root.has-activity ? (parent.width - 48px) / 2 : parent.width;
-                    summary: root.summary;
-                    rev: root.rev;
-                    art(a, s, r) => { return root.art(a, s, r); }
-                }
-                if root.wide && root.has-activity: ListeningDay {
-                    horizontal-stretch: 1;
-                    summary: root.summary;
+    }
+    body := Remembered {
+        y: filters.height;
+        height: root.height - self.y;
+        content-height: page.preferred-height;
+        page := VerticalLayout {
+            width: parent.width;
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            padding-bottom: 100px;
+            if root.sketch-shown > 0: Rectangle {
+                height: 0;
+                PageSketch {
+                    y: 0;
+                    width: parent.width;
+                    parts: root.sketch;
+                    fill: body.height;
+                    opacity: root.sketch-shown;
                 }
             }
-            Rectangle {
-                height: 1px;
-                background: Theme.hairline;
+            if root.ready && root.summary.warning: Text {
+                text: root.summary.note;
+                color: Theme.dim;
+                font-size: 14px;
+                wrap: word-wrap;
             }
-        }
-        if root.ready && !root.wide && root.has-activity && root.tops.length == 0: ListeningDay {
-            opacity: root.answer;
-            summary: root.summary;
-        }
-        for row in root.ready ? ceil(root.tops.length / root.across) : 0: VerticalLayout {
-            top-row := HorizontalLayout {
+            if root.ready: VerticalLayout {
                 opacity: root.answer;
-                property <int> at: row * root.across;
-                // Two across share the row evenly, whatever their names' widths.
-                property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
-                spacing: 48px;
-                padding-bottom: 32px;
-                TopColumn {
-                    width: top-row.column;
-                    list: root.tops[top-row.at];
-                    rev: root.rev;
-                    art(a, s, r) => { return root.art(a, s, r); }
+                padding-top: 12px;
+                padding-bottom: 20px;
+                spacing: 24px;
+                HorizontalLayout {
+                    spacing: 48px;
+                    ListeningTotals {
+                        width: root.wide && root.has-activity ? (parent.width - 48px) / 2 : parent.width;
+                        summary: root.summary;
+                        rev: root.rev;
+                        art(a, s, r) => { return root.art(a, s, r); }
+                    }
+                    if root.wide && root.has-activity: ListeningDay {
+                        horizontal-stretch: 1;
+                        summary: root.summary;
+                    }
                 }
-                if root.wide && top-row.at + 1 < root.tops.length: TopColumn {
-                    width: top-row.column;
-                    list: root.tops[top-row.at + 1];
-                    rev: root.rev;
-                    art(a, s, r) => { return root.art(a, s, r); }
-                }
-                if root.wide && top-row.at + 1 >= root.tops.length: Rectangle {
-                    horizontal-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.hairline;
                 }
             }
-            if !root.wide && root.has-activity && row == 0: ListeningDay {
+            if root.ready && !root.wide && root.has-activity && root.tops.length == 0: ListeningDay {
                 opacity: root.answer;
                 summary: root.summary;
-                padding-bottom: 32px;
             }
-        }
-        if root.ready && !root.summary.warning && root.summary.note != "": Text {
-            text: root.summary.note;
-            color: Theme.dim;
-            font-size: 13px;
-            wrap: word-wrap;
+            for row in root.ready ? ceil(root.tops.length / root.across) : 0: VerticalLayout {
+                top-row := HorizontalLayout {
+                    opacity: root.answer;
+                    property <int> at: row * root.across;
+                    // Two across share the row evenly, whatever their names' widths.
+                    property <length> column: root.wide ? (self.width - 48px) / 2 : self.width;
+                    spacing: 48px;
+                    padding-bottom: 32px;
+                    TopColumn {
+                        width: top-row.column;
+                        list: root.tops[top-row.at];
+                        rev: root.rev;
+                        art(a, s, r) => { return root.art(a, s, r); }
+                    }
+                    if root.wide && top-row.at + 1 < root.tops.length: TopColumn {
+                        width: top-row.column;
+                        list: root.tops[top-row.at + 1];
+                        rev: root.rev;
+                        art(a, s, r) => { return root.art(a, s, r); }
+                    }
+                    if root.wide && top-row.at + 1 >= root.tops.length: Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                if !root.wide && root.has-activity && row == 0: ListeningDay {
+                    opacity: root.answer;
+                    summary: root.summary;
+                    padding-bottom: 32px;
+                }
+            }
+            if root.ready && !root.summary.warning && root.summary.note != "": Text {
+                text: root.summary.note;
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
         }
     }
 }
@@ -12872,10 +12844,7 @@ export component AppWindow inherits Window {
                         playlists-split := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            PageHead {
-                                library-head: true;
-                                pad: root.page-gutter;
-                            }
+                            Rectangle { height: Frame.library-bar-y; }
                             if root.playlist-sorts.length > 0: HorizontalLayout {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
@@ -13177,10 +13146,7 @@ export component AppWindow inherits Window {
 
                 if root.view == View.songs: Fade {
                     VerticalLayout {
-                        PageHead {
-                            library-head: true;
-                            pad: root.page-gutter;
-                        }
+                        Rectangle { height: Frame.library-bar-y; }
                         // The order, the Filter, and Shuffle, as the Albums page's bar.
                         if root.song-sorts.length > 0: HorizontalLayout {
                             padding-left: root.page-gutter;
@@ -13282,15 +13248,19 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
+                    PageTitle {
+                        x: root.page-gutter;
+                        y: Frame.title-y;
+                        width: parent.width - 2 * self.x - (root.list-find-shown ? Frame.find-width + 8px : 0px);
+                        text: L10n.t("Favorites");
+                    }
                     favorites-flick := Remembered {
+                        y: Frame.bar-y;
+                        height: parent.height - self.y;
                         content-height: favorites.preferred-height;
                         favorites := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            PageHead {
-                                title: L10n.t("Favorites");
-                                pad: root.page-gutter;
-                            }
                             if root.favorite-albums.length > 0: liked-albums := ShelfView {
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
@@ -13376,7 +13346,7 @@ export component AppWindow inherits Window {
                                 property <int> picked: KeyPick.at;
                                 changed picked => {
                                     if self.picked >= 0 {
-                                        favorites-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                        favorites-flick.reveal(self.y + self.head + self.picked * 56px, 56px, 0px);
                                     }
                                 }
                                 property <length> seen-from: -favorites-flick.content-y - self.y - self.head - 400px;
@@ -13407,10 +13377,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                    }
-                    Veil {
-                        scrolled: -favorites-flick.content-y;
-                        solid: Frame.head-end;
                     }
                 }
 
@@ -13699,13 +13665,8 @@ export component AppWindow inherits Window {
                             padding-right: root.page-gutter;
                             padding-top: Chrome.top-room + 8px;
                             padding-bottom: 16px;
-                            Text {
+                            PageTitle {
                                 text: L10n.t("History");
-                                color: Theme.text;
-                                font-family: Type.title;
-                                font-size: 34px;
-                                font-weight: 700;
-                                letter-spacing: -0.5px;
                                 horizontal-stretch: 1;
                             }
                             TextButton {
@@ -13819,44 +13780,41 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
+                    import-head := HorizontalLayout {
+                        x: Frame.column-x(parent.width);
+                        width: Frame.column-w(parent.width);
+                        y: Frame.title-y;
+                        height: self.preferred-height;
+                        spacing: 12px;
+                        PageTitle {
+                            horizontal-stretch: 1;
+                            text: root.import-title;
+                        }
+                        if root.import-answering: Capsule {
+                            y: (parent.height - self.height) / 2;
+                            text: L10n.t("Done");
+                            icon: Icons.check;
+                            clicked => { root.import-done(); }
+                        }
+                        if root.import-can-create && !root.import-answering: Capsule {
+                            y: (parent.height - self.height) / 2;
+                            text: L10n.t("Create playlist");
+                            icon: Icons.plus;
+                            clicked => {
+                                root.import-name = root.import-title;
+                                root.import-naming = true;
+                            }
+                        }
+                    }
                     import-flick := Remembered {
+                        y: import-head.y + import-head.height;
+                        height: parent.height - self.y;
                         content-height: import-body.preferred-height;
                         import-body := VerticalLayout {
                             width: parent.width;
                             padding-left: Frame.column-x(self.width) - 8px;
                             padding-right: self.width - Frame.column-x(self.width) - Frame.column-w(self.width) - 8px;
-                            padding-top: Chrome.top-room + 8px;
                             padding-bottom: 100px;
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 12px;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: root.import-title;
-                                    color: Theme.text;
-                                    font-family: Type.title;
-                                    font-size: 34px;
-                                    font-weight: 700;
-                                    letter-spacing: -0.5px;
-                                    overflow: elide;
-                                }
-                                if root.import-answering: Capsule {
-                                    y: (parent.height - self.height) / 2;
-                                    text: L10n.t("Done");
-                                    icon: Icons.check;
-                                    clicked => { root.import-done(); }
-                                }
-                                if root.import-can-create && !root.import-answering: Capsule {
-                                    y: (parent.height - self.height) / 2;
-                                    text: L10n.t("Create playlist");
-                                    icon: Icons.plus;
-                                    clicked => {
-                                        root.import-name = root.import-title;
-                                        root.import-naming = true;
-                                    }
-                                }
-                            }
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-bottom: 12px;
@@ -13916,119 +13874,119 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
-                    downloads-flick := Remembered {
-                        property <length> inset: max(0px, Frame.column-x(self.width) - root.page-gutter);
-                        content-height: kept.preferred-height;
-                        kept := VerticalLayout {
-                            x: downloads-flick.inset;
-                            width: parent.width - 2 * downloads-flick.inset;
-                            padding-bottom: 100px;
-                            VerticalLayout {
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
-                                padding-top: Chrome.top-room + 8px;
-                                padding-bottom: 22px;
-                                spacing: 2px;
-                                Text {
-                                    text: L10n.t("Downloads");
-                                    color: Theme.text;
-                                    font-family: Type.title;
-                                    font-size: 34px;
-                                    font-weight: 700;
-                                    letter-spacing: -0.5px;
-                                }
-                                if !root.downloads-unfinished: Text {
-                                    text: root.downloads-line;
-                                    color: Theme.dim;
-                                    font-size: 13px;
-                                }
+                    download-head := VerticalLayout {
+                        y: 0;
+                        x: max(0px, Frame.column-x(parent.width) - root.page-gutter);
+                        width: parent.width - 2 * self.x;
+                        height: self.preferred-height;
+                        VerticalLayout {
+                            padding-left: root.page-gutter;
+                            padding-right: root.page-gutter;
+                            padding-top: Chrome.top-room + 8px;
+                            padding-bottom: 22px;
+                            spacing: 2px;
+                            PageTitle { text: L10n.t("Downloads"); }
+                            if !root.downloads-unfinished: Text {
+                                text: root.downloads-line;
+                                color: Theme.dim;
+                                font-size: 13px;
                             }
-                            // How far the queue is, and Stop all and Retry all: a raised card above the chips that
-                            // stays visible across every kind filter while anything is unfinished or failed.
-                            if root.downloads-unfinished: VerticalLayout {
-                                opacity: waiting.answer;
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
-                                padding-bottom: 18px;
-                                Rectangle {
-                                    border-radius: 14px;
-                                    background: Theme.panel;
-                                    border-width: 1px;
-                                    border-color: Theme.hairline;
-                                    VerticalLayout {
-                                        padding: 14px;
-                                        spacing: 10px;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            Text {
-                                                horizontal-stretch: 1;
-                                                text: root.downloads-done-of != "" ? root.downloads-done-of : root.downloads-line;
-                                                color: Theme.text;
-                                                font-size: 15px;
-                                                font-weight: 600;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: root.downloads-pace;
-                                                color: Theme.dim;
-                                                font-size: 13px;
-                                                vertical-alignment: center;
-                                            }
+                        }
+                        // How far the queue is, and Stop all and Retry all: a raised card above the chips that
+                        // stays visible across every kind filter while anything is unfinished or failed.
+                        if root.downloads-unfinished: VerticalLayout {
+                            opacity: waiting.answer;
+                            padding-left: root.page-gutter;
+                            padding-right: root.page-gutter;
+                            padding-bottom: 18px;
+                            Rectangle {
+                                border-radius: 14px;
+                                background: Theme.panel;
+                                border-width: 1px;
+                                border-color: Theme.hairline;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.downloads-done-of != "" ? root.downloads-done-of : root.downloads-line;
+                                            color: Theme.text;
+                                            font-size: 15px;
+                                            font-weight: 600;
+                                            overflow: elide;
                                         }
-                                        // The seek bar's track and fill.
-                                        if root.downloads-permille >= 0: Rectangle {
-                                            height: 4px;
-                                            border-radius: 2px;
-                                            background: Theme.text.with-alpha(0.22);
-                                            Rectangle {
-                                                x: 0;
-                                                width: parent.width * clamp(root.downloads-permille / 1000, 0, 1);
-                                                border-radius: 2px;
-                                                background: Theme.text;
-                                                animate width { duration: Motion.reduced ? 0ms : 900ms; }
-                                            }
-                                        }
-                                        if root.downloads-done-of != "" && root.downloads-failed: Text {
-                                            text: root.downloads-line;
+                                        Text {
+                                            text: root.downloads-pace;
                                             color: Theme.dim;
-                                            font-size: 12px;
+                                            font-size: 13px;
+                                            vertical-alignment: center;
                                         }
-                                        HorizontalLayout {
-                                            alignment: start;
-                                            spacing: 8px;
-                                            padding-top: 2px;
-                                            // Stopping is for songs still to arrive, not for the work on saved ones.
-                                            if root.downloads-waiting && !root.downloads-working: Capsule {
-                                                text: L10n.t("Stop all");
-                                                icon: Icons.xmark;
-                                                ink: Theme.plate;
-                                                label: Theme.plate-ink;
-                                                clicked => { root.downloads-stop-all(); }
-                                            }
-                                            if root.downloads-failed: Capsule {
-                                                text: L10n.t("Retry all");
-                                                icon: Icons.refresh;
-                                                ink: Theme.plate;
-                                                label: Theme.plate-ink;
-                                                clicked => { root.downloads-retry-all(); }
-                                            }
+                                    }
+                                    // The seek bar's track and fill.
+                                    if root.downloads-permille >= 0: Rectangle {
+                                        height: 4px;
+                                        border-radius: 2px;
+                                        background: Theme.text.with-alpha(0.22);
+                                        Rectangle {
+                                            x: 0;
+                                            width: parent.width * clamp(root.downloads-permille / 1000, 0, 1);
+                                            border-radius: 2px;
+                                            background: Theme.text;
+                                            animate width { duration: Motion.reduced ? 0ms : 900ms; }
+                                        }
+                                    }
+                                    if root.downloads-done-of != "" && root.downloads-failed: Text {
+                                        text: root.downloads-line;
+                                        color: Theme.dim;
+                                        font-size: 12px;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 8px;
+                                        padding-top: 2px;
+                                        // Stopping is for songs still to arrive, not for the work on saved ones.
+                                        if root.downloads-waiting && !root.downloads-working: Capsule {
+                                            text: L10n.t("Stop all");
+                                            icon: Icons.xmark;
+                                            ink: Theme.plate;
+                                            label: Theme.plate-ink;
+                                            clicked => { root.downloads-stop-all(); }
+                                        }
+                                        if root.downloads-failed: Capsule {
+                                            text: L10n.t("Retry all");
+                                            icon: Icons.refresh;
+                                            ink: Theme.plate;
+                                            label: Theme.plate-ink;
+                                            clicked => { root.downloads-retry-all(); }
                                         }
                                     }
                                 }
                             }
-                            if root.downloads-chips.length > 0: HorizontalLayout {
-                                opacity: waiting.answer;
-                                padding-left: root.page-gutter;
-                                padding-right: root.page-gutter;
-                                padding-bottom: 20px;
-                                spacing: 8px;
-                                alignment: start;
-                                for c[i] in root.downloads-chips: Chip {
-                                    text: c;
-                                    lit: i == root.downloads-chip;
-                                    clicked => { root.downloads-chip-picked(i); }
-                                }
+                        }
+                        if root.downloads-chips.length > 0: HorizontalLayout {
+                            opacity: waiting.answer;
+                            padding-left: root.page-gutter;
+                            padding-right: root.page-gutter;
+                            padding-bottom: 20px;
+                            spacing: 8px;
+                            alignment: start;
+                            for c[i] in root.downloads-chips: Chip {
+                                text: c;
+                                lit: i == root.downloads-chip;
+                                clicked => { root.downloads-chip-picked(i); }
                             }
+                        }
+                    }
+                    downloads-flick := Remembered {
+                        y: download-head.height;
+                        height: parent.height - self.y;
+                        content-height: kept.preferred-height;
+                        kept := VerticalLayout {
+                            x: download-head.x;
+                            width: download-head.width;
+                            padding-bottom: 100px;
                             // Downloading, waiting and failed: each song with its stop (and a failed one's retry).
                             if root.downloads-picked < 0 && root.download-lines.length > 0: VerticalLayout {
                                 opacity: waiting.answer;
@@ -14192,7 +14150,7 @@ export component AppWindow inherits Window {
                                 property <int> picked: KeyPick.at;
                                 changed picked => {
                                     if self.picked >= 0 {
-                                        downloads-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                        downloads-flick.reveal(self.y + self.head + self.picked * 56px, 56px, 0px);
                                     }
                                 }
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
@@ -14646,9 +14604,12 @@ export component AppWindow inherits Window {
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
                     property <length> gap: 40px;
-                    // The rail gives its space to the rows as the chips unfold under the title.
+                    // Wrap the categories when the rail would reach behind the player.
+                    property <length> rail-y: self.column-y + 11px;
+                    property <length> rail-step: 38px;
                     pure function beside(span: length) -> bool {
-                        return span >= 220px + self.gap + 720px && !self.whole;
+                        return span >= 220px + self.gap + 720px && !self.whole
+                            && self.height >= self.rail-y + root.settings-tabs.length * self.rail-step + Chrome.bottom-room;
                     }
                     property <float> rail: self.beside(Frame.narrow) ? 1 : self.beside(Frame.wide) ? 1 - root.panel-in : 0;
                     property <length> column-w: min(720px, self.block-w);
@@ -14662,92 +14623,80 @@ export component AppWindow inherits Window {
                     property <length> title-w: self.title-span(Frame.wide) + (self.title-span(Frame.narrow) - self.title-span(Frame.wide)) * root.panel-in;
                     property <length> words-x: (self.width - self.title-w) / 2 + self.inset;
                     property <length> column-y: Frame.under-title + 16px;
-                    settings-flick := Flickable {
-                        // A mouse's press and drag is the lyrics services' handles'; the wheel and touch still scroll.
+                    if !self.whole: PageTitle {
+                        x: settings-page.words-x;
+                        y: Frame.title-y;
+                        width: settings-page.title-w - 2 * settings-page.inset;
+                        text: L10n.t("Settings");
+                    }
+                    categories := Rectangle {
+                        y: Frame.under-title;
+                        height: settings-page.whole ? 0px : (chips.height + 12px) * (1 - settings-page.rail);
+                        visible: self.height > 0px;
+                        opacity: max(0, 1 - settings-page.rail * 2);
+                        chips := FlexboxLayout {
+                            x: settings-page.column-x;
+                            y: (parent.height - self.height - 12px) / 2;
+                            width: settings-page.column-w;
+                            height: self.preferred-height;
+                            alignment: start;
+                            spacing: 4px;
+                            for t[i] in root.settings-tabs: Chip {
+                                text: t;
+                                lit: i == root.settings-tab;
+                                clicked => { root.settings-tab-chosen(i); }
+                            }
+                        }
+                    }
+                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height;
+                    if root.view == View.settings: Flickable {
+                        y: settings-page.body-y;
+                        height: parent.height - self.y;
+                        // A mouse drag belongs to the lyrics services' handles.
                         mouse-drag-pan-enabled: false;
                         content-width: self.width;
                         content-height: prefs.preferred-height;
                         property <int> page-seen: root.plugin-page-seen;
+                        property <int> category: root.settings-tab;
                         changed page-seen => { self.content-y = 0; }
+                        changed category => { self.content-y = 0; }
                         prefs := VerticalLayout {
                             width: parent.width;
+                            padding-top: settings-page.whole ? Chrome.top-room + 16px : 0px;
                             padding-bottom: 100px;
-                            // A plugin page takes the whole column: its own head, no categories.
-                            if settings-page.whole: Rectangle {
-                                height: Chrome.top-room + 16px;
+                            padding-left: settings-page.column-x;
+                            padding-right: self.width - settings-page.column-x - settings-page.column-w;
+                            if root.plugins-tab: PluginHead {
+                                top: root.plugin-top;
+                                action(name) => { root.setting-action(name); }
+                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                chosen(name, i) => { root.setting-chosen(name, i); }
+                                typed(name, text) => { root.setting-typed(name, text); }
                             }
-                            if !settings-page.whole: Rectangle {
-                                height: Frame.under-title;
-                                Text {
-                                    x: settings-page.words-x;
-                                    y: Frame.title-y;
-                                    text: L10n.t("Settings");
-                                    color: Theme.text;
-                                    font-family: Type.title;
-                                    font-size: 34px;
-                                    font-weight: 700;
-                                    letter-spacing: -0.5px;
+                            for r in root.settings: SettingLine {
+                                item: r;
+                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                chosen(name, i) => { root.setting-chosen(name, i); }
+                                action(name) => { root.setting-action(name); }
+                                slid(name, v, last) => { root.setting-slid(name, v, last); }
+                                typed(name, text) => { root.setting-typed(name, text); }
+                                placed(id, by) => { root.row-placed(r.kind, id, by); }
+                                dropped(id, onto) => { root.profile-dropped(id, onto); }
+                                ask-key(id, title, set) => {
+                                    root.key-service = id;
+                                    root.key-title = title;
+                                    root.key-set = set;
+                                    root.key-text = "";
+                                    root.key-open = true;
                                 }
-                            }
-                            categories := Rectangle {
-                                height: settings-page.whole ? 0px : (chips.height + 12px) * (1 - settings-page.rail);
-                                visible: self.height > 0px;
-                                opacity: max(0, 1 - settings-page.rail * 2);
-                                chips := FlexboxLayout {
-                                    x: settings-page.column-x;
-                                    y: (parent.height - self.height - 12px) / 2;
-                                    width: settings-page.column-w;
-                                    height: self.preferred-height;
-                                    alignment: start;
-                                    spacing: 4px;
-                                    for t[i] in root.settings-tabs: Chip {
-                                        text: t;
-                                        lit: i == root.settings-tab;
-                                        clicked => { root.settings-tab-chosen(i); }
-                                    }
-                                }
-                            }
-                            if !settings-page.whole: Rectangle {
-                                height: 16px;
-                            }
-                            if root.view == View.settings: HorizontalLayout {
-                                padding-left: settings-page.column-x;
-                                alignment: start;
-                                VerticalLayout {
-                                    width: settings-page.column-w;
-                                    if root.plugins-tab: PluginHead {
-                                        top: root.plugin-top;
-                                        action(name) => { root.setting-action(name); }
-                                        toggled(name, on) => { root.setting-toggled(name, on); }
-                                        chosen(name, i) => { root.setting-chosen(name, i); }
-                                        typed(name, text) => { root.setting-typed(name, text); }
-                                    }
-                                    for r in root.settings: SettingLine {
-                                        item: r;
-                                        toggled(name, on) => { root.setting-toggled(name, on); }
-                                        chosen(name, i) => { root.setting-chosen(name, i); }
-                                        action(name) => { root.setting-action(name); }
-                                        slid(name, v, last) => { root.setting-slid(name, v, last); }
-                                        typed(name, text) => { root.setting-typed(name, text); }
-                                        placed(id, by) => { root.row-placed(r.kind, id, by); }
-                                        dropped(id, onto) => { root.profile-dropped(id, onto); }
-                                        ask-key(id, title, set) => {
-                                            root.key-service = id;
-                                            root.key-title = title;
-                                            root.key-set = set;
-                                            root.key-text = "";
-                                            root.key-open = true;
-                                        }
-                                        source(id, on) => { root.setting-toggled("lyricsService:" + id, on); }
-                                    }
-                                }
+                                source(id, on) => { root.setting-toggled("lyricsService:" + id, on); }
                             }
                         }
                     }
                     if root.view == View.support: SupportPage {
                         // Where the column's rows start (under the chips, without the rail); its first line level
                         // with the rail's first row, as a first header is.
-                        y: settings-page.column-y + categories.height;
+                        y: settings-page.body-y;
                         height: settings-page.height - self.y;
                         column: settings-page.column-w;
                         left: settings-page.column-x;
@@ -14782,7 +14731,7 @@ export component AppWindow inherits Window {
                     if self.rail > 0.5: VerticalLayout {
                         opacity: max(0, 2 * parent.rail - 1);
                         x: parent.block-x - (1 - parent.rail) * 80px;
-                        y: parent.column-y + 22px + 7px - 18px;
+                        y: parent.rail-y;
                         width: parent.rail-w;
                         height: self.preferred-height;
                         spacing: 2px;
@@ -14792,7 +14741,7 @@ export component AppWindow inherits Window {
                             accessible-checkable: true;
                             accessible-checked: i == root.settings-tab;
                             accessible-action-default => { root.settings-tab-chosen(i); }
-                            height: 36px;
+                            height: settings-page.rail-step - parent.spacing;
                             border-radius: 18px;
                             background: i == root.settings-tab ? Theme.panel : Theme.wash(rail-touch.has-hover, rail-touch.pressed, transparent);
                             border-width: i == root.settings-tab ? 1px : 0px;
@@ -14816,14 +14765,20 @@ export component AppWindow inherits Window {
                 }
 
 
-                // The equalizer, as the Android app's: the switch, graphic or parametric, the bands, the presets,
-                // the pre-amp, then the output.
-                // Every credit, grouped, in Settings' column: a press opens its license in a sheet.
+                // Settings subpages use the same reading column as the categories.
                 if root.view == View.licences || root.view == View.home-rows: licences-page := Fade {
                     property <length> column-w: min(720px, Frame.column-w(self.width));
                     property <length> column-x: Frame.column-x(self.width) + (Frame.column-w(self.width) - self.column-w) / 2;
+                    PageTitle {
+                        x: licences-page.column-x + 14px;
+                        y: Frame.title-y;
+                        width: licences-page.column-w - 28px;
+                        text: root.sub-title;
+                    }
                     Flickable {
-                        // A mouse's press and drag moves a Home row; the wheel and touch still scroll.
+                        y: Frame.bar-y;
+                        height: parent.height - self.y;
+                        // A mouse drag moves a Home row.
                         mouse-drag-pan-enabled: false;
                         content-width: self.width;
                         content-height: credits.preferred-height;
@@ -14831,23 +14786,8 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             padding-left: licences-page.column-x;
                             padding-right: parent.width - licences-page.column-x - licences-page.column-w;
+                            padding-top: Frame.under-title + 16px - Frame.bar-y;
                             padding-bottom: 100px;
-                            Rectangle {
-                                height: Frame.under-title;
-                                Text {
-                                    x: 14px;
-                                    y: Frame.title-y;
-                                    text: root.sub-title;
-                                    color: Theme.text;
-                                    font-family: Type.title;
-                                    font-size: 34px;
-                                    font-weight: 700;
-                                    letter-spacing: -0.5px;
-                                }
-                            }
-                            Rectangle {
-                                height: 16px;
-                            }
                             for r in root.sub-rows: SettingLine {
                                 item: r;
                                 action(name) => { root.setting-action(name); }
@@ -14859,7 +14799,26 @@ export component AppWindow inherits Window {
                 }
 
                 if root.view == View.equalizer: Fade {
+                    eq-head := HorizontalLayout {
+                        y: Frame.title-y;
+                        x: Frame.column-x(parent.width);
+                        width: Frame.column-w(parent.width);
+                        height: self.preferred-height;
+                        spacing: 12px;
+                        PageTitle {
+                            text: L10n.t("Equalizer");
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Toggle {
+                            y: (parent.height - self.height) / 2;
+                            on: root.eq-on;
+                            toggled(v) => { root.eq-set("eq", v ? "true" : "false"); }
+                        }
+                    }
                     EqualizerPage {
+                        y: eq-head.y + eq-head.height + 22px;
+                        height: parent.height - self.y;
                         on: root.eq-on;
                         graphic: root.eq-graphic;
                         count: root.eq-count;
@@ -14929,21 +14888,17 @@ export component AppWindow inherits Window {
                 }
 
                 // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
-                if root.in-library: Text {
+                if root.in-library: PageTitle {
                     x: root.page-gutter;
                     y: Frame.title-y;
+                    width: self.preferred-width;
                     text: L10n.t("Library");
-                    color: Theme.text;
-                    font-family: Type.title;
-                    font-size: 34px;
-                    font-weight: 700;
-                    letter-spacing: -0.5px;
                 }
                 if root.in-library: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
                     property <bool> has-find: root.list-name != "" && root.view != View.decades;
                     x: 0;
-                    width: parent.width - root.page-gutter - (self.has-find ? 226px + 8px : 0px);
+                    width: parent.width - root.page-gutter - (self.has-find ? Frame.find-width + 8px : 0px);
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
@@ -14965,7 +14920,7 @@ export component AppWindow inherits Window {
                 if root.list-find-shown: Field {
                     x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
-                    width: 226px;
+                    width: Frame.find-width;
                     height: 34px;
                     border-radius: 17px;
                     icon: Icons.search;

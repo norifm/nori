@@ -4708,6 +4708,7 @@ impl App {
     }
 
     fn read_stats(&mut self) {
+        self.start_at(Spot::default());
         let req = self.stats_req();
         self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Stats { .. })));
         self.load(req);
@@ -10627,6 +10628,10 @@ pub(crate) mod tests {
                 let shown = selected(&ui);
                 assert_eq!(shown.len(), 1, "{view:?} {picked}: {what} drawn as the one selected: {shown:?}");
                 let (top, foot) = shown[0];
+                if matches!(view, View::Favorites | View::Downloads) {
+                    let player = 820.0 - ui.global::<crate::Chrome>().get_bottom_room();
+                    assert!(top >= ui.global::<crate::Frame>().get_head_end() && foot <= player, "{view:?}: {what} between the title and player");
+                }
                 assert!(top >= 0.0 && foot <= 820.0, "{view:?} {picked}: {what} in the window: {top}..{foot}");
             }
             chord(&ui, &[], Key::Escape);
@@ -12001,32 +12006,20 @@ pub(crate) mod tests {
         let mut titles = Vec::new();
         for (view, title) in [(View::Albums, "Library"), (View::Artists, "Library"), (View::Songs, "Library"), (View::Playlists, "Library"), (View::Favorites, "Favorites")] {
             ui.set_view(view);
-            settle();
+            let before = settle();
             let field: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Field").filter(|e| e.is_valid() && e.size().width > 0.0).map(|e| (e.absolute_position().x, e.size().width)).collect();
             assert_eq!(field, [(1280.0 - 40.0 - 226.0, 226.0)], "{view:?}'s find field");
             titles.push((view, title, x_of(title)));
             if matches!(view, View::Albums | View::Favorites) {
+                let title_at = middle(&ui, title);
                 let at = slint::LogicalPosition::new(600.0, 400.0);
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -70.0 });
                 let shot = settle();
                 let w = shot.width() as usize;
-                let paper = shot.as_slice()[w * 4 + 4];
-                // Only the fixed head (Library title on Library sections, shortcuts and find field) may draw over the scrolled page.
-                let start = if view == View::Albums {
-                    i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Library")
-                        .find(|e| e.is_valid())
-                        .map(|e| (e.absolute_position().x + e.size().width).ceil() as usize + 4)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                let end = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PlacePill")
-                    .map(|e| e.absolute_position().x as usize)
-                    .fold(field[0].0 as usize, usize::min);
-                let head = (0..124).flat_map(|y| (start..end).map(move |x| (x, y)));
-                let drawn = head.filter(|&(x, y)| shot.as_slice()[y * w + x] != paper).count();
-                assert_eq!(drawn, 0, "{view:?} scrolled leaves its head clear");
+                assert_eq!(middle(&ui, title), title_at, "{view:?} keeps its title beside Find");
+                let head = ui.global::<crate::Frame>().get_head_end() as usize * w;
+                assert!(before.as_slice()[..head] == shot.as_slice()[..head], "{view:?} scrolled leaves its head clear");
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 70.0 });
                 settle();
             }
@@ -15812,6 +15805,37 @@ pub(crate) mod tests {
         assert!(at().0 < wide.0 - 300.0);
     }
 
+    #[test]
+    fn settings_scroll_below_the_title_and_start_each_category_at_the_top() {
+        let ui = testing_window();
+        ui.set_view(View::Settings);
+        ui.set_settings_tabs(words_model(["Playback", "Sound"]));
+        ui.set_settings(ModelRc::new(VecModel::from((0..30).map(|i| crate::SettingRow {
+            kind: 1, title: format!("Setting {i}").into(), enabled: true, ..Default::default()
+        }).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        for width in [1280.0, 1000.0] {
+            ui.window().set_size(slint::LogicalSize::new(width, 720.0));
+            let chrome = ui.global::<crate::Chrome>();
+            let span = (width - 168.0).min(1040.0);
+            chrome.set_top_x((width - span) / 2.0);
+            chrome.set_top_w(span);
+            ui.set_settings_tab(0);
+            settled(&ui);
+            let at = |label| middle(&ui, label).unwrap().1;
+            let (title, tab, row) = (at("Settings"), at("Sound"), at("Setting 3"));
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(width * 0.6, 450.0), delta_x: 0.0, delta_y: -100.0,
+            });
+            settled(&ui);
+            assert!(at("Setting 3") < row);
+            assert_eq!((at("Settings"), at("Sound")), (title, tab));
+            ui.set_settings_tab(1);
+            settled(&ui);
+            assert_eq!(at("Setting 3"), row);
+        }
+    }
+
     /// Settings stand as one block in the pills' column, centered in the window: on a window wide enough for
     /// a rail and the column (1280 px), the categories one under another at the pill's left edge with the
     /// column ending at its right edge; on a narrower one, chips in a line under the title, over the column in
@@ -16393,8 +16417,11 @@ pub(crate) mod tests {
                 paint(theme);
                 scrolled(0.0);
                 keep_shot(&settled(&ui), &format!("stats-{w}x{h}-{name}"));
+                let controls = || ["Listening", "This device", "Year"].map(|label| middle(&ui, label).unwrap());
+                let top = controls();
                 scrolled(420.0);
                 keep_shot(&settled(&ui), &format!("stats-{w}x{h}-{name}-lower"));
+                assert_eq!(controls(), top);
             }
             scrolled(0.0);
             settled(&ui);
