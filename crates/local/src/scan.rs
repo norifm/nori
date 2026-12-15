@@ -3,6 +3,7 @@
 //! path: a file that moved or was renamed is known again by its audio's fingerprint ([`rematch`]), so
 //! its song, with its plays and seal, stays the same.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use crate::FoundFile;
@@ -66,6 +67,58 @@ pub fn rematch(gone: &mut Vec<Known>, fingerprint: u64) -> Option<i64> {
     Some(gone.remove(at).row)
 }
 
+/// Indexed view of gone files for O(1) fingerprint rematching across many moved or renamed files,
+/// preserving the same tie-breaking order as [`rematch`].
+#[derive(Debug, Default)]
+pub struct Rematcher {
+    gone: Vec<Known>,
+    taken: Vec<bool>,
+    /// Next index in `gone` sharing the same fingerprint.
+    next: Vec<Option<usize>>,
+    /// Earliest unmatched index in `gone` for each fingerprint.
+    heads: HashMap<u64, usize>,
+}
+
+impl Rematcher {
+    /// Indexes `gone` by fingerprint. Duplicate fingerprints are yielded in `gone`'s original order.
+    pub fn new(gone: Vec<Known>) -> Self {
+        if gone.is_empty() {
+            return Self::default();
+        }
+        let len = gone.len();
+        let mut next = vec![None; len];
+        let mut heads = HashMap::with_capacity(len);
+        // Insert in reverse so each chain's head is the earliest matching position in `gone`.
+        for i in (0..len).rev() {
+            if let Some(fp) = gone[i].fingerprint {
+                next[i] = heads.insert(fp, i);
+            }
+        }
+        Self { gone, taken: vec![false; len], next, heads }
+    }
+
+    /// The row of the earliest unmatched gone file with `fingerprint`, marking it taken.
+    /// None when no unmatched gone file has that fingerprint.
+    pub fn take(&mut self, fingerprint: u64) -> Option<i64> {
+        let Entry::Occupied(mut entry) = self.heads.entry(fingerprint) else {
+            return None;
+        };
+        let idx = *entry.get();
+        if let Some(next) = self.next[idx] {
+            *entry.get_mut() = next;
+        } else {
+            entry.remove();
+        }
+        self.taken[idx] = true;
+        Some(self.gone[idx].row)
+    }
+
+    /// The gone files that were not rematched, in their original order.
+    pub fn into_remaining(self) -> impl Iterator<Item = Known> {
+        self.gone.into_iter().zip(self.taken).filter_map(|(k, taken)| (!taken).then_some(k))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +151,111 @@ mod tests {
         assert_eq!(rematch(&mut gone, 9), None);
         assert_eq!(rematch(&mut vec![known(5, "/x", 1, 1)], 2), None);
         assert_eq!(rematch(&mut vec![Known { fingerprint: None, ..known(6, "/y", 1, 1) }], 1), None, "a file left out is no song to know again");
+    }
+
+    #[test]
+    fn rematcher_preserves_order_duplicates_and_ids() {
+        // Renamed files keep their row IDs via plan() + Rematcher, including duplicate fingerprints.
+        let kept = vec![
+            known(10, "/m/dup_b.flac", 10, 42),
+            known(20, "/m/dup_a.flac", 10, 42),
+            known(30, "/m/dup_c.flac", 10, 42),
+            known(40, "/m/renamed.flac", 10, 99),
+            known(50, "/m/kept.flac", 10, 100),
+            known(60, "/m/changed.flac", 10, 101),
+            Known { fingerprint: None, ..known(70, "/m/unreadable.flac", 10, 42) },
+            known(80, "/m/deleted.flac", 10, 200),
+        ];
+        let p = plan(
+            kept,
+            &[
+                found("/m/kept.flac", 10, 1),
+                found("/m/changed.flac", 11, 1),
+                found("/m/moved/renamed_new.flac", 10, 1),
+                found("/m/moved/dup_1.flac", 10, 1),
+                found("/m/moved/dup_2.flac", 10, 1),
+                found("/m/brand_new.flac", 10, 1),
+            ],
+        );
+        assert_eq!(p.changed, vec![(60, found("/m/changed.flac", 11, 1))]);
+        assert_eq!(p.new.len(), 4);
+
+        // Compare Rematcher step-for-step against linear rematch on the same gone list.
+        let mut linear_gone = p.gone.clone();
+        let mut rematcher = Rematcher::new(p.gone);
+        let queries = [99u64, 42, 42, 777, 42, 42, 99];
+        let expected_rows = [Some(40), Some(20), Some(10), None, Some(30), None, None];
+        for (&fp, &expected) in queries.iter().zip(expected_rows.iter()) {
+            let linear = rematch(&mut linear_gone, fp);
+            let indexed = rematcher.take(fp);
+            assert_eq!(indexed, expected, "fp={fp}");
+            assert_eq!(indexed, linear, "Rematcher must match linear rematch for fp={fp}");
+        }
+
+        // Remaining gone files preserve original path-sorted order and keep fingerprint: None rows.
+        let remaining: Vec<Known> = rematcher.into_remaining().collect();
+        assert_eq!(remaining, linear_gone);
+        assert_eq!(remaining.iter().map(|k| k.row).collect::<Vec<_>>(), vec![80, 70]);
+
+        // Partial consumption of duplicate fingerprints leaves unconsumed tail in original order.
+        let dup_gone = vec![known(1, "/m/a.flac", 10, 5), known(2, "/m/b.flac", 10, 7), known(3, "/m/c.flac", 10, 5), known(4, "/m/d.flac", 10, 5)];
+        let mut partial = Rematcher::new(dup_gone);
+        assert_eq!(partial.take(5), Some(1));
+        assert_eq!(partial.take(5), Some(3));
+        let left: Vec<i64> = partial.into_remaining().map(|k| k.row).collect();
+        assert_eq!(left, vec![2, 4]);
+
+        // Empty rematcher handles lookups cleanly.
+        let mut empty = Rematcher::new(Vec::new());
+        assert_eq!(empty.take(42), None);
+        assert_eq!(empty.into_remaining().count(), 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_rematch_large_move() {
+        let total_moved = 20_000usize;
+        let total_deleted = 1_000usize;
+        let mut gone = Vec::with_capacity(total_moved + total_deleted);
+        let mut lookups = Vec::with_capacity(total_moved);
+        for i in 0..total_moved {
+            // Every 20th file shares a duplicate fingerprint with the previous one.
+            let fp = if i % 20 == 19 { (i - 1) as u64 + 1_000 } else { i as u64 + 1_000 };
+            gone.push(known(i as i64 + 1, &format!("/music/old/dir_{:03}/track_{:05}.flac", i / 12, i), 1000, fp));
+            lookups.push(fp);
+        }
+        for i in 0..total_deleted {
+            let idx = total_moved + i;
+            let fp = if i % 5 == 0 { None } else { Some(1_000_000 + i as u64) };
+            gone.push(Known {
+                row: idx as i64 + 1,
+                path: format!("/music/old/deleted/track_{:05}.flac", i),
+                size: 1000,
+                modified_ms: 1,
+                fingerprint: fp,
+            });
+        }
+        gone.sort_by(|a, b| a.path.cmp(&b.path));
+        // Lookup in reverse order to simulate realistic non-prefix matching.
+        lookups.reverse();
+
+        let start = std::time::Instant::now();
+        let mut rematcher = Rematcher::new(gone);
+        let mut matched = 0usize;
+        for &fp in &lookups {
+            if rematcher.take(fp).is_some() {
+                matched += 1;
+            }
+        }
+        let remaining: Vec<Known> = rematcher.into_remaining().collect();
+        let elapsed = start.elapsed();
+        eprintln!(
+            "bench_rematch_large_move (indexed): matched={} remaining={} elapsed={:?}",
+            matched,
+            remaining.len(),
+            elapsed,
+        );
+        assert_eq!(matched, total_moved);
+        assert_eq!(remaining.len(), total_deleted);
     }
 }

@@ -4,7 +4,8 @@
 //! is everyone credited on a song or as an album's artist. Covers are a folder's picture, else one a
 //! file holds.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use nori_model::{Album, Artist, ArtistRef, Song};
@@ -48,15 +49,73 @@ fn artist_id(name: &str) -> String {
 /// Names a cover picture goes by beside the music, the most likely first.
 const COVER_NAMES: [&str; 5] = ["cover", "folder", "front", "album", "albumart"];
 
+/// Cover candidate state for a single directory while scanning pictures in slice order.
+#[derive(Clone, Copy)]
+enum DirCover<'a> {
+    /// Exactly one non-standard picture seen so far.
+    Only(&'a String),
+    /// Two or more non-standard pictures seen and no standard cover name yet.
+    MultipleUnnamed,
+    /// Best standard cover seen so far: `(rank in COVER_NAMES, path)`.
+    Named(usize, &'a String),
+}
+
+impl<'a> DirCover<'a> {
+    fn consider(current: Option<Self>, path: &'a String) -> Self {
+        let rank = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|stem| COVER_NAMES.iter().position(|n| stem.eq_ignore_ascii_case(n)));
+        match (current, rank) {
+            (Some(DirCover::Named(best, prev)), Some(r)) if best <= r => DirCover::Named(best, prev),
+            (_, Some(r)) => DirCover::Named(r, path),
+            (None, None) => DirCover::Only(path),
+            (Some(DirCover::Only(_)), None) => DirCover::MultipleUnnamed,
+            (Some(state), None) => state,
+        }
+    }
+
+    fn resolve(self) -> Option<&'a String> {
+        match self {
+            DirCover::Only(p) | DirCover::Named(_, p) => Some(p),
+            DirCover::MultipleUnnamed => None,
+        }
+    }
+}
+
+/// Pre-indexed folder covers, built in one pass over `pictures` so per-album lookup is O(1).
+struct FolderCovers<'a> {
+    by_dir: HashMap<&'a Path, DirCover<'a>>,
+}
+
+impl<'a> FolderCovers<'a> {
+    fn new(pictures: &'a [String]) -> Self {
+        let mut by_dir: HashMap<&'a Path, DirCover<'a>> = HashMap::new();
+        for p in pictures {
+            let Some(parent) = Path::new(p).parent() else { continue };
+            by_dir
+                .entry(parent)
+                .and_modify(|state| *state = DirCover::consider(Some(*state), p))
+                .or_insert_with(|| DirCover::consider(None, p));
+        }
+        Self { by_dir }
+    }
+
+    fn get(&self, dir: &Path) -> Option<&'a String> {
+        self.by_dir.get(dir).and_then(|state| state.resolve())
+    }
+}
+
 /// The cover among `pictures` for the music in `dir`: one named as covers are, else the folder's only
 /// picture.
 pub fn folder_cover<'a>(dir: &Path, pictures: &'a [String]) -> Option<&'a String> {
-    let here: Vec<&String> = pictures.iter().filter(|p| Path::new(p).parent() == Some(dir)).collect();
-    let named = |name: &str| here.iter().copied().find(|p| Path::new(p).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(name)));
-    COVER_NAMES.iter().find_map(|n| named(n)).or(match here.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    })
+    let mut state: Option<DirCover<'a>> = None;
+    for p in pictures {
+        if Path::new(p).parent() == Some(dir) {
+            state = Some(DirCover::consider(state, p));
+        }
+    }
+    state.and_then(DirCover::resolve)
 }
 
 /// Whether a folder's name says it holds one disc of an album ("CD 2", "Disc1", "disk-3").
@@ -77,8 +136,11 @@ fn album_dir(path: &str) -> &Path {
 }
 
 /// The album name of `e`: its tag, else its folder's name.
-fn album_name(e: &Entry) -> String {
-    e.tags.album.clone().unwrap_or_else(|| album_dir(&e.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+fn album_name(e: &Entry) -> Cow<'_, str> {
+    match &e.tags.album {
+        Some(name) => Cow::Borrowed(name.as_str()),
+        None => album_dir(&e.path).file_name().map(|n| n.to_string_lossy()).unwrap_or(Cow::Borrowed("")),
+    }
 }
 
 /// What tells `e`'s album from others: its album artist and name, else its folder and name.
@@ -96,28 +158,54 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
     for e in entries {
         albums.entry(album_key(e)).or_default().push(e);
     }
-    let mut lib = Library::default();
+    let covers = FolderCovers::new(pictures);
+    let mut lib = Library { songs: Vec::with_capacity(entries.len()), albums: Vec::with_capacity(albums.len()), artists: Vec::new() };
     let mut artists: BTreeMap<String, Artist> = BTreeMap::new();
+    // Index of the first song in `lib.songs` crediting each artist, for O(1) fallback artist cover lookup.
+    let mut first_song: HashMap<String, usize> = HashMap::new();
     for (key, mut songs) in albums {
-        songs.sort_by_key(|e| (e.tags.disc.unwrap_or(1), e.tags.track.unwrap_or(u32::MAX), e.path.clone()));
+        songs.sort_by(|a, b| {
+            (a.tags.disc.unwrap_or(1), a.tags.track.unwrap_or(u32::MAX), a.path.as_str())
+                .cmp(&(b.tags.disc.unwrap_or(1), b.tags.track.unwrap_or(u32::MAX), b.path.as_str()))
+        });
         let first = songs[0];
         let id = album_id(&key);
-        let name = album_name(first);
-        let folder_cover = songs.iter().find_map(|e| folder_cover(album_dir(&e.path), pictures)).cloned();
+        let name = album_name(first).into_owned();
+        let folder_cover = if covers.by_dir.is_empty() {
+            None
+        } else {
+            let mut last_dir: Option<&Path> = None;
+            songs
+                .iter()
+                .find_map(|e| {
+                    let dir = album_dir(&e.path);
+                    if last_dir == Some(dir) {
+                        return None;
+                    }
+                    last_dir = Some(dir);
+                    covers.get(dir)
+                })
+                .cloned()
+        };
         let cover = folder_cover.clone().or_else(|| songs.iter().find(|e| e.tags.picture).map(|e| e.path.clone())).or_else(|| found(&first.path));
-        let mut credited: Vec<&str> = Vec::new();
-        for e in &songs {
-            for a in &e.tags.artists {
-                if !credited.contains(&a.as_str()) {
-                    credited.push(a);
+        let (by, by_id, compilation) = match &first.tags.album_artist {
+            Some(by) => (by.clone(), Some(credit(&mut artists, by).id), songs.iter().any(|e| e.tags.compilation)),
+            None => {
+                let mut credited: Vec<&str> = Vec::new();
+                let mut seen: HashSet<&str> = HashSet::new();
+                for e in &songs {
+                    for a in &e.tags.artists {
+                        if seen.insert(a.as_str()) {
+                            credited.push(a.as_str());
+                        }
+                    }
+                }
+                match credited.as_slice() {
+                    [] => (String::new(), None, songs.iter().any(|e| e.tags.compilation)),
+                    [one] => ((*one).to_string(), Some(credit(&mut artists, one).id), songs.iter().any(|e| e.tags.compilation)),
+                    many => (many.join(", "), None, true),
                 }
             }
-        }
-        let (by, by_id, compilation) = match (&first.tags.album_artist, credited.as_slice()) {
-            (Some(by), _) => (by.clone(), Some(credit(&mut artists, by).id), songs.iter().any(|e| e.tags.compilation)),
-            (None, []) => (String::new(), None, songs.iter().any(|e| e.tags.compilation)),
-            (None, [one]) => (one.to_string(), Some(credit(&mut artists, one).id), songs.iter().any(|e| e.tags.compilation)),
-            (None, many) => (many.join(", "), None, true),
         };
         let mut genres: HashMap<&str, usize> = HashMap::new();
         let mut groupings: HashMap<&str, usize> = HashMap::new();
@@ -150,6 +238,12 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
             // A song's own picture shows unless its folder has one.
             let own = (folder_cover.is_none() && e.tags.picture).then(|| e.path.clone());
             let song = song(e, &id, &name, refs, own.or_else(|| cover.clone()));
+            let song_idx = lib.songs.len();
+            for r in &song.artists {
+                if !first_song.contains_key(&r.id) {
+                    first_song.insert(r.id.clone(), song_idx);
+                }
+            }
             seconds += song.duration;
             lib.songs.push(song);
         }
@@ -172,14 +266,16 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
                 moods,
                 release_types,
                 is_compilation: compilation,
-                created: songs.iter().map(|e| e.added.clone()).min(),
+                created: songs.iter().map(|e| e.added.as_str()).min().map(str::to_string),
                 ..Default::default()
             }
             .dressed(),
         );
     }
-    for a in artists.values_mut().filter(|a| a.cover_art.is_none()) {
-        a.cover_art = lib.songs.iter().find(|s| s.artists.iter().any(|r| r.id == a.id)).and_then(|s| s.cover_art.clone());
+    for (id, a) in &mut artists {
+        if a.cover_art.is_none() {
+            a.cover_art = first_song.get(id).and_then(|&i| lib.songs[i].cover_art.clone());
+        }
     }
     lib.artists = artists.into_values().collect();
     lib
@@ -188,7 +284,9 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
 /// The artist called `name`, among `artists` from now on.
 fn credit(artists: &mut BTreeMap<String, Artist>, name: &str) -> ArtistRef {
     let id = artist_id(name);
-    artists.entry(id.clone()).or_insert_with(|| Artist { id: id.clone(), name: name.to_string(), album_count: Some(0), ..Default::default() });
+    if !artists.contains_key(&id) {
+        artists.insert(id.clone(), Artist { id: id.clone(), name: name.to_string(), album_count: Some(0), ..Default::default() });
+    }
     ArtistRef { id, name: name.to_string() }
 }
 
@@ -341,5 +439,180 @@ mod tests {
         for (name, disc) in [("CD 2", true), ("disc1", true), ("Disk-3", true), ("cd", false), ("CDs", false), ("Discovery", false)] {
             assert_eq!(is_disc_folder(name), disc, "{name}");
         }
+    }
+
+    #[test]
+    fn folder_cover_tie_breaking_and_multiple_pictures() {
+        let cases: &[(&str, &[&str], Option<&str>)] = &[
+            // No pictures at all or only in other directories.
+            ("/m/a", &[], None),
+            ("/m/a", &["/m/b/cover.jpg", "/m/a/sub/cover.jpg"], None),
+            // Single unnamed picture wins; multiple unnamed pictures return None.
+            ("/m/a", &["/m/a/scan.png"], Some("/m/a/scan.png")),
+            ("/m/a", &["/m/a/scan1.png", "/m/a/scan2.png"], None),
+            // Priority order: cover > folder > front > album > albumart regardless of slice order.
+            ("/m/a", &["/m/a/albumart.jpg", "/m/a/album.jpg", "/m/a/front.jpg", "/m/a/folder.jpg", "/m/a/cover.jpg"], Some("/m/a/cover.jpg")),
+            ("/m/a", &["/m/a/albumart.jpg", "/m/a/album.jpg", "/m/a/front.jpg", "/m/a/Folder.JPG"], Some("/m/a/Folder.JPG")),
+            ("/m/a", &["/m/a/albumart.jpg", "/m/a/album.jpg", "/m/a/FRONT.png"], Some("/m/a/FRONT.png")),
+            ("/m/a", &["/m/a/albumart.jpg", "/m/a/Album.webp"], Some("/m/a/Album.webp")),
+            ("/m/a", &["/m/a/AlBuMaRt.gif"], Some("/m/a/AlBuMaRt.gif")),
+            // Same rank tie-breaking keeps the first picture in slice order.
+            ("/m/a", &["/m/a/Cover.png", "/m/a/cover.jpg"], Some("/m/a/Cover.png")),
+            ("/m/a", &["/m/a/folder.webp", "/m/a/Folder.JPG"], Some("/m/a/folder.webp")),
+            // Named cover wins even alongside multiple unnamed pictures in any order.
+            ("/m/a", &["/m/a/u1.jpg", "/m/a/u2.jpg", "/m/a/front.png", "/m/a/u3.jpg"], Some("/m/a/front.png")),
+            ("/m/a", &["/m/a/front.png", "/m/a/u1.jpg", "/m/a/u2.jpg"], Some("/m/a/front.png")),
+        ];
+        for (dir, pics, expected) in cases {
+            let owned: Vec<String> = pics.iter().map(|s| (*s).to_string()).collect();
+            let index = FolderCovers::new(&owned);
+            assert_eq!(folder_cover(Path::new(dir), &owned).map(String::as_str), *expected, "folder_cover({dir}, {pics:?})");
+            assert_eq!(index.get(Path::new(dir)).map(String::as_str), *expected, "FolderCovers({dir}, {pics:?})");
+        }
+
+        // Album spanning two folders where only the second song's folder has a cover.
+        let lib = group(
+            &[
+                entry(1, "/m/dir1/01.flac", "One", &["Ann"], Some("Split"), Some("Ann"), 1),
+                entry(2, "/m/dir2/CD 2/02.flac", "Two", &["Ann"], Some("Split"), Some("Ann"), 2),
+            ],
+            &["/m/dir1/a.jpg".into(), "/m/dir1/b.jpg".into(), "/m/dir2/folder.jpg".into()],
+            &|_| None,
+        );
+        assert_eq!(lib.albums[0].cover_art.as_deref(), Some("/m/dir2/folder.jpg"));
+        assert!(lib.songs.iter().all(|s| s.cover_art.as_deref() == Some("/m/dir2/folder.jpg")));
+    }
+
+    #[test]
+    fn artist_cover_preferences_and_fallback_order() {
+        let mut ev_song = entry(10, "/m/comp3/01.flac", "Solo Pic", &["Ev"], Some("Comp3"), None, 1);
+        ev_song.tags.picture = true;
+
+        let lib = group(
+            &[
+                // Own albums for Ann: first has no cover, second has cover, third has another cover.
+                entry(1, "/m/ann/01/01.flac", "A1", &["Ann"], Some("01 Empty"), Some("Ann"), 1),
+                entry(2, "/m/ann/02/01.flac", "A2", &["Ann"], Some("02 Has Cover"), Some("Ann"), 1),
+                entry(3, "/m/ann/03/01.flac", "A3", &["Ann"], Some("03 Later Cover"), Some("Ann"), 1),
+                // Earlier album featuring Bo (as track artist only) with a cover.
+                entry(4, "/m/00comp/01.flac", "Feat", &["Bo", "Cy"], Some("00 Comp"), None, 1),
+                entry(5, "/m/00comp/02.flac", "Other", &["Zed"], Some("00 Comp"), None, 2),
+                // Bo's own album (later in album key order) with its own cover: must beat featured track cover.
+                entry(6, "/m/bo/own/01.flac", "Own", &["Bo"], Some("ZZ Own"), Some("Bo"), 1),
+                // Di appears first on a coverless compilation, then on a covered compilation.
+                entry(7, "/m/comp_01_none/01.flac", "NoCov", &["Di"], Some("01 NoCover"), None, 1),
+                entry(8, "/m/comp_01_none/02.flac", "NoCov2", &["Zed2"], Some("01 NoCover"), None, 2),
+                entry(9, "/m/comp_02_cov/01.flac", "HasCov", &["Di"], Some("02 Covered"), None, 1),
+                entry(11, "/m/comp_02_cov/02.flac", "HasCov2", &["Zed3"], Some("02 Covered"), None, 2),
+                // Ev only appears on a compilation track with embedded picture (no folder cover).
+                ev_song,
+                entry(12, "/m/comp3/02.flac", "Plain", &["Zed4"], Some("Comp3"), None, 2),
+                // Orphan is only an album_artist on a coverless album with no tracks crediting them.
+                entry(13, "/m/orphan/01.flac", "NoTrackArtist", &[], Some("Orphan Album"), Some("Orphan"), 1),
+            ],
+            &[
+                "/m/ann/02/cover.jpg".into(),
+                "/m/ann/03/cover.jpg".into(),
+                "/m/00comp/cover.jpg".into(),
+                "/m/bo/own/front.png".into(),
+                "/m/comp_02_cov/folder.jpg".into(),
+            ],
+            &|_| None,
+        );
+
+        let cover_of = |name: &str| lib.artists.iter().find(|a| a.name == name).unwrap().cover_art.as_deref();
+        assert_eq!(cover_of("Ann"), Some("/m/ann/02/cover.jpg"), "first own album with a cover wins");
+        assert_eq!(cover_of("Bo"), Some("/m/bo/own/front.png"), "own album cover beats earlier featured song cover");
+        assert_eq!(cover_of("Cy"), Some("/m/00comp/cover.jpg"), "fallback artist cover comes from first credited song");
+        assert_eq!(cover_of("Di"), None, "fallback uses first credited song even when that song has no cover");
+        assert_eq!(cover_of("Ev"), Some("/m/comp3/01.flac"), "fallback picks embedded picture of first credited song");
+        assert_eq!(cover_of("Orphan"), None, "album artist without album or track cover stays None");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_group_large_library() {
+        let mut entries = Vec::new();
+        let mut pictures = Vec::new();
+        let mut row = 1i64;
+        // 1,600 regular albums (12 tracks each = 19,200 songs): a quarter with named folder covers,
+        // a quarter with Folder.png, a quarter with a single unnamed picture, a quarter with
+        // multiple unnamed pictures (no folder cover) and embedded picture fallback.
+        for a in 0..1_600usize {
+            let artist = format!("Artist {a:04}");
+            let album = format!("Album {a:04}");
+            let dir = format!("/music/Artist {a:04}/Album {a:04}");
+            match a % 4 {
+                0 => {
+                    pictures.push(format!("{dir}/back.jpg"));
+                    pictures.push(format!("{dir}/Cover.jpg"));
+                }
+                1 => {
+                    pictures.push(format!("{dir}/Folder.png"));
+                }
+                2 => {
+                    pictures.push(format!("{dir}/scan.png"));
+                }
+                _ => {
+                    pictures.push(format!("{dir}/booklet1.jpg"));
+                    pictures.push(format!("{dir}/booklet2.jpg"));
+                }
+            }
+            for t in 1..=12u32 {
+                let mut e = entry(
+                    row,
+                    &format!("{dir}/{t:02}.flac"),
+                    &format!("Track {t}"),
+                    &[&artist],
+                    Some(&album),
+                    Some(&artist),
+                    t,
+                );
+                e.tags.picture = a % 4 == 3 && t == 1;
+                entries.push(e);
+                row += 1;
+            }
+        }
+        // 400 compilation albums (12 tracks each = 4,800 songs), creating 4,800 distinct
+        // artists that have no album of their own and need fallback artist cover lookup.
+        for c in 0..400usize {
+            let album = format!("Compilation {c:04}");
+            let dir = format!("/music/Compilations/Comp {c:04}");
+            if c % 2 == 0 {
+                pictures.push(format!("{dir}/front.jpg"));
+            }
+            for t in 1..=12u32 {
+                let guest = format!("Guest {c:04}-{t:02}");
+                let mut e = entry(
+                    row,
+                    &format!("{dir}/CD 1/{t:02}.mp3"),
+                    &format!("Hit {t}"),
+                    &[&guest],
+                    Some(&album),
+                    None,
+                    t,
+                );
+                e.tags.picture = c % 2 == 1 && t % 3 == 0;
+                entries.push(e);
+                row += 1;
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let lib = group(&entries, &pictures, &|_| None);
+        let elapsed = start.elapsed();
+        let covered_artists = lib.artists.iter().filter(|a| a.cover_art.is_some()).count();
+        eprintln!(
+            "bench_group_large_library: songs={} albums={} artists={} pictures={} covered_artists={} elapsed={:?}",
+            lib.songs.len(),
+            lib.albums.len(),
+            lib.artists.len(),
+            pictures.len(),
+            covered_artists,
+            elapsed,
+        );
+        assert_eq!(lib.songs.len(), 24_000);
+        assert_eq!(lib.albums.len(), 2_000);
+        assert_eq!(lib.artists.len(), 6_400);
     }
 }
