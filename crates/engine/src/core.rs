@@ -265,20 +265,29 @@ impl Library for CoreLibrary {
         let song = self.client.session().song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
-        let kept = self.store.as_ref().filter(|_| self.client.core().transfers().held().state(id) == transfers::HeldState::Done).and_then(|s| s.downloaded(&self.client.core().download_name(id)));
-        if let Some(path) = kept {
-            return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
+        let downloaded = self.client.core().transfers().held().state(id) == transfers::HeldState::Done;
+        let mut candidate = downloaded.then(|| self.client.resolve_playback(id)).flatten();
+        if candidate.as_ref().is_some_and(|(target, _)| nori_core::stream::download_name_of(&target.key).is_some()) {
+            if let Some(path) = self.store.as_ref().and_then(|s| s.downloaded(&self.client.core().download_name(id))) {
+                return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
+            }
+            candidate = None; // The row survived removal of the file.
         }
         if let Some(file) = self.client.file_of(id) {
             nori_core::alog::info(&format!("{id} opens from its file"));
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
-        let target = self.client.resolve(id.clone(), false, self.client.metered()).ok_or_else(|| format!("{id}: its source is not the profile's"))?;
+        let (target, check) = candidate.or_else(|| self.client.resolve(id.clone(), false, self.client.metered()).map(|t| (t, None)))
+            .ok_or_else(|| format!("{id}: its source is not the profile's"))?;
         if nori_core::queue::is_radio(&id.id) {
             return Ok(Located { source: Source::Live { url: target.url, bytes: self.bytes.clone() }, hint: None, duration_ms: None, estimated: false, from_second: None });
         }
-        let hint = key_format(&target.key).or_else(|| song.as_ref().map(|s| s.suffix.clone())).filter(|s| !s.is_empty());
-        let (url, bytes) = (target.url, self.bytes.clone());
+        // When streaming over a lower-quality download, song.suffix may reflect the probed download
+        // (e.g. from the Downloads page) rather than the server's original file.
+        let hint = key_format(&target.key)
+            .or_else(|| (!downloaded).then(|| song.as_ref().map(|s| s.suffix.clone())).flatten())
+            .filter(|s| !s.is_empty());
+        let (url, bytes) = (target.url, checked_stream(&self.client, self.bytes.clone(), check));
         // A transcode (its key names the format) starts where it is asked to.
         let from_second = key_format(&target.key).filter(|_| self.client.core().starts_transcodes()).map(|_| crate::FromSecond { url: url.clone(), bytes: bytes.clone() });
         let source = match &self.store {
@@ -295,7 +304,7 @@ impl Library for CoreLibrary {
     /// Fetches the core's precache targets except `next` into the store.
     fn ahead(&mut self, next: &ItemKey) {
         let Some(store) = &self.store else { return };
-        store.fetch_ahead(self.bytes.clone(), ahead_songs(self.client.precache_targets(self.client.metered()), next), Some(measuring_ahead(&self.analyses, self.client.session().clone())));
+        store.fetch_ahead(self.bytes.clone(), ahead_songs(self.client.precache_now(), next), Some(measuring_ahead(&self.analyses, self.client.session().clone())));
     }
 
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
@@ -307,20 +316,69 @@ impl Library for CoreLibrary {
     }
 
     fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
-        if self.client.core().transfers().held().state(id) == transfers::HeldState::Done {
-            return None;
-        }
-        let target = self.client.resolve(id.clone(), false, self.client.metered())?;
+        let (target, _) = self.client.resolve_playback(id)?;
         key_bit_rate(&target.key)
+    }
+
+    fn source_key(&self, id: &ItemKey) -> Option<String> {
+        self.client.download_choice_key(id)
+    }
+
+    fn fallback(&self, id: &ItemKey) -> Option<Vec<std::path::PathBuf>> {
+        let store = self.store.as_ref()?;
+        let name = {
+            let held = self.client.core().transfers().held();
+            (held.state(id) == transfers::HeldState::Done).then(|| held.name(id))
+        }?;
+        store.downloaded(&name).map(|p| vec![p])
     }
 
     fn forget(&mut self, id: &ItemKey) {
         let Some(store) = &self.store else { return };
-        let Some(target) = self.client.resolve(id.clone(), false, self.client.metered()) else { return };
+        let Some((target, _)) = self.client.resolve_playback(id) else { return };
+        if nori_core::stream::download_name_of(&target.key).is_some() {
+            return;
+        }
         if store.peek(&target.key).is_some() {
             nori_core::alog::info(&format!("{id} is fetched anew: its stream cache entry {} goes", target.key));
             store.drop_cached(&[target.key]);
         }
+    }
+}
+
+/// Only legacy downloads without an indexed original need a lookup. It runs once on
+/// the loader thread, so opening the next song cannot block the output thread.
+pub fn checked_stream(client: &Arc<Client>, bytes: Arc<dyn ByteSource>, check: Option<nori_core::stream::LegacyCheck>) -> Arc<dyn ByteSource> {
+    let Some(check) = check else { return bytes };
+    Arc::new(CheckedStream { client: client.clone(), bytes, check, improves: Default::default() })
+}
+
+struct CheckedStream {
+    client: Arc<Client>,
+    bytes: Arc<dyn ByteSource>,
+    check: nori_core::stream::LegacyCheck,
+    improves: std::sync::OnceLock<bool>,
+}
+
+impl ByteSource for CheckedStream {
+    fn open(&self, url: &str, from: u64) -> Result<crate::source::Body, OpenError> {
+        self.open_cancellable(url, None, from, &crate::source::Cancel::new())
+    }
+
+    fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
+        if !self.improves.get_or_init(|| nori_core::transport::block_on(self.check.improves(&self.client))) {
+            return Err(OpenError::Refused("No confirmed improvement over the download".into()));
+        }
+        if cancel.cancelled() { return Err(OpenError::TimedOut) }
+        self.bytes.open_cancellable(url, key, from, cancel)
+    }
+
+    fn forget(&self, url: &str) -> bool {
+        self.bytes.forget(url)
+    }
+
+    fn files(&self, url: &str) -> Option<Vec<std::path::PathBuf>> {
+        self.bytes.files(url)
     }
 }
 
@@ -761,7 +819,9 @@ impl Downloader {
         }
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
         let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref()).map_err(storage)?;
+        let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
+        core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = || match std::fs::metadata(&part) {
             Ok(m) => Ok(m.len()),

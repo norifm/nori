@@ -132,6 +132,8 @@ struct CallState {
     /// The stall watch holds it.
     watched: bool,
     stall_ms: u64,
+    /// Until the first body bytes arrive, a download is ready to play instead.
+    local_fallback: bool,
     /// Whose watch calls it off when it stalls, and counts it among the requests asking; none for a
     /// request only cancelled by hand.
     fetching: Weak<Fetching>,
@@ -152,6 +154,15 @@ impl Default for Cancel {
     }
 }
 
+enum Progress {
+    Start,
+    Headers,
+    Body,
+}
+
+/// Maximum initial wait when the track can also play from disk.
+const FALLBACK_MS: u64 = 2_000;
+
 impl Cancel {
     /// A request only cancelled by hand.
     pub fn new() -> Cancel {
@@ -164,7 +175,7 @@ impl Cancel {
     }
 
     fn of(fetching: Weak<Fetching>, stall_ms: u64) -> Cancel {
-        let s = CallState { closed: false, request: Request::Idle, watched: false, stall_ms, fetching };
+        let s = CallState { closed: false, request: Request::Idle, watched: false, stall_ms, local_fallback: false, fetching };
         Cancel(Arc::new(Mutex::new(s)))
     }
 
@@ -201,24 +212,44 @@ impl Cancel {
         }
     }
 
+    /// A prefetched request may already be waiting when its download becomes available.
+    fn local_fallback(&self) {
+        let mut s = self.0.lock();
+        s.local_fallback = true;
+        let Some(fetching) = s.fetching.upgrade() else { return };
+        let limit = fetching.now() + Duration::from_millis(FALLBACK_MS);
+        if let Request::Asking { deadline: Some(at), .. } = &mut s.request {
+            if *at > limit {
+                *at = limit;
+                drop(s);
+                let mut watch = fetching.watch.lock();
+                watch.changed = true;
+                fetching.watch_cv.notify_all();
+            }
+        }
+    }
+
     /// A new request begins: clears the last one's cancellation (not a closed song) and arms the stall.
     pub(crate) fn begin(&self) {
-        self.stalls(true);
+        self.stalls(Progress::Start);
     }
 
-    /// The request moved (an answer, a byte): re-arms the stall.
-    pub(crate) fn moved(&self) {
-        self.stalls(false);
-    }
-
-    /// Arms the stall deadline. `anew`: a new request, cleared under the same lock so the last one's
-    /// cancellation cannot land on it.
-    fn stalls(&self, anew: bool) {
+    /// Arm the deadline and clear cancellation atomically when starting a new request.
+    fn stalls(&self, progress: Progress) {
         let mut s = self.0.lock();
+        let anew = matches!(progress, Progress::Start);
+        if matches!(progress, Progress::Body) {
+            s.local_fallback = false;
+        }
         let fetching = s.fetching.upgrade();
-        let at = fetching.as_ref().map_or_else(Instant::now, |f| f.now()) + Duration::from_millis(s.stall_ms);
+        let timeout = if s.local_fallback { s.stall_ms.min(FALLBACK_MS) } else { s.stall_ms };
+        let initial = s.local_fallback;
+        let at = fetching.as_ref().map_or_else(Instant::now, |f| f.now()) + Duration::from_millis(timeout);
         match &mut s.request {
-            Request::Asking { deadline, .. } if !anew => *deadline = Some(at),
+            Request::Asking { deadline, .. } if !anew => {
+                // Receiving headers alone should not extend the initial wait for playable bytes.
+                *deadline = Some(if initial { deadline.map_or(at, |d| d.min(at)) } else { at });
+            }
             // Called off already: nothing more to stall.
             Request::Off(_) if !anew => {}
             _ => s.request = Request::Asking { hook: None, deadline: Some(at) },
@@ -318,6 +349,7 @@ impl<C: Clock + Sync> Told for C {
 /// Requests with a stall deadline, and whether the thread that cancels stalled ones runs.
 #[derive(Default)]
 struct Watch {
+    changed: bool,
     calls: Vec<Weak<Mutex<CallState>>>,
     running: bool,
 }
@@ -388,6 +420,7 @@ impl Fetching {
     fn watch(self: &Arc<Self>, call: Weak<Mutex<CallState>>) {
         let mut w = self.watch.lock();
         w.calls.push(call);
+        w.changed = true;
         if w.running {
             self.watch_cv.notify_all();
             return;
@@ -413,6 +446,7 @@ impl Fetching {
             let now = self.now();
             let mut due = Vec::new();
             let mut next: Option<Instant> = None;
+            w.changed = false;
             w.calls.retain(|c| {
                 let Some(c) = c.upgrade() else { return false };
                 let mut s = c.lock();
@@ -442,13 +476,12 @@ impl Fetching {
             }
             match next {
                 Some(at) => {
-                    // A test's clock keeps its own time: the watch rests on it until `at`, however far
-                    // it moved meanwhile. A call watched meanwhile is due no sooner (every stall is as
-                    // long), so waking at `at` still finds it.
+                    // Recheck after releasing the lock: a new request with a local fallback
+                    // can have a shorter deadline even though it started later.
                     drop(w);
                     let rested = self.rest_until(at);
                     w = self.watch.lock();
-                    if !rested {
+                    if !rested && !w.changed {
                         self.watch_cv.wait_for(&mut w, at.saturating_duration_since(self.now()));
                     }
                 }
@@ -517,7 +550,7 @@ pub(crate) fn open_watched(source: &dyn ByteSource, url: &str, key: Option<&str>
     let stalled = cancel.timed_out();
     match opened {
         Ok(mut b) if !cancel.cancelled() => {
-            cancel.moved();
+            cancel.stalls(Progress::Headers);
             b.reader = Box::new(Watched { inner: b.reader, cancel: cancel.clone() });
             Ok(b)
         }
@@ -543,7 +576,7 @@ impl Read for Watched {
         let got = self.inner.read(buf);
         match &got {
             Ok(0) => self.cancel.end(),
-            Ok(_) => self.cancel.moved(),
+            Ok(_) => self.cancel.stalls(Progress::Body),
             Err(_) if self.cancel.timed_out() => return Err(io::Error::new(io::ErrorKind::TimedOut, OpenError::TimedOut.to_string())),
             Err(_) => {}
         }
@@ -744,6 +777,9 @@ struct State {
     before: Option<u64>,
     /// How long its server is waited for while the song opens.
     patience: Patience,
+    /// A local download exists as a fallback: fail immediately on an initial open failure instead of
+    /// sleeping through network retries.
+    fail_fast: bool,
     /// A provider's song (octo-fiesta's, a plugin's): its server answers once the provider gives the song,
     /// so a request that times out before any of its bytes came is the song's failure, not the network's.
     provider: bool,
@@ -1260,7 +1296,14 @@ impl Loader {
     /// drops it), and its server waited for as `patience` says.
     #[allow(clippy::too_many_arguments)]
     pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, provider, ..State::default() }, waits));
+        Loader::start_with(fetching, source, url, load, duration_ms, keep, budget, taker, waits, patience, provider, false)
+    }
+
+    /// [`Loader::start_within`], with `fail_fast` set before the loader thread starts (so a song with
+    /// a local download fallback gives up on an unreachable server without backoff retries).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_with(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool, fail_fast: bool) -> Arc<Loader> {
+        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
@@ -1378,6 +1421,16 @@ impl Loader {
     /// Its server is waited for as `patience` says from now: the song is opened again.
     pub fn wait_for_server(&self, patience: Patience) {
         self.0.state.lock().patience = patience;
+    }
+
+    /// Fails without backoff retries if the initial request cannot reach the server (used when a
+    /// local download fallback is ready on disk).
+    pub fn fail_fast(&self) {
+        let mut state = self.0.state.lock();
+        if !state.came && !state.fail_fast {
+            state.fail_fast = true;
+            self.0.cancel.local_fallback();
+        }
     }
 
     /// No bytes are coming in: all are here, the fetch failed, or it holds its window's high mark until
@@ -1609,7 +1662,11 @@ impl Drop for Loader {
 
 impl Loaded {
     fn new(fetching: &Arc<Fetching>, state: State, waits: Waits) -> Loaded {
-        Loaded { state: Mutex::new(state), readers: Condvar::new(), fetch: Condvar::new(), cancel: Cancel::stalling_after(fetching, waits.stall_ms), retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
+        let cancel = Cancel::stalling_after(fetching, waits.stall_ms);
+        if state.fail_fast {
+            cancel.local_fallback();
+        }
+        Loaded { state: Mutex::new(state), readers: Condvar::new(), fetch: Condvar::new(), cancel, retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
     }
 
     fn now(&self) -> Instant {
@@ -1838,8 +1895,10 @@ impl Loaded {
                 // A timeout or a refusal fails at once: retrying a server that never answers (octo-fiesta
                 // fetching an unobtainable song), or one that said no, only keeps the player waiting. A
                 // request past the start reads on a song the server gave, from the network or the cache.
+                let fail_fast = from == 0 && self.state.lock().fail_fast;
                 let retries = match e {
                     OpenError::TimedOut | OpenError::Refused(_) => 0,
+                    _ if fail_fast => 0,
                     OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
                     OpenError::Status(_) => ANSWERED_RETRIES,
                     _ => RETRIES,
@@ -1878,6 +1937,7 @@ impl Loaded {
             Ok(bytes) => {
                 run.failures = 0;
                 run.brought = true;
+                s.fail_fast = false;
                 s.came = true;
                 if s.end() == from && s.restart.is_none() {
                     if s.data.capacity() - s.data.len() < bytes.len() {
@@ -1903,9 +1963,10 @@ impl Loaded {
                 let stalled = self.cancel.timed_out();
                 if stalled || !run.brought {
                     run.failures += 1;
+                    let retries = if !run.brought && s.fail_fast { 0 } else { RETRIES };
                     if stalled && s.timeout_is_the_songs() {
                         s.outcome = Outcome::Failed(OpenError::TimedOut.to_string(), Failure::Server);
-                    } else if run.failures > RETRIES {
+                    } else if run.failures > retries {
                         s.outcome = Outcome::Failed(if stalled { OpenError::TimedOut.to_string() } else { e }, Failure::Network);
                     } else if !stalled {
                         return Some(self.resting(run.failures));
@@ -2967,6 +3028,19 @@ mod tests {
         clock.move_to(ms * 1_000_000);
         let _watch = fetching.watch.lock();
         fetching.watch_cv.notify_all();
+    }
+
+    #[test]
+    fn download_fallback_limits_the_initial_stall() {
+        let clock = Virtual::default();
+        let fetching = Arc::new(Fetching::timed(clock.clone()));
+        let server = Arc::new(Silent { headers: true, ..Silent::default() });
+        let l = Loader::start_with(&fetching, server.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full, false, true);
+        server.asked.reach(1);
+        stall_out(&fetching, &clock, 2_000);
+        server.called_off.reach(1);
+        until(&l, "the local copy can take over", State::failed);
+        assert_eq!(*server.asked.0.lock(), 1);
     }
 
     #[test]

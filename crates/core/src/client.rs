@@ -116,6 +116,11 @@ impl Client {
     pub fn metered(&self) -> bool {
         self.transport.network() == transport::Network::Metered
     }
+
+    /// Whether the device has no network now, as the platform says.
+    pub fn offline(&self) -> bool {
+        self.transport.network() == transport::Network::Offline
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -203,6 +208,7 @@ pub(crate) mod tests {
         /// Each request pends once before answering, as a real one would.
         pub pends: Mutex<bool>,
         pub metered: Mutex<bool>,
+        pub offline: Mutex<bool>,
         /// While true, every request waits, as one to a slow server would; set false through [`Fake::release`].
         pub held: Mutex<bool>,
         /// Hold just calls whose URL contains this text while others answer.
@@ -265,7 +271,13 @@ pub(crate) mod tests {
             *self.switched.lock() += 1;
         }
         fn network(&self) -> transport::Network {
-            if *self.metered.lock() { transport::Network::Metered } else { transport::Network::Unmetered }
+            if *self.offline.lock() {
+                transport::Network::Offline
+            } else if *self.metered.lock() {
+                transport::Network::Metered
+            } else {
+                transport::Network::Unmetered
+            }
         }
     }
 

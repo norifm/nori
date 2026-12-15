@@ -259,14 +259,30 @@ impl Core {
     /// keeping the server's strings and bitrate when the file is untouched (`Song::with_file`).
     pub fn download_record_quality(&self, id: ItemKey, file: crate::FileQuality) -> crate::Result<()> {
         use rusqlite::OptionalExtension;
-        {
+        let held_quality = {
             let c = self.db.lock();
-            let read_sql = format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!()), crate::db::items::SONG);
-            let existing = c.prepare_cached(&read_sql)?.query_row(crate::db::key_params(&id), |r| crate::db::items::song(r, 0)).optional()?;
-            let Some(song) = existing else { return Ok(()) };
+            let read_sql = format!(concat!("SELECT i.dl_quality, {} FROM downloads i WHERE ", crate::db::of_key!()), crate::db::items::SONG);
+            let existing: Option<(Option<String>, crate::Song)> = c
+                .prepare_cached(&read_sql)?
+                .query_row(crate::db::key_params(&id), |r| Ok((r.get(0)?, crate::db::items::song(r, 1)?)))
+                .optional()?;
+            let Some((existing_dl_quality, song)) = existing else { return Ok(()) };
+            let untouched = song.is_untouched(&file);
             let updated = song.with_file(file);
+            let (dl_quality_col, held_q) = if untouched || crate::is_lossless(&updated.suffix) {
+                (Some("0:".to_string()), Some(DownloadQuality::Original))
+            } else if existing_dl_quality
+                .as_deref()
+                .and_then(DownloadQuality::from_stored)
+                .is_some_and(|q| matches!(q, DownloadQuality::Transcoded { .. }))
+            {
+                (existing_dl_quality, None)
+            } else {
+                let q = DownloadQuality::from_row(None, true, &updated.suffix, updated.bit_rate, updated.size);
+                (None, Some(q))
+            };
             let mut st = c.prepare_cached(concat!(
-                "UPDATE downloads SET suffix=?3, content_type=?4, bit_rate=?5, size=?6, sampling_rate=?7, bit_depth=?8, channel_count=?9, probed=1 WHERE ",
+                "UPDATE downloads SET suffix=?3, content_type=?4, bit_rate=?5, size=?6, sampling_rate=?7, bit_depth=?8, channel_count=?9, probed=1, dl_quality=?10 WHERE ",
                 crate::db::of_key!(),
             ))?;
             let (source, song_id) = crate::db::key_params(&id);
@@ -280,9 +296,11 @@ impl Core {
                 updated.sampling_rate,
                 updated.bit_depth,
                 updated.channel_count,
+                dl_quality_col,
             ])?;
-        }
-        self.downloads.held().probed(&id);
+            held_q
+        };
+        self.downloads.held().probed_with_quality(&id, held_quality);
         Ok(())
     }
 
@@ -297,6 +315,21 @@ impl Core {
             Some(file) => song.with_file(file),
             None => song,
         }
+    }
+
+    /// The request the downloader actually ran. Constructing a URL (including a discarded
+    /// retry) must never change a pending download's quality.
+    pub fn download_record_target(&self, id: ItemKey, target: String) -> crate::Result<()> {
+        let Some(quality) = DownloadQuality::from_stored(&target) else { return Ok(()) };
+        let (source, song_id) = crate::db::key_params(&id);
+        let changed = self.db.lock().execute(
+            concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0"),
+            rusqlite::params![source, song_id, target],
+        )?;
+        if changed != 0 {
+            self.downloads.held().set_quality(&id, quality);
+        }
+        Ok(())
     }
 
     /// Records settled downloads in order: finished, or removed (`finished` false). One transaction.
@@ -516,10 +549,37 @@ impl Core {
         Ok((ids, analyses, beats))
     }
 
+    /// The server's original indexed song metadata for `id` (from `items`, not `downloads`), if present.
+    pub(crate) fn indexed_song_of(&self, id: &ItemKey) -> Option<crate::Song> {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        let sql = format!(concat!("SELECT {} FROM items i WHERE ", crate::db::of_key!(), " AND kind=?3"), crate::db::items::SONG);
+        let (source, song_id) = crate::db::key_params(id);
+        let mut st = c.prepare_cached(&sql).ok()?;
+        st.query_row(rusqlite::params![source, song_id, crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     fn queue_downloads(&self, rows: Vec<crate::Song>) -> crate::Result<DownloadQueued> {
-        let q = queue_rows(&mut self.db.lock(), rows)?;
+        let (kbps, fmt) = self.session.settings.in_effect(|p| (p.download.bit_rate.max(0) as u32, p.download.format.clone()));
+        let stored = DownloadQuality::format_stored(kbps, &fmt);
+        let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
+        let q = {
+            let mut c = self.db.lock();
+            let q = queue_rows(&mut c, rows)?;
+            if !q.fresh.is_empty() {
+                let mut st = c.prepare_cached(concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0"))?;
+                for id in &q.fresh {
+                    let (source, song_id) = crate::db::key_params(id);
+                    st.execute(rusqlite::params![source, song_id, &stored])?;
+                }
+            }
+            q
+        };
         let mut held = self.downloads.held();
-        q.fresh.iter().for_each(|id| held.queued(id));
+        q.fresh.iter().for_each(|id| held.queued_with_quality(id, quality.clone()));
         drop(held);
         let beats = self.download_beats();
         self.downloads.with(|t| t.set_beats_ahead(beats));

@@ -1436,6 +1436,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
         self.taken += 1;
         self.jumping = Some((i, ms));
+        self.told.quality_for = None;
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
         if self.offload_wanted() {
             if !self.offloading() {
@@ -1488,9 +1489,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Worker { p, off, .. } = self;
         let Some(off) = off.as_mut() else { return };
         let (app, max) = (&mut p.app, p.gain_max);
-        let (index, ms, refused) = match off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) {
+        let (index, ms, refused, download) = match off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) {
             Step::Fine => return,
-            Step::ToPcm { index, ms, refused } => (index, ms, refused),
+            Step::ToPcm { index, ms, refused, download } => (index, ms, refused, download),
             Step::Failed { index, ms, kind, why } => return self.failed_offloaded(index, ms, kind, why, false),
         };
         if refused {
@@ -1501,7 +1502,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.apply(self.settings.clone());
             }
         }
-        self.onto_cpu(index, ms, None);
+        let opened = download.and_then(|paths| {
+            let id = self.p.id_at(index);
+            let reader = self.p.tracks.decode_download(&id, &paths, ms)?;
+            Some((id, reader, ms))
+        });
+        self.onto_cpu(index, ms, opened);
     }
 
     /// Offloaded song `i` failed for its bytes at `ms`: the CPU takes the place and the failure rules
@@ -1940,11 +1946,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             Command::Replan => self.replan(),
             Command::QueueChanged => {
+                let heard = self.p.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
                 self.follow_parked();
                 self.follow_queue();
-                // Another song may follow now.
-                self.replan();
+                // Only remake the ending if the audible entry survived. Its old index
+                // can now name an unrelated song while we wait for the client's jump.
+                let current = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                if heard == current {
+                    self.replan();
+                }
             }
             Command::Refilled(entry) => {
                 let continues = self.state() == State::Ended && self.p.queue.read(|q| {

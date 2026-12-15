@@ -590,7 +590,11 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
     fun downloadKey(id: ItemKey): String? = dev.nori.music.downloads.DownloadsJni.name(dev.nori.music.downloads.DownloadsJni.h, id.source, id.id)?.let { dev.nori.music.ffi.net.downloadKey(it) }
 
     /** Null for a source not in the profile. */
-    fun downloadUrl(id: ItemKey): String? = client.downloadTarget(id, settings.effective.value.download.ffi())?.url
+    fun downloadRequest(id: ItemKey): Pair<String, ByteArray>? {
+        val quality = settings.effective.value.download.ffi()
+        val url = client.downloadTarget(id, quality)?.url ?: return null
+        return url to "${quality.bitRate}:${quality.format}".encodeToByteArray()
+    }
 
     /**
      * The limit follows the setting without a restart; checked whenever a track is opened, so the

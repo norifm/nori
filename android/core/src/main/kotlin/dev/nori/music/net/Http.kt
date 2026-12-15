@@ -558,7 +558,11 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
         override fun addressChanged() = onAddressChanged()
 
         /** Asked when the core chooses a quality or whether something may use mobile data, never per request. */
-        override fun network() = if (metered) Network.METERED else Network.UNMETERED
+        override fun network() = when {
+            connectivity.activeNetwork == null -> Network.OFFLINE
+            metered -> Network.METERED
+            else -> Network.UNMETERED
+        }
     }
 }
 

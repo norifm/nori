@@ -220,18 +220,22 @@ pub struct Song {
 }
 
 impl Song {
+    /// Whether `file` is the untouched file the server described: same format and audio shape, and
+    /// either the same byte size or a stream with no size or transcode bitrate.
+    pub fn is_untouched(&self, file: &FileQuality) -> bool {
+        let same_format = !self.suffix.is_empty() && self.suffix.eq_ignore_ascii_case(&file.suffix);
+        let same_audio = same_format
+            && (self.sampling_rate == 0 || file.sampling_rate == 0 || self.sampling_rate == file.sampling_rate)
+            && (self.bit_depth == 0 || file.bit_depth == 0 || self.bit_depth == file.bit_depth);
+        same_audio && ((self.size > 0 && file.size == self.size) || (file.size == 0 && file.bit_rate == 0))
+    }
+
     /// This song with the file facts of the copy kept on disk or playing (`file`). When `file` is the
     /// untouched file the server described (same format and audio shape, and either the same size or a
     /// stream with no size or transcode rate), the server's strings and bitrate stand and missing fields
     /// are filled in; otherwise `file` replaces all file-level facts.
     pub fn with_file(mut self, file: FileQuality) -> Song {
-        let same_format = !self.suffix.is_empty() && self.suffix.eq_ignore_ascii_case(&file.suffix);
-        let same_audio = same_format
-            && (self.sampling_rate == 0 || file.sampling_rate == 0 || self.sampling_rate == file.sampling_rate)
-            && (self.bit_depth == 0 || file.bit_depth == 0 || self.bit_depth == file.bit_depth);
-        let untouched = same_audio
-            && ((self.size > 0 && file.size == self.size) || (file.size == 0 && file.bit_rate == 0));
-        if untouched {
+        if self.is_untouched(&file) {
             if self.content_type.is_empty() {
                 self.content_type = file.content_type;
             }
