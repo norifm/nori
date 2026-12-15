@@ -178,6 +178,7 @@ pub fn publish(path: &std::path::Path, bytes: &[u8]) {
 #[derive(Default)]
 pub struct NoApi {
     pub metered: std::sync::atomic::AtomicBool,
+    pub offline: std::sync::atomic::AtomicBool,
     pub asked: Mutex<Vec<String>>,
 }
 
@@ -196,7 +197,13 @@ impl nori_core::transport::Transport for NoApi {
     fn address_changed(&self) {}
 
     fn network(&self) -> nori_core::transport::Network {
-        if self.metered.load(std::sync::atomic::Ordering::Relaxed) { nori_core::transport::Network::Metered } else { nori_core::transport::Network::Unmetered }
+        if self.offline.load(std::sync::atomic::Ordering::Relaxed) {
+            nori_core::transport::Network::Offline
+        } else if self.metered.load(std::sync::atomic::Ordering::Relaxed) {
+            nori_core::transport::Network::Metered
+        } else {
+            nori_core::transport::Network::Unmetered
+        }
     }
 }
 

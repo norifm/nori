@@ -1435,14 +1435,69 @@ pub struct SavedName {
     pub whole: bool,
 }
 
+/// What is known about a finished download's quality, for deciding whether an online stream at a
+/// higher setting should replace it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DownloadQuality {
+    /// No recorded download setting and not yet probed: keep using the download.
+    #[default]
+    Unknown,
+    /// The server's original file (downloaded at Original, lossless, or untouched by transcoding).
+    Original,
+    /// A lossy transcode. When `exact` is true, `bit_rate` and `format` are the requested download
+    /// setting (`dl_quality`); when false, they come from probing a legacy file (`size` in bytes).
+    Transcoded { bit_rate: u32, format: String, exact: bool, size: u64 },
+}
+
+impl DownloadQuality {
+    /// Parses a stored `dl_quality` string (`"0:"` or `"<kbps>:<format>"`).
+    pub fn from_stored(s: &str) -> Option<Self> {
+        let (kbps, fmt) = s.split_once(':')?;
+        let bit_rate = kbps.parse::<u32>().ok()?;
+        if bit_rate == 0 {
+            Some(Self::Original)
+        } else {
+            Some(Self::Transcoded { bit_rate, format: fmt.to_string(), exact: true, size: 0 })
+        }
+    }
+
+    /// Formats a requested quality (`bit_rate` 0 means original) for `downloads.dl_quality`.
+    pub fn format_stored(bit_rate: u32, format: &str) -> String {
+        if bit_rate == 0 {
+            "0:".into()
+        } else {
+            format!("{bit_rate}:{format}")
+        }
+    }
+
+    /// Reconstructs quality from a `downloads` row's columns.
+    pub fn from_row(dl_quality: Option<&str>, probed: bool, suffix: &str, bit_rate: u32, size: u64) -> Self {
+        if let Some(q) = dl_quality.and_then(Self::from_stored) {
+            return q;
+        }
+        if !probed {
+            return Self::Unknown;
+        }
+        if nori_model::is_lossless(suffix) {
+            return Self::Original;
+        }
+        if bit_rate > 0 {
+            return Self::Transcoded { bit_rate, format: suffix.to_string(), exact: false, size };
+        }
+        Self::Unknown
+    }
+}
+
 /// One row of the downloads table.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Row {
     done: bool,
     /// None: a row from before 1.3 whose name is not settled yet; its file is looked for as [`Named::Song`].
     named: Option<Named>,
     /// Whether the saved file's actual quality has been probed and stored on the row.
     probed: bool,
+    /// The quality kept on disk.
+    quality: DownloadQuality,
 }
 
 /// In-memory mirror of the downloads table (id -> finished, and how its file is named), so rows and
@@ -1496,16 +1551,23 @@ impl Held {
     /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it. A row
     /// whose values are not its columns' kinds (a damaged file SQLite still reads) is left out.
     fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
-        let mut st = c.prepare("SELECT id, done, named, probed FROM downloads WHERE server=coalesce(?1, sid())")?;
+        let mut st = c.prepare("SELECT id, done, named, probed, dl_quality, suffix, bit_rate, size FROM downloads WHERE server=coalesce(?1, sid())")?;
         let rows = st.query_map([source], |r| {
+            let probed = r.get::<_, Option<bool>>(3)?.unwrap_or(false);
+            let dl_quality: Option<String> = r.get(4)?;
+            let suffix = r.get::<_, Option<String>>(5)?.unwrap_or_default();
+            let bit_rate = r.get::<_, Option<u32>>(6)?.unwrap_or(0);
+            let size = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
+            let quality = DownloadQuality::from_row(dl_quality.as_deref(), probed, &suffix, bit_rate, size);
             Ok((
                 ItemKey { source: source.map(str::to_string), id: r.get(0)? },
-                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed: r.get::<_, Option<bool>>(3)?.unwrap_or(false) },
+                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed, quality },
             ))
         })?;
         for (id, row) in nori_db::decoded(rows, "downloads")? {
+            let done = row.done;
             if self.ids.insert(id, row).is_none() {
-                self.done += row.done as u32;
+                self.done += done as u32;
             }
         }
         self.sources.extend(source.map(str::to_string));
@@ -1522,9 +1584,25 @@ impl Held {
     }
 
     pub fn queued(&mut self, id: &ItemKey) {
+        self.queued_with_quality(id, DownloadQuality::Unknown);
+    }
+
+    pub fn queued_with_quality(&mut self, id: &ItemKey, quality: DownloadQuality) {
         if !self.ids.contains_key(id) {
-            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false });
+            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false, quality });
             self.version += 1;
+        }
+    }
+
+    /// Quality of finished download `id`; [`DownloadQuality::Unknown`] when absent or not finished.
+    pub fn quality(&self, id: &ItemKey) -> DownloadQuality {
+        self.ids.get(id).filter(|r| r.done).map_or(DownloadQuality::Unknown, |r| r.quality.clone())
+    }
+
+    /// Updates `id`'s recorded download quality in memory.
+    pub fn set_quality(&mut self, id: &ItemKey, quality: DownloadQuality) {
+        if let Some(r) = self.ids.get_mut(id) {
+            r.quality = quality;
         }
     }
 
@@ -1553,10 +1631,17 @@ impl Held {
         self.ids.get(id).is_some_and(|r| r.done && r.probed)
     }
 
-    /// Marks `id`'s download row as having its actual file quality recorded.
+    /// Marks `id`'s download row as having its actual file quality recorded, updating its quality if given.
     pub fn probed(&mut self, id: &ItemKey) {
+        self.probed_with_quality(id, None);
+    }
+
+    pub fn probed_with_quality(&mut self, id: &ItemKey, quality: Option<DownloadQuality>) {
         if let Some(r) = self.ids.get_mut(id) {
             r.probed = true;
+            if let Some(q) = quality {
+                r.quality = q;
+            }
         }
     }
 

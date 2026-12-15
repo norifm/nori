@@ -1436,6 +1436,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
         self.taken += 1;
         self.jumping = Some((i, ms));
+        self.told.quality_for = None;
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
         if self.offload_wanted() {
             if !self.offloading() {

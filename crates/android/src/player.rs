@@ -1300,7 +1300,14 @@ impl Library for AndroidLibrary {
             log(&format!("{id} opens from its download's {} files", files.len()));
             return Ok(Located { source: Source::File(files), hint: None, duration_ms, estimated: false, from_second: None });
         }
-        let hint = if download { None } else { key_format(&target.key).or_else(|| song.map(|s| s.suffix)).filter(|s| !s.is_empty()) };
+        let downloaded = client.core().transfers().held().state(id) == nori_core::transfers::HeldState::Done;
+        let hint = if download {
+            None
+        } else {
+            key_format(&target.key)
+                .or_else(|| (!downloaded).then(|| song.map(|s| s.suffix)).flatten())
+                .filter(|s| !s.is_empty())
+        };
         let files = (!download).then(|| cache_files(&self.bridge, &target.key, |j| j.streamed)).flatten();
         let bytes = resolving(&client, Arc::new(JavaBytes { bridge: self.bridge.clone(), key: target.key.clone(), ahead: self.ahead.clone() }));
         // So is a song already whole in the stream cache (fetched ahead): streamed again, it was read back
@@ -1353,6 +1360,18 @@ impl Library for AndroidLibrary {
         let client = self.current.get()?;
         let target = client.resolve_now(id)?;
         key_bit_rate(&target.key)
+    }
+
+    fn fallback(&self, id: &ItemKey) -> Option<Vec<PathBuf>> {
+        if is_radio(&id.id) {
+            return None;
+        }
+        let client = self.current.get()?;
+        let key = {
+            let held = client.core().transfers().held();
+            (held.state(id) == nori_core::transfers::HeldState::Done).then(|| nori_core::stream::download_key(&held.name(id)))
+        }?;
+        cache_files(&self.bridge, &key, |j| j.downloaded)
     }
 }
 

@@ -90,6 +90,12 @@ pub trait Library: Send + 'static {
     fn target_kbps(&self, _id: &ItemKey) -> Option<u32> {
         None
     }
+
+    /// Local downloaded file(s) to fall back to when streaming a higher-quality copy of `id` fails
+    /// to reach the server.
+    fn fallback(&self, _id: &ItemKey) -> Option<Vec<PathBuf>> {
+        None
+    }
 }
 
 /// Songs whose bytes are kept: the current and the next. The previous one is on disk by then, and
@@ -145,7 +151,7 @@ impl<L: Library> Sources<L> {
     /// most `budget` bytes (None: its window's cap), its server waited for as `patience` says (None: as a
     /// kept loader was, a new one in full).
     #[allow(clippy::too_many_arguments)]
-    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
+    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, fail_fast: bool, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
         let stream = keep.map_or(url, |(_, key)| key);
         // A failed loader is replaced (the network may be back), as is one of another stream of the song.
         self.loaders.retain(|(i, l)| !i.is(id) || (l.error().is_none() && i.stream == stream));
@@ -157,6 +163,9 @@ impl<L: Library> Sources<L> {
             if let Some(p) = patience {
                 loader.wait_for_server(p);
             }
+            if fail_fast {
+                loader.fail_fast();
+            }
             return loader;
         }
         // Made on the loader's thread: the fetching ahead may have to hand the song over.
@@ -165,7 +174,7 @@ impl<L: Library> Sources<L> {
             Box::new(move || store.writer_for_player(&key)) as Keep
         });
         let stream = stream.to_string();
-        let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id));
+        let loader = Loader::start_with(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default(), self.library.is_provider(id), fail_fast);
         self.keep(Held { song: id.clone(), from_second: None, stream }, loader)
     }
 
@@ -220,9 +229,9 @@ impl<L: Library> Sources<L> {
             Err(e) => Err(e),
         };
         let target_kbps = self.library.target_kbps(id);
-        let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool| match packets {
-            Some(_) => Demuxed::load_packets_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, target_kbps),
-            None => Demuxed::load_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform, target_kbps),
+        let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, fallback: Option<Vec<PathBuf>>| match packets {
+            Some(_) => Demuxed::load_packets_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, target_kbps, fallback),
+            None => Demuxed::load_with_kbps(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform, target_kbps, fallback),
         };
         // Opened to play: the whole cap, whatever its budget was.
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
@@ -231,15 +240,20 @@ impl<L: Library> Sources<L> {
         if let (Some(f), None, false, None) = (&at.from_second, packets, cached, self.loading(id)) {
             let secs = from_ms / 1000;
             if secs > 0 {
+                let fallback = self.library.fallback(id);
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
                 let url = format!("{}&timeOffset={secs}", f.url);
-                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id));
+                let loader = Loader::start_with(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience, self.library.is_provider(id), fallback.is_some());
                 let loader = self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, loader);
-                return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps));
+                return Ok(Demuxed::load_from_with_kbps(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform, target_kbps, fallback));
             }
         }
         match &at.source {
-            Source::File(paths) => file(paths),
+            Source::File(paths) => {
+                // Drop any stale network loader started ahead (e.g. before moving onto mobile data).
+                self.loaders.retain(|(held, _)| !held.is(id));
+                file(paths)
+            }
             Source::Opened(open) => opened(open().map_err(open_error)?, at.hint.clone()),
             Source::CachedFiles { url, bytes, files } => {
                 if let Some(d) = cached_file(files, &mut || {
@@ -248,12 +262,16 @@ impl<L: Library> Sources<L> {
                 })? {
                     return Ok(d);
                 }
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), || None), from_ms, at.duration_ms, at.estimated))
+                let fallback = self.library.fallback(id);
+                let fail_fast = fallback.is_some();
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || None), from_ms, at.duration_ms, at.estimated, fallback))
             }
             // No stream cache to measure it from later: measured as it comes, when fetched from its start.
             Source::Url { url, bytes } => {
+                let fallback = self.library.fallback(id);
+                let fail_fast = fallback.is_some();
                 let taker = (from_ms == 0).then(|| self.taker(id, at.hint.as_deref())).flatten();
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), || taker), from_ms, at.duration_ms, at.estimated))
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || taker), from_ms, at.duration_ms, at.estimated, fallback))
             }
             Source::Cached { url, bytes, store, key } => {
                 if let Some(path) = self.loading(id).is_none().then(|| store.cached(key)).flatten() {
@@ -261,10 +279,12 @@ impl<L: Library> Sources<L> {
                         return Ok(d);
                     }
                 }
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, Some(patience), || None), from_ms, at.duration_ms, at.estimated))
+                let fallback = self.library.fallback(id);
+                let fail_fast = fallback.is_some();
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, Some(patience), fail_fast, || None), from_ms, at.duration_ms, at.estimated, fallback))
             }
             // A live stream starts where the station is now.
-            Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false)),
+            Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false, None)),
             Source::Live { .. } => Err((PlaybackError::Audio, "Live streams require software decoding".into())),
         }
     }
@@ -323,13 +343,15 @@ impl<L: Library> Songs for Sources<L> {
         match self.library.locate(id) {
             Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
                 let budget = self.left_for(id);
+                let fail_fast = self.library.fallback(id).is_some();
                 let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, || taker);
+                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, fail_fast, || taker);
             }
             Ok(Located { source: Source::Cached { url, bytes, store, key }, duration_ms, hint, .. }) if store.cached(&key).is_none() => {
                 let budget = self.left_for(id);
+                let fail_fast = self.library.fallback(id).is_some();
                 let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, || taker);
+                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, fail_fast, || taker);
             }
             _ => {}
         }

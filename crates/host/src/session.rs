@@ -253,7 +253,7 @@ impl Transport for Offline {
     fn address_changed(&self) {}
 
     fn network(&self) -> nori_core::transport::Network {
-        nori_core::transport::Network::Unmetered
+        nori_core::transport::Network::Offline
     }
 }
 

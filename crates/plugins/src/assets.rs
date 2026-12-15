@@ -115,7 +115,7 @@ impl Plugins {
         }
         let Some(transport) = self.transport.lock().expect("not poisoned").clone() else { return self.asset_is(id, name, AssetState::Failed) };
         let mobile = store::Store::new(&self.folder(id)).get(MOBILE).is_some();
-        if transport.network() == Network::Metered && !mobile {
+        if transport.network() == Network::Offline || (transport.network() == Network::Metered && !mobile) {
             return self.asset_is(id, name, AssetState::WaitingForWifi);
         }
         self.asset_is(id, name, AssetState::Fetching { done: 0, total: spec.size });

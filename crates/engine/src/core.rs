@@ -265,9 +265,11 @@ impl Library for CoreLibrary {
         let song = self.client.session().song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
-        let kept = self.store.as_ref().filter(|_| self.client.core().transfers().held().state(id) == transfers::HeldState::Done).and_then(|s| s.downloaded(&self.client.core().download_name(id)));
-        if let Some(path) = kept {
-            return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
+        let downloaded = self.client.core().transfers().held().state(id) == transfers::HeldState::Done;
+        if downloaded && self.client.use_download_now(id) {
+            if let Some(path) = self.store.as_ref().and_then(|s| s.downloaded(&self.client.core().download_name(id))) {
+                return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
+            }
         }
         if let Some(file) = self.client.file_of(id) {
             nori_core::alog::info(&format!("{id} opens from its file"));
@@ -277,7 +279,11 @@ impl Library for CoreLibrary {
         if nori_core::queue::is_radio(&id.id) {
             return Ok(Located { source: Source::Live { url: target.url, bytes: self.bytes.clone() }, hint: None, duration_ms: None, estimated: false, from_second: None });
         }
-        let hint = key_format(&target.key).or_else(|| song.as_ref().map(|s| s.suffix.clone())).filter(|s| !s.is_empty());
+        // When streaming over a lower-quality download, song.suffix may reflect the probed download
+        // (e.g. from the Downloads page) rather than the server's original file.
+        let hint = key_format(&target.key)
+            .or_else(|| (!downloaded).then(|| song.as_ref().map(|s| s.suffix.clone())).flatten())
+            .filter(|s| !s.is_empty());
         let (url, bytes) = (target.url, self.bytes.clone());
         // A transcode (its key names the format) starts where it is asked to.
         let from_second = key_format(&target.key).filter(|_| self.client.core().starts_transcodes()).map(|_| crate::FromSecond { url: url.clone(), bytes: bytes.clone() });
@@ -295,7 +301,7 @@ impl Library for CoreLibrary {
     /// Fetches the core's precache targets except `next` into the store.
     fn ahead(&mut self, next: &ItemKey) {
         let Some(store) = &self.store else { return };
-        store.fetch_ahead(self.bytes.clone(), ahead_songs(self.client.precache_targets(self.client.metered()), next), Some(measuring_ahead(&self.analyses, self.client.session().clone())));
+        store.fetch_ahead(self.bytes.clone(), ahead_songs(self.client.precache_now(), next), Some(measuring_ahead(&self.analyses, self.client.session().clone())));
     }
 
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
@@ -307,16 +313,25 @@ impl Library for CoreLibrary {
     }
 
     fn target_kbps(&self, id: &ItemKey) -> Option<u32> {
-        if self.client.core().transfers().held().state(id) == transfers::HeldState::Done {
-            return None;
-        }
-        let target = self.client.resolve(id.clone(), false, self.client.metered())?;
+        let target = self.client.resolve_now(id)?;
         key_bit_rate(&target.key)
+    }
+
+    fn fallback(&self, id: &ItemKey) -> Option<Vec<std::path::PathBuf>> {
+        let store = self.store.as_ref()?;
+        let name = {
+            let held = self.client.core().transfers().held();
+            (held.state(id) == transfers::HeldState::Done).then(|| held.name(id))
+        }?;
+        store.downloaded(&name).map(|p| vec![p])
     }
 
     fn forget(&mut self, id: &ItemKey) {
         let Some(store) = &self.store else { return };
-        let Some(target) = self.client.resolve(id.clone(), false, self.client.metered()) else { return };
+        let Some(target) = self.client.resolve_now(id) else { return };
+        if nori_core::stream::download_name_of(&target.key).is_some() {
+            return;
+        }
         if store.peek(&target.key).is_some() {
             nori_core::alog::info(&format!("{id} is fetched anew: its stream cache entry {} goes", target.key));
             store.drop_cached(&[target.key]);

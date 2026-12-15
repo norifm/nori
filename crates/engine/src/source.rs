@@ -744,6 +744,9 @@ struct State {
     before: Option<u64>,
     /// How long its server is waited for while the song opens.
     patience: Patience,
+    /// A local download exists as a fallback: fail immediately on an initial open failure instead of
+    /// sleeping through network retries.
+    fail_fast: bool,
     /// A provider's song (octo-fiesta's, a plugin's): its server answers once the provider gives the song,
     /// so a request that times out before any of its bytes came is the song's failure, not the network's.
     provider: bool,
@@ -1260,7 +1263,14 @@ impl Loader {
     /// drops it), and its server waited for as `patience` says.
     #[allow(clippy::too_many_arguments)]
     pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, provider, ..State::default() }, waits));
+        Loader::start_with(fetching, source, url, load, duration_ms, keep, budget, taker, waits, patience, provider, false)
+    }
+
+    /// [`Loader::start_within`], with `fail_fast` set before the loader thread starts (so a song with
+    /// a local download fallback gives up on an unreachable server without backoff retries).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_with(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience, provider: bool, fail_fast: bool) -> Arc<Loader> {
+        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, fail_fast, provider, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
@@ -1378,6 +1388,12 @@ impl Loader {
     /// Its server is waited for as `patience` says from now: the song is opened again.
     pub fn wait_for_server(&self, patience: Patience) {
         self.0.state.lock().patience = patience;
+    }
+
+    /// Fails without backoff retries if the initial request cannot reach the server (used when a
+    /// local download fallback is ready on disk).
+    pub fn fail_fast(&self) {
+        self.0.state.lock().fail_fast = true;
     }
 
     /// No bytes are coming in: all are here, the fetch failed, or it holds its window's high mark until
@@ -1838,8 +1854,10 @@ impl Loaded {
                 // A timeout or a refusal fails at once: retrying a server that never answers (octo-fiesta
                 // fetching an unobtainable song), or one that said no, only keeps the player waiting. A
                 // request past the start reads on a song the server gave, from the network or the cache.
+                let fail_fast = from == 0 && self.state.lock().fail_fast;
                 let retries = match e {
                     OpenError::TimedOut | OpenError::Refused(_) => 0,
+                    _ if fail_fast => 0,
                     OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
                     OpenError::Status(_) => ANSWERED_RETRIES,
                     _ => RETRIES,
@@ -1903,9 +1921,10 @@ impl Loaded {
                 let stalled = self.cancel.timed_out();
                 if stalled || !run.brought {
                     run.failures += 1;
+                    let retries = if !run.brought && s.fail_fast { 0 } else { RETRIES };
                     if stalled && s.timeout_is_the_songs() {
                         s.outcome = Outcome::Failed(OpenError::TimedOut.to_string(), Failure::Server);
-                    } else if run.failures > RETRIES {
+                    } else if run.failures > retries {
                         s.outcome = Outcome::Failed(if stalled { OpenError::TimedOut.to_string() } else { e }, Failure::Network);
                     } else if !stalled {
                         return Some(self.resting(run.failures));

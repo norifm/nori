@@ -1125,3 +1125,169 @@ fn transcoded_download_probes_actual_quality_and_playing_reports_it() {
     assert_eq!(st_fq.bit_rate, saved.bit_rate);
     engine.stop();
 }
+
+/// A song downloaded at lower quality streams the higher-quality server copy when online, plays
+/// its local download when mobile quality matches (or when offline), falls back immediately to the
+/// local download when the server is unreachable, and switches on the next track when the network
+/// changes mid-song.
+#[test]
+fn higher_quality_stream_overrides_download_and_falls_back_offline() {
+    use nori_engine::testing::{Stepper, Virtual};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const OPUS: &[u8] = include_bytes!("../../player/testdata/tone440.opus");
+    const MP3: &[u8] = include_bytes!("../../player/testdata/tone440.mp3");
+
+    // 15-second lossless 16-bit WAV (> 10s READ_AHEAD_US, at 8 kHz so it's small and fast) so
+    // Wi-Fi Original is visibly lossless ("wav", 16-bit) while downloads are 128k Opus ("opus",
+    // 0-bit) and 192k transcodes serve MP3 ("mp3").
+    let pcm: Vec<i16> = (0..8_000 * 15)
+        .flat_map(|i| {
+            let s = ((2.0 * std::f32::consts::PI * 440.0 * i as f32 / 8_000.0).sin() * 12_000.0) as i16;
+            [s, s]
+        })
+        .collect();
+    let wav: Arc<Vec<u8>> = Arc::new(common::wav(8_000, &pcm));
+
+    struct ServerBytes {
+        wav: Arc<Vec<u8>>,
+        down: AtomicBool,
+        requests: Mutex<Vec<String>>,
+    }
+    impl ByteSource for ServerBytes {
+        fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+            self.requests.lock().push(url.to_string());
+            if self.down.load(Ordering::Acquire) {
+                return Err(nori_engine::OpenError::Failed("server unreachable".into()));
+            }
+            let bytes: &[u8] = if url.contains("maxBitRate=128") {
+                OPUS
+            } else if url.contains("maxBitRate=192") {
+                MP3
+            } else {
+                &self.wav
+            };
+            let slice = &bytes[(from as usize).min(bytes.len())..];
+            Ok(Body { start: from, len: Some(bytes.len() as u64), reader: Box::new(std::io::Cursor::new(slice.to_vec())) })
+        }
+    }
+
+    let dir = nori_testdir::TempDir::new("prefer-server-engine");
+    let settings = Arc::new(nori_core::settings_store::Settings::default());
+    settings.open(&dir.join("app.db").to_string_lossy()).unwrap();
+    settings.edit_by_name("wifi", "0:");
+    settings.edit_by_name("mobile", "128:opus");
+    settings.edit_by_name("download", "128:opus");
+    let session = Arc::new(nori_core::queue::Session::new(settings.clone()));
+    let core = Core::new(dir.join("nori.db").to_string_lossy().into_owned(), "test".into(), session.clone()).unwrap();
+    core.configure(ServerConfig { url: "http://music.test".into(), user: "u".into(), password: "p".into(), api_key: None, legacy_auth: false }).unwrap();
+    let net = Arc::new(NoApi::default());
+    let client = Client::new(core.clone(), net.clone(), Default::default());
+    client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
+    let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+    let bytes = Arc::new(ServerBytes { wav: wav.clone(), down: AtomicBool::new(false), requests: Mutex::new(Vec::new()) });
+    let analyses = Analyses::new({
+        let client = client.clone();
+        move || Some(client.clone())
+    });
+
+    // Download 4 songs at 128:opus while server holds lossless WAV originals.
+    let songs: Vec<Song> = ["s1", "s2", "s3", "s4"]
+        .into_iter()
+        .map(|id| Song {
+            id: id.into(),
+            title: id.into(),
+            duration: 15,
+            suffix: "wav".into(),
+            content_type: "audio/wav".into(),
+            bit_rate: 256,
+            size: wav.len() as u64,
+            sampling_rate: 8_000,
+            bit_depth: 16,
+            channel_count: 2,
+            ..Default::default()
+        })
+        .collect();
+    core.download_queue(songs.clone()).unwrap();
+    let d = Downloader::new(client.clone(), bytes.clone(), store.clone(), analyses.clone());
+    d.start(2);
+    d.wait();
+    bytes.requests.lock().clear();
+
+    // Register from downloads table (probed suffix is "opus") to prove original streaming sniffs WAV cleanly.
+    session.register(core.downloads(true).unwrap());
+    session.set(songs.iter().map(nori_core::Keyed::key).collect(), Some(0), false, None);
+
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let errs = errors.clone();
+    let library = CoreLibrary { client: client.clone(), bytes: bytes.clone(), store: Some(store.clone()), analyses: analyses.clone() };
+    let card = common::card::Card::new();
+    let clock = Virtual::default();
+    let engine = nori_engine::Engine::start_on(
+        library,
+        nori_engine::core::CoreApp::new(session.clone(), analyses.clone()),
+        nori_engine::core::CoreQueue(session.clone()),
+        Box::new(card.clone()),
+        None,
+        Default::default(),
+        clock.clone(),
+        move |e| {
+            if let nori_engine::Event::Error { id, kind, message } = e {
+                errs.lock().push((id, kind, message));
+            }
+        },
+    );
+    let time = Stepper::new(clock, card.pull.clone());
+
+    // 1. Online Wi-Fi (Original > 128k Opus download): streams lossless WAV from server.
+    engine.play_at(0, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s1")).is_some()), "{:?}", engine.status());
+    let fq1 = engine.file_quality_of(&ItemKey::own("s1")).unwrap();
+    assert_eq!((fq1.suffix.as_str(), fq1.bit_depth), ("wav", 16), "Wi-Fi streams server lossless WAV over 128k download");
+
+    // 2. Switch to Mobile (mobile == 128:opus == download) mid-song: s1 finishes WAV cleanly,
+    //    then s2 plays from its local Opus download without switching mid-song.
+    net.metered.store(true, Ordering::Relaxed);
+    assert!(time.until(std::time::Duration::from_secs(20), || engine.status().id == Some(ItemKey::own("s2"))), "{:?}", engine.status());
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s2")).is_some()), "{:?}", engine.status());
+    let fq2 = engine.file_quality_of(&ItemKey::own("s2")).unwrap();
+    assert_eq!((fq2.suffix.as_str(), fq2.bit_depth), ("opus", 0), "next track plays local Opus download on mobile");
+
+    // 3. Intended edge case: Mobile quality set higher than download (192:opus > 128:opus) streams 192k from server.
+    settings.edit_by_name("mobile", "192:opus");
+    bytes.requests.lock().clear();
+    engine.play_at(1, 0);
+    assert!(
+        time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s2")).is_some_and(|f| f.suffix == "mp3")),
+        "{:?}",
+        engine.file_quality_of(&ItemKey::own("s2"))
+    );
+    assert!(bytes.requests.lock().iter().any(|u| u.contains("id=s2") && u.contains("maxBitRate=192")));
+
+    // 4. Platform reports Offline: plays local download directly with zero network requests.
+    net.offline.store(true, Ordering::Relaxed);
+    net.metered.store(false, Ordering::Relaxed);
+    bytes.requests.lock().clear();
+    engine.play_at(2, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s3")).is_some()), "{:?}", engine.status());
+    assert_eq!(engine.file_quality_of(&ItemKey::own("s3")).unwrap().suffix, "opus");
+    assert!(bytes.requests.lock().is_empty(), "offline opens download with zero network requests: {:?}", bytes.requests.lock());
+
+    // 5. OS reports online Wi-Fi, but server is unreachable (and s4 is not in the stream cache):
+    //    fails fast (1 attempt) and transparently falls back to the local Opus download without
+    //    playback errors or Waiting state.
+    store.clear_cache();
+    net.offline.store(false, Ordering::Relaxed);
+    bytes.down.store(true, Ordering::Release);
+    bytes.requests.lock().clear();
+    engine.play_at(3, 0);
+    assert!(time.until(std::time::Duration::from_secs(5), || engine.file_quality_of(&ItemKey::own("s4")).is_some()), "{:?}", engine.status());
+    let fq4 = engine.file_quality_of(&ItemKey::own("s4")).unwrap();
+    assert_eq!((fq4.suffix.as_str(), fq4.bit_depth), ("opus", 0), "unreachable server falls back to local Opus download");
+    assert!(!engine.status().waiting, "did not stall in Waiting state");
+    assert!(errors.lock().is_empty(), "transparent fallback emitted no playback errors: {:?}", errors.lock());
+    let s4_reqs: Vec<String> = bytes.requests.lock().iter().filter(|u| u.contains("id=s4")).cloned().collect();
+    assert_eq!(s4_reqs.len(), 1, "fail-fast tried server once before falling back: {s4_reqs:?}");
+
+    engine.stop();
+}

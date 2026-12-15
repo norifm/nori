@@ -1360,8 +1360,17 @@ struct Opening {
 #[derive(Default)]
 struct Done {
     opened: Option<Result<Stream, String>>,
+    /// Opened from the local download fallback rather than the network loader.
+    fell_back: bool,
     /// Woken when it is open.
     waiter: Option<Thread>,
+}
+
+/// Opens a local download fallback at `from_ms` when streaming the higher-quality server copy
+/// failed to open.
+fn open_fallback(paths: &[std::path::PathBuf], from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode, platform: Platform) -> Option<Stream> {
+    let file = crate::pieces::Pieces::open(paths).ok()?;
+    Stream::open(Box::new(file), Spec { platform, ..Spec::new(None, from_ms, duration_ms, encoding, mode) }).ok()
 }
 
 /// A song on a loader the platform fetches ([`crate::source::ByteSource::push`]), opened on the engine's
@@ -1377,6 +1386,7 @@ struct Pushed {
     mode: Mode,
     platform: Platform,
     target_kbps: Option<u32>,
+    fallback: Option<Vec<std::path::PathBuf>>,
     /// Tried once a read from here would find its bytes: where the last try ran out.
     need: Option<u64>,
     /// The loader's [`Loader::shortened`] at the last try, and the tries made again for it.
@@ -1449,11 +1459,12 @@ impl Demuxed {
 
     /// [`Demuxed::load`] as undecoded packets ([`Demuxed::packet`]).
     pub fn load_packets(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), None)
+        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), None, None)
     }
 
-    pub(crate) fn load_packets_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, target_kbps: Option<u32>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), target_kbps)
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_packets_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
+        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, Encoding::Pcm16, Mode::Packets, Platform::default(), target_kbps, fallback)
     }
 
     /// The packets' format and encoder gap once open; None when decoded or not offloadable.
@@ -1494,40 +1505,45 @@ impl Demuxed {
     /// length is a transcode's estimate, hidden from the reader while the song arrives ([`Unsized`]).
     #[allow(clippy::too_many_arguments)]
     pub fn load(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, None)
+        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps)
+    pub(crate) fn load_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
+        Demuxed::start(loader, engine, hint, (from_ms, 0), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps, fallback)
     }
 
     /// [`Demuxed::load`] of a stream asked to start at song time `offset_ms` (`Located::from_second`).
     /// One that came with a length is the whole file, which a server sends from its start.
     #[allow(clippy::too_many_arguments)]
     pub fn load_from(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, offset_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, None)
+        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_from_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, offset_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>) -> Demuxed {
-        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps)
+    pub(crate) fn load_from_with_kbps(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, from_ms: i64, offset_ms: i64, duration_ms: Option<i64>, estimated: bool, encoding: Encoding, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
+        Demuxed::start(loader, engine, hint, (from_ms, offset_ms), duration_ms, estimated, encoding, Mode::Play, platform, target_kbps, fallback)
     }
 
     /// `at`: the song time to open at, and the song time the loader's stream may start at.
     #[allow(clippy::too_many_arguments)]
-    fn start(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, at: (i64, i64), duration_ms: Option<i64>, estimated: bool, encoding: Encoding, mode: Mode, platform: Platform, target_kbps: Option<u32>) -> Demuxed {
+    fn start(loader: Arc<Loader>, engine: Thread, hint: Option<&str>, at: (i64, i64), duration_ms: Option<i64>, estimated: bool, encoding: Encoding, mode: Mode, platform: Platform, target_kbps: Option<u32>, fallback: Option<Vec<std::path::PathBuf>>) -> Demuxed {
         let (from_ms, offset_ms) = at;
         if loader.pushed() {
             loader.opening(true);
             let seen = loader.shortened();
-            let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, encoding, mode, platform, target_kbps, need: None, seen, reopens: 0, refetched: false };
+            let p = Pushed { hint: hint.map(str::to_string), from_ms, offset_ms, duration_ms, estimated, encoding, mode, platform, target_kbps, fallback, need: None, seen, reopens: 0, refetched: false };
             return Demuxed { state: State::Pushed(Box::new(p)), loader: Some((loader, engine)) };
         }
         if loader.complete() {
             let started = loader.sized_or_wake(&engine) == Some(false);
             let opened = Stream::open(Box::new(loader.reader()), Spec { platform, target_kbps, ..Spec::new(hint, from_ms, duration_ms, encoding, mode) }.at(offset_ms, started));
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
+                if opened.is_err() && loader.playback_failure().is_some() {
+                    if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
+                        return Demuxed { state: State::Open(Box::new(s)), loader: None };
+                    }
+                }
                 let state = match opened {
                     Ok(s) => State::Open(Box::new(s)),
                     Err(why) => {
@@ -1565,9 +1581,17 @@ impl Demuxed {
             if opened.as_ref().is_ok_and(|s| s.cut_short) && l.refetch() {
                 opened = Stream::open(reader(), spec);
             }
+            let mut fell_back = false;
+            if opened.is_err() && !o.abandoned.load(Ordering::Acquire) && l.playback_failure().is_some() {
+                if let Some(s) = fallback.as_deref().and_then(|p| open_fallback(p, from_ms, duration_ms, encoding, mode, platform)) {
+                    opened = Ok(s);
+                    fell_back = true;
+                }
+            }
             l.opening(false);
             let mut done = o.done.lock();
             done.opened = Some(opened);
+            done.fell_back = fell_back;
             if let Some(t) = done.waiter.take() {
                 l.wake(&t);
             }
@@ -1633,13 +1657,23 @@ impl Reading for Demuxed {
         if let (State::Pushed(p), Some((l, engine))) = (&mut self.state, &self.loader) {
             let Some(opened) = p.attempt(l, engine) else { return false };
             l.opening(false);
-            self.state = match opened {
-                Ok(s) => State::Open(Box::new(s)),
-                Err(why) => {
-                    let (kind, why) = self.failure(why);
-                    State::Failed(kind, why)
-                }
+            let fell_back = if opened.is_err() && l.playback_failure().is_some() {
+                p.fallback.as_deref().and_then(|paths| open_fallback(paths, p.from_ms, p.duration_ms, p.encoding, p.mode, p.platform))
+            } else {
+                None
             };
+            if let Some(s) = fell_back {
+                self.state = State::Open(Box::new(s));
+                self.loader = None;
+            } else {
+                self.state = match opened {
+                    Ok(s) => State::Open(Box::new(s)),
+                    Err(why) => {
+                        let (kind, why) = self.failure(why);
+                        State::Failed(kind, why)
+                    }
+                };
+            }
         }
         if let State::Opening(o) = &self.state {
             let mut done = o.done.lock();
@@ -1647,7 +1681,11 @@ impl Reading for Demuxed {
                 done.waiter = self.loader.as_ref().map(|(_, engine)| engine.clone());
                 return false;
             };
+            let fell_back = done.fell_back;
             drop(done);
+            if fell_back {
+                self.loader = None;
+            }
             self.state = match opened {
                 Ok(s) => State::Open(Box::new(s)),
                 Err(why) => {

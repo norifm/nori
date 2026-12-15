@@ -1283,7 +1283,7 @@ impl Client {
         if self.core.any_rescans() {
             return true;
         }
-        if self.metered() || self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+        if self.metered() || self.offline() || self.syncing.load(std::sync::atomic::Ordering::Acquire) {
             return false;
         }
         let doubted = self.core.session.index_doubted();

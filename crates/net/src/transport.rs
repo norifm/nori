@@ -250,6 +250,7 @@ pub trait Transport: Send + Sync {
 pub enum Network {
     Unmetered,
     Metered,
+    Offline,
 }
 
 pub use nori_tasks::block_on;
