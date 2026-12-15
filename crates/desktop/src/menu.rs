@@ -76,7 +76,8 @@ impl MenuBar {
                 &item("join-jam", tr("Join a Jam…"), None),
             ],
         );
-        let sections = [tr("Home"), tr("Albums"), tr("Artists"), tr("Songs"), tr("Playlists"), tr("Favorites"), tr("Downloads"), tr("Equalizer")];
+        // keys::GO's sections, ⌘1 … ⌘0.
+        let sections = [tr("Home"), tr("All"), tr("Albums"), tr("Artists"), tr("Songs"), tr("Playlists"), tr("Genres"), tr("Decades"), tr("Folders"), tr("Favorites")];
         let sections: Vec<MenuItem> = sections.iter().enumerate().map(|(i, title)| shortcut(Action::Go(i as u8), title)).collect();
         let mut view: Vec<&dyn muda::IsMenuItem> = sections.iter().map(|i| i as &dyn muda::IsMenuItem).collect();
         let (search, back, forward) = (shortcut(Action::Search, tr("Search")), shortcut(Action::Back, tr("Back")), shortcut(Action::Forward, tr("Forward")));

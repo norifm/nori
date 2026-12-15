@@ -1167,6 +1167,23 @@ fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
     }
 }
 
+/// Whether the profile offers `view` for a shortcut to go to: Home, Search and Settings always.
+fn go_offered(tabs: &LibraryTabs, view: View) -> bool {
+    match view {
+        View::Favorites => tabs.favorites,
+        v if is_library_section(v) => library_section_offered(tabs, v),
+        _ => true,
+    }
+}
+
+/// The section of [`keys::GO`] `[` (`on` false) or `]` leads to from `view`, past those the profile lacks; none
+/// past the ends or from elsewhere, as the terminal's `[` and `]` step.
+fn go_step(tabs: &LibraryTabs, view: View, on: bool) -> Option<View> {
+    let at = keys::GO.iter().position(|&v| v == view)?;
+    let offered = |v: &View| go_offered(tabs, *v);
+    if on { keys::GO[at + 1..].iter().copied().find(offered) } else { keys::GO[..at].iter().rev().copied().find(offered) }
+}
+
 fn first_library_section(tabs: &LibraryTabs) -> View {
     [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders, View::Downloads, View::History]
         .into_iter()
@@ -1773,22 +1790,17 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
                 Go(n) => keys::GO[n as usize],
                 _ => unreachable!(),
             };
-            let tabs = m.get_library_tabs();
-            let reached = match view {
-                View::Albums => tabs.albums,
-                View::Artists => tabs.artists,
-                View::Songs => tabs.songs,
-                View::Playlists => tabs.playlists,
-                View::Favorites => tabs.favorites,
-                View::Downloads => tabs.downloads,
-                _ => true,
-            };
-            if !reached {
+            if !go_offered(&m.get_library_tabs(), view) {
                 return false;
             }
             m.set_full_player(false);
             m.invoke_go(view);
         }
+        SectionBack | SectionOn if !m.get_full_player() => match go_step(&m.get_library_tabs(), m.get_view(), action == SectionOn) {
+            Some(view) => m.invoke_go(view),
+            None => return false,
+        },
+        SectionBack | SectionOn => return false,
         Queue => m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }),
         Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
         // The panel is there only with something to play on (as its button in the player bar).
@@ -10286,9 +10298,27 @@ pub(crate) mod tests {
         heard
     }
 
+    /// [ and ] step through Home, the Library's sections and Favorites past those the profile lacks, and stop
+    /// at the ends; from a page they leave the keys alone.
+    #[test]
+    fn brackets_step_through_the_sections() {
+        let tabs = LibraryTabs { albums: true, songs: true, folders: true, favorites: true, ..Default::default() };
+        let on = |view| go_step(&tabs, view, true);
+        let back = |view| go_step(&tabs, view, false);
+        assert_eq!(on(View::Home), Some(View::Albums), "past All, which the profile lacks");
+        assert_eq!(on(View::Albums), Some(View::Songs));
+        assert_eq!(on(View::Songs), Some(View::Folders));
+        assert_eq!(on(View::Folders), Some(View::Favorites));
+        assert_eq!(on(View::Favorites), None, "the last");
+        assert_eq!(back(View::Albums), Some(View::Home));
+        assert_eq!(back(View::Home), None, "the first");
+        assert_eq!(on(View::Page), None);
+        assert_eq!(on(View::Downloads), None, "Downloads has no number");
+    }
+
     /// The page's keys run the shortcuts' table on every platform, not only from the macOS menu bar: search
-    /// and a section with Ctrl, seeking, the volume and Next. A section the profile lacks is not gone to;
-    /// over a dialog only Space answers, and on the sign-in nothing does.
+    /// and a section with Ctrl, the next section with ], seeking, the volume and Next. A section the profile
+    /// lacks (Ctrl+2's All) is not gone to; over a dialog only Space answers, and on the sign-in nothing does.
     #[test]
     fn the_keys_run_the_shortcuts() {
         use slint::platform::Key;
@@ -10302,6 +10332,7 @@ pub(crate) mod tests {
         chord(&ui, &[Key::Control], "f");
         chord(&ui, &[Key::Control], "2");
         chord(&ui, &[Key::Control], "3");
+        chord(&ui, &[], "]");
         chord(&ui, &[], " ");
         chord(&ui, &[], Key::LeftArrow);
         chord(&ui, &[Key::Shift], Key::RightArrow);
@@ -10310,9 +10341,9 @@ pub(crate) mod tests {
         chord(&ui, &[Key::Alt], Key::LeftArrow);
         // On macOS the menu bar answers the chords with ⌘ (and page history is ⌘[), so the page leaves them.
         let expected: &[&str] = if cfg!(target_os = "macos") {
-            &["toggle", "seek -5000", "seek 30000"]
+            &["go Albums", "toggle", "seek -5000", "seek 30000"]
         } else {
-            &["go Search", "go Albums", "toggle", "seek -5000", "seek 30000", "next", "volume -1", "back"]
+            &["go Search", "go Albums", "go Albums", "toggle", "seek -5000", "seek 30000", "next", "volume -1", "back"]
         };
         assert_eq!(*heard.borrow(), expected);
 
@@ -10406,7 +10437,7 @@ pub(crate) mod tests {
         ui.set_page_filter_offered(true);
         ui.show().unwrap();
         settled(&ui);
-        for key in ["n", "s", "2"] {
+        for key in ["n", "s", "3"] {
             chord(&ui, &[], key);
         }
         chord(&ui, &[], Key::Escape);

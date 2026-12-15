@@ -26,6 +26,9 @@ pub enum Action {
     Search,
     /// Index into [`GO`].
     Go(u8),
+    /// The one of [`GO`] before or after the one shown, as the terminal's `[` and `]` step the library's.
+    SectionBack,
+    SectionOn,
     Settings,
     /// A step out of what is shown, as the mouse's back button.
     Back,
@@ -64,10 +67,11 @@ pub enum Action {
     Unpick,
 }
 
-/// The sections [`Action::Go`] reaches, in the terminal's order.
-pub const GO: [crate::View; 9] = {
+/// The sections [`Action::Go`] reaches: Home, the Library's sections in the order its chips stand, then
+/// Favorites, as the top pill has them. Each keeps its number whether or not a profile offers the others.
+pub const GO: [crate::View; 10] = {
     use crate::View::*;
-    [Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings]
+    [Home, All, Albums, Artists, Songs, Playlists, Genres, Decades, Folders, Favorites]
 };
 
 /// The modifiers a shortcut is pressed with. `primary` is Ctrl, or ⌘ on macOS (Slint's `control` there).
@@ -238,8 +242,9 @@ use Action::*;
 use Group::*;
 
 /// Every binding, in the sheet's order. On macOS ⌘ takes Ctrl's place, and page history uses ⌘[ and ⌘] as
-/// Safari and Finder do. The keys typed alone are the terminal's where it has them (n, p, s, r, /, ?, 1 … 9,
-/// Q, L, F); they answer only while no text field has the keys.
+/// Safari and Finder do. The keys typed alone are the terminal's where it has them (n, p, s, r, /, ?, [, ],
+/// Q, L, F); the numbers follow the top pill and the Library's chips instead. They answer only while no text
+/// field has the keys.
 pub const BINDINGS: &[Binding] = &[
     b(Controls, TogglePlay, true, keys![bare(" ")]),
     b(Controls, Next, true, keys![named(Key::RightArrow, PRIMARY), bare("n")]),
@@ -262,6 +267,9 @@ pub const BINDINGS: &[Binding] = &[
     b(View, Go(6), false, keys![primary("7"), bare("7")]),
     b(View, Go(7), false, keys![primary("8"), bare("8")]),
     b(View, Go(8), false, keys![primary("9"), bare("9")]),
+    b(View, Go(9), false, keys![primary("0"), bare("0")]),
+    b(View, SectionBack, true, keys![bare("[")]),
+    b(View, SectionOn, false, keys![bare("]")]),
     b(View, Settings, true, keys![primary(",")]),
     b(View, Back, true, if MAC { keys![primary("["), named(Key::Backspace, NONE), named(Key::Escape, NONE)] } else { keys![named(Key::LeftArrow, ALT), named(Key::Backspace, NONE), named(Key::Escape, NONE)] }),
     b(View, Forward, false, if MAC { keys![primary("]")] } else { keys![named(Key::RightArrow, ALT)] }),
@@ -293,9 +301,9 @@ pub const BINDINGS: &[Binding] = &[
 ];
 
 /// The actions whose chord a macOS menu bar item has (menu.rs): there the menu answers them, not the window.
-/// Settings is the app menu's, so the View menu has no item for its section; Quit is the app menu's own.
+/// Settings and Quit are the app menu's own.
 pub fn in_mac_menu(a: Action) -> bool {
-    matches!(a, Next | Previous | VolumeUp | VolumeDown | Search | Go(0..=7) | Settings | Back | Forward | Queue | Lyrics | Devices | NowPlaying | Shortcuts | Quit)
+    matches!(a, Next | Previous | VolumeUp | VolumeDown | Search | Go(_) | Settings | Back | Forward | Queue | Lyrics | Devices | NowPlaying | Shortcuts | Quit)
 }
 
 /// The actions `text` pressed with `mods` may have, to be tried in turn until one does something: a key of
@@ -333,7 +341,8 @@ pub fn words(a: Action) -> &'static str {
         Shuffle => tr("Shuffle the queue on or off"),
         Repeat => tr("Repeat: off, all, one"),
         Search => tr("Find in this list, or search"),
-        Go(_) => tr("Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings"),
+        Go(_) => tr("Home, All, Albums, Artists, Songs, Playlists, Genres, Decades, Folders, Favorites"),
+        SectionBack | SectionOn => tr("The section before or after"),
         Settings => tr("Settings"),
         Back | Forward => tr("Back or forward"),
         Queue => tr("Playing Next"),
@@ -407,6 +416,9 @@ mod tests {
         assert_eq!(action("F", PRIMARY, false), (!MAC).then_some(Search), "caps lock on");
         assert_eq!(action("F", PRIMARY_SHIFT, false), (!MAC).then_some(NowPlaying));
         assert_eq!(action("3", PRIMARY, true), (!MAC).then_some(Go(2)), "from the search field too");
+        assert_eq!(action("0", NONE, false), Some(Go(9)), "0 after 9");
+        assert_eq!(action("]", NONE, false), Some(SectionOn));
+        assert_eq!(action("[", NONE, true), None, "typed into a field");
         assert_eq!(action(&text(Key::LeftArrow), NONE, false), Some(SeekBack));
         assert_eq!(action(&text(Key::LeftArrow), SHIFT, false), Some(SeekBackLong));
         assert_eq!(action(&text(Key::RightArrow), PRIMARY, true), None, "a field's caret moves by words");
@@ -470,7 +482,9 @@ mod tests {
         assert_eq!(sheet.len(), Group::ALL.len());
         let view = &sheet[1].1;
         let go = view.iter().find(|(_, w)| w.starts_with("Home,")).expect("the sections' row");
-        assert_eq!(go.0, if MAC { "⌘1 … ⌘9 · 1 … 9" } else { "Ctrl+1 … Ctrl+9 · 1 … 9" });
+        assert_eq!(go.0, if MAC { "⌘1 … ⌘0 · 1 … 0" } else { "Ctrl+1 … Ctrl+0 · 1 … 0" });
+        let step = view.iter().find(|(_, w)| *w == "The section before or after").unwrap();
+        assert_eq!(step.0, "[ ]");
         let seek = sheet[0].1.iter().find(|(_, w)| *w == "Back or forward 5 seconds").unwrap();
         assert_eq!(seek.0, "← →");
         let help = view.iter().find(|(_, w)| *w == "Keyboard shortcuts").unwrap();
