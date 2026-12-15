@@ -209,6 +209,36 @@
       "one": "%d utwór",
       "other": "%d utworu"
     },
+    "stat_active_days": {
+      "few": "%d aktywne dni",
+      "many": "%d aktywnych dni",
+      "one": "%d aktywny dzień",
+      "other": "%d aktywnego dnia"
+    },
+    "stat_artists": {
+      "few": "%d wykonawców",
+      "many": "%d wykonawców",
+      "one": "%d wykonawca",
+      "other": "%d wykonawcy"
+    },
+    "stat_day_streak": {
+      "one": "%d dzień z rzędu",
+      "few": "%d dni z rzędu",
+      "many": "%d dni z rzędu",
+      "other": "%d dnia z rzędu"
+    },
+    "stat_skips": {
+      "few": "%d pominięcia",
+      "many": "%d pominięć",
+      "one": "%d pominięcie",
+      "other": "%d pominięcia"
+    },
+    "stats_plays": {
+      "few": "%s odtworzenia",
+      "many": "%s odtworzeń",
+      "one": "%s odtworzenie",
+      "other": "%s odtworzenia"
+    },
     "stop_all_text": {
       "few": "%d nieukończone utwory znikną z kolejki. Pobrane utwory zostają.",
       "many": "%d nieukończonych utworów zniknie z kolejki. Pobrane utwory zostają.",
@@ -315,6 +345,7 @@
     "%1$s is on %2$s, so it takes only songs from there": "%1$s jest na %2$s, więc przyjmuje tylko utwory stamtąd",
     "%1$s key": "Klucz %1$s",
     "%1$s left": "Zostało %1$s",
+    "%1$s listened": "%1$s słuchania",
     "%1$s s": "%1$s s",
     "%1$s signed you out. Sign in again to see your library and likes.": "%1$s cię wylogował. Zaloguj się ponownie, aby zobaczyć bibliotekę i polubienia.",
     "%1$s turned the code down. Scan the one it shows now.": "%1$s odrzuciło kod. Zeskanuj ten, który pokazuje teraz.",

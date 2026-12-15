@@ -732,10 +732,9 @@
     <string name="stats_month">月</string>
     <string name="stats_year">年份</string>
     <string name="stats_all_time">全部时间</string>
-    <string name="stats_headline">次播放 · 收听 %1$s</string>
+    <string name="stats_time">已听 %1$s</string>
     <string name="stats_this_device">此设备</string>
     <string name="stats_all_devices">所有设备</string>
-    <string name="stats_server_headline">次播放（服务器账户）</string>
     <string name="stats_server_unreached">服务器未响应。显示之前获取的播放记录。</string>
     <string name="stats_server_unavailable">你的服务器不共享收听历史。需要 Navidrome 0.59 或更高版本，并使用密码登录。</string>
     <string name="stats_server_since">Navidrome 从更新到 0.59 时开始计数，不含跳过次数和收听时长。</string>
@@ -750,12 +749,21 @@
         <item>周六</item>
         <item>周日</item>
     </string-array>
-    <string name="stat_songs">歌曲</string>
-    <string name="stat_artists">艺人</string>
-    <string name="stat_albums">专辑</string>
-    <string name="stat_skips">跳过</string>
-    <string name="stat_active_days">活跃天数</string>
-    <string name="stat_day_streak">连续天数</string>
+    <plurals name="stats_plays">
+        <item quantity="other">播放 %s 次</item>
+    </plurals>
+    <plurals name="stat_artists">
+        <item quantity="other">%d 位艺人</item>
+    </plurals>
+    <plurals name="stat_skips">
+        <item quantity="other">跳过 %d 次</item>
+    </plurals>
+    <plurals name="stat_active_days">
+        <item quantity="other">活跃 %d 天</item>
+    </plurals>
+    <plurals name="stat_day_streak">
+        <item quantity="other">连续 %d 天</item>
+    </plurals>
     <string name="about_title">nori %1$s</string>
     <string name="about_build">%1$s %2$s  ·  %3$s  ·  Android %4$s (API %5$d)</string>
     <string name="about_debug">debug</string>

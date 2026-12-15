@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
@@ -61,6 +60,8 @@ import dev.nori.music.app.vm.MixCard
 import androidx.compose.foundation.layout.fillMaxSize
 
 import dev.nori.music.ffi.library.SmartEditRule
+import dev.nori.music.ffi.library.StatKind
+import dev.nori.music.ffi.library.ServerHistory
 import dev.nori.music.ffi.library.StatsPeriod
 import dev.nori.music.ffi.library.StatsSource
 import dev.nori.music.app.vm.SmartViewModel
@@ -392,69 +393,60 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
         PeriodTabs(period) { period = it }
         LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
             val st = page.stats
-            val counts = remember(say) { java.text.NumberFormat.getIntegerInstance(say.resources.configuration.locales[0]) }
-            val tiles = remember(page, say) { say.statsTiles(page, counts) }
+            val plays = remember(st.plays, say) { say.statsPlays(st.plays) }
             val habit = remember(page, say) { say.statsHabit(page) }
-            val headline = remember(page, say) { say.statsHeadline(page) }
             val fromServer = page.source == StatsSource.SERVER_ACCOUNT
-
+            val warning = fromServer && (server == ServerHistory.UNAVAILABLE || server == ServerHistory.UNREACHED)
+            val (music, activity) = remember(page) {
+                page.tiles.partition { it.kind == StatKind.SONGS || it.kind == StatKind.ARTISTS || it.kind == StatKind.ALBUMS }
+            }
             val covers = remember(page) {
                 st.topSongs.mapNotNull { it.song.coverArt }.distinct().take(3).mapNotNull { vm.cover(it, CoverSize.CARD) }
             }
+            val scheme = MaterialTheme.colorScheme
+            val words = say
             Column(Modifier.fillMaxWidth()) {
-                GroupCard(Modifier.padding(top = Space.row)) {
-                    Column(Modifier.padding(GROUP_INSET), verticalArrangement = Arrangement.spacedBy(Space.row)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = Space.tight, horizontal = Space.tight),
-                            horizontalArrangement = Arrangement.spacedBy(Space.row),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                val countStyle = titled(MaterialTheme.typography.displayMedium)
-                                Text(
-                                    counts.format(st.plays.toLong()), style = countStyle, maxLines = 1,
-                                    autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = countStyle.fontSize),
-                                )
-                                Text(headline, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (covers.isNotEmpty()) TopCovers(covers)
-                        }
-                        Hairline(startIndent = 0.dp, endIndent = 0.dp)
-                        tiles.chunked(3).forEach { row ->
-                            Row(
-                                Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(row.size / 3f),
-                                horizontalArrangement = Arrangement.spacedBy(Space.tight),
-                            ) {
-                                row.forEach { (value, label) ->
-                                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        val style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum")
-                                        Text(value, style = style, maxLines = 1, autoSize = TextAutoSize.StepBased(12.sp, style.fontSize))
-                                        Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
+                if (warning) ServerNote(say.statsServerNote(server))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.section),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.row),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            plays, style = MaterialTheme.typography.headlineMedium,
+                            autoSize = TextAutoSize.StepBased(20.sp, 30.sp), maxLines = 2,
+                        )
+                        if (!fromServer) Text(say.statsTime(page), style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(2.dp))
+                        if (covers.isEmpty()) {
+                            Text(
+                                music.joinToString("  ·  ") { words.statsCount(it) },
+                                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                            )
+                        } else music.forEach {
+                            Text(say.statsCount(it), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
                         }
                     }
+                    if (covers.isNotEmpty()) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TopCovers(covers) }
                 }
-
-                if (fromServer) Text(
-                    say.statsServerNote(server), Modifier.padding(horizontal = Space.gutter).padding(top = Space.tight),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                habit?.let { said ->
-                    SectionTitle(say.whenYouListen)
-                    Text(
-                        said, Modifier.padding(horizontal = Space.gutter).padding(bottom = Space.row),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    HourChart(page.hours, page.busiestHour?.toInt())
-                }
-
+                Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
                 Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
+
+                SectionTitle(say.whenYouListen)
+                Column(Modifier.padding(horizontal = Space.gutter), verticalArrangement = Arrangement.spacedBy(Space.tight)) {
+                    if (habit != null) Text(habit, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        activity.joinToString("  ·  ") { words.statsCount(it) },
+                        style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (habit != null) HourChart(page.hours, page.busiestHour?.toInt())
+
                 Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, if (fromServer) "" else duration(t.listenedMs / 1000), t.plays) }
                 Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays, vm.cover(t.coverArt, CoverSize.ROW)) }
                 Rankings(say.topGenres, st.topGenres) { t -> Rank(t.name, "", t.plays) }
+                if (fromServer && !warning) ServerNote(say.statsServerNote(server))
             }
         }
     }
@@ -490,18 +482,28 @@ private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
     }
 }
 
-/** Lay the most played cover over the others, with a thin edge of the card between them. */
+@Composable
+private fun ServerNote(note: String) {
+    Text(
+        note, Modifier.padding(horizontal = Space.gutter).padding(top = Space.row),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Keep the most-played sleeve in front, with an edge of page showing between covers. */
 @Composable
 private fun TopCovers(urls: List<String>) {
-    val side = 84.dp
-    val step = Space.row
-    val paper = MaterialTheme.colorScheme.surfaceContainer
-    Box(Modifier.width(side + step * urls.lastIndex).height(side + Space.tight)) {
-        for (i in urls.indices.reversed()) {
-            val tilt = (i - urls.lastIndex / 2f) * 9f
-            Box(Modifier.align(Alignment.CenterStart).padding(start = step * i).graphicsLayer { rotationZ = tilt }
-                .border(2.dp, paper, CardShape)) {
-                Cover(urls[i], side, radius = Radius.card)
+    val paper = MaterialTheme.colorScheme.background
+    BoxWithConstraints(Modifier.widthIn(max = 172.dp).fillMaxWidth()) {
+        val step = maxWidth * 0.13f
+        val side = maxWidth - step * urls.lastIndex - Space.tight * 2
+        Box(Modifier.fillMaxWidth().height(side + Space.section), contentAlignment = Alignment.CenterStart) {
+            for (i in urls.indices.reversed()) {
+                val tilt = (i - urls.lastIndex / 2f) * 11f
+                Box(Modifier.padding(start = Space.tight + step * i).graphicsLayer { rotationZ = tilt }
+                    .border(2.dp, paper, CardShape)) {
+                    Cover(urls[i], side, radius = Radius.card)
+                }
             }
         }
     }
@@ -516,8 +518,8 @@ private fun HourChart(perHour: List<Float>, peak: Int?) {
     val accent = MaterialTheme.colorScheme.primary
     val bar = MaterialTheme.colorScheme.secondary
     val dim = bar.copy(alpha = 0.12f)
-    Column(Modifier.padding(horizontal = Space.gutter)) {
-        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(96.dp)) {
+    Column(Modifier.padding(horizontal = Space.gutter).padding(top = Space.section)) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(64.dp)) {
             val gap = size.width / 24f * 0.32f
             val w = size.width / 24f - gap
             perHour.forEachIndexed { h, share ->
@@ -558,9 +560,12 @@ private fun <T> Rankings(title: String, entries: List<T>, describe: (T) -> Rank)
     val artwork = rows.any { it.cover != null }
     rows.forEachIndexed { index, row ->
         NavRow(
-            row.title, subtitle = row.subtitle, leadingText = "${index + 1}",
-            leading = if (artwork) ({ Cover(row.cover, 48.dp) }) else null,
-            trailing = row.plays.toString(), divider = index != entries.lastIndex,
+            row.title, subtitle = row.subtitle,
+            leading = {
+                Text("${index + 1}", Modifier.width(28.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (artwork) Cover(row.cover, 48.dp)
+            },
+            trailing = row.plays.toString(), divider = false,
         )
     }
 }
