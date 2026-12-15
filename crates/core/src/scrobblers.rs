@@ -1,6 +1,6 @@
 //! A profile's scrobbling accounts, speaking Last.fm's API (Last.fm, Libre.fm) or ListenBrainz's: adding one, and telling
 //! the server and them what plays. A counted play waits in the profile's database until its account
-//! takes it, so plays made offline go with a later song change.
+//! takes it, so plays made offline can go on reconnect or a later song change.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -405,7 +405,17 @@ impl Client {
         if let Some(s) = &send.playing {
             self.tell_source(s, None).await;
         }
+        self.scrobble_accounts(send).await;
+    }
+}
+
+impl Client {
+    async fn scrobble_accounts(&self, send: ScrobbleSend) {
         let prefs = self.settings().prefs(|p| p.clone());
+        // A replay can outlive a profile switch. Never trim its queue against another profile.
+        if crate::settings::server_db_id(&prefs.active_server_id) != self.core.id {
+            return;
+        }
         let on = |p: &crate::settings::SavedServer| p.scrobblers.iter().filter(|a| a.on).cloned().collect::<Vec<SavedScrobbler>>();
         // The accounts of the profile `song` comes from: the one open, or a group's member.
         let accounts_of = |song: &Song| crate::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), song.source.clone()).map(|p| on(&p)).unwrap_or_default();
@@ -442,9 +452,19 @@ impl Client {
             }
         }
     }
-}
 
-impl Client {
+    /// A reconnect can happen after the queue ended. Only revisit account settings when
+    /// there are listens to send, using the same account checks and send guard as a track change.
+    pub(crate) async fn retry_scrobbles(&self) -> NetResult<()> {
+        let waiting: bool = self.core.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM scrobbles_waiting WHERE server=sid())", [], |row| row.get(0),
+        )?;
+        if waiting {
+            self.scrobble_accounts(ScrobbleSend { counted: None, counted_at: 0, playing: None }).await;
+        }
+        Ok(())
+    }
+
     /// Sends `account`'s waiting plays, a batch at a time, until one isn't taken.
     async fn send_waiting(&self, account: &SavedScrobbler) {
         loop {
@@ -549,8 +569,14 @@ impl Client {
             }
             // Asked, not queued: replayed later it would no longer be true.
             None => {
-                if let Err(e) = client.read_now(Read::NowPlaying { id: song.id.clone() }).await {
-                    crate::alog::info(&format!("now playing: {e}"));
+                match client.read_now(Read::NowPlaying { id: song.id.clone() }).await {
+                    Err(e) => crate::alog::info(&format!("now playing: {e}")),
+                    // The server is reachable again, even if the previous track was skipped.
+                    Ok(_) => {
+                        if let Err(e) = client.flush_writes().await {
+                            crate::alog::info(&format!("replaying pending writes: {e}"));
+                        }
+                    }
                 }
             }
         }
@@ -570,11 +596,11 @@ mod tests {
     }
 
     fn profile(c: &Client, accounts: Vec<SavedScrobbler>, scrobble: bool) {
-        let server = SavedServer { id: "p".into(), scrobblers: accounts, scrobble_off: !scrobble, ..Default::default() };
+        let server = SavedServer { id: c.core.id.clone(), scrobblers: accounts, scrobble_off: !scrobble, ..Default::default() };
         if c.core.session.settings.current().is_none() {
             c.core.session.settings.open("").unwrap();
         }
-        c.core.session.settings.put(StoredPrefs { servers: vec![server], active_server_id: "p".into(), ..Default::default() });
+        c.core.session.settings.put(StoredPrefs { servers: vec![server], active_server_id: c.core.id.clone(), ..Default::default() });
     }
 
     fn lastfm() -> SavedScrobbler {
@@ -774,6 +800,54 @@ mod tests {
         assert_eq!(left, [("fm".to_string(), "Tb".to_string())]);
     }
 
+    #[test]
+    fn reconnect_sends_offline_plays_without_another_counted_song() {
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, vec![listenbrainz()], true);
+        let at = crate::db::now_ms() - 60_000;
+        // The server and the direct account are both unreachable.
+        block(c.scrobble(played(Some("a"), at, Some("b"))));
+        assert_eq!((c.unsent().unwrap().waiting, waiting(&c)), (1, 1));
+        fake.asked.lock().clear();
+        fake.sent.lock().clear();
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        fake.route("/submit-listens", "{}");
+        block(c.flush_pending()).unwrap();
+        block(c.flush_pending()).unwrap();
+        assert_eq!((c.unsent().unwrap().waiting, waiting(&c)), (0, 0));
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.iter().any(|url| url.ends_with(&format!("&id=a&submission=true&time={at}"))));
+        let listen: Value = serde_json::from_str(fake.sent.lock()[0].json.as_deref().unwrap()).unwrap();
+        assert_eq!(listen["payload"][0]["listened_at"], at / 1000);
+        assert_eq!(listen["listen_type"], "single");
+    }
+
+    #[test]
+    fn reconnect_after_a_profile_switch_preserves_the_old_profiles_listens() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![listenbrainz()], false);
+        block(c.scrobble(played(Some("a"), crate::db::now_ms(), None)));
+        assert_eq!(waiting(&c), 1);
+        c.core.session.settings.put(StoredPrefs { active_server_id: "other".into(), ..Default::default() });
+        fake.asked.lock().clear();
+        block(c.flush_pending()).unwrap();
+        assert_eq!(waiting(&c), 1);
+        assert!(fake.asked().is_empty());
+    }
+
+    #[test]
+    fn now_playing_on_a_reachable_server_retries_the_previous_listen() {
+        let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        profile(&c, Vec::new(), true);
+        block(c.scrobble(played(Some("a"), 5_000, None)));
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        fake.route("/rest/scrobble", crate::client::tests::OK);
+        block(c.scrobble(played(None, 0, Some("b"))));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        assert!(fake.asked().last().unwrap().ends_with("&id=a&submission=true&time=5000"));
+    }
+
     /// The server is told when the profile's switch for it is on and the rules let it count plays.
     #[test]
     fn the_server_is_told_when_its_switch_is_on() {
@@ -814,8 +888,8 @@ mod tests {
         let (c, _) = client(NetProfile::default());
         c.core.session.settings.open("").unwrap();
         let member = |id: &str, account: SavedScrobbler| SavedServer { id: id.into(), scrobblers: vec![account], ..Default::default() };
-        let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["m1".into(), "m2".into()], ..Default::default() };
-        c.core.session.settings.put(StoredPrefs { servers: vec![group, member("m1", lastfm()), member("m2", listenbrainz())], active_server_id: "g".into(), ..Default::default() });
+        let group = SavedServer { id: c.core.id.clone(), kind: crate::settings::ServerKind::Group, members: vec!["m1".into(), "m2".into()], ..Default::default() };
+        c.core.session.settings.put(StoredPrefs { servers: vec![group, member("m1", lastfm()), member("m2", listenbrainz())], active_server_id: c.core.id.clone(), ..Default::default() });
         let theirs = Song { source: Some("m1".into()), ..song("1") };
         block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, playing: None }));
         let kept = |account: &str| c.core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE account=?1", [account], |r| r.get::<_, u32>(0)).unwrap();
