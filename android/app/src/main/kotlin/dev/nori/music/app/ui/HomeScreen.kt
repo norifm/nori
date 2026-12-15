@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.zIndex
@@ -97,6 +98,29 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             // The title and the profile in use, as Apple's has the account: shuffling the library lives in
             // Library, and which rows this page has in Settings, Appearance.
             item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
+            if (ui.filters.isNotEmpty()) item(key = "filters") {
+                val strip = rememberLazyListState()
+                val active = ui.filters.indexOf(ui.selected) + 1
+                LaunchedEffect(active) {
+                    val layout = strip.layoutInfo
+                    val item = layout.visibleItemsInfo.firstOrNull { it.index == active }
+                    if (item == null) strip.animateScrollToItem(active)
+                    else {
+                        val overflow = item.offset + item.size - (layout.viewportEndOffset - layout.afterContentPadding)
+                        if (item.offset < 0) strip.animateScrollBy(item.offset.toFloat())
+                        else if (overflow > 0) strip.animateScrollBy(overflow.toFloat())
+                    }
+                }
+                LazyRow(Modifier.remoteRestores().bleedsToEdges(), strip, contentPadding = edgePadding(horizontal = Space.gutter, vertical = 8.dp)) {
+                    items(ui.filters.size + 1) { i ->
+                        val filter = ui.filters.getOrNull(i - 1)
+                        Chip(filter?.label ?: say.searchAll, i == active) { vm.select(filter) }
+                    }
+                }
+            }
+            ui.filterError?.let { message ->
+                item(key = "filter-error") { Text(message, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
             // The card stays in the list while it goes: taken or turned down, it fades and settles back as its
             // room folds away and the page below rises into it. Arriving, it is simply there. Taken, the queue
             // starts once the card has gone: starting playback holds the main thread for a few frames, which
@@ -129,12 +153,12 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                 Text(say.homeClosedToGuests, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // A profile with no library and nothing in its feed (a provider's, offline) is found through search.
-            if (noLibrary && ui.feed.isEmpty()) item(key = "search") {
+            if (noLibrary && ui.feed.isEmpty() && ui.selected == null) item(key = "search") {
                 Text(say.searchIsTheWayIn, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // Favourites are always here; the mixes join them when the taste model is on (MixesViewModel).
             var firstSection = shownOffer[0] == null
-            if (mixes) {
+            if (mixes && ui.selected == null) {
                 val first = firstSection
                 firstSection = false
                 item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, onMore = { nav.homeRow(MIXES_ROW) }, first = first); MixTiles() } }
@@ -235,7 +259,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.shelf(
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
+            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
             }
@@ -255,7 +279,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
+            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
@@ -300,7 +324,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songShelf(
         val menu = LocalSongMenu.current
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
+            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(songs, key = { _, s -> s.rowKey }, contentType = { _, _ -> "song" }) { i, s ->
                     CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { menu(s) }, mark = s.source)
@@ -327,7 +351,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
         val nav = LocalNav.current
         val width = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - Space.gutter * 2 - COLUMN_PEEK).coerceAtMost(COLUMN_MAX)
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
+            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 itemsIndexed(songs.chunked(SONGS_PER_COLUMN), contentType = { _, _ -> "song-column" }) { c, column ->
                     Column(Modifier.width(width)) {
@@ -358,7 +382,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
         val nav = LocalNav.current
         val open = LocalCardMenu.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) }, first = first)
+            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
             androidx.compose.foundation.lazy.grid.LazyHorizontalGrid(
                 androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                 Modifier.remoteRestores().bleedsToEdges().height(TILE * 2 + 8.dp),
@@ -507,7 +531,8 @@ private fun MixesFull(vm: dev.nori.music.app.vm.MixesViewModel = viewModel()) {
 
 @Composable
 private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
-    LaunchedEffect(key) { vm.open(key) }
+    val openedShelf = LocalNav.current.filteredShelf
+    LaunchedEffect(key) { vm.open(key, openedShelf) }
     val entries by vm.entries.collectAsStateWithLifecycle()
     val feedTitle by vm.title.collectAsStateWithLifecycle()
     val nav = LocalNav.current

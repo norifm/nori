@@ -102,6 +102,14 @@ interface notices {
     show: func(tone: tone, words: string, args: list<string>);
 }
 
+/// Optional, scoped to a single provider.read(home-feed) call.
+interface home-filters {
+    /// The opaque id chosen on Home, or none for the regular feed.
+    selected: func() -> option<string>;
+    /// Offer (id, display label) pairs with the regular feed, in display order.
+    offer: func(filters: list<tuple<string, string>>);
+}
+
 /// Part of a provider's answer to the read it is in, shown before the whole comes: a read of many
 /// requests one after another (a long playlist's pages) shows what its first one brought.
 interface parts {

@@ -91,6 +91,14 @@ pub trait Provider: Send + Sync {
     /// (cache_policy.rs).
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>>;
 
+    /// The regular feed and its optional (id, label) choices, or a single filtered feed.
+    async fn home(&self, client: &Client, filter: Option<String>) -> NetResult<(Page, Vec<(String, String)>)> {
+        if filter.is_some() {
+            return Err(nowhere("Home filter"));
+        }
+        Ok((client.read_now(Read::HomeFeed).await?, Vec::new()))
+    }
+
     /// [`Provider::read`], sending `parts` what the source shows of its answer before the whole comes
     /// (a long playlist's first page). The whole answer follows them.
     async fn read_in_parts(&self, client: &Client, read: Read, _parts: crate::cache_policy::Parts) -> NetResult<Option<Answer>> {

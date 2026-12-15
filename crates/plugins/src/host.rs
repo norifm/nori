@@ -514,6 +514,33 @@ impl notices::Host for Host {
     }
 }
 
+pub(crate) struct HomeFilters {
+    selected: Option<String>,
+    offered: Vec<(String, String)>,
+}
+
+impl Host {
+    pub fn begin_home(&mut self, selected: Option<String>) {
+        self.home_filters = Some(HomeFilters { selected, offered: Vec::new() });
+    }
+
+    pub fn end_home(&mut self) -> Vec<(String, String)> {
+        self.home_filters.take().map(|h| h.offered).unwrap_or_default()
+    }
+}
+
+impl crate::runtime::nori::plugin::home_filters::Host for Host {
+    fn selected(&mut self) -> Option<String> {
+        self.home_filters.as_ref()?.selected.clone()
+    }
+
+    fn offer(&mut self, filters: Vec<(String, String)>) {
+        if let Some(home) = self.home_filters.as_mut().filter(|h| h.selected.is_none()) {
+            home.offered = filters;
+        }
+    }
+}
+
 impl parts::Host for Host {
     fn show_search(&mut self, matches: types::Found) {
         if let Some(shown) = &self.parts {

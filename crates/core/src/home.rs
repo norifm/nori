@@ -9,6 +9,15 @@ use crate::mixes::board::MixTile;
 use crate::settings::HomeRow;
 use crate::{Album, FeedShelf, Playlist, Song};
 
+/// A temporary choice offered by one source on its regular Home feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct HomeFilter {
+    pub source: Option<String>,
+    pub id: String,
+    pub label: String,
+}
+
 /// What one Home shelf holds.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]

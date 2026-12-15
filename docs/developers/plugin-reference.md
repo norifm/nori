@@ -303,6 +303,7 @@ Check the plugin log for the reason.
 | `subsonic` | The open profile's Subsonic API, signed by nori | `Permission::Subsonic` |
 | `timers` | One-shot or repeating callbacks | `Permission::Schedule`, outside an active session |
 | `sign-in` | The client's sign-in page for its provider's profile | `signin` |
+| `home-filters` | Temporary choices for the provider's Home feed | A `provider.read(home-feed)` running |
 | `parts` | Early search matches or the first songs of a long playlist | A `provider.read` running |
 | `wake` | Enable or disable wake receivers | `wake` |
 | `sockets` | TCP with optional TLS, and UDP | `net`, and `lan` for private addresses and multicast |
@@ -329,6 +330,18 @@ See [pipe permissions and platform checks](plugin-host.md#allowing-pipes).
 - Each connect or read waits up to `timeout-ms`, capped at 30 s. A write has 10 s total.
   All instances share an eight-pipe limit. Disabling, removing or updating the plugin
   closes the pipes and interrupts pending I/O.
+
+### Offer filters on Home
+
+For a provider with `feed: true`, call `home_filters::selected()` in `Request::HomeFeed`.
+On `None`, return the regular shelves and call `home_filters::offer` with the available
+`(id, label)` pairs in display order. Use a unique opaque ID and a display-ready label
+for each option. Skip the call when there are no choices. nori supplies **All**.
+
+On `Some(id)`, return the shelves for that choice alone. In a group only the source
+that offered the choice receives the request. **All** restores the regular Home,
+including other sources and mixes. IDs stay in memory for the session. Use a
+`home_` settings row instead for a lasting preference such as country.
 
 ### Return results while loading
 

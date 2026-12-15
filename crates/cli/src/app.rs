@@ -756,6 +756,9 @@ pub struct Shelf {
 pub struct Home {
     /// Indexed like the session's Home rows, or a source's feed; None until loaded.
     pub shelves: Load<Vec<Option<Shelf>>>,
+    pub filters: Vec<nori_core::home::HomeFilter>,
+    pub selected: Option<nori_core::home::HomeFilter>,
+    pub filtered: Option<Vec<Option<Shelf>>>,
     /// For you: the favorites, then the mixes.
     pub mixes: Vec<MixTile>,
     /// The queue left on the server, offered to carry on here (`Client::queue_offer`).
@@ -778,6 +781,7 @@ pub enum ShelfAt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeLine {
     Offer,
+    Filters,
     Shelf(ShelfAt),
     Entry(ShelfAt, usize),
     Gap,
@@ -785,6 +789,9 @@ pub enum HomeLine {
 
 impl Home {
     fn rows(&self) -> &[Option<Shelf>] {
+        if self.selected.is_some() {
+            return self.filtered.as_deref().unwrap_or_default();
+        }
         self.shelves.ready().map_or(&[], Vec::as_slice)
     }
 
@@ -809,7 +816,10 @@ impl Home {
         if self.offer.shown().is_some() {
             out.push(HomeLine::Offer);
         }
-        let shelves = std::iter::once(ShelfAt::ForYou).chain((0..self.rows().len()).map(ShelfAt::Row));
+        if !self.filters.is_empty() {
+            out.push(HomeLine::Filters);
+        }
+        let shelves = std::iter::once(ShelfAt::ForYou).filter(|_| self.selected.is_none()).chain((0..self.rows().len()).map(ShelfAt::Row));
         for at in shelves.filter(|at| self.count(*at) > 0) {
             if !out.is_empty() {
                 out.push(HomeLine::Gap);
@@ -1700,6 +1710,7 @@ fn import_from() -> Overlay {
 /// What a picker sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
+    HomeFilter(Vec<nori_core::home::HomeFilter>),
     Setting(String),
     DownloadLocation,
     MoveDownloads(Option<String>),
@@ -1881,7 +1892,7 @@ impl Target {
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
             Target::PluginCategory => Some(Cmd::Plugin(PluginCmd::ShowCategory(nori_plugins::Category::named(Some(&value))))),
-            Target::PluginMenu => None,
+            Target::HomeFilter(_) | Target::PluginMenu => None,
             Target::Noise { device, modes } => value.parse::<usize>().ok().and_then(|i| modes.get(i).copied()).map(|n| Cmd::Plugin(PluginCmd::Noise(device, n))),
             Target::BackupFile { .. } => None,
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
@@ -3302,6 +3313,24 @@ impl App {
 
     fn data(&mut self, req: Req, r: Result<Data, String>) {
         match (req, r) {
+            (Req::Home, Ok(Data::HomeFilters(filters))) => {
+                if self.home.selected.as_ref().is_some_and(|f| !filters.contains(f)) {
+                    self.home.selected = None;
+                    self.home.filtered = None;
+                }
+                self.home.filters = filters;
+            }
+            (Req::FilteredHome(filter), result) if self.home.selected.as_ref() == Some(&filter) => {
+                match result {
+                    Ok(Data::HomeShelves(shelves)) => self.home.filtered = Some(shelves),
+                    Err(e) => {
+                        self.home.selected = None;
+                        self.home.filtered = None;
+                        self.say(e, true);
+                    }
+                    _ => {}
+                }
+            }
             (Req::Home, Ok(Data::HomeShelves(shelves))) => {
                 self.home.shelves = Load::Ready(shelves);
                 self.home.settle(true);
@@ -4570,6 +4599,15 @@ impl App {
                             let (target, value) = (target.clone(), value.clone());
                             self.overlay = match target {
                                 Target::Playlist { songs, query, .. } if value.is_empty() => Some(Overlay::NewPlaylist { text: query.trim().into(), songs }),
+                                Target::HomeFilter(filters) => {
+                                    let picked = value.parse::<usize>().ok().and_then(|i| i.checked_sub(1)).and_then(|i| filters.get(i));
+                                    self.home.selected = picked.filter(|f| self.home.filters.contains(f)).cloned();
+                                    self.home.filtered = None;
+                                    if let Some(filter) = self.home.selected.clone() {
+                                        self.cmds.push(Cmd::Load(Req::FilteredHome(filter)));
+                                    }
+                                    None
+                                }
                                 Target::PluginMenu => {
                                     let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
                                     self.cmds.extend(cmd);
@@ -5648,6 +5686,14 @@ impl App {
             return self.play_all(a == Action::ShuffleAll);
         }
         match (a, self.home_line()) {
+            (Action::Open, Some(HomeLine::Filters)) => {
+                let filters = self.home.filters.clone();
+                let at = filters.iter().position(|f| Some(f) == self.home.selected.as_ref()).map_or(0, |i| i + 1);
+                let options = std::iter::once(tr("All").to_string()).chain(filters.iter().map(|f| f.label.clone()))
+                    .enumerate().map(|(i, label)| (label, i.to_string())).collect();
+                self.overlay = Some(Overlay::Picker { title: crate::text::listen_now().into(), options, sel: Sel { at, ..Default::default() }, target: Target::HomeFilter(filters) });
+                return;
+            }
             (Action::Open, Some(HomeLine::Shelf(at))) => return self.open_shelf(at),
             (Action::Open, Some(HomeLine::Offer)) => return self.take_offer(true),
             _ => {}

@@ -902,6 +902,9 @@ pub struct App {
     row_view: Option<RowView>,
     /// Home's parts as they came.
     home_parts: HomeParts,
+    home_filters: Vec<nori_core::home::HomeFilter>,
+    selected_home: Option<nori_core::home::HomeFilter>,
+    filtered_home: Option<HomeParts>,
     profiles: Vec<nori_core::SoundProfile>,
     /// The sign-in window's process while it is open (nori-sign-in).
     sign_in_window: Option<nori_sign_in_window::SignInWindow>,
@@ -1267,6 +1270,7 @@ impl ChipRow {
     fn of(m: &AppWindow) -> Option<ChipRow> {
         let row = |len: usize, at: i32, pick| (len > 1).then(|| ChipRow { len, at: at.clamp(0, len as i32 - 1) as usize, pick });
         match m.get_view() {
+            View::Home => row(m.get_home_filters().row_count(), m.get_home_filter(), |m, i| m.invoke_home_filter_picked(i)),
             View::Search => row(m.get_search_chips().row_count(), m.get_search_chip(), |m, i| m.invoke_search_chip_picked(i)),
             View::Downloads => row(m.get_downloads_chips().row_count(), m.get_downloads_chip(), |m, i| m.invoke_downloads_chip_picked(i)),
             View::Stats => row(m.get_stats_periods().row_count(), m.get_stats_period(), |m, i| m.invoke_stats_period_chosen(i)),
@@ -1438,7 +1442,7 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
 fn sketch(req: &Req) -> Vec<SketchPart> {
     use nori_core::sketch::Reading;
     sketch_of(match req {
-        Req::Home(_) | Req::Page(PageAsk::Albums { offset: 0, order: AlbumOrder { sort: AlbumSort::ArtistRows, .. }, .. }) => Some(Reading::Home),
+        Req::Home(_) | Req::FilteredHome(_) | Req::Page(PageAsk::Albums { offset: 0, order: AlbumOrder { sort: AlbumSort::ArtistRows, .. }, .. }) => Some(Reading::Home),
         Req::Page(PageAsk::History(None) | PageAsk::Downloads) => Some(Reading::Songs),
         Req::Page(PageAsk::Decades | PageAsk::Stats { .. }) => Some(Reading::Genres),
         Req::Page(ask) => ask.reading(),
@@ -1611,6 +1615,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             shelf_rows: Vec::new(),
             row_view: None,
             home_parts: Default::default(),
+            home_filters: Vec::new(),
+            selected_home: None,
+            filtered_home: None,
             profiles: Vec::new(),
             sign_in_window: None,
             apart: None,
@@ -2180,6 +2187,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_search_preview_changed, h, |a| a.mirror());
     on!(ui.on_search_again, h, |a, t| a.search_again(&t));
     on!(ui.on_search_escaped, h, |a| a.search_escaped());
+    on!(ui.on_home_filter_picked, h, |a, i| a.select_home(i as usize));
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
@@ -2864,6 +2872,7 @@ impl App {
                 self.queue = None;
                 self.home_rows.clear();
                 self.home_parts = Default::default();
+                self.set_home_filters(Vec::new());
                 self.shelves.set_vec(Vec::new());
                 ui.set_picks(ModelRc::default());
                 ui.set_picks_loaded(false);
@@ -3265,8 +3274,50 @@ impl App {
         s.load(req);
     }
 
+    fn set_home_filters(&mut self, filters: Vec<nori_core::home::HomeFilter>) {
+        if self.home_filters == filters {
+            return;
+        }
+        let mut labels = Vec::<SharedString>::new();
+        if !filters.is_empty() {
+            labels.push(words::all().into());
+            labels.extend(filters.iter().map(|f| f.label.as_str().into()));
+        }
+        self.home_filters = filters;
+        self.ui().set_home_filters(ModelRc::new(VecModel::from(labels)));
+        let index = self.selected_home.as_ref().and_then(|f| self.home_filters.iter().position(|v| v == f));
+        if let Some(i) = index {
+            self.ui().set_home_filter(i as i32 + 1);
+        } else {
+            self.select_home(0);
+        }
+    }
+
+    fn select_home(&mut self, index: usize) {
+        let filter = index.checked_sub(1).and_then(|i| self.home_filters.get(i)).cloned();
+        if self.selected_home == filter {
+            return;
+        }
+        self.selected_home = filter.clone();
+        self.ui().set_home_filter(index as i32);
+        self.filtered_home = None;
+        if let Some(filter) = filter {
+            if let Some(session) = &self.session {
+                session.load(Req::FilteredHome(filter));
+            }
+        }
+        self.show_home();
+    }
+
     fn show_home(&mut self) {
-        let shown = home_shown(&self.home_parts, &self.home_rows, |at| self.shelves.row_data(at));
+        let shown = match (&self.selected_home, &self.filtered_home) {
+            (Some(filter), None) => HomeShown {
+                shelves: vec![Shelf { title: filter.label.as_str().into(), loaded: false, ..Default::default() }],
+                songs: vec![Vec::new()],
+                rows: vec![None],
+            },
+            (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, |at| self.shelves.row_data(at)),
+        };
         put_shelves(&self.shelves, shown.shelves);
         self.shelf_songs = shown.songs;
         self.shelf_rows = shown.rows;
@@ -3570,6 +3621,23 @@ impl App {
 
     fn data(&mut self, req: Req, r: Result<Data, String>) {
         let ui = self.ui();
+        if let Req::FilteredHome(filter) = &req {
+            if self.selected_home.as_ref() != Some(filter) {
+                return;
+            }
+            match r {
+                Ok(Data::Home(HomePart::Shelves(home))) => {
+                    self.filtered_home = Some((Vec::new(), home.feed, home.places));
+                    self.show_home();
+                }
+                Err(e) => {
+                    self.select_home(0);
+                    self.say(&e, true);
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Req::Page(PageAsk::Albums { order, favorites, filter, .. }) = &req {
             if (*order, *favorites, filter) != (self.album_order, self.albums_favorites, &self.albums_filter) {
                 return;
@@ -3625,6 +3693,7 @@ impl App {
                     *row_songs = songs;
                 }
                 (self.home_parts.1, self.home_parts.2) = (home.feed, home.places);
+                self.set_home_filters(home.filters);
                 self.show_home();
             }
             Data::Home(HomePart::Shelves(_)) => {}
@@ -6678,6 +6747,7 @@ impl App {
             (PluginAct::Hold(id), nori_plugins::Value::Switch(on)) => host.hold(id, on),
             (PluginAct::Row(id, row), v) => {
                 if host.set(id, row, v) {
+                    self.set_home_filters(Vec::new());
                     self.home_parts.1.clear();
                     self.home_parts.2.retain(|p| matches!(p, HomePlace::Row { .. }));
                     self.show_home();
@@ -10518,6 +10588,40 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "keys-search-chosen");
         chord(&ui, &[], Key::Return);
         assert_eq!(*heard.borrow(), ["top", "song 2 1  -1", "song 2 1  6", "open Album 10"], "the second song (the helper gives no ids)");
+    }
+
+    #[test]
+    fn home_filters_appear_only_when_offered_and_all_clears_the_choice() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(900.0, 540.0, false);
+        let ui = &rig.ui;
+        rig.top.set_view(View::Home);
+        page_shortcuts(ui);
+        ui.set_view(View::Home);
+        ui.set_greeting("Listen now".into());
+        ui.set_picks_loaded(true);
+        let shelf = Shelf { title: "Quick picks".into(), loaded: true, shape: ShelfShape::Cards,
+            cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)) };
+        ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf])));
+        let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button));
+        rig.shot("home-no-filters");
+        assert!(chip("Lo-fi").is_none());
+        let weak = ui.as_weak();
+        ui.on_home_filter_picked(move |at| weak.unwrap().set_home_filter(at));
+        ui.set_home_filters(strings(&["All", "Lo-fi", "Focus", "Chill", "Workout", "Energize", "Relax", "Sleep", "Commute", "Party"]));
+        rig.shot("home-all");
+        click_middle(ui, &chip("Lo-fi").expect("the second filter"));
+        assert_eq!(ui.get_home_filter(), 1);
+        rig.shot("home-lofi");
+        click_middle(ui, &chip("All").expect("the first filter"));
+        assert_eq!(ui.get_home_filter(), 0);
+        chord(ui, &[], "]");
+        assert_eq!(ui.get_home_filter(), 1);
+        chord(ui, &[], "[");
+        assert_eq!(ui.get_home_filter(), 0);
+        ui.set_home_filters(ModelRc::default());
+        rig.settle();
+        assert!(chip("Lo-fi").is_none());
     }
 
     /// Home: For you, then a shelf at a time; Enter opens a mix or a card.

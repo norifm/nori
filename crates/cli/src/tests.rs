@@ -824,6 +824,29 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
 }
 
 #[test]
+fn home_filter_returns_to_the_original_shelves_and_ignores_late_answers() {
+    let mut a = app();
+    a.go(View::Home);
+    let filter = nori_core::home::HomeFilter { source: None, label: "Lo-fi".into(), id: "quiet".into() };
+    let shelves = |name: &str| Data::HomeShelves(vec![Some(Shelf { row: None, title: name.into(), items: vec![Item::Album(album("a", "Record"))] })]);
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeFilters(vec![filter.clone()]))));
+    a.handle(Msg::Data(Req::Home, Ok(shelves("Original"))));
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let req = Req::FilteredHome(filter);
+    assert!(a.cmds.contains(&Cmd::Load(req.clone())));
+    a.handle(Msg::Data(req.clone(), Ok(shelves("Quiet music"))));
+    assert!(draw(&mut a, 120, 35).contains("Quiet music"));
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    a.handle(Msg::Data(req, Ok(shelves("Late answer"))));
+    let shown = draw(&mut a, 120, 35);
+    assert!(shown.contains("Original") && !shown.contains("Late answer"), "{shown}");
+}
+
+#[test]
 fn a_feed_shelf_shows_songs_and_playlists_too() {
     let mut a = app();
     a.go(View::Home);

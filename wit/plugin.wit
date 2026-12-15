@@ -669,6 +669,7 @@ world plugin {
     import cast;
     import bluetooth;
     import parts;
+    import home-filters;
 
     export lifecycle;
     export hooks;

@@ -235,6 +235,7 @@ impl Msg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Req {
     Home,
+    FilteredHome(nori_core::home::HomeFilter),
     /// The albums in a `browse::album_sorts` order, `favorites` only the starred, narrowed by `filter`.
     Albums { order: nori_core::browse::AlbumOrder, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
@@ -292,6 +293,7 @@ pub enum Req {
 pub enum Data {
     /// Home's shelves in the order they show; None for one not read yet.
     HomeShelves(Vec<Option<crate::app::Shelf>>),
+    HomeFilters(Vec<nori_core::home::HomeFilter>),
     /// For you's tiles.
     Mixes(Vec<nori_core::mixes::board::MixTile>),
     /// A page of a Home row in full, and whether it was the last.
@@ -459,7 +461,7 @@ impl Session {
             Req::Decade(start) => Some(PageAsk::Decade(start)),
             Req::Folders => Some(PageAsk::Folders),
             Req::Folder(id, source) => Some(PageAsk::Folder(id, source)),
-            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
+            Req::Row { .. } | Req::Home | Req::FilteredHome(_) | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -486,12 +488,14 @@ impl Session {
                     })
                 });
             }
-            Req::Home => {
+            Req::Home | Req::FilteredHome(_) => {
                 let rows = self.host.home_rows();
+                let regular = matches!(req, Req::Home);
+                let read_rows = rows.clone();
                 // The library's shelves and the sources' own (their feeds), drawn in the order woven: a
                 // feed shelf's songs first (a song plays the shelf's songs from it), then its albums,
                 // playlists and artists, as the desktop's.
-                self.host.read_home(rows.clone(), true, move |r| {
+                let show = move |r: Result<HomePart, nori_core::transport::NetError>| {
                     use crate::app::Item;
                     let home = match r {
                         Ok(HomePart::Shelves(home)) => home,
@@ -513,8 +517,16 @@ impl Session {
                             crate::app::Shelf { row: None, title: f.title.clone(), items: songs.chain(rest).collect() }
                         }),
                     });
+                    if regular {
+                        send(Ok(Data::HomeFilters(home.filters)));
+                    }
                     send(Ok(Data::HomeShelves(shown.collect())));
-                });
+                };
+                if let Req::FilteredHome(filter) = req {
+                    self.host.read_filtered_home(filter, move |r| show(r.map(HomePart::Shelves)));
+                } else {
+                    self.host.read_home(read_rows, true, show);
+                }
             }
             Req::Browse => {
                 let recent = self.core.search_history().unwrap_or_default();

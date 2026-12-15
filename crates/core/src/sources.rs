@@ -715,6 +715,48 @@ impl Client {
         self.core.rules().mixes || self.core.others().iter().any(|(_, c)| c.core.rules().mixes)
     }
 
+    /// Only sources that offered choices on their regular feed contribute to this row.
+    pub fn home_filters(&self) -> NetResult<Vec<crate::home::HomeFilter>> {
+        let others = self.core.others();
+        let mut filters = Vec::new();
+        for (source, c) in self.with_feed(&others) {
+            if let Some(h) = c.home_for_scope()?.as_ref() {
+                filters.extend(h.filters.iter().map(|(id, label)| crate::home::HomeFilter {
+                    source: source.map(str::to_owned), id: id.clone(), label: label.clone(),
+                }));
+            }
+        }
+        // Two services can offer the same mood with entirely different results.
+        if filters.first().is_some_and(|first| filters.iter().any(|f| f.source != first.source)) {
+            self.core.session.settings.with_prefs(|prefs| {
+                for f in &mut filters {
+                    let source = f.source.as_ref().unwrap_or(&prefs.active_server_id);
+                    if let Some(server) = prefs.servers.iter().find(|s| s.id == *source) {
+                        let name = crate::settings::server_label(server.name.clone(), server.url.clone());
+                        if !name.is_empty() {
+                            f.label = format!("{} · {name}", f.label);
+                        }
+                    }
+                }
+            });
+        }
+        Ok(filters)
+    }
+
+    /// A filtered view never replaces or merges with the regular Home cache.
+    pub async fn filtered_home(self: Arc<Self>, filter: crate::home::HomeFilter) -> NetResult<Vec<crate::FeedShelf>> {
+        let c = self.in_source(&filter.source)?;
+        if !self.home_filters()?.contains(&filter) {
+            return Err(crate::providers::nowhere("Home filter"));
+        }
+        let (page, _) = c.core.provider().home(&c, Some(filter.id.clone())).await?;
+        let Page::Feed { v } = stamped_in(page, filter.source.as_deref()) else { return Err(crate::providers::nowhere("Home feed")) };
+        if !self.home_filters()?.contains(&filter) || v.is_empty() {
+            return Err(crate::providers::nowhere("filtered Home feed"));
+        }
+        Ok(v)
+    }
+
     /// The sources' own Homes as kept, one after another; None when none is kept.
     pub fn home_feed_kept(&self) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let mut feed: Option<Vec<crate::FeedShelf>> = None;

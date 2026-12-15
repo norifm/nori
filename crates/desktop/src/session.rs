@@ -253,6 +253,7 @@ impl Tx {
 pub enum Req {
     /// Home's "For you" and the shelves of these rows.
     Home(Vec<HomeRow>),
+    FilteredHome(nori_core::home::HomeFilter),
     Page(PageAsk),
 }
 
@@ -351,6 +352,9 @@ impl Session {
     pub fn load(&self, req: Req) {
         let send = self.sender();
         match req.clone() {
+            Req::FilteredHome(filter) => self.host.read_filtered_home(filter, move |r| {
+                send(Msg::Data(req, r.map(|h| Data::Home(HomePart::Shelves(h))).map_err(|e| net_error(&e))))
+            }),
             Req::Home(rows) => self.host.read_home(rows, true, move |r| send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))))),
             Req::Page(ask) => {
                 let core = self.host.core.clone();

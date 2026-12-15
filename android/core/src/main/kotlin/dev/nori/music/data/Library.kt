@@ -206,6 +206,10 @@ class Library(
 
     /** The sources' own Homes, each asked anew: all of them once one changed; null when none did. */
     suspend fun homeFeedRefreshed(): List<dev.nori.music.ffi.model.FeedShelf>? = withContext(Dispatchers.IO) { lifted { client.homeFeedRefreshed() } }
+    suspend fun homeFilters(): List<dev.nori.music.ffi.HomeFilter> = withContext(Dispatchers.IO) { lifted { client.homeFilters() } }
+    suspend fun filteredHome(filter: dev.nori.music.ffi.HomeFilter): List<dev.nori.music.ffi.model.FeedShelf> =
+        withContext(Dispatchers.IO) { lifted { client.filteredHome(filter) } }
+
     suspend fun featuredAlbums(limit: Int): List<Album> = withContext(Dispatchers.IO) { client.featuredAlbums(limit.coerceAtLeast(0).toUInt()) }
     suspend fun featuredPlaylists(): List<Playlist> = withContext(Dispatchers.IO) { client.featuredPlaylists() }
     /** Playlist [id]'s page where it is kept (the core's `read_playlist`). */

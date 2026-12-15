@@ -184,7 +184,7 @@ pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<
             "http" if !proxied && net.iter().any(|h| h != "lan") => add(OtherSites),
             "types" => {}
             // Only a provider's, which the browser stops as one.
-            "parts" => {}
+            "parts" | "home-filters" => {}
             i if !WEB_IMPORTS.contains(&i) => add(NotYet),
             _ => {}
         }
