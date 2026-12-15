@@ -86,72 +86,99 @@ impl Spot {
     }
 }
 
-/// The way back from the page shown: the pages opened from one another before it, and the tab the first
-/// of them was opened from, each with where it was left; and the pages Back left, for Forward.
-#[derive(Default)]
-struct PageTrail {
-    /// The page shown, and those before it, oldest first.
-    shown: Option<PageAsk>,
-    before: Vec<(PageAsk, Spot)>,
-    tab: View,
-    tab_at: Spot,
-    /// The pages Back left, the nearest last.
-    ahead: Vec<(PageAsk, Spot)>,
-}
-
-/// Where Back leads.
-#[derive(Debug, PartialEq)]
-enum Back {
+/// Where the window is, for Back and Forward: a view, a page (`View::Page`), or a folder of the folders'
+/// explorer.
+#[derive(Clone, Debug, PartialEq)]
+enum Where {
+    View(View),
     Page(PageAsk),
-    Tab(View),
+    Folder(FolderKey),
 }
 
-impl PageTrail {
-    /// `ask` is shown, opened from tab `from` (or from the page shown, when `from` is the page view) left at
-    /// `at`.
-    fn opened(&mut self, ask: PageAsk, from: View, at: Spot) {
-        if from == View::Page {
-            self.before.extend(self.shown.take().map(|page| (page, at)));
-        } else {
-            self.before.clear();
-            self.tab = from;
-            self.tab_at = at;
+impl Where {
+    /// The view it shows.
+    fn view(&self) -> View {
+        match self {
+            Where::View(view) => *view,
+            Where::Page(_) => View::Page,
+            Where::Folder(_) => View::Folders,
+        }
+    }
+
+    /// Whether Back and Forward return to it: the sign-in's and an import's forms are left for good.
+    fn kept(&self) -> bool {
+        !matches!(self.view(), View::Login | View::Import)
+    }
+
+    /// Whether going to `to` from here stays where it is: the same place, or the view shown again.
+    fn holds(&self, to: &Where) -> bool {
+        self == to || matches!(to, Where::View(view) if *view == self.view())
+    }
+}
+
+/// How many places Back keeps; the oldest go.
+const HISTORY_KEPT: usize = 200;
+
+/// The places shown before, each with where it was left, and those Back left, for Forward: as a browser's,
+/// every view, page and folder gone to is a step back.
+#[derive(Default)]
+struct History {
+    back: Vec<(Where, Spot)>,
+    ahead: Vec<(Where, Spot)>,
+}
+
+impl History {
+    /// `to` is shown, from `from` left at `at`: Back returns there, and Forward has nothing left.
+    fn moved(&mut self, from: Where, at: Spot, to: &Where) {
+        if from.holds(to) {
+            return;
         }
         self.ahead.clear();
-        self.shown = Some(ask);
-    }
-
-    /// Back from the page shown, left at `at`: the page before it (now shown), else the tab it was opened
-    /// from, and where that was left.
-    fn back(&mut self, at: Spot) -> (Back, Spot) {
-        self.ahead.extend(self.shown.take().map(|page| (page, at)));
-        match self.before.pop() {
-            Some((page, was)) => {
-                self.shown = Some(page.clone());
-                (Back::Page(page), was)
+        if from.kept() {
+            self.back.push((from, at));
+            if self.back.len() > HISTORY_KEPT {
+                self.back.remove(0);
             }
-            None => (Back::Tab(self.tab), self.tab_at),
         }
     }
 
-    /// Forward from what is shown, left at `at`: the page Back last left, and where it was left.
-    fn forward(&mut self, at: Spot) -> Option<(PageAsk, Spot)> {
-        let (page, was) = self.ahead.pop()?;
-        match self.shown.replace(page.clone()) {
-            Some(left) => self.before.push((left, at)),
-            None => self.tab_at = at,
+    /// Back from `here`, left at `at`: the place before it and where it was left.
+    fn back(&mut self, here: Where, at: Spot) -> Option<(Where, Spot)> {
+        let before = self.back.pop()?;
+        if here.kept() {
+            self.ahead.push((here, at));
         }
-        Some((page, was))
+        Some(before)
     }
 
-    /// The tab lit while `view` is shown: a page's is the tab it was opened from, as Android keeps the tab
+    /// Back with nothing before (the window opened there): Forward returns to `here`.
+    fn up(&mut self, here: Where, at: Spot) {
+        if here.kept() {
+            self.ahead.push((here, at));
+        }
+    }
+
+    /// Forward from `here`, left at `at`: the place Back last left and where it was left.
+    fn forward(&mut self, here: Where, at: Spot) -> Option<(Where, Spot)> {
+        let after = self.ahead.pop()?;
+        if here.kept() {
+            self.back.push((here, at));
+        }
+        Some(after)
+    }
+
+    /// The tab lit while `view` is shown: a page's is the view it was opened under, as Android keeps the tab
     /// a page was opened under.
     fn lit(&self, view: View) -> View {
-        if view == View::Page { self.tab } else { view }
+        if view != View::Page {
+            return view;
+        }
+        self.back.iter().rev().map(|(place, _)| place.view()).find(|v| *v != View::Page).unwrap_or(View::Home)
     }
 
-    /// A tab is chosen: Forward has nothing left to return to.
-    fn left(&mut self) {
+    /// Another profile: its places are not this one's.
+    fn clear(&mut self) {
+        self.back.clear();
         self.ahead.clear();
     }
 }
@@ -214,37 +241,17 @@ fn newer_shelves(shown: ModelRc<Shelf>, fresh: Vec<Shelf>, set: impl FnOnce(Mode
     }
 }
 
-/// Where Back leads from what the pages show.
-#[derive(Debug, PartialEq)]
-enum BackTo {
-    /// The plugin's page before the one shown.
-    PluginPage,
-    /// The page shown was opened from ([`PageTrail::back`]).
-    Trail,
-    View(View),
-}
-
-/// Where Back leads from `view`, with a plugin's page open on Settings: the one before it; from a page of
-/// Settings' (the equalizer, support, the licenses), Settings; from Downloads or History, `place_from`,
-/// the tab they were opened on; from the listening stats, History; from the genres or the decades opened
-/// from Search's browse, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
-fn back_from(view: View, plugin_page: bool, place_from: View, browse_from_search: bool) -> BackTo {
+/// Where Back leads from `view` with nothing before it (the window opened there): up to what holds it. From
+/// a page of Settings' (the equalizer, support, the licenses), Settings; from the listening stats, History;
+/// from an import, Playlists; from Home, nowhere; from anything else, Home.
+fn up_from(view: View) -> Option<View> {
     match view {
-        View::Settings if plugin_page => BackTo::PluginPage,
-        View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
-        View::Downloads | View::History => BackTo::View(place_from),
-        View::Stats => BackTo::View(View::History),
-        View::Import => BackTo::View(View::Playlists),
-        View::Genres | View::Decades if browse_from_search => BackTo::View(View::Search),
-        View::Page => BackTo::Trail,
-        _ => BackTo::View(View::Home),
+        View::Equalizer | View::Support | View::Licences | View::HomeRows => Some(View::Settings),
+        View::Stats => Some(View::History),
+        View::Import => Some(View::Playlists),
+        View::Home => None,
+        _ => Some(View::Home),
     }
-}
-
-/// The view Back returns to from a page opened on `view`. Search keeps its field and answer while a page
-/// is open, so Back finds them as they were.
-fn opened_from(view: View) -> View {
-    if view == View::Login { View::Home } else { view }
 }
 
 /// Weak handle to the app for callbacks and timers.
@@ -801,8 +808,6 @@ pub struct App {
     search_kinds: Vec<nori_core::search::SearchKind>,
     /// The search field's preview of the answer shown, line by line as the main window lists it.
     search_preview: Vec<nori_core::search::PreviewLine>,
-    /// The tab the search page was opened from: Escape in an empty field goes back to it.
-    search_from: View,
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
@@ -882,12 +887,8 @@ pub struct App {
     filter_query: String,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
-    /// The Library section Downloads or History was opened from, which Back returns to.
-    place_from: View,
     /// The Library hub section last shown, reopened when clicking the Library tab.
     library_section: View,
-    /// Genres or Decades was opened from Search's empty browse, so Back returns to Search.
-    browse_from_search: bool,
     /// What the listening stats show: how far back, whose plays, and how the server account's plays stood
     /// once asked for (they are asked for once a page).
     stats_period: nori_core::browse::StatsPeriod,
@@ -909,8 +910,10 @@ pub struct App {
     /// page no longer draws it.
     page_tint: Option<nori_look::cover::PageTint>,
     page_tint_asked: Option<Ticket>,
-    /// The view a page was opened from, which back returns to.
-    trail: PageTrail,
+    /// The places shown before and those Back left, for Back and Forward.
+    history: History,
+    /// The page shown (`View::Page`), as asked for.
+    page_ask: Option<PageAsk>,
     /// The last cards opened, newest last: a page shows what its card knew until it is read.
     known: VecDeque<Card>,
     /// The look worn (or fading in), and the cross-fade to it.
@@ -1498,7 +1501,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             search_layout: Default::default(),
             search_kinds: Vec::new(),
             search_preview: Vec::new(),
-            search_from: View::Home,
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
             output: String::new(),
@@ -1545,9 +1547,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             filter_picking: None,
             filter_query: String::new(),
             history_pages: Paged::new(None),
-            place_from: View::Home,
             library_section: View::All,
-            browse_from_search: false,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
             stats_source: nori_core::browse::StatsSource::Device,
             stats_server: None,
@@ -1561,7 +1561,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             now_cover: None,
             page_tint: None,
             page_tint_asked: None,
-            trail: PageTrail { tab: View::Home, ..Default::default() },
+            history: History::default(),
+            page_ask: None,
             known: VecDeque::new(),
             look: None,
             fade: Fade::default(),
@@ -1953,10 +1954,7 @@ fn matching_choices(options: ModelRc<SharedString>, query: SharedString) -> Mode
 
 fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
-    on!(ui.on_go, h, |a, v| {
-        a.trail.left();
-        a.go(v);
-    });
+    on!(ui.on_go, h, |a, v| a.go(v));
     on!(ui.on_shelf_song, h, |a, shelf, id| {
         let shelf = shelf.max(0) as usize;
         // Shown whole, the row's songs as they have come.
@@ -2334,7 +2332,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
-    on!(ui.on_choose_folder, h, |a, id, source| a.choose_folder(id.into(), source_of(&source), None));
+    on!(ui.on_choose_folder, h, |a, id, source| a.go_folder(id.into(), source_of(&source), None));
     on!(ui.on_toggle_folder, h, |a, id, source| a.toggle_folder(id.into(), source_of(&source)));
     on!(ui.on_open_subfolder, h, |a, id, source| a.open_subfolder(id.into(), source_of(&source)));
     on!(ui.on_play_folder, h, |a, id, source, shuffle| a.play_folder(id.into(), source_of(&source), shuffle));
@@ -2740,7 +2738,6 @@ impl App {
                 ui.set_favorites_offered(s.rules().stars);
                 let tabs = library_tabs(&s.rules());
                 self.library_section = first_library_section(&tabs);
-                self.browse_from_search = false;
                 self.reset_folders();
                 ui.set_library_tabs(tabs);
                 ui.set_can_shuffle(s.rules().account);
@@ -2751,8 +2748,8 @@ impl App {
                 self.filter_picking = None;
                 self.filter_query.clear();
                 ui.set_meta_filter_open(false);
-                // The last profile's pages are not this one's: Back and Forward start again.
-                self.trail = PageTrail { tab: View::Home, ..Default::default() };
+                // The last profile's places are not this one's: Back and Forward start again.
+                self.history.clear();
                 // An import's matches are the last profile's songs: it ends.
                 self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (self.review, self.import_link) = (None, None);
@@ -2772,7 +2769,7 @@ impl App {
                 self.playback = Playback::Here;
                 self.follow();
                 self.jam_shown();
-                self.go(View::Home);
+                self.show_view(View::Home, Spot::default());
                 self.follow_sync();
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
@@ -2927,12 +2924,43 @@ impl App {
         }
     }
 
+    /// Goes to `view`, at its top: a step Back returns from.
     fn go(&mut self, view: View) {
-        self.go_at(view, Spot::default());
+        self.moved(Where::View(view));
+        self.show_view(view, Spot::default());
     }
 
-    /// Shows tab `view` as it was left at `at`.
-    fn go_at(&mut self, view: View, at: Spot) {
+    /// Where the window is now.
+    fn here(&self) -> Where {
+        match self.ui().get_view() {
+            View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
+            View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
+            view => Where::View(view),
+        }
+    }
+
+    /// `to` is about to show: where the window is goes into the history, as it was left.
+    fn moved(&mut self, to: Where) {
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        self.history.moved(here, at, &to);
+    }
+
+    /// Shows `place` as it was left at `at`.
+    fn show_where(&mut self, place: Where, at: Spot) {
+        match place {
+            Where::View(view) => self.show_view(view, at),
+            Where::Page(ask) => self.show_page(ask, at),
+            Where::Folder((source, id)) => {
+                if self.ui().get_view() != View::Folders {
+                    self.show_view(View::Folders, at);
+                }
+                self.choose_folder(id, source, None);
+            }
+        }
+    }
+
+    /// Shows view `view` as it was left at `at`.
+    fn show_view(&mut self, view: View, at: Spot) {
         if view != self.ui().get_view() {
             self.page_left();
         }
@@ -2963,18 +2991,9 @@ impl App {
             self.sync.stop();
             return;
         }
-        let prev = ui.get_view();
-        if view == View::Search && prev != View::Search {
-            // A tab to go back to: a page or the sign-in is left for Home.
-            self.search_from = match prev {
-                View::Page | View::Login => View::Home,
-                tab => tab,
-            };
-        }
         if is_library_section(view) {
             self.library_section = view;
         }
-        self.browse_from_search = matches!(view, View::Genres | View::Decades) && prev == View::Search;
         ui.set_view(view);
         if view != View::Settings {
             self.sync.stop();
@@ -3168,12 +3187,10 @@ impl App {
     }
 
     fn open_page(&mut self, ask: PageAsk) {
-        let at = Spot::of(&self.ui());
-        let from = self.ui().get_view();
-        if from == View::Search {
+        if self.ui().get_view() == View::Search {
             self.search_used();
         }
-        self.trail.opened(ask.clone(), opened_from(from), at);
+        self.moved(Where::Page(ask.clone()));
         self.show_page(ask, Spot::default());
     }
 
@@ -3197,7 +3214,7 @@ impl App {
         at.start(&self.ui());
     }
 
-    /// Shows page `ask` as it was left at `at`, the way back already kept ([`PageTrail`]).
+    /// Shows page `ask` as it was left at `at`, the way back already kept ([`History`]).
     fn show_page(&mut self, ask: PageAsk, at: Spot) {
         self.page_left();
         self.start_at(at);
@@ -3223,6 +3240,7 @@ impl App {
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
+        self.page_ask = Some(ask.clone());
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {
@@ -4556,7 +4574,6 @@ impl App {
 
     /// Opens Downloads or History, a place the library keeps, from the section shown; Back returns to it.
     fn open_place(&mut self, view: View) {
-        self.place_from = self.ui().get_view();
         self.go(view);
     }
 
@@ -4568,7 +4585,6 @@ impl App {
         } else {
             first_library_section(&tabs)
         };
-        self.trail.left();
         self.go(target);
     }
 
@@ -4708,7 +4724,14 @@ impl App {
 
     fn open_subfolder(&mut self, id: String, source: Option<String>) {
         let parent = self.folders.selected().cloned();
-        self.choose_folder(id, source, parent);
+        self.go_folder(id, source, parent);
+    }
+
+    /// Goes to folder `id` in the explorer ([`Self::choose_folder`]): a step Back returns from, to the folder
+    /// shown before.
+    fn go_folder(&mut self, id: String, source: Option<String>, from_parent: Option<FolderKey>) {
+        self.moved(Where::Folder((source.clone(), id.clone())));
+        self.choose_folder(id, source, from_parent);
     }
 
     fn toggle_folder(&mut self, id: String, source: Option<String>) {
@@ -4901,8 +4924,7 @@ impl App {
             self.search_edited("");
             return;
         } else {
-            self.trail.left();
-            self.go(self.search_from);
+            self.back();
         }
         if let Some(top) = &self.top {
             top.invoke_end_search();
@@ -4937,7 +4959,6 @@ impl App {
         } else {
             ui.set_search_preview_open(false);
             self.search_used();
-            self.trail.left();
             self.go(View::Search);
         }
     }
@@ -4964,10 +4985,7 @@ impl App {
         match line {
             Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => self.open_card(card),
             Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
-            Some(PreviewLine::All) => {
-                self.trail.left();
-                self.go(View::Search);
-            }
+            Some(PreviewLine::All) => self.go(View::Search),
             Some(PreviewLine::Top | PreviewLine::Head { .. }) | None => {}
         }
     }
@@ -7894,7 +7912,8 @@ impl App {
         }
         if let Some(t) = &self.top {
             t.set_view(ui.get_view());
-            t.set_tab(self.trail.lit(ui.get_view()));
+            t.set_tab(self.history.lit(ui.get_view()));
+            t.set_can_back(!self.history.back.is_empty() || up_from(ui.get_view()).is_some());
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
         }
@@ -9171,25 +9190,29 @@ impl App {
         }
     }
 
-    /// Back among the pages ([`back_from`]).
+    /// Back to the place shown before ([`History`]); a plugin's page on Settings goes back to the one before
+    /// it, and with nothing before, Back leads up to what holds the view ([`up_from`]).
     fn back(&mut self) {
-        match back_from(self.ui().get_view(), !self.plugged.stack.is_empty(), self.place_from, self.browse_from_search) {
-            BackTo::PluginPage => self.plugin_act(crate::settings::PluginAct::Back),
-            BackTo::Trail => match self.trail.back(Spot::of(&self.ui())) {
-                (Back::Page(page), at) => self.show_page(page, at),
-                (Back::Tab(tab), at) => self.go_at(tab, at),
-            },
-            BackTo::View(view) => {
-                self.trail.left();
-                self.go(view);
+        let view = self.ui().get_view();
+        if view == View::Settings && !self.plugged.stack.is_empty() {
+            return self.plugin_act(crate::settings::PluginAct::Back);
+        }
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        match self.history.back(here.clone(), at) {
+            Some((place, was)) => self.show_where(place, was),
+            None => {
+                let Some(up) = up_from(view) else { return };
+                self.history.up(here, at);
+                self.show_view(up, Spot::default());
             }
         }
     }
 
-    /// Forward: the page Back last left, as it was left.
+    /// Forward: the place Back last left, as it was left.
     fn forward(&mut self) {
-        if let Some((page, at)) = self.trail.forward(Spot::of(&self.ui())) {
-            self.show_page(page, at);
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        if let Some((place, was)) = self.history.forward(here, at) {
+            self.show_where(place, was);
         }
     }
 
@@ -10251,7 +10274,7 @@ pub(crate) mod tests {
         settled(&ui);
         assert_eq!(*heard.borrow(), ["seek -5000", "open Album 1"]);
 
-        // Away and Back again, as the app's Back does it (`PageTrail`): the last card is chosen still, and the
+        // Away and Back again, as the app's Back does it (`History`): the last card is chosen still, and the
         // grid is scrolled where it was.
         chord(&ui, &[], Key::End);
         settled(&ui);
@@ -10790,31 +10813,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// With nothing before it, Back leads up to what holds the view: Settings' pages to Settings, the stats to
+    /// History, an import to Playlists, the rest to Home, and from Home nowhere.
     #[test]
-    fn back_leads_one_step_from_each_view() {
+    fn back_leads_up_with_nothing_before() {
         let steps = [
-            (View::Equalizer, false, BackTo::View(View::Settings)),
-            (View::Support, false, BackTo::View(View::Settings)),
-            (View::Licences, false, BackTo::View(View::Settings)),
-            (View::HomeRows, false, BackTo::View(View::Settings)),
-            (View::Settings, true, BackTo::PluginPage),
-            (View::Settings, false, BackTo::View(View::Home)),
-            (View::Page, false, BackTo::Trail),
-            (View::Shelf, false, BackTo::View(View::Home)),
-            (View::ForYou, false, BackTo::View(View::Home)),
-            (View::Albums, false, BackTo::View(View::Home)),
-            (View::Favorites, false, BackTo::View(View::Home)),
-            (View::History, false, BackTo::View(View::Songs)),
-            (View::Downloads, false, BackTo::View(View::Songs)),
-            (View::Genres, false, BackTo::View(View::Home)),
-            (View::Decades, false, BackTo::View(View::Home)),
-            (View::Stats, false, BackTo::View(View::History)),
+            (View::Equalizer, Some(View::Settings)),
+            (View::Support, Some(View::Settings)),
+            (View::Licences, Some(View::Settings)),
+            (View::HomeRows, Some(View::Settings)),
+            (View::Stats, Some(View::History)),
+            (View::Import, Some(View::Playlists)),
+            (View::Settings, Some(View::Home)),
+            (View::Page, Some(View::Home)),
+            (View::Albums, Some(View::Home)),
+            (View::Downloads, Some(View::Home)),
+            (View::Home, None),
         ];
-        for (view, plugin_page, to) in steps {
-            assert_eq!(back_from(view, plugin_page, View::Songs, false), to, "{view:?}");
+        for (view, to) in steps {
+            assert_eq!(up_from(view), to, "{view:?}");
         }
-        assert_eq!(back_from(View::Genres, false, View::Songs, true), BackTo::View(View::Search));
-        assert_eq!(back_from(View::Decades, false, View::Songs, true), BackTo::View(View::Search));
     }
 
     /// A right press on every kind of place an album, artist, playlist or mix is drawn opens its menu, the same
@@ -10947,38 +10965,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// Back retraces every place gone to, views, pages and folders alike, each as it was left, and Forward the
+    /// places Back left; going somewhere new forgets those ahead. The sign-in and an import are not returned to.
     #[test]
-    fn back_retraces_pages_then_the_tab() {
-        let (artist, album) = (PageAsk::Artist("ar".into(), None), PageAsk::Album("al".into(), None));
-        let mut trail = PageTrail::default();
+    fn back_retraces_every_place_gone_to() {
+        let (artist, album) = (Where::Page(PageAsk::Artist("ar".into(), None)), Where::Page(PageAsk::Album("al".into(), None)));
+        let folder = |id: &str| Where::Folder((None, id.into()));
         let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen, section: 0 };
         let top = Spot::default();
-        trail.opened(artist.clone(), View::Favorites, at(300.0, Some(7)));
-        trail.opened(album.clone(), View::Page, at(120.0, None));
-        assert_eq!(trail.back(at(40.0, Some(3))), (Back::Page(artist.clone()), at(120.0, None)), "the album opened from the artist goes back to it, scrolled as it was");
-        assert_eq!(trail.back(top), (Back::Tab(View::Favorites), at(300.0, Some(7))), "then where the artist was opened from, its song chosen still");
-        assert_eq!(trail.forward(at(10.0, None)), Some((artist, top)), "forward retraces the pages back left");
-        assert_eq!(trail.forward(top), Some((album, at(40.0, Some(3)))));
-        assert_eq!(trail.forward(top), None);
-        trail.opened(PageAsk::Album("x".into(), None), View::Home, top);
-        assert_eq!(trail.back(top).0, Back::Tab(View::Home), "a page opened from a tab forgets the pages before");
-        trail.left();
-        assert_eq!(trail.forward(Spot::default()), None, "a tab chosen forgets the pages ahead");
-        trail.opened(PageAsk::Artist("ar".into(), None), opened_from(View::Search), Spot::default());
-        assert_eq!(trail.back(Spot::default()).0, Back::Tab(View::Search), "an artist found by search goes back to the search");
+        let mut history = History::default();
+        history.moved(Where::View(View::Genres), at(300.0, Some(7)), &Where::View(View::Albums));
+        history.moved(Where::View(View::Albums), at(50.0, Some(2)), &artist);
+        history.moved(artist.clone(), at(120.0, None), &album);
+        assert_eq!(history.back(album.clone(), at(40.0, Some(3))), Some((artist.clone(), at(120.0, None))), "the album opened from the artist goes back to it, scrolled as it was");
+        assert_eq!(history.back(artist.clone(), top), Some((Where::View(View::Albums), at(50.0, Some(2)))), "then the albums, the card chosen still");
+        assert_eq!(history.back(Where::View(View::Albums), top), Some((Where::View(View::Genres), at(300.0, Some(7)))), "then the section before, not Home");
+        assert_eq!(history.forward(Where::View(View::Genres), top), Some((Where::View(View::Albums), top)), "forward retraces what Back left");
+        assert_eq!(history.forward(Where::View(View::Albums), top), Some((artist.clone(), top)));
+        history.moved(artist.clone(), top, &Where::View(View::Folders));
+        assert_eq!(history.forward(Where::View(View::Folders), top), None, "somewhere new forgets the places ahead");
+        history.moved(folder("a"), top, &folder("a/b"));
+        assert_eq!(history.back(folder("a/b"), top), Some((folder("a"), top)), "up from a subfolder to its folder");
+        history.moved(folder("a"), top, &Where::View(View::Folders));
+        assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the folders shown again is no step");
+        history.moved(Where::View(View::Login), top, &Where::View(View::Settings));
+        assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the sign-in is not returned to");
     }
 
-    /// A page lights the tab it was opened from, however deep: a mix or an album opened from Home keeps Home.
+    /// A page lights the tab it was opened under, however deep: a mix or an album opened from Home keeps Home.
     #[test]
     fn a_page_lights_the_tab_it_was_opened_from() {
-        let mut trail = PageTrail::default();
-        trail.opened(PageAsk::Mix("quick".into()), View::Home, Spot::default());
-        assert_eq!(trail.lit(View::Page), View::Home);
-        trail.opened(PageAsk::Album("al".into(), None), View::Page, Spot::default());
-        assert_eq!(trail.lit(View::Page), View::Home, "an album opened from the mix");
-        trail.opened(PageAsk::Playlist("pl".into(), nori_core::sources::PlaylistAt::Source { source: None }), View::Favorites, Spot::default());
-        assert_eq!(trail.lit(View::Page), View::Favorites);
-        assert_eq!(trail.lit(View::Albums), View::Albums, "a tab lights itself");
+        let mut history = History::default();
+        let mix = Where::Page(PageAsk::Mix("quick".into()));
+        history.moved(Where::View(View::Home), Spot::default(), &mix);
+        assert_eq!(history.lit(View::Page), View::Home);
+        history.moved(mix, Spot::default(), &Where::Page(PageAsk::Album("al".into(), None)));
+        assert_eq!(history.lit(View::Page), View::Home, "an album opened from the mix");
+        history.moved(Where::View(View::Favorites), Spot::default(), &Where::Page(PageAsk::Mix("x".into())));
+        assert_eq!(history.lit(View::Page), View::Favorites);
+        assert_eq!(history.lit(View::Albums), View::Albums, "a tab lights itself");
     }
 
     /// Support opens beside Settings' rail, raised in it, as every other category does.

@@ -115,6 +115,13 @@ shortcuts() {
   check "] opens the next section, Songs" wait_until 10 view_is Songs
   xdotool key bracketleft
   check "[ the one before" wait_until 10 view_is Artists
+  # Back retraces every view gone to, not only pages, and Forward returns.
+  xdotool key BackSpace
+  check "Backspace returns to the view before, Songs" wait_until 10 view_is Songs
+  xdotool key BackSpace BackSpace
+  check "  and on back to Home" wait_until 10 view_is Home
+  xdotool key alt+Right
+  check "Alt+Right goes forward to Artists" wait_until 10 view_is Artists
   xdotool key space
   check "Space pauses" wait_until 10 status Paused
   xdotool key space
@@ -135,10 +142,13 @@ shortcuts() {
   xdotool type window
   check "down leads from the search field into what it found" wait_until 10 down_chooses
   # Down past the top result (the song) and the songs: the albums found, the third section.
+  back_on_search() { view_is Search && [[ $(state section) -eq 2 ]]; }
   albums_found() { [[ $(state section) -eq 2 ]] || { xdotool key Down; false; }; }
   check "  and on to the albums found" wait_until 10 albums_found
   xdotool key Return
   check "  where Enter opens one" wait_until 10 view_is Page
+  xdotool key BackSpace
+  check "Backspace from the album returns to what search found, the album chosen still" wait_until 10 back_on_search
 }
 
 hidden_playback() {

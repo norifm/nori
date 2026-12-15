@@ -10146,6 +10146,8 @@ component TopContent inherits Rectangle {
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // The field's preview shows under it: the field is as wide as the preview.
     in property <bool> previewing;
+    // Back has somewhere to go (app.rs's `History`): a place before, or up from the view to what holds it.
+    in property <bool> can-back: root.view != View.home;
     // Where the field is: its width, and how far its right edge is from the pill's.
     out property <length> field-width: field.width;
     out property <length> field-end: root.width - field.x - field.width;
@@ -10164,7 +10166,7 @@ component TopContent inherits Rectangle {
             glyph: Icons.arrow-left;
             size: 36px;
             icon: 18px;
-            enabled: root.view != View.home;
+            enabled: root.can-back;
             accessible-role: button;
             accessible-label: L10n.t("Back");
             accessible-enabled: self.enabled;
@@ -18614,6 +18616,7 @@ export component TopBar inherits Window {
     in property <View> tab;
     in property <LibraryTabs> tabs;
     in property <bool> previewing;
+    in property <bool> can-back: root.view != View.home;
     in-out property <string> search-text;
     in property <Mark> profile-mark;
     callback go(View);
@@ -18660,6 +18663,7 @@ export component TopBar inherits Window {
         tab: root.tab;
         tabs: root.tabs;
         previewing: root.previewing;
+        can-back: root.can-back;
         search-text <=> root.search-text;
         profile-mark: root.profile-mark;
         go(v) => { root.go(v); }
