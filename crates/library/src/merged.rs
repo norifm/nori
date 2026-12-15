@@ -44,11 +44,21 @@ pub trait OneItem: Clone {
     /// have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
-    /// Candidate keys for [`merged`]. Two items that [`OneItem::same`] can match must share at least
-    /// one key. A shared key alone never establishes a match.
+    /// Text keys for callers building their own index. By default these only
+    /// cover tag matches. A type may also match by file or another identifier.
     fn merge_keys(&self) -> impl Iterator<Item = String> {
         std::iter::once(self.likeness())
     }
+
+    /// Opt in only if every possible match shares a tag, recording or file
+    /// key. Existing implementations may match on fields absent from likeness.
+    const INDEXED: bool = false;
+
+    fn tag_key(&self) -> Option<String> { Some(self.likeness()) }
+
+    /// Other ways to be the same even with different tags.
+    fn music_brainz(&self) -> Option<String> { None }
+    fn file_key(&self) -> Option<u64> { None }
 
     /// Its id in its source.
     fn id(&self) -> &str;
@@ -60,18 +70,67 @@ pub trait OneItem: Clone {
 /// `text` as matches compare it: lowercase, its spaces one each and none at the ends, a typographic
 /// apostrophe a plain one. Nothing more: "Song (Live)" and "Song" stay two.
 pub fn plain(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().replace('\u{2019}', "'")
+    if !text.is_ascii() {
+        // Keep full-string lowercasing for contextual rules such as Greek final sigma.
+        let lower = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        return if lower.contains('\u{2019}') { lower.replace('\u{2019}', "'") } else { lower };
+    }
+    let mut out = String::with_capacity(text.len());
+    append_ascii(&mut out, text);
+    out
+}
+
+/// Fold case and collapse spaces directly into a shared candidate key.
+fn append_ascii(out: &mut String, text: &str) {
+    let start = out.len();
+    let mut space = false;
+    for byte in text.bytes() {
+        // str::split_whitespace includes vertical tab, unlike u8::is_ascii_whitespace.
+        if matches!(byte, b' ' | b'\t'..=b'\r') {
+            space = out.len() > start;
+        } else {
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            out.push(byte.to_ascii_lowercase() as char);
+        }
+    }
+}
+
+fn tag_key(parts: &[&str]) -> Option<String> {
+    let mut key = String::with_capacity(parts.iter().map(|p| p.len() + 1).sum());
+    for part in parts {
+        if !key.is_empty() {
+            key.push('\0');
+        }
+        let start = key.len();
+        if part.is_ascii() {
+            append_ascii(&mut key, part);
+        } else {
+            key.push_str(&plain(part));
+        }
+        if key.len() == start {
+            return None;
+        }
+    }
+    Some(key)
 }
 
 /// Both texts say the same once [`plain`], and say something.
 fn alike(a: &str, b: &str) -> bool {
+    if a == b || a.eq_ignore_ascii_case(b) {
+        return !a.trim_start().is_empty();
+    }
     let a = plain(a);
     !a.is_empty() && a == plain(b)
 }
 
 /// Both MusicBrainz ids where both items have one: their match settles it.
 fn brainz(a: &Option<String>, b: &Option<String>) -> Option<bool> {
-    Some(brainz_id(a)? == brainz_id(b)?)
+    let a = a.as_deref()?.trim();
+    let b = b.as_deref()?.trim();
+    (!a.is_empty() && !b.is_empty()).then(|| a.eq_ignore_ascii_case(b))
 }
 
 /// A MusicBrainz id as [`OneItem::same`] compares it; None where there is none.
@@ -104,8 +163,32 @@ impl OneItem for Song {
 
     fn merge_keys(&self) -> impl Iterator<Item = String> {
         let tags = (self.duration > 0 && !self.title.trim().is_empty() && !self.artist.trim().is_empty() && !self.album.trim().is_empty()).then(|| self.likeness());
-        let file = self.path.as_deref().filter(|_| self.size > 0).and_then(|path| folders(path).next()).map(|name| format!("{}\0{}", self.size, name));
+        let file = self.path.as_deref().filter(|_| self.size > 0).and_then(|path| folders(path).next()).map(|name| format!("{}\0{}", self.size, String::from_utf8_lossy(name)));
         tags.into_iter().chain(brainz_id(&self.music_brainz_id)).chain(file)
+    }
+
+    const INDEXED: bool = true;
+
+    fn tag_key(&self) -> Option<String> {
+        if self.duration == 0 { return None; }
+        tag_key(&[&self.title, &self.artist, &self.album])
+    }
+
+    fn music_brainz(&self) -> Option<String> {
+        brainz_id(&self.music_brainz_id)
+    }
+
+    fn file_key(&self) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.size == 0 {
+            return None;
+        }
+        // Avoid comparing every pair of equal-sized files. A hash collision only
+        // adds a candidate, as file_ending still checks the exact path components.
+        let name = folders(self.path.as_deref()?).next()?;
+        let mut key = DefaultHasher::new();
+        (self.size, name).hash(&mut key);
+        Some(key.finish())
     }
 
     fn id(&self) -> &str {
@@ -118,10 +201,6 @@ impl OneItem for Song {
 
 }
 
-fn folders(path: &str) -> impl Iterator<Item = &str> {
-    path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
-}
-
 /// How many folders at the end of two songs' paths, the file's name among them, are the same: a server
 /// gives a path within its library, under a name of its own for the library's folder (gonic's), a device
 /// the whole. 0 unless both songs say the same size and format, which one file has, and come from two
@@ -132,6 +211,10 @@ pub fn file_ending(a: &Song, b: &Song) -> usize {
     }
     let (Some(a), Some(b)) = (a.path.as_deref(), b.path.as_deref()) else { return 0 };
     folders(a).zip(folders(b)).take_while(|(a, b)| a == b).count()
+}
+
+fn folders(path: &str) -> impl Iterator<Item = &[u8]> {
+    path.as_bytes().rsplit(|&b| b == b'/' || b == b'\\').filter(|f| !f.is_empty())
 }
 
 impl OneItem for Album {
@@ -156,6 +239,16 @@ impl OneItem for Album {
         std::iter::once(self.likeness()).chain(brainz_id(&self.music_brainz_id))
     }
 
+    const INDEXED: bool = true;
+
+    fn tag_key(&self) -> Option<String> {
+        tag_key(&[&self.name, &self.artist])
+    }
+
+    fn music_brainz(&self) -> Option<String> {
+        brainz_id(&self.music_brainz_id)
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -178,6 +271,12 @@ impl OneItem for Artist {
 
     fn likeness(&self) -> String {
         plain(&self.name)
+    }
+
+    const INDEXED: bool = true;
+
+    fn tag_key(&self) -> Option<String> {
+        (!self.name.trim().is_empty()).then(|| plain(&self.name))
     }
 
     fn id(&self) -> &str {
@@ -208,6 +307,12 @@ impl OneItem for Playlist {
         std::iter::empty()
     }
 
+    const INDEXED: bool = true;
+
+    fn tag_key(&self) -> Option<String> {
+        None
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -218,43 +323,73 @@ impl OneItem for Playlist {
 
 }
 
+/// Almost every key names just one position. Allocate a list only for ties.
+enum Positions {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Positions {
+    fn push(&mut self, at: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, at]),
+            Self::Many(positions) => positions.push(at),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(at) => std::slice::from_ref(at),
+            Self::Many(positions) => positions,
+        }
+    }
+}
+
+/// Candidate positions for every way two items can be the same. A hit is never enough
+/// on its own: the caller checks OneItem::same, including conflicting recording IDs.
+#[derive(Default)]
+pub struct Candidates {
+    tags: HashMap<String, Positions>,
+    brainz: HashMap<String, Positions>,
+    files: HashMap<u64, Positions>,
+}
+
+impl Candidates {
+    pub fn add<T: OneItem>(&mut self, item: &T, at: usize) {
+        if !T::INDEXED {
+            return;
+        }
+        if let Some(tags) = item.tag_key() {
+            self.tags.entry(tags).and_modify(|p| p.push(at)).or_insert(Positions::One(at));
+        }
+        if let Some(id) = item.music_brainz() {
+            self.brainz.entry(id).and_modify(|p| p.push(at)).or_insert(Positions::One(at));
+        }
+        if let Some(file) = item.file_key() {
+            self.files.entry(file).and_modify(|p| p.push(at)).or_insert(Positions::One(at));
+        }
+    }
+
+    /// A position may match several keys. Take the earliest match or deduplicate before counting.
+    pub fn positions(&self, item: &impl OneItem) -> impl Iterator<Item = usize> + '_ {
+        let tags = item.tag_key().and_then(|tags| self.tags.get(&tags));
+        let brainz = item.music_brainz().and_then(|id| self.brainz.get(&id));
+        let file = item.file_key().and_then(|file| self.files.get(&file));
+        tags.into_iter().chain(brainz).chain(file).flat_map(Positions::as_slice).copied()
+    }
+}
+
 /// The sources' items as one list, in the sources' order: an item another source has already listed
 /// shows once, as the copy of a server's library over a device's over a service's ([`SourceKind`]),
 /// else the first listed, in the place the first took.
 pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
-    let mut shown: Vec<(SourceKind, T)> = Vec::new();
-    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut keys = Vec::new();
+    let mut result = ListMerge::new(Vec::new(), None);
     for list in lists {
         for item in list.items {
-            let held = item.held(list.kind);
-            keys.clear();
-            keys.extend(item.merge_keys());
-            // Different keys can point at different matches. Keep the first in display order, even
-            // when a replacement added its keys later. Old keys are harmless: check the current copy.
-            let mut same = None;
-            for &i in keys.iter().filter_map(|k| by_key.get(k)).flatten() {
-                if same.is_none_or(|first| i < first) && shown[i].1.same(&item) {
-                    same = Some(i);
-                }
-            }
-            let at = match same {
-                Some(i) if held < shown[i].0 => {
-                    shown[i] = (held, item);
-                    i
-                }
-                Some(_) => continue,
-                None => {
-                    shown.push((held, item));
-                    shown.len() - 1
-                }
-            };
-            for key in keys.drain(..) {
-                by_key.entry(key).or_default().push(at);
-            }
+            result.show(item.held(list.kind), item);
         }
     }
-    shown.into_iter().map(|(_, item)| item).collect()
+    result.shown.into_iter().map(|(_, item)| item).collect()
 }
 
 /// How a list of albums in `sort`'s order compares two albums of different sources: None where only
@@ -303,7 +438,7 @@ pub struct ListMerge<T> {
     lanes: Vec<Lane<T>>,
     order: Option<fn(&T, &T) -> Ordering>,
     shown: Vec<(SourceKind, T)>,
-    by_likeness: HashMap<String, Vec<usize>>,
+    candidates: Candidates,
     turn: usize,
 }
 
@@ -311,7 +446,7 @@ impl<T: OneItem> ListMerge<T> {
     /// A list over sources holding `kinds`, in their order.
     pub fn new(kinds: Vec<SourceKind>, order: Option<fn(&T, &T) -> Ordering>) -> Self {
         let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false }).collect();
-        ListMerge { lanes, order, shown: Vec::new(), by_likeness: HashMap::new(), turn: 0 }
+        ListMerge { lanes, order, shown: Vec::new(), candidates: Candidates::default(), turn: 0 }
     }
 
     /// The source to read before items up to `upto` can show, and the offset to read it from; None once
@@ -365,13 +500,21 @@ impl<T: OneItem> ListMerge<T> {
 
     /// `item` shown after the others, unless one shown is the same: then the listener's own copy stays.
     fn show(&mut self, held: SourceKind, item: T) {
-        let key = item.likeness();
-        let same = self.by_likeness.get(&key).and_then(|at| at.iter().copied().find(|&i| self.shown[i].1.same(&item)));
+        let same = if T::INDEXED {
+            self.candidates.positions(&item).filter(|&i| self.shown[i].1.same(&item)).min()
+        } else {
+            self.shown.iter().position(|(_, shown)| shown.same(&item))
+        };
         match same {
-            Some(i) if held < self.shown[i].0 => self.shown[i] = (held, item),
+            Some(i) if held < self.shown[i].0 => {
+                // A preferred copy can have a different title or file. The old keys are
+                // harmless because every candidate is checked against the current item.
+                self.candidates.add(&item, i);
+                self.shown[i] = (held, item);
+            }
             Some(_) => {}
             None => {
-                self.by_likeness.entry(key).or_default().push(self.shown.len());
+                self.candidates.add(&item, self.shown.len());
                 self.shown.push((held, item));
             }
         }
@@ -402,6 +545,22 @@ mod tests {
 
     fn ids(songs: &[Song]) -> Vec<&str> {
         songs.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn tag_candidates_preserve_normalization_and_every_duplicate() {
+        let local = song("a", " \tRock\u{b}  'n'\r\nRoll ", " ΟΣ\u{a0}İ ", "I’m Here", 100);
+        let server = song("b", "rock 'n' roll", "ος i\u{307}", "i'm here", 101);
+        assert!(local.same(&server));
+        assert_eq!(local.tag_key(), server.tag_key());
+        let mut candidates = Candidates::default();
+        for n in 0..3 {
+            candidates.add(&local, n);
+            assert!(candidates.positions(&server).eq(0..=n));
+        }
+        let blank = song("blank", " \u{b}\t", "artist", "album", 100);
+        assert!(blank.tag_key().is_none());
+        assert!(!blank.same(&blank));
     }
 
     #[test]
@@ -486,33 +645,13 @@ mod tests {
     }
 
     #[test]
-    fn merged_finds_the_first_match_and_tracks_the_current_copy() {
-        let first = Song { music_brainz_id: Some(" MB-1 ".into()), ..song("a", "One", "A", "B", 300) };
-        let second = song("b", "Two", "A", "B", 300);
-        // The device copy matches the second song by tags but the first by recording.
-        let device = Song {
-            source: Some("local".into()), music_brainz_id: Some("mb-1".into()), path: Some(r"C:\Music\01.flac".into()), size: 100, suffix: "FLAC".into(),
-            ..song("file", "Two", "A", "B", 300)
-        };
-        // Its file is now a match, and once the server replaces it the old recording no longer is.
-        let server = Song { path: Some("Music/01.flac".into()), size: 100, suffix: "flac".into(), ..song("server", "", "", "", 0) };
-        let again = Song { id: "again".into(), ..first.clone() };
-        let result = merged(vec![
-            Sourced { kind: Service, items: vec![first, second] },
-            Sourced { kind: Device, items: vec![device] },
-            Sourced { kind: Library, items: vec![server, again] },
-        ]);
-        assert_eq!(ids(&result), ["server", "b", "again"]);
-    }
-
-    #[test]
-    fn merged_albums_find_releases_even_with_different_names() {
-        let release = |name: &str, id: &str| Album { name: name.into(), artist: "Air".into(), music_brainz_id: Some(id.into()), ..Default::default() };
-        let result = merged(vec![
-            Sourced { kind: Service, items: vec![release("Moon Safari", "A"), release("Moon Safari", "B")] },
-            Sourced { kind: Library, items: vec![release("Moon Safari (Deluxe)", " a ")] },
-        ]);
-        assert_eq!(result.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Moon Safari (Deluxe)", "Moon Safari"]);
+    fn merged_lists_find_changed_tags_and_keep_the_first_matching_position() {
+        let file = Song { path: Some("home/song.flac".into()), size: 77, source: Some("files".into()), ..song("f", "File", "A", "B", 300) };
+        let server = Song { source: Some("nd".into()), title: "Server".into(), id: "s".into(), music_brainz_id: Some("Recording".into()), ..file.clone() };
+        let alt = Song { music_brainz_id: Some("recording".into()), ..song("a", "Different", "X", "Y", 301) };
+        let other = Song { music_brainz_id: Some("other".into()), id: "b".into(), ..server.clone() };
+        let songs = merged(vec![Sourced { kind: Device, items: vec![file] }, Sourced { kind: Library, items: vec![server, alt, other] }]);
+        assert_eq!(ids(&songs), ["s", "b"]);
     }
 
     /// A list across sources is read a page at a time, each source on from where it stopped: in the list's
@@ -633,6 +772,29 @@ mod tests {
     }
 
     #[test]
+    fn file_matches_without_shared_tags_still_work_for_custom_items() {
+        #[derive(Clone)]
+        struct Track {
+            title: &'static str,
+            file: &'static str,
+        }
+        impl OneItem for Track {
+            fn held(&self, source: SourceKind) -> SourceKind { source }
+            fn same(&self, other: &Self) -> bool { self.file == other.file }
+            fn likeness(&self) -> String { self.title.to_owned() }
+            fn id(&self) -> &str { self.title }
+            fn source(&self) -> &Option<String> { &None }
+        }
+        let lists = vec![
+            Sourced { kind: Device, items: vec![Track { title: "Local", file: "01.flac" }] },
+            Sourced { kind: Library, items: vec![Track { title: "Server", file: "01.flac" }] },
+        ];
+        let result = merged(lists);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].title, "Server");
+    }
+
+    #[test]
     fn a_long_list_merges_without_comparing_every_pair() {
         // A library's artists from two sources: comparing each with all those before took minutes.
         thread_local!(static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
@@ -646,6 +808,7 @@ mod tests {
                 COMPARED.set(COMPARED.get() + 1);
                 self.0.same(&other.0)
             }
+            const INDEXED: bool = true;
             fn likeness(&self) -> String {
                 self.0.likeness()
             }
@@ -660,6 +823,36 @@ mod tests {
         let v = merged(vec![Sourced { kind: Library, items: artists("l", 0) }, Sourced { kind: Device, items: artists("d", 1000) }]);
         assert_eq!(v.len(), 3000);
         assert_eq!(COMPARED.get(), 1000, "only the artists both have");
+    }
+
+    #[test]
+    fn merged_finds_the_first_match_and_tracks_the_current_copy() {
+        let first = Song { music_brainz_id: Some(" MB-1 ".into()), ..song("a", "One", "A", "B", 300) };
+        let second = song("b", "Two", "A", "B", 300);
+        // The device copy matches the second song by tags but the first by recording.
+        let device = Song {
+            source: Some("local".into()), music_brainz_id: Some("mb-1".into()), path: Some(r"C:\Music\01.flac".into()), size: 100, suffix: "FLAC".into(),
+            ..song("file", "Two", "A", "B", 300)
+        };
+        // Its file is now a match, and once the server replaces it the old recording no longer is.
+        let server = Song { path: Some("Music/01.flac".into()), size: 100, suffix: "flac".into(), ..song("server", "", "", "", 0) };
+        let again = Song { id: "again".into(), ..first.clone() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![first, second] },
+            Sourced { kind: Device, items: vec![device] },
+            Sourced { kind: Library, items: vec![server, again] },
+        ]);
+        assert_eq!(ids(&result), ["server", "b", "again"]);
+    }
+
+    #[test]
+    fn merged_albums_find_releases_even_with_different_names() {
+        let release = |name: &str, id: &str| Album { name: name.into(), artist: "Air".into(), music_brainz_id: Some(id.into()), ..Default::default() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![release("Moon Safari", "A"), release("Moon Safari", "B")] },
+            Sourced { kind: Library, items: vec![release("Moon Safari (Deluxe)", " a ")] },
+        ]);
+        assert_eq!(result.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Moon Safari (Deluxe)", "Moon Safari"]);
     }
 
     #[test]

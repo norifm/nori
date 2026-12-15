@@ -464,7 +464,9 @@ class Library(
     suspend fun libraryFacets(albums: Boolean): dev.nori.music.ffi.library.LibraryFacets =
         withContext(Dispatchers.IO) { core.libraryFacets(albums) }
 
-    suspend fun sync(): IngestStats = withContext(Dispatchers.IO) { lifted { client.syncLibrary() } }.also { stats ->
+    suspend fun sync(automatic: Boolean = false): IngestStats = withContext(Dispatchers.IO) {
+        lifted { if (automatic) client.syncAutomatic(false) else client.syncLibrary() }
+    }.also { stats ->
         if (stats != indexed) {
             indexed = stats
             _indexVersion.update { it + 1 }

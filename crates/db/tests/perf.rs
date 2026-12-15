@@ -49,6 +49,24 @@ fn step(name: &str, f: impl FnOnce()) {
     println!("perf: {name:<18} {:8.1} ms", t.elapsed().as_secs_f64() * 1000.0);
 }
 
+/// Server sync commits each page separately and may see the same page again.
+#[test]
+#[ignore]
+fn paged_index_perf() {
+    let dir = nori_testdir::TempDir::new("db-pages-perf");
+    let path = dir.join("pages.db").to_string_lossy().into_owned();
+    let mut c = nori_db::open(&path, "s").unwrap();
+    let (_, _, songs) = library(None);
+    for label in ["paged index", "paged unchanged"] {
+        step(label, || {
+            for page in songs.chunks(500) {
+                nori_db::index(&mut c, &[], &[], page).unwrap();
+            }
+        });
+        assert_eq!(nori_db::count(&c, nori_db::ItemKind::Song).unwrap() as usize, songs.len());
+    }
+}
+
 #[test]
 #[ignore]
 fn index_perf() {

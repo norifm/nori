@@ -112,9 +112,10 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         flush(core, &mut batch, read, of, &mut progress)?;
         turn(read).await;
     }
+    let mut rematcher = scan::Rematcher::new(std::mem::take(&mut plan.gone));
     for found in std::mem::take(&mut plan.new) {
         batch.push(match read_file(files, &found.path) {
-            Some(r) => match scan::rematch(&mut plan.gone, r.fingerprint) {
+            Some(r) => match rematcher.take(r.fingerprint) {
                 Some(row) => Kept::Moved { row, found, read: r },
                 None => Kept::New { found, read: r },
             },
@@ -127,7 +128,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         flush(core, &mut batch, read, of, &mut progress)?;
         turn(read).await;
     }
-    batch.extend(plan.gone.iter().map(|k| Kept::Dropped { row: k.row }));
+    batch.extend(rematcher.into_remaining().map(|k| Kept::Dropped { row: k.row }));
     keep(core, std::mem::take(&mut batch))?;
     let pictures: Vec<String> = of_kind(FileKind::Picture).map(|f| f.path.clone()).collect();
     let mut playlists: Vec<DevicePlaylist> = of_kind(FileKind::Playlist)
@@ -307,11 +308,11 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     }
     let mut c = core.db.lock();
     let sealed = sealed(&c)?;
-    let has = |kind: db::ItemKind, id: &str| sealed.contains(&(kind as i64, id.to_string()));
+    let has = |kind: db::ItemKind, id: &str| sealed.get(&(kind as i64)).is_some_and(|ids| ids.contains(id));
     lib.songs.iter_mut().for_each(|s| s.starred = has(db::ItemKind::Song, &s.id));
     lib.albums.iter_mut().for_each(|a| a.starred = has(db::ItemKind::Album, &a.id));
     lib.artists.iter_mut().for_each(|a| a.starred = has(db::ItemKind::Artist, &a.id));
-    let kept: HashSet<i64> = db::index(&mut c, &lib.artists, &lib.albums, &lib.songs)?.into_iter().collect();
+    let kept: HashSet<i64> = core.index_page(&mut c, &lib.artists, &lib.albums, &lib.songs)?.into_iter().collect();
     db::prune(&mut c, &kept)?;
     // A seal goes with its item: a file's row number, a song's id, is given again once the file is gone.
     c.execute("DELETE FROM local_sealed WHERE server=sid() AND NOT EXISTS (SELECT 1 FROM items i WHERE i.server=local_sealed.server AND i.kind=local_sealed.kind AND i.id=local_sealed.id)", [])?;
@@ -326,9 +327,14 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     Ok(failed.get())
 }
 
-/// The items sealed now, by kind and id.
-fn sealed(c: &Connection) -> rusqlite::Result<HashSet<(i64, String)>> {
+/// The items sealed now, grouped by kind.
+fn sealed(c: &Connection) -> rusqlite::Result<HashMap<i64, HashSet<String>>> {
     let mut st = c.prepare_cached("SELECT kind, id FROM local_sealed WHERE server=sid()")?;
-    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    rows.collect()
+    let mut out: HashMap<i64, HashSet<String>> = HashMap::new();
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (kind, id) = row?;
+        out.entry(kind).or_default().insert(id);
+    }
+    Ok(out)
 }

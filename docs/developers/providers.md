@@ -150,7 +150,9 @@ ignore late responses for it.
 
 A full sync can cost about 100 requests for 50,000 tracks. Use `Client::sync_due` when the app
 returns to the foreground or playback fails. The host checks from `in_sight` and the engine
-error handler. Android uses `Nori.syncWhenDue`.
+error handler. Android uses `Nori.syncWhenDue`. Call `Client::sync_automatic` for these checks.
+A group can rescan files without walking every server. Offline or on a metered network, that
+rescan uses the existing server indexes. An explicit refresh uses `Client::sync_library` for all members.
 
 For indexed servers, compare `library_state` against the value in `kv` from the start of the
 last full sync. Skip checks during sync and on metered networks. Check at most once an hour,
@@ -258,8 +260,9 @@ downloads, pending writes, scrobbling, caches and connection options stay with t
 The group owns the listening session, queue, mixes, Home layout, recent searches and nori
 playlists. `browse::group_rules` combines member capabilities.
 
-The group has no index of its own. `Core::indexed_rows` reads the member indexes, including
-separate copies of a song when both sources have it. `Core::members_found` merges local search
+The group reads its members' indexes. `Core::indexed_song_rows` keeps the server song and
+omits its confirmed local copy. Unmatched files stay visible. A standalone local profile
+still lists every file. `Core::members_found` merges local search
 results. Offline search ends there (`SearchSession::typed_offline`). Home reads favorites through
 `Client::mix_favourites_stored` and `mix_favourites_refresh`. Car lists use
 `Client::cached_or_fetched_merged`.
@@ -291,15 +294,36 @@ server.
 - `Client::file_of` falls back to `Client::copy_file`, so both players open the file as they open
   a local song, and `precache_targets` skips it. A file gone since the last scan (an unplugged
   drive) doesn't count, and the song streams.
+- When a group plays a local folder or playlist entry directly, look up its confirmed server
+  match for now playing and scrobbling. Respect both profiles' scrobbling preferences. Keep
+  unmatched files and plays from a standalone local profile local.
 - Match files to songs with `OneItem::same` ([One copy of an item](#one-copy-of-an-item)).
   `merged::file_ending` counts the trailing folders two paths share: a server gives the path inside
   its library (gonic starts it with its own name for the library folder), a device the full path.
   Accept a pair only when neither side shares more of its path with another candidate. Leave a song
   or file that could still be several unmatched; it streams.
-- Match on the sync thread after each sync (`Client::match_copies_again`), from the members' indexes,
-  and keep the matches in `copy_matches`, writing only the rows that changed. The player looks a song
-  up there, so a song plays from its file from the moment the group opens, and the engine logs
-  "… opens from its file".
+- `Client::match_copies_again` reuses the previous result while the source IDs, roles and song revisions
+  agree. Update the revision with changes to matching fields, additions and removals, including
+  changes made while the group is closed. Store the song count and row range in the same
+  transaction. For older indexes, collect them during the normal end-of-sync check for
+  removed songs. Until then, query the rows directly.
+- On the first sync of a server and folder, retain just file sizes, filenames, formats
+  and recording IDs until both imports finish. Use a hash to find candidates, then
+  verify the exact fields and reject duplicate keys on either side. Native builds
+  can split a large scan across existing connections to the same SQLite WAL database
+  and open temporary read-only connections for additional slices. The web client
+  uses one reader. Verify both revisions again before saving the result. If the
+  temporary buffers fill up, use the database matcher.
+- SQLite can also prove a partial mirror directly when every song on one side has a
+  unique file match. A match on size, format and filename beats
+  a tag-only match. Ties and conflicting recording IDs still follow the full matching rules.
+  For a verified mirror, use the size index in both directions at playback and keep no
+  individual pairs. Otherwise store the resolved pairs in `copy_matches`. The revision
+  records the last inserted row so additions can be checked against the other library
+  in either sync order. An edit or deletion invalidates that cursor.
+- Save the matching revisions and counts alongside the pairs in one transaction. `copy_rows`
+  stores whichever set of local row IDs is smaller, matched or unmatched. A full mirror needs
+  no rows there. Until the revisions agree, browse all songs so a stale match cannot hide a file.
 
 ### From 1.2.1
 
@@ -548,7 +572,7 @@ different from an empty folder.
 
 ### A sync
 
-`Client::sync_library` runs `providers/local/scan.rs` when the profile opens or the client
+`Client::sync_automatic` runs `providers/local/scan.rs` when the profile opens or the client
 returns to the foreground (`rescans`). Web scans when the user supplies a folder and yields
 periodically so the worker can handle playback. No filesystem watcher runs between scans.
 

@@ -61,6 +61,35 @@ pub(crate) fn shuffled_params(seed: u64) -> [Value; 2] {
 /// (without ANALYZE data) on the expression indexes.
 pub const SONGS: &str = concat!("i.server ", db::in_mixes!(), " AND likelihood(i.kind=2, 0.9)");
 
+/// Keep the same server IDs in mixes, radio and smart playlists as in Songs.
+/// Ignore an old selection while its sources are being opened or reindexed.
+pub(crate) fn songs(c: &Connection) -> rusqlite::Result<std::borrow::Cow<'static, str>> {
+    use db::items::{copy_revisions, CopyView};
+    let Some(view) = CopyView::saved(c)?.filter(|v| v.matched > 0) else { return Ok(SONGS.into()) };
+    let mut members = view.members.clone();
+    copy_revisions(c, &mut members)?;
+    if members != view.members {
+        return Ok(SONGS.into());
+    }
+    let mut local = Vec::new();
+    let mut active = c.prepare_cached("SELECT EXISTS(SELECT 1 FROM temp.sources WHERE server=?1 AND mixes)")?;
+    for member in &members {
+        let Some(id) = &member.source else { return Ok(SONGS.into()) };
+        if !active.query_row([id], |r| r.get::<_, bool>(0))? {
+            return Ok(SONGS.into());
+        }
+        if member.device {
+            local.push(format!("'{}'", id.replace('\'', "''")));
+        }
+    }
+    let devices = local.join(", ");
+    match view.local_rows() {
+        Some(rows) => Ok(format!("{SONGS} AND (i.server NOT IN ({devices}) OR {rows})").into()),
+        // Omit fully mirrored members from the source lookup itself.
+        None => Ok(format!("i.server IN (SELECT sid() UNION ALL SELECT server FROM temp.sources WHERE mixes AND server NOT IN ({devices})) AND likelihood(i.kind=2, 0.9)").into()),
+    }
+}
+
 struct Cand {
     song: Song,
     plays: u32,
@@ -89,9 +118,10 @@ fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, ord
         Order::Plays => "s.plays DESC, s.heard_ms_total DESC, i.rowid".to_string(),
     };
     args.push(Value::Integer(n as i64));
+    let songs = songs(c)?;
     let sql = format!(
         "SELECT coalesce(s.plays,0), coalesce(s.skips,0), coalesce(s.taste,0), coalesce(s.last_played_ms,0), {} FROM {from}
-         WHERE {SONGS} AND {cond} AND NOT EXISTS(SELECT 1 FROM mix_excluded e WHERE e.server=i.server AND e.song_id=i.id) ORDER BY {order} LIMIT ?{}",
+         WHERE {songs} AND {cond} AND NOT EXISTS(SELECT 1 FROM mix_excluded e WHERE e.server=i.server AND e.song_id=i.id) ORDER BY {order} LIMIT ?{}",
         db::items::SONG,
         args.len()
     );

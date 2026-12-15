@@ -150,11 +150,21 @@ impl Core {
         Ok(merged_found(found))
     }
 
+    /// A group made entirely of indexed libraries can count each matched song once even
+    /// when a server is offline. Keep live answers for groups with an unindexed service.
+    pub(crate) fn copies_cover_genres(&self) -> bool {
+        self.copy_view().is_some() && self.others().iter().all(|(_, c)| c.core.rules().indexed)
+    }
+
+    pub(crate) fn has_indexed_song(&self) -> crate::Result<bool> {
+        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=2)", [], |r| r.get(0))?)
+    }
+
     /// Whether the profile or any of its other sources keeps an offline index that has not been filled yet.
     pub fn any_empty_index(&self) -> bool {
         let empty = |c: &Core| {
             let r = c.rules();
-            r.indexed && !r.rescans && c.index_size().map_or(true, |s| s.songs == 0)
+            r.indexed && !r.rescans && !c.has_indexed_song().unwrap_or(false)
         };
         (!self.is_group() && empty(self)) || self.others().into_iter().any(|(_, c)| empty(&c.core))
     }
@@ -307,6 +317,16 @@ fn from_offset(first: &Read, offset: u32) -> Read {
 }
 
 impl Client {
+    /// Avoid fetching and merging every member's genres when the index already knows
+    /// which songs belong in the group. Fall back to the providers on a read error.
+    fn indexed_genres(&self, read: &Read) -> Option<Page> {
+        if !matches!(read, Read::GenreList) || !self.core.copies_cover_genres() {
+            return None;
+        }
+        let rows = self.core.indexed_song_rows();
+        crate::providers::local::reads::genres(&self.core.db.lock(), &rows).ok().map(|v| Page::Genres { v })
+    }
+
     /// The sources' pages of one list read as one page ([`merged_pages`]); the playlists of nori's own
     /// first among the playlists.
     fn merged_page(&self, read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
@@ -377,6 +397,10 @@ impl Client {
     /// [`Client::read_each`] over every source of a list read: the pages kept, merged, then the merged
     /// pages once a source answered anew. An error only when no source has anything to show.
     pub(crate) async fn read_each_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut each: impl FnMut(Page)) -> NetResult<()> {
+        if let Some(page) = self.indexed_genres(&read) {
+            each(page);
+            return Ok(());
+        }
         if let Some((first, offset, size)) = album_pages(&read) {
             each(self.albums_merged(first, offset, size, others).await?);
             return Ok(());
@@ -425,6 +449,9 @@ impl Client {
     /// failed.
     pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut preview: Option<impl FnMut(Page)>) -> NetResult<Page> {
         use futures_util::{future::{select, Either}, StreamExt};
+        if let Some(page) = self.indexed_genres(&read) {
+            return Ok(page);
+        }
         if let Some((first, offset, size)) = album_pages(&read) {
             return self.albums_merged(first, offset, size, others).await;
         }
@@ -481,6 +508,9 @@ impl Client {
 
     /// What this device keeps of `read`: of a list read, every source's kept page merged.
     pub(crate) fn read_kept(&self, read: Read) -> NetResult<Option<Page>> {
+        if let Some(page) = self.indexed_genres(&read) {
+            return Ok(Some(page));
+        }
         let others = self.others_for(&read);
         let own = self.read_stored(read.clone())?.page;
         if others.is_empty() {

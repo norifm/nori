@@ -546,16 +546,23 @@ impl Client {
     /// that source's profile tells it what plays and its rules let it count plays. A song of a source the
     /// profile no longer has is told nowhere.
     async fn tell_source(&self, song: &Song, counted_at: Option<i64>) {
-        let other = match song.source.as_deref() {
+        let source = song.source.as_deref();
+        let matched = match source {
+            Some(id) if self.core.source(id).is_some_and(|c| c.core.holds() == nori_library::merged::SourceKind::Device) => self.server_of_file(id, &song.id),
+            _ => None,
+        };
+        let target = matched.as_ref().and_then(|key| key.source.as_deref()).or(source);
+        let id = matched.as_ref().map_or(&song.id, |key| &key.id);
+        let other = match target {
             None => None,
             Some(id) => match self.core.source(id) {
-                Some(c) => Some((id.to_string(), c)),
+                Some(c) => Some(c),
                 None => return,
             },
         };
-        let client = other.as_ref().map_or(self, |(_, c)| &**c);
-        let off = self.settings().in_effect(|p| match &other {
-            Some((id, _)) => p.servers.iter().find(|s| s.id == *id).is_some_and(|s| s.scrobble_off),
+        let client = other.as_deref().unwrap_or(self);
+        let off = self.settings().in_effect(|p| match target {
+            Some(id) => p.servers.iter().any(|s| (s.id == id || Some(s.id.as_str()) == source) && s.scrobble_off),
             None => p.active_server().is_some_and(|s| s.scrobble_off),
         });
         if off || !client.core.rules().scrobbles {
@@ -563,13 +570,13 @@ impl Client {
         }
         match counted_at {
             Some(at) => {
-                if let Err(e) = client.write(Write::Scrobble { id: song.id.clone(), submission: true, time_ms: Some(at) }).await {
+                if let Err(e) = client.write(Write::Scrobble { id: id.clone(), submission: true, time_ms: Some(at) }).await {
                     crate::alog::info(&format!("scrobble: {e}"));
                 }
             }
             // Asked, not queued: replayed later it would no longer be true.
             None => {
-                match client.read_now(Read::NowPlaying { id: song.id.clone() }).await {
+                match client.read_now(Read::NowPlaying { id: id.clone() }).await {
                     Err(e) => crate::alog::info(&format!("now playing: {e}")),
                     // The server is reachable again, even if the previous track was skipped.
                     Ok(_) => {

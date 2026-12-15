@@ -811,7 +811,7 @@ impl Handle {
     /// Fills the offline index from the server, on a thread of its own: its pages are written between
     /// requests, which would hold up the session's other tasks.
     pub fn sync(&self) {
-        self.sync_saying(true);
+        self.sync_saying(true, false);
     }
 
     /// Syncs the offline index without a word when the server's library changed since its last sync
@@ -823,7 +823,7 @@ impl Handle {
         let me = self.clone();
         self.run(async move {
             if me.client.sync_due().await {
-                me.sync_saying(false);
+                me.sync_saying(false, true);
             }
         });
     }
@@ -831,11 +831,13 @@ impl Handle {
     /// Reads a library of files again ([`ProfileRules::rescans`]): only what changed is read, and it is
     /// said only when it fills an empty library or fails. How far it is: [`Session::sync_progress`].
     fn rescan(&self) {
-        self.sync_saying(self.core.index_size().map_or(true, |s| s.songs == 0));
+        if !self.syncing() {
+            self.sync_saying(self.core.index_size().map_or(true, |s| s.songs == 0), true);
+        }
     }
 
     /// [`Session::sync`], its start and end noted or not; followed either way ([`Said::Syncing`]).
-    fn sync_saying(&self, said: bool) {
+    fn sync_saying(&self, said: bool, automatic: bool) {
         use std::sync::atomic::Ordering;
         self.syncs.fetch_add(1, Ordering::AcqRel);
         (self.out)(Said::Syncing);
@@ -845,7 +847,7 @@ impl Handle {
             if said {
                 out(Said::Note(Note::Indexing));
             }
-            let synced = block_on(me.client.sync_library());
+            let synced = if automatic { block_on(me.client.sync_automatic(me.offline)) } else { block_on(me.client.sync_library()) };
             me.syncs.fetch_sub(1, Ordering::AcqRel);
             out(Said::Syncing);
             match synced {

@@ -206,7 +206,7 @@ impl Core {
     /// Library sync: indexes a search3 page; how many of each it lists, and the index rows it filled.
     pub(crate) fn ingest_search(&self, body: Vec<u8>) -> Result<(IngestStats, Vec<i64>)> {
         let f = wire::found(&body)?;
-        let rows = crate::db::index(&mut self.db.lock(), &f.artists, &f.albums, &f.songs)?;
+        let rows = self.index_page(&mut self.db.lock(), &f.artists, &f.albums, &f.songs)?;
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 

@@ -11,7 +11,7 @@ use nori_model::model::Song;
 use nori_model::{ItemKey, Keyed};
 use rusqlite::{types::Value, Connection};
 
-use super::{affinity, artist_key, instant, pool, spread, text, Order, Rng, SONGS};
+use super::{affinity, artist_key, instant, pool, spread, text, Order, Rng};
 use crate::browse::DAY_MS;
 
 /// A seed's own artist weighs as much as the artist most similar to it.
@@ -243,7 +243,8 @@ pub struct LibraryArtists(HashMap<String, String>);
 
 impl LibraryArtists {
     pub fn read(c: &Connection) -> rusqlite::Result<LibraryArtists> {
-        let sql = format!("SELECT DISTINCT i.artist, i.artist_id FROM items i WHERE {SONGS} AND i.artist_id IS NOT NULL");
+        let songs = super::songs(c)?;
+        let sql = format!("SELECT DISTINCT i.artist, i.artist_id FROM items i WHERE {songs} AND i.artist_id IS NOT NULL");
         let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut by_name: HashMap<String, String> = HashMap::new();
@@ -274,7 +275,8 @@ pub fn songs_of(c: &Connection, recordings: &[Recording]) -> rusqlite::Result<Ve
             return Ok(Vec::new());
         }
         let marks = (1..=args.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
-        let sql = format!("SELECT {} FROM items i WHERE {SONGS} AND {cond} IN ({marks})", db::items::SONG);
+        let songs = super::songs(c)?;
+        let sql = format!("SELECT {} FROM items i WHERE {songs} AND {cond} IN ({marks})", db::items::SONG);
         let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
         db::decoded(rows, "recordings")

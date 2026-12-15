@@ -84,7 +84,7 @@ const ASIDE_KEY: &str = "repair.aside";
 
 /// Tables a sync, a scan or playing fills again: the library index and its search, cached reads, song
 /// analysis, the server's play history and the AutoEQ list.
-const REFILLS: [&str; 7] = ["items", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
+const REFILLS: [&str; 9] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
 const READ_AT_OPEN: [&str; 6] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "downloads"];
@@ -454,6 +454,10 @@ fn write(c: &Connection, salvage: &Salvage, aside: Option<&str>) -> rusqlite::Re
             alog::info(&format!("db: {left_out} rows of {} could not be written back", t.name));
             short.push(t.name.as_str());
         }
+    }
+    // File matches refer to rowids in the discarded index.
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('kv') WHERE name='key')", [], |r| r.get::<_, bool>(0))? {
+        tx.execute("DELETE FROM kv WHERE key IN (?1, ?2)", [crate::items::COPY_VIEW, crate::SONG_REVISION])?;
     }
     // The index of a file from before `local_sealed` (1.2.1) keeps a local profile's seals: they are
     // kept apart as the app keeps them now, and the index goes, to be filled again.

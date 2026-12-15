@@ -2,3 +2,4 @@
 
 mod perf;
 mod repair;
+mod song_decode;

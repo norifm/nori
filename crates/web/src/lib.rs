@@ -950,7 +950,7 @@ impl Nori {
     pub async fn sync_index(&self) -> Result<(), JsValue> {
         let Some(client) = self.client() else { return Ok(()) };
         if client.core().any_empty_index() || client.sync_due().await {
-            client.sync_library().await.map_err(net_error)?;
+            client.sync_automatic(false).await.map_err(net_error)?;
         }
         Ok(())
     }
