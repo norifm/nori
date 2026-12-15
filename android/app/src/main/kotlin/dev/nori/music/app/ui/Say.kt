@@ -1664,7 +1664,7 @@ class Say(private val r: Resources) {
 
     // ---- listening stats ----
 
-    /** A period the stats can cover, as its chip names it. */
+    /** A time range on the listening page. */
     fun statsPeriod(p: StatsPeriod): String = r.getString(
         when (p) {
             StatsPeriod.WEEK -> R.string.stats_week
@@ -1673,18 +1673,20 @@ class Say(private val r: Resources) {
             StatsPeriod.ALL_TIME -> R.string.stats_all_time
         },
     )
-    /** Whose plays the stats can count, as its chip names it. */
+    /** Whose plays the stats can count, as the source selector names it. */
     fun statsSource(s: StatsSource): String = r.getString(
         when (s) {
             StatsSource.DEVICE -> R.string.stats_this_device
             StatsSource.SERVER_ACCOUNT -> R.string.stats_all_devices
         },
     )
-    /** Under the play count: "plays · 12:34:56 listened"; the server knows no time listened. */
-    fun statsHeadline(p: StatsPage): String = when (p.source) {
-        StatsSource.DEVICE -> r.getString(R.string.stats_headline, Fmt.duration(p.stats.listenedMs / 1000))
-        StatsSource.SERVER_ACCOUNT -> r.getString(R.string.stats_server_headline)
+    fun statsPlays(n: UInt): String {
+        val counts = java.text.NumberFormat.getIntegerInstance(resources.configuration.locales[0])
+        return r.getQuantityString(R.plurals.stats_plays, n.toInt(), counts.format(n.toLong()))
     }
+
+    fun statsTime(p: StatsPage): String = r.getString(R.string.stats_time, Fmt.duration(p.stats.listenedMs / 1000))
+
     /** What the server account's figures are, or why they are missing or old. */
     fun statsServerNote(h: ServerHistory?): String = r.getString(
         when (h) {
@@ -1693,24 +1695,19 @@ class Say(private val r: Resources) {
             ServerHistory.CURRENT, null -> R.string.stats_server_since
         },
     )
-    /** "Most around 21:00, mostly on Fridays"; null (and no chart) when nothing was played. */
-    fun statsHabit(p: StatsPage): String? {
-        val hour = p.busiestHour?.toInt() ?: return null
-        val day = p.busiestWeekday?.toInt() ?: return r.getString(R.string.stats_habit, hour)
-        return r.getString(R.string.stats_habit_day, hour, r.getStringArray(R.array.stats_weekdays)[day])
-    }
-    /** The tiles under the headline, in the core's rows of three: a number and what it counts. */
-    fun statsTiles(p: StatsPage): List<Pair<String, String>> = p.tiles.map { t ->
-        t.value.toString() to r.getString(
-            when (t.kind) {
-                StatKind.SONGS -> R.string.stat_songs
-                StatKind.ARTISTS -> R.string.stat_artists
-                StatKind.ALBUMS -> R.string.stat_albums
-                StatKind.SKIPS -> R.string.stat_skips
-                StatKind.ACTIVE_DAYS -> R.string.stat_active_days
-                StatKind.DAY_STREAK -> R.string.stat_day_streak
-            },
-        )
+    fun statsHour(hour: Int): String = r.getString(R.string.stats_habit, hour)
+    fun statsDay(day: Int): String = r.getString(R.string.stats_day, r.getStringArray(R.array.stats_weekdays)[day])
+
+    fun statsCount(t: dev.nori.music.ffi.library.StatTile): String {
+        val n = t.value.toInt()
+        return when (t.kind) {
+            StatKind.SONGS -> songs(n)
+            StatKind.ARTISTS -> r.getQuantityString(R.plurals.stat_artists, n, n)
+            StatKind.ALBUMS -> albums(n)
+            StatKind.SKIPS -> r.getQuantityString(R.plurals.stat_skips, n, n)
+            StatKind.ACTIVE_DAYS -> r.getQuantityString(R.plurals.stat_active_days, n, n)
+            StatKind.DAY_STREAK -> r.getQuantityString(R.plurals.stat_day_streak, n, n)
+        }
     }
 
     // ---- about ----

@@ -143,6 +143,26 @@
       "one": "%d song",
       "other": "%d songs"
     },
+    "stat_active_days": {
+      "one": "%d active day",
+      "other": "%d active days"
+    },
+    "stat_artists": {
+      "one": "%d artist",
+      "other": "%d artists"
+    },
+    "stat_day_streak": {
+      "one": "%d-day streak",
+      "other": "%d-day streak"
+    },
+    "stat_skips": {
+      "one": "%d skip",
+      "other": "%d skips"
+    },
+    "stats_plays": {
+      "one": "%s play",
+      "other": "%s plays"
+    },
     "stop_all_text": {
       "one": "%d song that has not finished downloading leaves the queue. Songs already downloaded stay.",
       "other": "%d songs that have not finished downloading leave the queue. Songs already downloaded stay."
@@ -235,6 +255,7 @@
     "%1$s is on %2$s, so it takes only songs from there": "%1$s is on %2$s, so it takes only songs from there",
     "%1$s key": "%1$s key",
     "%1$s left": "%1$s left",
+    "%1$s listened": "%1$s listened",
     "%1$s s": "%1$s s",
     "%1$s signed you out. Sign in again to see your library and likes.": "%1$s signed you out. Sign in again to see your library and likes.",
     "%1$s turned the code down. Scan the one it shows now.": "%1$s turned the code down. Scan the one it shows now.",
@@ -1295,6 +1316,7 @@
     "Most played": "Most played",
     "Most played albums": "Most played albums",
     "Most played songs": "Most played songs",
+    "Most plays on %1$s": "Most plays on %1$s",
     "Motion": "Motion",
     "Mouse": "Mouse",
     "Mouse off: the terminal selects text": "Mouse off: the terminal selects text",
