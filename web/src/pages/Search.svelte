@@ -17,6 +17,7 @@
   import { come, go, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
+  import GenreTile from "../ui/GenreTile.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import Reads from "../ui/Reads.svelte";
@@ -110,12 +111,7 @@
     {#if browse?.genres.length}
       <SectionTitle title={W.librarySections.Genres} href={href("genres")} />
       <div class="genres">
-        {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}
-          <a class="genre" href={href("genre", g.name)}>
-            <span class="art"><Cover src={g.cover} radius="0" /></span>
-            <span class="words"><span class="name clip">{g.name}</span><span class="sub clip">{W.songCount(g.songCount)}</span></span>
-          </a>
-        {/each}
+        {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}<GenreTile genre={g} />{/each}
       </div>
     {/if}
     {#if browse?.decades.length}
@@ -435,47 +431,11 @@
     font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
-  /* A genre as Android's tile: its name in Literata on the surface, a cover of its songs at the end running
-     into the paper; as many columns as the page holds. */
+  /* Genre tiles in as many columns as the page holds. */
   .genres {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 12px;
-  }
-  .genre {
-    position: relative;
-    display: flex;
-    align-items: center;
-    height: 72px;
-    border-radius: var(--r-tile);
-    overflow: hidden;
-    background: var(--surface);
-    border: var(--hairline) solid var(--hair);
-  }
-  .genre:hover {
-    background: color-mix(in srgb, var(--ink) 5%, var(--surface));
-  }
-  .genre .art {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 72px;
-    height: 72px;
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 75%);
-    mask-image: linear-gradient(to right, transparent, #000 75%);
-  }
-  .genre .art :global(.cover) {
-    height: 100%;
-  }
-  .genre .words {
-    position: relative;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    padding: 0 36px 0 14px;
-  }
-  .genre .name {
-    font: 600 17px/22px var(--display);
   }
   .decades {
     flex-wrap: wrap;

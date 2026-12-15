@@ -2,18 +2,17 @@
   // An album's, artist's or playlist's card: its cover with the card's corners (an artist's round, its
   // name under it in the middle), its name and a quiet line under it. A right click opens its menu (with
   // Delete for a playlist the account may change, `editable`). A provider's (`remote`, not in the library
-  // yet) has the cloud before its line, as Android's; one pinned to the All list (`pinned`) the pin, and its
-  // menu offers Pin or Unpin there. Opened, it tells `onopen`.
+  // yet) has the cloud before its line, as Android's. Opened, it tells `onopen`.
   import { itemMark } from "../state/menus";
   import type { Kept, Profile, Whole } from "../state/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
-  let { href, kind, id, cover, title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, pinned, kept, mark, onopen }: { href: string; kind: Whole; id: string; cover?: string; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; pinned?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; onopen?: () => void } = $props();
-  let icon = $derived(remote ? "cloud-download" : pinned ? "pin" : "");
+  let { href, kind, id, cover, title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, kept, mark, onopen }: { href: string; kind: Whole; id: string; cover?: string; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; onopen?: () => void } = $props();
+  let icon = $derived(remote ? "cloud-download" : "");
 </script>
 
-<a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable, pinned)}>
+<a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable)}>
   <Cover src={cover} {round} radius="var(--r-card)" {fallback} {mark} />
   <span class="title" class:clip={!round}>{#if icon && !sub}<Icon name={icon} inline />{/if}{title}</span>
   {#if sub}<span class="sub clip">{#if icon}<Icon name={icon} inline />{/if}{sub}</span>{/if}

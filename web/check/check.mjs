@@ -321,20 +321,31 @@ if (!only || only.includes("lists")) {
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
   await hash("#/library", "all");
   const libraryOrders = await pickOrder("Played", "all");
-  expect(libraryOrders.join() === "Played,Name", "All offers Played and Name");
+  expect(libraryOrders.join() === "Favorites,Played,Most played,Name,Random", "All offers Favorites, Played, Most played, Name and Random");
   await pickOrder("Name", "all");
+  // Each shelf the core sends shows its items in its order, under its section's title.
+  const shelfNames = (section) =>
+    page.$$eval(`section[data-section=${section}] :is(.card .title, .song-shelf .title, .genre .name, .chip)`, (t) => t.map((x) => x.textContent));
   const showsByName = async (reversed) => {
-    const rows = await read({ kind: "library", sort: "name", reversed });
-    const names = await page.$$eval(".grid .card .title", (titles) => titles.map((t) => t.textContent));
+    const shelves = await read({ kind: "library", sort: "name", reversed });
     const arrow = await page.$(`.bar [aria-label="Sort by Name"] use[href="#i-arrow-${reversed ? "down" : "up"}"]`);
-    return arrow && rows.length > 0 && names.length === rows.length && rows.every((r, i) => r[r.item].name === names[i]);
+    const drawn = await Promise.all(shelves.map((s) => shelfNames(s.section)));
+    const named = shelves.map((s) => (s.kind === "decades" ? null : s.items.map((x) => x.title ?? x.name)));
+    return arrow && shelves.length > 0 && shelves.every((s, i) => drawn[i].length === s.items.length && (!named[i] || named[i].every((n, k) => n === drawn[i][k])));
   };
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
   await hash("#/playlists", "playlists");
-  await hash("#/library", "all");
+  // Library itself reopens the section visited last (Playlists): All by its own address.
+  await hash("#/all", "all");
   expect(await showsByName(true), "All remembers Name in reverse after leaving the page");
-  await pickOrder("Played", "all");
+  // A shelf's title opens its section in that section's own order.
+  await page.evaluate(() => (window.nori.page = undefined));
+  await page.click("section[data-section=Albums] .section-title");
+  await page.waitForFunction(() => window.nori.page === "albums", { timeout: 30000 });
+  expect(!(await page.$('.bar [aria-label="Sort by Name"]')), "the Albums shelf opens Albums in its own order");
+  await hash("#/all", "all");
+  await pickOrder("Favorites", "all");
   await hash("#/songs", "songs");
   // Another order first: Title picked while in use would turn it around.
   const orders = await pickOrder("Album");
