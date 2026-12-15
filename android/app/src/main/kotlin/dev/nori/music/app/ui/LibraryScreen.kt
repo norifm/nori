@@ -808,12 +808,9 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
-            item {
-                GroupCard {
-                    decades.forEachIndexed { i, d ->
-                        GroupRow(remember(d.start) { say.decade(d.start.toInt()) }, { nav.decade(d.start.toInt()) }, value = "${d.songCount}", chevron = true, divider = i < decades.lastIndex)
-                    }
-                }
+            items(decades, key = { it.start.toInt() }) { d ->
+                val year = d.start.toInt()
+                NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
             }
         }
     }
