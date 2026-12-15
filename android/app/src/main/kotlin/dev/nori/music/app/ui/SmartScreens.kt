@@ -46,6 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -394,7 +400,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
         LoadBox(s, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { page ->
             val st = page.stats
             val plays = remember(st.plays, say) { say.statsPlays(st.plays) }
-            val habit = remember(page, say) { say.statsHabit(page) }
+            val peak = page.busiestHour?.toInt()
             val fromServer = page.source == StatsSource.SERVER_ACCOUNT
             val warning = fromServer && (server == ServerHistory.UNAVAILABLE || server == ServerHistory.UNREACHED)
             val (music, activity) = remember(page) {
@@ -433,15 +439,23 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                 Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
                 Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
 
-                SectionTitle(say.whenYouListen)
-                Column(Modifier.padding(horizontal = Space.gutter), verticalArrangement = Arrangement.spacedBy(Space.tight)) {
-                    if (habit != null) Text(habit, style = MaterialTheme.typography.bodyMedium)
+                if (peak != null || activity.any { it.value > 0u }) {
+                    SectionTitle(say.whenYouListen)
+                    if (peak != null) {
+                        page.busiestWeekday?.let { day ->
+                            Text(
+                                say.statsDay(day.toInt()), Modifier.padding(horizontal = Space.gutter),
+                                style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        HourChart(page.hours, peak)
+                    }
                     Text(
                         activity.joinToString("  ·  ") { words.statsCount(it) },
+                        Modifier.padding(horizontal = Space.gutter).padding(top = Space.tight),
                         style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
                     )
                 }
-                if (habit != null) HourChart(page.hours, page.busiestHour?.toInt())
 
                 Rankings(say.topArtists, st.topArtists) { t -> Rank(t.name, if (fromServer) "" else duration(t.listenedMs / 1000), t.plays) }
                 Rankings(say.topAlbums, st.topAlbums) { t -> Rank(t.name, "", t.plays, vm.cover(t.coverArt, CoverSize.ROW)) }
@@ -509,42 +523,68 @@ private fun TopCovers(urls: List<String>) {
     }
 }
 
-/** The hours marked under the listening-day chart. */
-private val HOUR_TICKS = listOf("00", "06", "12", "18", "23")
+private val HOUR_TICKS = listOf(0, 6, 12, 18, 23)
 
-/** Twenty-four bars, drawn: the shape of a listening day says more than "most around 20:00" alone. */
 @Composable
-private fun HourChart(perHour: List<Float>, peak: Int?) {
-    val accent = MaterialTheme.colorScheme.primary
-    val bar = MaterialTheme.colorScheme.secondary
-    val dim = bar.copy(alpha = 0.12f)
-    Column(Modifier.padding(horizontal = Space.gutter).padding(top = Space.section)) {
-        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(64.dp)) {
-            val gap = size.width / 24f * 0.32f
-            val w = size.width / 24f - gap
-            perHour.forEachIndexed { h, share ->
-                val x = h * (w + gap) + gap / 2f
-                val tall = (size.height * share).coerceAtLeast(2.dp.toPx())
-                drawRoundRect(
-                    when {
-                        h == peak -> accent
-                        share > 0f -> bar.copy(alpha = 0.32f + 0.38f * share)
-                        else -> dim
-                    },
-                    androidx.compose.ui.geometry.Offset(x, size.height - tall),
-                    androidx.compose.ui.geometry.Size(w, tall), androidx.compose.ui.geometry.CornerRadius(w / 2f, w / 2f),
-                )
-            }
+private fun HourChart(perHour: List<Float>, peak: Int) {
+    val scheme = MaterialTheme.colorScheme
+    val accent = scheme.primary
+    val description = say.statsHour(peak)
+    Column(
+        Modifier.padding(horizontal = Space.gutter).padding(top = Space.tight)
+            .clearAndSetSemantics { contentDescription = description },
+    ) {
+        HourLabels(listOf(peak)) { hour ->
+            Text(hour.toString().padStart(2, '0') + ":00", style = MaterialTheme.typography.titleSmall, color = accent)
         }
-        // The last tick is 23, so equal spacing would put 18 under the previous bar.
-        Layout(content = { HOUR_TICKS.forEach { Caption(it) } }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { children, constraints ->
-            val labels = children.map { it.measure(constraints.copy(minWidth = 0)) }
-            val width = constraints.maxWidth
-            layout(width, labels.maxOf { it.height }) {
-                labels.forEachIndexed { index, label ->
-                    val center = (HOUR_TICKS[index].toInt() + 0.5f) * width / 24
-                    label.place((center - label.width / 2f).toInt().coerceIn(0, width - label.width), 0)
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().padding(vertical = Space.tight).height(62.dp)) {
+            val step = size.width / 24
+            fun x(hour: Int) = (hour + 0.5f) * step
+            fun y(hour: Int) = size.height * (1f - perHour[hour])
+            // Monotone cubic interpolation passes through each hour without adding extra peaks.
+            fun slope(i: Int): Float {
+                if (i == 0 || i == perHour.lastIndex) return 0f
+                val left = y(i) - y(i - 1)
+                val right = y(i + 1) - y(i)
+                return if (left * right > 0f) 2f * left * right / (left + right) else 0f
+            }
+            val line = Path().apply {
+                moveTo(x(0), y(0))
+                for (i in 1 until perHour.size) {
+                    cubicTo(
+                        x(i - 1) + step / 3, y(i - 1) + slope(i - 1) / 3,
+                        x(i) - step / 3, y(i) - slope(i) / 3,
+                        x(i), y(i),
+                    )
                 }
+            }
+            val area = Path().apply {
+                addPath(line)
+                lineTo(x(perHour.lastIndex), size.height)
+                lineTo(x(0), size.height)
+                close()
+            }
+            drawPath(area, Brush.verticalGradient(listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.02f))))
+            drawLine(accent.copy(alpha = 0.3f), Offset(x(peak), 0f), Offset(x(peak), size.height), 1.dp.toPx())
+            drawPath(line, accent, style = Stroke(width = 1.8.dp.toPx()))
+            val high = Offset(x(peak), y(peak))
+            drawCircle(scheme.background, 6.dp.toPx(), high)
+            drawCircle(accent, 4.dp.toPx(), high)
+        }
+        HourLabels(HOUR_TICKS) { Caption(it.toString().padStart(2, '0')) }
+    }
+}
+
+/** Center each label on its hour, keeping midnight and the last hour inside the page. */
+@Composable
+private fun HourLabels(hours: List<Int>, label: @Composable (Int) -> Unit) {
+    Layout(content = { hours.forEach { label(it) } }, modifier = Modifier.fillMaxWidth()) { children, constraints ->
+        val labels = children.map { it.measure(constraints.copy(minWidth = 0)) }
+        val width = constraints.maxWidth
+        layout(width, labels.maxOf { it.height }) {
+            labels.forEachIndexed { index, item ->
+                val center = (hours[index] + 0.5f) * width / 24
+                item.place((center - item.width / 2f).toInt().coerceIn(0, width - item.width), 0)
             }
         }
     }

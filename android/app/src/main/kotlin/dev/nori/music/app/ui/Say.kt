@@ -1695,12 +1695,9 @@ class Say(private val r: Resources) {
             ServerHistory.CURRENT, null -> R.string.stats_server_since
         },
     )
-    /** "Most around 21:00, mostly on Fridays"; null (and no chart) when nothing was played. */
-    fun statsHabit(p: StatsPage): String? {
-        val hour = p.busiestHour?.toInt() ?: return null
-        val day = p.busiestWeekday?.toInt() ?: return r.getString(R.string.stats_habit, hour)
-        return r.getString(R.string.stats_habit_day, hour, r.getStringArray(R.array.stats_weekdays)[day])
-    }
+    fun statsHour(hour: Int): String = r.getString(R.string.stats_habit, hour)
+    fun statsDay(day: Int): String = r.getString(R.string.stats_day, r.getStringArray(R.array.stats_weekdays)[day])
+
     fun statsCount(t: dev.nori.music.ffi.library.StatTile): String {
         val n = t.value.toInt()
         return when (t.kind) {

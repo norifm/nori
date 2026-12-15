@@ -754,7 +754,7 @@
     <string name="stats_server_unavailable">Tu servidor no comparte el historial de escucha. Requiere Navidrome 0.59 o superior e inicio de sesión con contraseña.</string>
     <string name="stats_server_since">Navidrome cuenta las reproducciones desde que se actualizó a 0.59, sin saltos ni tiempo escuchado.</string>
     <string name="stats_habit">Sobre todo hacia las %1$d:00</string>
-    <string name="stats_habit_day">Sobre todo hacia las %1$d:00, más %2$s</string>
+    <string name="stats_day">Escuchas más música %1$s</string>
     <string-array name="stats_weekdays">
         <item>los lunes</item>
         <item>los martes</item>

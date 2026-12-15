@@ -739,7 +739,7 @@
     <string name="stats_server_unavailable">你的伺服器不共享收聽紀錄。需要 Navidrome 0.59 以上版本，並使用密碼登入。</string>
     <string name="stats_server_since">Navidrome 從更新到 0.59 時開始計數，不含略過次數和收聽時長。</string>
     <string name="stats_habit">最常在 %1$d:00 左右</string>
-    <string name="stats_habit_day">最常在 %1$d:00 左右，多在%2$s</string>
+    <string name="stats_day">%1$s聽歌最多</string>
     <string-array name="stats_weekdays">
         <item>週一</item>
         <item>週二</item>
