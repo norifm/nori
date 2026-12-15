@@ -164,28 +164,30 @@ shifted lyrics do not predict the size of the change for a music library.
 ### Transitions
 
 The 22 songs give 462 ordered pairs. Each pass covers 924 transitions across
-the DJ and Smooth styles. The first column starts at
-[#152](https://github.com/norifm/nori/pull/152) rebased on master. The middle
-column uses `eb1ce09e5`. All three columns use audio alone.
+the DJ and Smooth styles, with the word timings held back for scoring.
+The first two runs used the original rebase of
+[#152](https://github.com/norifm/nori/pull/152) and `eb1ce09e5`. The last
+two compare the planner before and after it began leaving room for quiet
+replies at the end of a phrase.
 
-| Measure | Rebased | First pass | Current |
-| --- | ---: | ---: | ---: |
-| Time with competing vocals | 109.25 s | 56.30 s | 24.65 s |
-| Transitions with competing vocals | 84 | 52 | 31 |
-| Starts over 250 ms past the first word | 2 | 0 | 0 |
-| Ends over 250 ms before the last word ends | 99 | 85 | 41 |
-| Pitch still changing at the first word | 18 | 0 | 0 |
-| Beat matches, including layered mixes | 140 | 129 | 129 |
+| Measure | Original rebase | First pass | Before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Time with competing vocals | 109.25 s | 56.30 s | 24.65 s | 3.75 s |
+| Transitions with competing vocals | 84 | 52 | 31 | 10 |
+| Starts over 250 ms past the first word | 2 | 0 | 0 | 0 |
+| Ends over 250 ms before the last word ends | 99 | 85 | 41 | 8 |
+| Pitch still changing at the first word | 18 | 0 | 0 | 0 |
+| Beat matches, including layered mixes | 140 | 129 | 129 | 136 |
 
-From the first pass to the current one, competing time fell in 36 transitions,
-rose in 15 and held steady in 873. The total still fell when we excluded all
-pairs involving any one song. One recording accounted for 31 of the 41 early
-endings. A cut 261 ms early counts even if the last sound is quiet.
+Competing time fell in 22 transitions, rose in four and held steady in 898.
+The largest increase was 200 ms. Excluding all pairs involving any one song
+still left at least 13.60 seconds less competition. The early ending count
+is sensitive to one song. Its last loud hit came 261 ms before the end of
+the annotated word, accounting for 31 of the 41 earlier misses.
 
-Giving the first pass the exact first and last word left 16.75 seconds of
-competition in 23 transitions. Giving the current planner all the reference
-intervals left none by this measure. One transition still ended 308 ms early.
-Beat matches went from 142 to 134.
+With the reference word intervals supplied directly, both versions kept the
+voices apart by this measure. One transition had ended 308 ms early. The
+new planner let that line finish. Beat matches went from 134 to 133.
 
 ### What changes when the app checks the lyrics
 
@@ -197,9 +199,9 @@ kept its audio estimate.
 
 | Supplied timing | Original | All lyrics 1.2 s late |
 | --- | ---: | ---: |
-| Line starts | 10.00 s | 12.70 s |
-| Lines with ends | 1.80 s | 22.95 s |
-| Words | 2.45 s | 20.35 s |
+| Line starts | 10.00 s | 12.75 s |
+| Lines with ends | 1.80 s | 12.35 s |
+| Words | 2.45 s | 9.00 s |
 
 An uncertain offset can leave two singers together even with word times.
 These are estimates of overlap at the mixer. Listening tests on other songs
