@@ -47,6 +47,12 @@
       "one": "%d nagłówek",
       "other": "%d nagłówka"
     },
+    "folders": {
+      "one": "%d folder",
+      "few": "%d foldery",
+      "many": "%d folderów",
+      "other": "%d folderu"
+    },
     "playlist_has_all": {
       "few": "Ma wszystkie %d",
       "many": "Ma wszystkie %d",
@@ -1027,6 +1033,8 @@
     "Finished": "Ukończone",
     "First or last": "Pierwszy lub ostatni",
     "Flat": "Płaski",
+    "Folder order": "Kolejność w folderze",
+    "Folder": "Folder",
     "Folder for new downloads (empty for app storage)": "Folder na nowe pobrania (pusty: pamięć aplikacji)",
     "Folders": "Foldery",
     "Follow the seasons": "Zgodnie z porą roku",
@@ -1450,6 +1458,7 @@
     "No favorites": "Brak ulubionych",
     "No favorites yet · f marks one": "Jeszcze brak ulubionych · f dodaje",
     "No filters found in that text": "W tym tekście nie ma filtrów",
+    "No folders": "Brak folderów",
     "No genres": "Brak gatunków",
     "No group": "Bez grupy",
     "No license text to reproduce.": "Brak tekstu licencji do pokazania.",

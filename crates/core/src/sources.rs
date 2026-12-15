@@ -191,6 +191,7 @@ fn lists(read: &Read) -> bool {
             | Read::AlbumsByYear { .. }
             | Read::FavouriteAlbums { .. }
             | Read::ArtistIndex
+            | Read::FolderIndex
             | Read::PlaylistList
             | Read::StarredItems
             | Read::GenreList
@@ -227,6 +228,7 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
         }
         Page::AlbumPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Album, v.album.id.as_str(), Some(source.into()))),
         Page::ArtistPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Artist, v.artist.id.as_str(), Some(source.into()))),
+        Page::DirectoryPage { v } => v.folders.iter_mut().for_each(|f| f.of_source(source)),
         _ => {}
     }
     page
@@ -235,7 +237,7 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
 /// The sources' pages of one list read as one page; None when none came. Artists are sorted by name,
 /// the rest keep each source's order, the profile's own first. Album lists read a page at a time are
 /// [`Client::albums_merged`]'s.
-fn merged_pages(pages: Vec<Sourced<Page>>) -> Option<Page> {
+fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
     fn each<T>(pages: Vec<Sourced<Page>>, take: impl Fn(Page) -> Vec<T>) -> Vec<Sourced<Vec<T>>> {
         pages.into_iter().map(|p| Sourced { kind: p.kind, items: take(p.items) }).collect()
     }
@@ -243,7 +245,12 @@ fn merged_pages(pages: Vec<Sourced<Page>>) -> Option<Page> {
     Some(match &first.items {
         Page::Albums { .. } => Page::Albums { v: merged(each(pages, Page::albums)) },
         Page::Artists { .. } => {
-            let mut v = merged(each(pages, |p| if let Page::Artists { v } = p { v } else { Vec::new() }));
+            // Each source's folder tree is its own: same-named roots from two sources stay distinct.
+            let mut v = if matches!(read, Read::FolderIndex) {
+                pages.into_iter().flat_map(|p| if let Page::Artists { v } = p.items { v } else { Vec::new() }).collect()
+            } else {
+                merged(each(pages, |p| if let Page::Artists { v } = p { v } else { Vec::new() }))
+            };
             v.sort_by(|a, b| crate::db::natural_cmp(&a.name, &b.name));
             Page::Artists { v }
         }
@@ -302,8 +309,8 @@ fn from_offset(first: &Read, offset: u32) -> Read {
 impl Client {
     /// The sources' pages of one list read as one page ([`merged_pages`]); the playlists of nori's own
     /// first among the playlists.
-    fn merged_page(&self, pages: Vec<Sourced<Page>>) -> Option<Page> {
-        match merged_pages(pages)? {
+    fn merged_page(&self, read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
+        match merged_pages(read, pages)? {
             Page::Playlists { v } => Some(Page::Playlists { v: self.core.mixed_playlists().unwrap_or_default().into_iter().chain(v).collect() }),
             page => Some(page),
         }
@@ -365,7 +372,7 @@ impl Client {
             digests.push(stored.digest);
             latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
         }
-        let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
+        let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(&read, latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
         if let Some(p) = shown(&latest) {
             each(p);
         }
@@ -444,7 +451,7 @@ impl Client {
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
-        match (self.merged_page(pages), failed) {
+        match (self.merged_page(&read, pages), failed) {
             (Some(p), _) => Ok(p),
             (None, Some(e)) => Err(e),
             (None, None) => crate::cache_policy::empty(&read),
@@ -473,7 +480,7 @@ impl Client {
             list.wants(size);
             return Ok(Some(Page::Albums { v: list.page(0, size) }));
         }
-        Ok(self.merged_page(pages.into_iter().flatten().collect()))
+        Ok(self.merged_page(&read, pages.into_iter().flatten().collect()))
     }
 
     /// [`Client::read_refreshed`] of a list read across the sources: the merged page once a source
@@ -2266,5 +2273,60 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(songs.len(), 1);
         assert_eq!(client.file_of(&songs[0].key()).map(|f| f.path), Some(file.to_string_lossy().into_owned()));
+    }
+
+    /// Folder roots list every source without collapsing same-named roots, and opening a member's
+    /// folder stamps its subfolders with that source so drilling further stays in the right member.
+    #[test]
+    fn folders_list_across_sources_and_stamp_subfolders() {
+        let dir = nori_testdir::TempDir::new("sources-folders");
+        let music = dir.join("Music");
+        let sub = music.join("Ambient");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("tone.flac"), nori_local::testing::flac(440.0, &["TITLE=Tone", "ARTIST=Ann", "ALBUM=Sky"], None)).unwrap();
+
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let kinds = crate::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        let core = Core::new(db.clone(), "home".into(), Arc::default()).unwrap();
+        core.use_kinds(kinds);
+        let wire = Arc::new(Fake::default());
+        let home_sv = SavedServer { id: "home".into(), url: "http://home".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        core.configure_profile(home_sv.clone()).unwrap();
+        let local_sv = SavedServer { id: "local".into(), kind: crate::settings::ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
+        core.open_source(db, local_sv, wire.clone(), crate::covers::CoverNet::new()).unwrap();
+        let client = Client::new(core, wire.clone(), crate::covers::CoverNet::new());
+        client.set_profile(crate::net_profile(&home_sv));
+
+        wire.fail(crate::transport::FailureKind::Connect);
+        block(client.sync_library()).unwrap();
+
+        // Both server and local share a root folder named "Music".
+        wire.answer(r#"{"subsonic-response":{"status":"ok","indexes":{"index":[{"name":"M","artist":[{"id":"srv-root","name":"Music"}]}]}}}"#);
+        let mut roots = Vec::new();
+        block(client.clone().read_each(Read::FolderIndex, |p| {
+            if let Page::Artists { v } = p {
+                roots = v;
+            }
+        }))
+        .unwrap();
+        let names: Vec<(&str, Option<&str>)> = roots.iter().map(|f| (f.name.as_str(), f.source.as_deref())).collect();
+        assert_eq!(names.len(), 2, "same-named roots from different sources stay separate: {names:?}");
+        assert!(names.contains(&("Music", None)));
+        assert!(names.contains(&("Music", Some("local"))));
+
+        // Opening the local root returns subfolders stamped with `source = Some("local")`.
+        let local_root = roots.iter().find(|f| f.source.as_deref() == Some("local")).unwrap();
+        let mut listing = None;
+        block(client.clone().read_each_in(local_root.source.clone(), Read::FolderById { id: local_root.id.clone() }, |p| {
+            if let Page::DirectoryPage { v } = p {
+                listing = Some(v);
+            }
+        }))
+        .unwrap();
+        let listing = listing.expect("local root directory");
+        assert_eq!(listing.folders.len(), 1);
+        assert_eq!(listing.folders[0].name, "Ambient");
+        assert_eq!(listing.folders[0].source.as_deref(), Some("local"), "subfolders carry their source");
     }
 }

@@ -302,6 +302,7 @@ fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool,
         Item::Playlist(p) | Item::DownloadedPlaylist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
         Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
         Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
+        Item::Folder(f) => (tags.named(&crate::text::folder_title(&f.name), &f.source), String::new(), String::from("/")),
         Item::Artist(a) | Item::DownloadedArtist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
     };
     let by = match (lead.is_empty(), by.is_empty()) {
@@ -530,7 +531,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     match app.view {
         View::Home => home(f, inner, app, t, focused),
         View::Search => search(f, inner, app, t, focused),
-        View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
+        View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => {
             let body = sections(f, inner, app, t);
             library_section(f, body, app, t, focused);
         }
@@ -758,7 +759,7 @@ fn starred(item: &Item, seals: &Seals, stars: bool) -> bool {
             Item::Artist(a) | Item::DownloadedArtist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
             Item::Song(songs, at) => seals.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
             Item::Playlist(p) => p.starred.is_some_and(|listed| seals.starred(Starrable::Playlist, &p.key(), listed)),
-            Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) => false,
+            Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) | Item::Folder(_) => false,
         }
 }
 
@@ -789,7 +790,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Albums => Reading::Albums,
         View::Artists => Reading::Artists,
         View::Songs => Reading::Songs,
-        View::Genres => Reading::Genres,
+        View::Genres | View::Folders => Reading::Genres,
         _ => Reading::Playlists,
     };
     let (loaded, more, one, many) = match view {
@@ -798,6 +799,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Artists => (state(&l.artists), false, "artist", "artists"),
         View::Songs => (state(&l.songs), l.song_pages.more(), "song", "songs"),
         View::Genres => (state(&l.genres), false, "genre", "genres"),
+        View::Folders => (state(&l.folders), false, "folder", "folders"),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
     };
     use nori_core::browse::{library_sort_direction, sort_way, SortDirection};
@@ -873,6 +875,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
                     View::Albums => Item::Album(albums[k].clone()),
                     View::Artists => Item::Artist(l.artists.ready().map(|v| v[k].clone()).unwrap_or_default()),
                     View::Genres => Item::Genre(l.genres.ready().map(|v| v[k].clone()).unwrap_or_else(|| nori_core::browse::GenreTile { name: String::new(), song_count: 0, cover_art: None })),
+                    View::Folders => Item::Folder(l.folders.ready().map(|v| v[k].clone()).unwrap_or_default()),
                     _ => Item::Playlist(l.playlists.ready().map(|v| v[k].clone()).unwrap_or_default()),
                 };
                 item_line(&item, w, t, starred(&item, seals, stars), false, tags)
@@ -884,6 +887,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Artists => (l.artists_sel, ListRef::Artists),
         View::Songs => (l.songs_sel, ListRef::Songs),
         View::Genres => (l.genres_sel, ListRef::Genres),
+        View::Folders => (l.folders_sel, ListRef::Folders),
         View::All => (l.all_sel, ListRef::All),
         _ => (l.playlists_sel, ListRef::Playlists),
     };
@@ -893,6 +897,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Artists => &mut l.artists_sel,
         View::Songs => &mut l.songs_sel,
         View::Genres => &mut l.genres_sel,
+        View::Folders => &mut l.folders_sel,
         View::All => &mut l.all_sel,
         _ => &mut l.playlists_sel,
     } = sel;
@@ -1278,7 +1283,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
         Page::Artist { .. } | Page::DownloadedArtist { .. } => Reading::Artist,
         Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Import { .. } => Reading::Playlist,
-        Page::Genre { .. } | Page::Decade { .. } => Reading::Songs,
+        Page::Genre { .. } | Page::Decade { .. } | Page::Folder { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
     // star: None when the page has no seal (an album's or artist's where seals are kept, a playlist's
@@ -1301,7 +1306,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Import { review: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Genre { name, songs: Load::Ready(v), .. } => (name.clone(), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
         Page::Decade { start, songs: Load::Ready(v), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
-        Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } => return failed(f, area, t, e),
+        Page::Folder { detail: Load::Ready(d), .. } => (crate::text::folder_title(&d.name), String::new(), crate::text::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()), None),
+        Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } | Page::Folder { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Album { detail: Load::Failed(e), .. } | Page::DownloadedAlbum { detail: Load::Failed(e), .. } | Page::Artist { detail: Load::Failed(e), .. } | Page::DownloadedArtist { detail: Load::Failed(e), .. } | Page::Playlist { detail: Load::Failed(e), .. } | Page::DownloadedPlaylist { detail: Load::Failed(e), .. } => {
             return failed(f, area, t, e);
         }
@@ -1425,6 +1431,17 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         }
         Page::Genre { songs: Load::Ready(songs), sel, .. } | Page::Decade { songs: Load::Ready(songs), sel, .. } => {
             list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
+        }
+        Page::Folder { detail: Load::Ready(d), sel, .. } => {
+            let n = d.folders.len() + d.songs.len();
+            list(f, body, sel, n, ListRef::Page, hits, t, focused, &|i, w| {
+                if i < d.folders.len() {
+                    item_line(&Item::Folder(d.folders[i].clone()), w, t, false, false, tags)
+                } else {
+                    let s = &d.songs[i - d.folders.len()];
+                    song_line(s, &marks, i - d.folders.len() + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), true)
+                }
+            });
         }
         Page::Mix { detail: Load::Ready(m), sel, .. } => {
             let songs = &m.songs;

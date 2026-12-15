@@ -574,13 +574,15 @@ fn album_list_keys_and_clicks() {
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.view, View::Genres);
     key(&mut a, KeyCode::Char(']'));
-    assert_eq!(a.view, View::Genres, "the last stays");
+    assert_eq!(a.view, View::Folders);
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.view, View::Folders, "the last stays");
     // The library's tab opens the section last open.
     a.go(View::Home);
     draw(&mut a, 160, 40);
-    let r = hit_rect(&a, Hit::Tab(View::Genres));
+    let r = hit_rect(&a, Hit::Tab(View::Folders));
     click(&mut a, r.x + 1, r.y);
-    assert_eq!(a.view, View::Genres);
+    assert_eq!(a.view, View::Folders);
 }
 
 /// The library's places are its first row, over the sections' chips, as the phone's: Favorites, Downloads

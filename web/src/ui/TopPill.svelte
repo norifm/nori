@@ -10,6 +10,7 @@
     Playlists: [href("playlists"), "playlist"],
     Genres: [href("genres"), "view-grid"],
     Decades: [href("decades"), "calendar"],
+    Folders: [href("folders"), "folder"],
     Favourites: [href("favorites"), "seal"],
     History: [href("history"), "clock-rotate-right"],
   };

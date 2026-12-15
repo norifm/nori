@@ -13,7 +13,7 @@ use nori_core::mixes::board::{MixLookup, MixSheet, MixTile};
 use nori_core::settings::HomeRow;
 use nori_core::sketch::Reading;
 use nori_core::transport::{block_on, NetError};
-use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
+use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, Directory, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
 
 use crate::session::{read_pages_in, Handle};
 
@@ -49,6 +49,10 @@ pub enum PageAsk {
     Decades,
     /// A decade's songs, by its first year (`Core::decade_songs`).
     Decade(u32),
+    /// The top-level music folders (`Read::FolderIndex`).
+    Folders,
+    /// One folder's subfolders and songs, by id, in the source it comes from (`Read::FolderById`).
+    Folder(String, Option<String>),
     /// The listening history, a page from `after` (None: the newest).
     History(Option<HistoryAfter>),
     /// The listening stats of `source`'s plays in `period`; with `sync`, the server account's new plays are
@@ -85,6 +89,7 @@ impl PageAsk {
             PageAsk::Playlist(id, _) | PageAsk::DownloadedPlaylist { id, .. } => format!("Playlist {id}"),
             PageAsk::Mix(id) => format!("Mix {id}"),
             PageAsk::Decade(start) => format!("Decade {start}"),
+            PageAsk::Folder(id, _) => format!("Folder {id}"),
             PageAsk::HomeRow { row, .. } => format!("HomeRow {row:?}"),
             // The variant's name alone (a list's filter may hold typed words).
             other => format!("{other:?}").split([' ', '(', '{']).next().unwrap_or_default().to_string(),
@@ -96,11 +101,11 @@ impl PageAsk {
     pub fn reading(&self) -> Option<Reading> {
         Some(match self {
             PageAsk::Albums { offset: 0, .. } | PageAsk::HomeRow { offset: 0, .. } => Reading::Albums,
-            PageAsk::Songs { offset: 0, .. } | PageAsk::Genre(_) | PageAsk::Decade(_) => Reading::Songs,
+            PageAsk::Songs { offset: 0, .. } | PageAsk::Genre(_) | PageAsk::Decade(_) | PageAsk::Folder(..) => Reading::Songs,
             PageAsk::Artists => Reading::Artists,
             PageAsk::Playlists => Reading::Playlists,
             PageAsk::Favorites => Reading::Favorites,
-            PageAsk::Genres => Reading::Genres,
+            PageAsk::Genres | PageAsk::Folders => Reading::Genres,
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => Reading::Album,
             PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => Reading::Artist,
             PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. } => Reading::Playlist,
@@ -127,6 +132,10 @@ pub enum PageGot {
     Decades(Vec<Decade>),
     /// A decade's songs.
     Decade(Vec<Song>),
+    /// Top-level music folders.
+    Folders(Vec<Artist>),
+    /// One folder's subfolders and songs.
+    Folder(Box<Directory>),
     History(HistoryPage),
     /// The stats, and how the server account's plays stood when asked for (with `sync`).
     Stats { page: Box<StatsPage>, server: Option<ServerHistory> },
@@ -344,6 +353,8 @@ impl Handle {
             ),
             PageAsk::Decades => each(self.core.browse_decades().map(PageGot::Decades).map_err(PageFailed::Stored)),
             PageAsk::Decade(start) => each(self.core.decade_songs(start).map(PageGot::Decade).map_err(PageFailed::Stored)),
+            PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
+            PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
             PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),
             PageAsk::Stats { period, source, sync } => {
                 let server = sync.then(|| block_on(self.client.server_history_sync()));

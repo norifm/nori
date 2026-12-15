@@ -10,7 +10,7 @@ import { remote } from "./remote.svelte";
 import { go, goItem, href, itemHref, route } from "./route.svelte";
 import { refreshPlaylistSearch } from "./search.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
-import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
+import type { Directory, Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
 /** Picks a playlist for `songs`, or makes a new one with them: offered once the choices are read of the
  * profile open. */
@@ -82,14 +82,82 @@ export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editab
   "data-pinned": pinned === undefined ? undefined : String(pinned),
 });
 
-/** Every item's right click, wherever it is drawn: an element marked by [`itemMark`], or a link to an item's page
- * (titled by its words), opens that item's menu at the pointer. Listened for on the window, before the
- * element's own handlers: a link inside a song's row opens the linked item's menu, not the song's. */
+/** Reads the direct songs of folder `id` (`Read::FolderById`), or notifies if the folder holds none. */
+async function folderSongs(id: string, kept: Kept): Promise<Song[] | null> {
+  const got = await bound(() => read<Directory>({ kind: "folder", id, source: kept.source ?? null }).then(
+    (dir) => ({ songs: dir?.songs ?? [] }),
+    (failed: unknown) => ({ failed }),
+  ));
+  if (!got) return null;
+  const result = got.value;
+  if ("failed" in result) {
+    if (!(result.failed instanceof Elsewhere)) ui.say(W.playlistLoadFailed(result.failed));
+    return null;
+  }
+  if (!result.songs.length) {
+    ui.say(W.nothingToPlay);
+    return null;
+  }
+  return result.songs;
+}
+
+/** A folder's context menu, matching Desktop's and Android's: Play, Shuffle, Play next, Add to queue,
+ * Add to playlist, and Start a jam. */
+export function folderMenu(id: string, title: string, at: Anchor, kept: Kept) {
+  const withSongs = (run: (songs: Song[]) => unknown) => () =>
+    void folderSongs(id, kept).then((songs) => (songs ? run(songs) : undefined));
+  ui.menu(
+    { title },
+    [[
+      ...(!remote.jam?.guest ? [
+        { label: W.play, icon: "play", run: withSongs((songs) => player.play(songs, 0, false, "Folder", id)) },
+        { label: W.shuffle, icon: "shuffle", run: withSongs((songs) => player.play(songs, 0, true, "Folder", id)) },
+      ] : []),
+      { label: W.playNext, icon: "playlist-play", run: withSongs((songs) => player.enqueue(songs, true)) },
+      { label: W.addToQueue, icon: "playlist", run: withSongs((songs) => player.enqueue(songs, false)) },
+      ...(sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: withSongs((songs) => addToPlaylist(songs)) }] : []),
+      ...(remote.jam?.start === "Offered" ? [{
+        label: W.startJam,
+        icon: "community",
+        run: withSongs(async (songs) => {
+          if (!(await player.play(songs, 0, false, "Folder", id))) return;
+          try {
+            await remote.act(() => ask("jam_open"));
+            await player.refresh();
+            ui.show("devices");
+          } catch (e) {
+            ui.say(W.jamFailed(e, false));
+          }
+        }),
+      }] : []),
+    ]],
+    at,
+  );
+}
+
+/** Marks an element representing folder `id` so right-clicking or long-pressing opens [`folderMenu`]. */
+export const folderMark = (id: string, title: string, kept: Kept) => ({
+  "data-item": itemHref("folder", id, kept).slice(2),
+  "data-title": title,
+});
+
+/** Every item's right click, wherever it is drawn: an element marked by [`itemMark`] or [`folderMark`], or a
+ * link to an item's page (titled by its words), opens that item's menu at the pointer. Listened for on the
+ * window, before the element's own handlers: a link inside a song's row opens the linked item's menu, not the
+ * song's. */
 export function itemMenu(e: MouseEvent) {
   const t = (e.target as Element | null)?.closest?.("[data-item], a[href^='#/']");
   if (!(t instanceof HTMLElement)) return;
   // The item's address, as `itemHref` writes it: its source after its id, or `~` for nori's own.
   const [kind = "", id = "", at = ""] = (t.dataset.item ?? t.getAttribute("href")!.replace(/^#\//, "")).split("/");
+  if (kind === "folder" && id) {
+    e.preventDefault();
+    e.stopPropagation();
+    const title = t.dataset.title ?? t.textContent?.trim() ?? "";
+    const kept: Kept = { source: at ? decodeURIComponent(at) : null };
+    folderMenu(decodeURIComponent(id), title, pointer(e), kept);
+    return;
+  }
   if (!WHOLES.includes(kind) || !id) return;
   e.preventDefault();
   e.stopPropagation();

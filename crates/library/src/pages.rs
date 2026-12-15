@@ -176,6 +176,36 @@ impl Find {
     }
 }
 
+/// A folder opens in the source's order. Sorting by artist or album keeps its
+/// track sequence within each group, even when the groups run backwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum FolderSort {
+    Original,
+    Title,
+    Artist,
+    Album,
+    Longest,
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn folder_song_order(songs: Vec<Song>, sort: FolderSort, reversed: bool) -> Vec<u32> {
+    let mut rows: Vec<_> = (0..songs.len() as u32).collect();
+    rows.sort_by(|&left, &right| {
+        let a = &songs[left as usize];
+        let b = &songs[right as usize];
+        let order = match sort {
+            FolderSort::Original => left.cmp(&right),
+            FolderSort::Title => nori_db::natural_cmp(&a.title, &b.title),
+            FolderSort::Artist => nori_db::natural_cmp(&a.artist, &b.artist),
+            FolderSort::Album => nori_db::natural_cmp(&a.album, &b.album),
+            FolderSort::Longest => b.duration.cmp(&a.duration),
+        };
+        if reversed { order.reverse() } else { order }
+    });
+    rows
+}
+
 /// What a song is found by in a list's filter.
 fn song_fields(s: &Song) -> [&str; 2] {
     [&s.title, &s.artist]
@@ -570,6 +600,19 @@ impl Starred {
 mod tests {
     use super::*;
     use nori_model::model::{DiscTitle, Song};
+
+    #[test]
+    fn folder_order_keeps_track_positions_within_groups() {
+        let track = |title: &str, artist: &str, duration| Song { id: "same".into(), title: title.into(), artist: artist.into(), duration, ..Default::default() };
+        let songs = vec![track("Part 10", "Björk", 20), track("Intro", "Air", 30), track("part 2", "Björk", 10)];
+        let order = |sort, reversed| folder_song_order(songs.clone(), sort, reversed);
+        assert_eq!(order(FolderSort::Original, false), [0, 1, 2]);
+        assert_eq!(order(FolderSort::Original, true), [2, 1, 0]);
+        assert_eq!(order(FolderSort::Title, false), [1, 2, 0]);
+        assert_eq!(order(FolderSort::Artist, true), [0, 2, 1]);
+        assert_eq!(order(FolderSort::Album, true), [0, 1, 2]);
+        assert_eq!(order(FolderSort::Longest, false), [1, 0, 2]);
+    }
 
     fn song(disc: u32) -> Song {
         Song { disc_number: disc, ..Default::default() }

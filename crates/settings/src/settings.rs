@@ -583,9 +583,9 @@ pub enum LibrarySection {
 impl LibrarySection {
     /// The sections the Library page lists, in the order a new install lists them: smart playlists are
     /// found under Playlists, and History and Downloads are the page's own buttons.
-    pub const LISTED: [LibrarySection; 8] = {
+    pub const LISTED: [LibrarySection; 9] = {
         use LibrarySection::*;
-        [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio]
+        [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Folders, Radio]
     };
 }
 

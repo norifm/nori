@@ -98,6 +98,22 @@
       <string>%d cabeceras</string>
     </dict>
   </dict>
+  <key>folders</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d carpeta</string>
+      <key>other</key>
+      <string>%d carpetas</string>
+    </dict>
+  </dict>
   <key>playlist_has_all</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

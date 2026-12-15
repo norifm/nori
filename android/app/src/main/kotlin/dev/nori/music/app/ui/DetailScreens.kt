@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -251,7 +250,7 @@ private fun rememberPageQueue(from: PageOrigin, read: dev.nori.music.ffi.library
     read ?: remember(from) { dev.nori.music.ffi.library.PageQueue(from) }
 
 @Composable
-private fun rememberOrigin(kind: OriginKind, id: String, source: String? = null): PageOrigin = remember(kind, id, source) { PageOrigin(kind, id, source) }
+internal fun rememberOrigin(kind: OriginKind, id: String, source: String? = null): PageOrigin = remember(kind, id, source) { PageOrigin(kind, id, source) }
 
 /** Each of [songs]' key in the page's newer answers (the core's `row_keys`). */
 @Composable

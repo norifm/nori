@@ -1144,6 +1144,7 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
         ("plugin", "plugins") => tr_plural("plugins_repo_count", n, "1 plugin", "%d plugins").replace("%1$d", &n.to_string()),
         ("download", "downloads") => tr_plural("settings_stored_downloads", n, "1 download", "%d downloads").replace("%1$d", &n.to_string()),
         ("playlist", "playlists") => tr_plural("playlists", n, "1 playlist", "%d playlists"),
+        ("folder", "folders") => tr_plural("folders", n, "1 folder", "%d folders"),
         _ => format!("{n} {}", if n == 1 { one } else { many }),
     }
 }
@@ -1165,6 +1166,24 @@ pub fn queue_next(songs: u32, seconds: u64) -> String {
 
 pub fn songs_caption(count: u32, seconds: u64) -> String {
     format!("{} · {}", self::count(count as u64, "song", "songs"), numbers::clock(seconds as i64, false))
+}
+
+pub fn folder_title(name: &str) -> String {
+    if name.trim().is_empty() { tr("Folder").into() } else { name.to_string() }
+}
+
+pub fn folder_caption(folders: usize, songs: usize, seconds: u64) -> String {
+    let mut parts = Vec::new();
+    if folders > 0 {
+        parts.push(count(folders as u64, "folder", "folders"));
+    }
+    if songs > 0 {
+        parts.push(count(songs as u64, "song", "songs"));
+        if seconds > 0 {
+            parts.push(numbers::clock(seconds as i64, false));
+        }
+    }
+    parts.join(" · ")
 }
 
 /// A song's album as the player names it: "Single" for one that has none but a release to open.

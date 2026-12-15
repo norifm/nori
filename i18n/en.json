@@ -35,6 +35,10 @@
       "one": "%d header",
       "other": "%d headers"
     },
+    "folders": {
+      "one": "%d folder",
+      "other": "%d folders"
+    },
     "playlist_has_all": {
       "one": "Has it",
       "other": "Has all %d"
@@ -949,7 +953,9 @@
     "Finished": "Finished",
     "First or last": "First or last",
     "Flat": "Flat",
+    "Folder": "Folder",
     "Folder for new downloads (empty for app storage)": "Folder for new downloads (empty for app storage)",
+    "Folder order": "Folder order",
     "Folders": "Folders",
     "Follow the seasons": "Follow the seasons",
     "Follows the headphone's correction within %1$s dB.": "Follows the headphone's correction within %1$s dB.",
@@ -1372,6 +1378,7 @@
     "No favorites": "No favorites",
     "No favorites yet · f marks one": "No favorites yet · f marks one",
     "No filters found in that text": "No filters found in that text",
+    "No folders": "No folders",
     "No genres": "No genres",
     "No group": "No group",
     "No license text to reproduce.": "No license text to reproduce.",

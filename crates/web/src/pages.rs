@@ -69,6 +69,14 @@ pub enum Ask {
     Decades,
     /// A decade's songs, by its first year.
     Decade { start: u32 },
+    /// The top-level music folders.
+    Folders,
+    /// One folder's subfolders and songs, by id, in the source it comes from.
+    Folder {
+        id: String,
+        #[serde(default)]
+        source: Option<String>,
+    },
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
     /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
     Songs {
@@ -116,6 +124,8 @@ impl Ask {
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres => Read::GenreList,
+            Ask::Folders => Read::FolderIndex,
+            Ask::Folder { id, .. } => Read::FolderById { id },
             Ask::Albums { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
@@ -383,6 +393,18 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let v = core.decade_songs(start).map_err(|e| net_error(e.into()))?;
             return Ok(page(client, Page::Songs { v }));
         }
+        Ask::Folders => {
+            let mut last = None;
+            client.read_each(Read::FolderIndex, |p| last = Some(p)).await.map_err(net_error)?;
+            let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
+            let folders: Vec<Value> = v.iter().map(|f| json!({ "id": f.id, "name": f.name, "source": f.source })).collect();
+            return Ok(json!({ "folders": folders }));
+        }
+        Ask::Folder { id, source } => {
+            let mut last = None;
+            client.clone().read_each_in(source, Read::FolderById { id }, |p| last = Some(p)).await.map_err(net_error)?;
+            return Ok(last.map_or(Value::Null, |p| page(client, p)));
+        }
         Ask::Genres => {
             let mut last = None;
             client.read_each(Read::GenreList, |p| last = Some(p)).await.map_err(net_error)?;
@@ -587,6 +609,12 @@ fn page(client: &Client, p: Page) -> Value {
         Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),
+        Page::DirectoryPage { v } => json!({
+            "id": v.id,
+            "name": v.name,
+            "folders": v.folders.iter().map(|f| json!({ "id": f.id, "name": f.name, "source": f.source })).collect::<Value>(),
+            "songs": songs(core, &v.songs),
+        }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),
         Page::About { v } => {
             let a = nori_core::pages::ArtistAbout::of(v);
