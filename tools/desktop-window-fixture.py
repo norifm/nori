@@ -40,6 +40,9 @@ class Fixture(BaseHTTPRequestHandler):
             response["album"] = album
         elif method == "/rest/getSong":
             response["song"] = song
+        elif method == "/rest/search3":
+            # Whatever is asked finds the album and its song.
+            response["searchResult3"] = {"album": [album], "song": [song]}
         elif method == "/rest/getAlbumList2":
             offset, size = int(query.get("offset", ["0"])[0]), int(query.get("size", ["10"])[0])
             response["albumList2"] = {"album": albums[offset:offset + size]}

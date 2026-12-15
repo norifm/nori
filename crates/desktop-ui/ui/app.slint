@@ -291,6 +291,12 @@ export struct Detail {
     link: string,
 }
 
+// A group of the shortcuts sheet: its rows' words as `label`, their keys as `value`.
+export struct ShortcutGroup {
+    title: string,
+    rows: [Detail],
+}
+
 // A local profile's folder in its sheet: its own name, and the folder it is in.
 export struct FolderLine {
     name: string,
@@ -2191,6 +2197,40 @@ component InfoLine inherits Rectangle {
     }
 }
 
+// A row of the shortcuts sheet: what the keys do, wrapping when long, and the keys at the end in the quiet
+// ink, with a hairline under it.
+component ShortcutLine inherits Rectangle {
+    in property <string> words;
+    in property <string> keys;
+    in property <bool> divider: true;
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 16px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.words;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.keys;
+            color: Theme.dim;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if root.divider: Rectangle {
+        x: 8px;
+        y: parent.height - 1px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.hairline;
+    }
+}
+
 // A playlist on the picker: its cover, its name and what it has of the songs; one that has them all is
 // checked and takes nothing.
 component ChoiceLine inherits Rectangle {
@@ -2377,11 +2417,21 @@ component MenuLine inherits Rectangle {
     in property <bool> opens;
     // A quiet check at its end: the one chosen.
     in property <bool> chosen;
+    // Its place among its menu's lines for the keys (`MenuKeys`), -1 for none: lit as under the pointer, and
+    // Enter does it.
+    in property <int> key-at: -1;
+    property <bool> lit: root.key-at >= 0 && MenuKeys.at == root.key-at;
+    property <int> pressed: MenuKeys.pressed;
+    changed pressed => {
+        if root.lit && root.enabled {
+            root.clicked();
+        }
+    }
     callback clicked;
     height: MenuShape.row;
     opacity: root.enabled ? 1 : 0.38;
     border-radius: MenuShape.inner;
-    background: Theme.wash(ta.has-hover && root.enabled, ta.pressed && root.enabled, transparent);
+    background: Theme.wash((ta.has-hover || root.lit) && root.enabled, ta.pressed && root.enabled, transparent);
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -2429,6 +2479,45 @@ component MenuLine inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// An open menu's keys: up and down light its lines (`MenuLine::key-at`, while `can-light` has one there), Enter
+// does the one lit, Escape or Backspace closes the menu (`dismissed`). It takes the keys as the menu opens.
+component MenuKeyScope inherits FocusScope {
+    callback can-light(int) -> bool;
+    callback dismissed;
+    width: 0;
+    height: 0;
+    init => {
+        MenuKeys.at = MenuKeys.start;
+        MenuKeys.start = -1;
+        self.focus();
+    }
+    key-pressed(e) => {
+        if e.text == Key.DownArrow {
+            if root.can-light(MenuKeys.at + 1) {
+                MenuKeys.at += 1;
+            }
+            return accept;
+        }
+        if e.text == Key.UpArrow {
+            if MenuKeys.at > 0 {
+                MenuKeys.at -= 1;
+            } else if root.can-light(0) {
+                MenuKeys.at = 0;
+            }
+            return accept;
+        }
+        if e.text == Key.Return && MenuKeys.at >= 0 {
+            MenuKeys.pressed += 1;
+            return accept;
+        }
+        if e.text == Key.Escape || e.text == Key.Backspace {
+            root.dismissed();
+            return accept;
+        }
+        reject
     }
 }
 
@@ -2541,9 +2630,22 @@ component CollectionMenu inherits PopupWindow {
     callback pinned;
     property <bool> jams: Jam.on && !Jam.hosting && !Jam.guest;
     property <[PluginMenuEntry]> extra: PluginMenus.entries(root.kind, root.id, PluginMenus.rev);
+    // Each line's place for the keys, in the order they stand.
+    property <int> at-next: Jam.guest ? 0 : root.can-shuffle ? 2 : 1;
+    property <int> at-album: root.at-next + 2;
+    property <int> at-download: root.at-album + (root.add-album ? 1 : 0);
+    property <int> at-pin: root.at-download + (root.can-download ? 1 : 0);
+    property <int> at-jam: root.at-pin + (root.pin > 0 ? 1 : 0);
+    property <int> at-extra: root.at-jam + (root.jams ? 1 : 0);
+    property <int> at-edit: root.at-extra + root.extra.length;
+    property <int> lines: root.at-edit + (root.editable ? 2 : 0);
     width: MenuShape.width;
     close-policy: close-on-click-outside;
     Popover {
+        MenuKeyScope {
+            can-light(i) => { return i >= 0 && i < root.lines; }
+            dismissed => { root.close(); }
+        }
         VerticalLayout {
             padding: MenuShape.inset;
             MenuHead {
@@ -2557,45 +2659,53 @@ component CollectionMenu inherits PopupWindow {
                 if !Jam.guest: MenuLine {
                     icon: Icons.play;
                     text: L10n.t("Play");
+                    key-at: 0;
                     clicked => { root.play(); root.close(); }
                 }
                 if root.can-shuffle && !Jam.guest: MenuLine {
                     icon: Icons.shuffle;
                     text: L10n.t("Shuffle");
+                    key-at: 1;
                     clicked => { root.shuffle(); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.playlist-play;
                     text: L10n.t("Play next");
+                    key-at: root.at-next;
                     clicked => { root.queue(true); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.playlist;
                     text: L10n.t("Add to queue");
+                    key-at: root.at-next + 1;
                     divider: root.add-album || root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.queue(false); root.close(); }
                 }
                 if root.add-album: MenuLine {
                     icon: Icons.plus-circle;
                     text: L10n.t("Add to playlist");
+                    key-at: root.at-album;
                     divider: root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.pick-album(); root.close(); }
                 }
                 if root.can-download: MenuLine {
                     icon: Icons.download;
                     text: L10n.t("Download");
+                    key-at: root.at-download;
                     divider: root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.download(); root.close(); }
                 }
                 if root.pin > 0: MenuLine {
                     icon: Icons.pin;
                     text: root.pin == 2 ? L10n.t("Unpin") : L10n.t("Pin");
+                    key-at: root.at-pin;
                     divider: root.jams || root.extra.length > 0;
                     clicked => { root.pinned(); root.close(); }
                 }
                 if root.jams: MenuLine {
                     icon: Icons.community;
                     text: L10n.t("Start a jam");
+                    key-at: root.at-jam;
                     divider: root.extra.length > 0;
                     clicked => { root.jam(); root.close(); }
                 }
@@ -2613,6 +2723,7 @@ component CollectionMenu inherits PopupWindow {
                     if entry.scale == 0: MenuLine {
                         icon: Icons.info-circle;
                         text: entry.label;
+                        key-at: root.at-extra + i;
                         divider: i < root.extra.length - 1;
                         clicked => {
                             PluginMenus.run(root.kind, i, root.id, root.title);
@@ -2625,11 +2736,13 @@ component CollectionMenu inherits PopupWindow {
                 MenuLine {
                     icon: Icons.edit-pencil;
                     text: L10n.t("Edit playlist");
+                    key-at: root.at-edit;
                     clicked => { root.close(); root.edit(); }
                 }
                 MenuLine {
                     icon: Icons.trash;
                     text: L10n.t("Delete playlist");
+                    key-at: root.at-edit + 1;
                     divider: false;
                     clicked => { root.close(); root.remove(); }
                 }
@@ -2721,6 +2834,11 @@ component SlidingRow inherits Rectangle {
 // beside it, and the play button at its end.
 component CardView inherits Moving {
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     in property <bool> round;
     in property <bool> playable: !root.round;
     in property <length> side: 176px;
@@ -2754,6 +2872,8 @@ component CardView inherits Moving {
             // Pressed, a wash of ink, as Android's ripple; under the pointer, a veil of the page.
             background: root.tile ? transparent : touch.pressed ? Theme.press : root.hovered ? Theme.ground.with-alpha(0.25) : transparent;
             animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+            border-width: root.picked ? 2px : 0;
+            border-color: Theme.accent;
         }
     }
     property <bool> marked: root.card.remote || root.card.pinned;
@@ -3048,6 +3168,38 @@ component ListBar inherits HorizontalLayout {
 // Cards in rows filling the page width; only nearby rows keep components and images.
 // Where the page shown is scrolled: `at` as it scrolls, `want` where the next page shown starts, and `asked`
 // counts the pages shown, so a page view that stays (an album opened from an artist) starts again too.
+// The line of an open menu the keys light (`MenuLine::key-at`, -1 for none) and Enter on it; `start`: the line
+// a menu lights as it opens (app.rs: the first, where the keys opened it).
+export global MenuKeys {
+    in-out property <int> at: -1;
+    in-out property <int> pressed;
+    in-out property <int> start: -1;
+}
+
+// The row or card of the page's lists chosen with the keys (keyed.rs moves it and acts on it, -1 for none):
+// row `at` of region `section`, keyed.rs's regions of the page in order. Its menu is asked of it here.
+export global KeyPick {
+    in-out property <int> at: -1;
+    in-out property <int> section;
+    in-out property <int> menu-asked;
+    // The page's Find field is asked to take the keys (`/`, or Ctrl+F).
+    in-out property <int> find-asked;
+    // The columns of the grid the keys move in, for their up and down.
+    in-out property <int> columns: 1;
+    // Where a list scrolled to `y` (its content-y), `seen` high with `content` in it, scrolls for its stretch
+    // `h` high at `top` to show whole: as little as it takes, clear of `over` at its top and `under` at its foot,
+    // where the pills or a page's head lie over it.
+    public pure function shown-at(y: length, seen: length, content: length, top: length, h: length, over: length, under: length) -> length {
+        if top + y < over {
+            return min(0px, over - top);
+        }
+        if top + h + y > seen - under {
+            return max(min(0px, seen - content), seen - under - top - h);
+        }
+        return y;
+    }
+}
+
 export global Scroll {
     in-out property <length> at;
     in property <length> want;
@@ -3146,6 +3298,16 @@ component Remembered inherits Flickable {
     flicked => {
         root.placed = true;
     }
+    // Scrolls as little as it takes for the stretch of its content `h` high at `top` to show whole, clear of
+    // `over` at its top (the top pill, or a page's head that stays) and the player pill. Not before that stretch
+    // is there: a page Back returns to fills in after it opens, and is scrolled where it was left meanwhile.
+    public function reveal(top: length, h: length, over: length) {
+        if top + h > root.content-height {
+            return;
+        }
+        root.content-y = KeyPick.shown-at(root.content-y, root.height, root.content-height, top, h, over, Chrome.bottom-room);
+        root.placed = true;
+    }
 }
 
 component Grid inherits Remembered {
@@ -3202,6 +3364,32 @@ component Grid inherits Remembered {
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
+    // The page's list the keys move in (`KeyPick`): its card chosen shows, comes into view, and opens its menu
+    // as asked.
+    in property <bool> keyed;
+    // The region of the page's lists it is (keyed.rs's), where several are.
+    in property <int> region;
+    property <int> picked: root.keyed && KeyPick.section == root.region ? KeyPick.at : -1;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed columns => {
+        if root.keyed { KeyPick.columns = root.columns; }
+    }
+    // The card chosen's row, `top` in its content and `h` high: a grid laid in a page that scrolls round it (the
+    // search's) has that page bring it into view.
+    callback picked-row(length, length);
+    changed picked => {
+        if root.picked >= 0 {
+            root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.head-end);
+            root.picked-row(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step);
+        }
+    }
+    changed menu-asked => {
+        if root.picked >= 0 && root.picked < root.cards.length {
+            Go.card-menu(root.cards[root.picked], root.art(root.cards[root.picked].art, 0, root.rev),
+                root.absolute-position.x + root.pad-now + mod(root.picked, root.columns) * root.step + root.side / 2,
+                root.absolute-position.y + root.content-y + root.head + floor(root.picked / root.columns) * root.row-step + root.side / 2);
+        }
+    }
     property <length> gap: Frame.gap;
     // While the sidebar slides (the window's `slide-flow`, 0 as it starts to 1 once it is still), the cards lay
     // out for the width the page is going to (`lag` narrower or wider than now), and flow there from the layout
@@ -3270,7 +3458,10 @@ component Grid inherits Remembered {
     // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
     // room to spare, each card keeping its slot while it is drawn (card `i` in slot `i` mod `slots`).
     property <int> slots;
-    init => { root.slots = root.visible-count * 2; }
+    init => {
+        root.slots = root.visible-count * 2;
+        if root.keyed { KeyPick.columns = root.columns; }
+    }
     changed visible-count => { root.slots = max(root.slots, root.visible-count * 2); }
     Rectangle {
         opacity: root.answer;
@@ -3302,6 +3493,7 @@ component Grid inherits Remembered {
             dimmed: root.library-only && self.c.remote;
             round: root.round || self.c.kind == 1;
             picture: root.art(self.c.art, 0, root.rev);
+            picked: self.i == root.picked;
             open => { root.open(self.c); }
             play => { root.play(self.c); }
         }
@@ -3313,11 +3505,25 @@ component Grid inherits Remembered {
 component PlainLine inherits Rectangle {
     in property <string> text;
     in property <int> count;
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback clicked();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 48px;
     border-radius: 10px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -3354,19 +3560,30 @@ component PlainLine inherits Rectangle {
 // A row in the Folders explorer's left tree: indented by depth, with a disclosure chevron when it can expand.
 component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
+    // Chosen with the keys: outlined in the accent, and it opens its menu when the keys ask.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback chosen();
     callback toggled();
     callback expanded();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 36px;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         Rectangle {
             border-radius: 8px;
-            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover, row-touch.pressed, transparent);
-            border-width: root.node.selected ? 1px : 0;
-            border-color: Theme.hairline;
+            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover || root.picked, row-touch.pressed, transparent);
+            border-width: root.node.selected || root.picked ? 1px : 0;
+            border-color: root.picked ? Theme.accent : Theme.hairline;
             row-touch := RightPress {
                 mouse-cursor: pointer;
                 clicked => { root.chosen(); }
@@ -3424,11 +3641,24 @@ component FolderTreeLine inherits Rectangle {
 // A compact subfolder row inside the Folders explorer's right pane.
 component FolderSubLine inherits Rectangle {
     in property <string> text;
+    // Chosen with the keys, as a song's line is.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback clicked();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 40px;
     border-radius: 8px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -3653,6 +3883,11 @@ component ReleaseShelves inherits VerticalLayout {
     in property <[Shelf]> shelves;
     in property <bool> titled;
     in property <int> rev;
+    // The keys move in its grids, regions `first-region` on (keyed.rs's); the card they chose, `top` in the
+    // window and `h` high, is for the page that scrolls round them to bring into view.
+    in property <bool> keyed;
+    in property <int> first-region;
+    callback picked-row(length, length);
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
@@ -3671,6 +3906,9 @@ component ReleaseShelves inherits VerticalLayout {
             bottom: 0;
             interactive: false;
             remember: false;
+            keyed: root.keyed;
+            region: root.first-region + i;
+            picked-row(top, h) => { root.picked-row(self.absolute-position.y + top, h); }
             cards: shelf.cards;
             rev: root.rev;
             art(a, s, r) => { return root.art(a, s, r); }
@@ -3758,6 +3996,20 @@ component ShelfView inherits VerticalLayout {
     property <length> inset: root.pad - root.gap;
     property <length> seen: root.width - 2 * root.inset;
     property <length> end: min(0, root.seen - (root.gap + root.shown * root.step));
+    // The item the keys chose (`KeyPick`, -1 for none): the row scrolls sideways, as an arrow's page does, for its
+    // column to show whole.
+    in property <int> picked: -1;
+    changed picked => {
+        if root.picked >= 0 {
+            let left = root.gap + floor(root.picked / root.rows) * root.step;
+            let x = left + flick.content-x < root.gap ? root.gap - left : left + root.side + flick.content-x > root.seen - root.gap ? root.seen - root.gap - left - root.side : flick.content-x;
+            if x != flick.content-x {
+                root.paging = true;
+                flick.content-x = max(root.end, min(0, x));
+                settle.running = true;
+            }
+        }
+    }
     // An arrow's page moves smoothly; a scroll by hand follows the hand.
     property <bool> paging;
     function page(by: int) {
@@ -3893,6 +4145,17 @@ component PickCard inherits Rectangle {
     in property <Pick> pick;
     in property <length> side;
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent, and its menu opens when the keys ask.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            Go.card-menu({ kind: 4, id: root.pick.id, title: root.pick.title }, root.picture, self.absolute-position.x + self.width / 2, self.absolute-position.y + self.width / 2);
+        }
+    }
     callback open;
     width: floor(root.side / 1phx) * 1phx;
     // A card's square and the room its words take under it, so it stands on the shelves' grid.
@@ -3961,6 +4224,11 @@ component PickCard inherits Rectangle {
         background: root.paper.with-alpha(touch.pressed ? 0.3 : touch.has-hover ? 0.15 : 0);
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: root.picked ? 2px : 0;
+        border-color: Theme.accent;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
@@ -4022,9 +4290,17 @@ component SongMenuBody inherits Popover {
     callback play;
     // Line `i` chosen.
     callback chosen(SongGo, int);
+    // Escape or Backspace: the menu closes.
+    callback dismissed;
+    // The keys' places (`MenuKeys`): Play, then the rows, which the app lists first (`menu_lines`).
+    property <int> first-row: root.playable ? 1 : 0;
     property <bool> glyphs: root.lines.length > 0 && (root.lines[root.lines.length - 1].place == SongPlace.glyphs || root.lines[root.lines.length - 1].place == SongPlace.note);
     pure function is-row(m: SongGo) -> bool {
         return m.place == SongPlace.main || m.place == SongPlace.names || m.place == SongPlace.rest;
+    }
+    MenuKeyScope {
+        can-light(i) => { return i >= 0 && (i < root.first-row || (i - root.first-row < root.lines.length && root.is-row(root.lines[i - root.first-row]))); }
+        dismissed => { root.dismissed(); }
     }
     VerticalLayout {
         padding: MenuShape.inset;
@@ -4090,6 +4366,7 @@ component SongMenuBody inherits Popover {
             if root.playable: MenuLine {
                 icon: Icons.play;
                 text: L10n.t("Play");
+                key-at: 0;
                 divider: root.lines.length > 0 && root.lines[0].place == SongPlace.main;
                 clicked => { root.play(); }
             }
@@ -4114,6 +4391,7 @@ component SongMenuBody inherits Popover {
                     icon: SongLines.song-icon(m);
                     text: m.title;
                     enabled: m.enabled;
+                    key-at: root.first-row + i;
                     divider: i < root.lines.length - 1 && root.lines[i + 1].place == m.place;
                     clicked => { root.chosen(m, i); }
                 }
@@ -4141,6 +4419,7 @@ component SongPopup inherits PopupWindow {
         line: root.line;
         lines: root.lines;
         playable: !Jam.guest;
+        dismissed => { root.close(); }
         play => {
             root.play();
             root.close();
@@ -4169,6 +4448,12 @@ component SongPopup inherits PopupWindow {
 
 component SongLine inherits ResultFace {
     in property <SongRow> song;
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     in property <int> number;
     in property <bool> show-album: true;
     in property <bool> thumb;
@@ -4187,8 +4472,20 @@ component SongLine inherits ResultFace {
     property <[SongGo]> lines;
     height: root.thumb ? 56px : 44px;
     border-radius: 7px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu-x = 44px;
+            root.lines = root.menu();
+            root.menu-y = root.height;
+            root.menu-at = self.absolute-position.y + root.height;
+            song-menu.show();
+        }
+    }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
         clicked => { root.play(); }
@@ -4361,11 +4658,18 @@ component TopResult inherits ResultFace {
     in property <Card> card;
     in property <string> kind;
     in property <image> picture;
+    // Chosen with the keys: ringed in the accent.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
     callback open;
     callback play;
     border-radius: 18px;
     clip: true;
     background: Theme.raised;
+    border-width: root.picked ? 2px : 0;
+    border-color: Theme.accent;
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
@@ -4481,6 +4785,22 @@ component ShelfSong inherits Moving {
     callback play;
     callback menu() -> [SongGo];
     callback act(int, string);
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
+    // The keys' choice is the selected item, for screen readers and the shared checks of every list.
+    accessible-role: list-item;
+    accessible-item-selected: root.picked;
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu-x = 44px;
+            root.lines = root.menu();
+            root.menu-y = root.height;
+            root.menu-at = self.absolute-position.y + root.height;
+            song-menu.show();
+        }
+    }
     height: 56px;
     // Raised past the column's edges by the artwork's inset, so the artwork lines up with the title above; its
     // corners are the artwork's and that inset.
@@ -4488,7 +4808,9 @@ component ShelfSong inherits Moving {
         x: -6px;
         width: root.width + 12px;
         border-radius: 14px;
-        background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+        background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+        border-width: root.picked ? 1px : 0;
+        border-color: Theme.accent;
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     touch := TouchArea {
@@ -4700,6 +5022,9 @@ component Field inherits Rectangle {
     in-out property <string> text;
     callback edited(string);
     callback accepted;
+    // Down leaves the field for what it narrows (`down`), where it narrows a list.
+    in property <bool> leads-down;
+    callback down();
     height: 34px;
     border-radius: 9px;
     background: Theme.panel;
@@ -4723,17 +5048,34 @@ component Field inherits Rectangle {
         Rectangle {
             min-width: 0px;
             clip: true;
-            input := TextInput {
-                width: 100%;
-                text <=> root.text;
-                color: Theme.text;
-                font-size: 13px;
-                vertical-alignment: center;
-                single-line: true;
-                input-type: root.secret ? InputType.password : InputType.text;
-                selection-background-color: Theme.accent.with-alpha(0.4);
-                edited => { root.edited(self.text); }
-                accepted => { root.accepted(); }
+            // Escape lets go of the keys, which the page takes back, and goes on up: a dialog it is in closes.
+            FocusScope {
+                capture-key-pressed(e) => {
+                    if root.leads-down && e.text == Key.DownArrow && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                        root.down();
+                        return accept;
+                    }
+                    reject
+                }
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        input.clear-focus();
+                    }
+                    reject
+                }
+                input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    text <=> root.text;
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    input-type: root.secret ? InputType.password : InputType.text;
+                    selection-background-color: Theme.accent.with-alpha(0.4);
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(); }
+                }
             }
             if root.text == "": Text {
                 x: 0;
@@ -9814,6 +10156,8 @@ component TopContent inherits Rectangle {
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // The field's preview shows under it: the field is as wide as the preview.
     in property <bool> previewing;
+    // Back has somewhere to go (app.rs's `History`): a place before, or up from the view to what holds it.
+    in property <bool> can-back: root.view != View.home;
     // Where the field is: its width, and how far its right edge is from the pill's.
     out property <length> field-width: field.width;
     out property <length> field-end: root.width - field.x - field.width;
@@ -9832,7 +10176,7 @@ component TopContent inherits Rectangle {
             glyph: Icons.arrow-left;
             size: 36px;
             icon: 18px;
-            enabled: root.view != View.home;
+            enabled: root.can-back;
             accessible-role: button;
             accessible-label: L10n.t("Back");
             accessible-enabled: self.enabled;
@@ -10707,11 +11051,14 @@ export component AppWindow inherits Window {
     in property <string> lyrics-shift;
     in property <bool> lyrics-yours;
     callback lyrics-nudge(int);
+    // The keyboard shortcuts (keys.rs), by group.
+    in-out property <bool> shortcuts-open;
+    in property <[ShortcutGroup]> shortcut-groups;
     // A song's details, in a sheet.
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -10737,6 +11084,7 @@ export component AppWindow inherits Window {
         root.login-cert-open = false;
         root.login-folders-open = false;
         root.meta-filter-open = false;
+        root.shortcuts-open = false;
     }
     // A dialog closed: the page's keys come back.
     changed dialog-open => {
@@ -11057,7 +11405,7 @@ export component AppWindow inherits Window {
     callback back();
     callback forward();
     // The pages are what is shown: nothing of the first run's or Now Playing over them, nor the sign-in.
-    property <bool> pages-shown: !(root.setup-open && root.view != View.login) && !(root.welcome-signing && !(root.view == View.login && !root.login-choosing)) && !root.full-player && root.view != View.login;
+    out property <bool> pages-shown: !(root.setup-open && root.view != View.login) && !(root.welcome-signing && !(root.view == View.login && !root.login-choosing)) && !root.full-player && root.view != View.login;
     // The mouse's back button: one step out of what is shown, the step its own back control takes.
     public function back-step() {
         if root.pages-shown {
@@ -11116,6 +11464,8 @@ export component AppWindow inherits Window {
     callback jam-play(int, string, string, bool);
     // Card `id` (`Card::kind`, or 4 a mix) next (true) or at the end of the queue.
     callback queue-card(int, string, string, bool, bool);
+    // Card `id` (`Card::kind`, or 4 a mix) plays, shuffled (true) or in order.
+    callback play-card(int, string, string, bool, bool);
     callback play-mix(string);
     // The page's songs added at the end of the queue.
     // The album's or artist's seal: offered where the profile keeps the account's favorites, and its state.
@@ -11183,6 +11533,9 @@ export component AppWindow inherits Window {
     callback zoom-window();
     // Worker messages are waiting in the app's inbox.
     callback messages-arrived();
+    // A key the page did not take, with Ctrl (⌘ on macOS), Shift and Alt, and whether a text field has the
+    // keys: true when it was a shortcut.
+    callback shortcut(string, bool, bool, bool, bool) -> bool;
 
     function clock(ms: int) -> string {
         let s = floor(max(0, ms) / 1000);
@@ -11190,15 +11543,36 @@ export component AppWindow inherits Window {
     }
 
 
-    // The keys Music answers to without a menu: space plays and pauses, the arrows seek, escape leaves
-    // Now Playing. A text field that has the keys keeps them.
+    // The page takes the keys back when nothing has them: a text field that had them let go, or went with its
+    // page (app.rs asks as each key comes).
+    public function take-keys() {
+        keys.focus();
+    }
+    // A library list's field that narrows it, at the page's top right.
+    property <bool> list-find-shown: root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites);
+    // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
+    // field, they search (app.rs).
+    public function find-in-page() -> bool {
+        if keys.has-focus && (root.list-find-shown || (root.view == View.page && root.page-filter-offered)) {
+            KeyPick.find-asked += 1;
+            return true;
+        }
+        return false;
+    }
+    // Down or Enter in the Find field: the keys go to its list, on the first of what it found. Without a list
+    // the keys move in, the field keeps them.
+    function into-list() {
+        KeyPick.section = 0;
+        KeyPick.at = -1;
+        if root.shortcut(Key.DownArrow, false, false, false, false) {
+            keys.focus();
+        }
+    }
+    // The page's keys: escape leaves Now Playing, then closes the side panel; the rest are the shortcuts'
+    // (keys.rs). A text field that has the keys keeps those it types or edits with.
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
-            if e.text == " " {
-                root.toggle();
-                return accept;
-            }
             if e.text == Key.Escape && root.full-player {
                 root.full-player = false;
                 return accept;
@@ -11207,12 +11581,11 @@ export component AppWindow inherits Window {
                 root.inspector = Panel.none;
                 return accept;
             }
-            if e.text == Key.RightArrow && !e.modifiers.control {
-                root.seek-by(10000);
-                return accept;
-            }
-            if e.text == Key.LeftArrow && !e.modifiers.control {
-                root.seek-by(-10000);
+            // Meta is the system's (Control on macOS, the Windows or Super key elsewhere). A key that comes up from
+            // a text field of the page (the scope itself does not have the keys) is the field's to type or edit
+            // with; a dialog's own scope passes on only what it does not take.
+            let in-field = !self.has-focus && !root.dialog-open;
+            if !e.modifiers.meta && root.shortcut(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, in-field) {
                 return accept;
             }
             reject
@@ -11745,9 +12118,17 @@ export component AppWindow inherits Window {
                                 least: Frame.least;
                                 // A pick's card is 186/150 of its side tall: the band holds it and no more.
                                 below: self.side * 36 / 150;
+                                // The keys' first section (app.rs's `Section`s).
+                                picked: KeyPick.section == 0 ? KeyPick.at : -1;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        home-scroll.reveal(self.y, self.height, Chrome.top-room);
+                                    }
+                                }
                                 for slot in picks-shelf.slots: PickCard {
                                     property <int> i: picks-shelf.first + slot;
                                     property <Pick> m: root.picks[self.i];
+                                    picked: picks-shelf.picked == self.i;
                                     x: floor((picks-shelf.gap + self.i * picks-shelf.step) / 1phx) * 1phx;
                                     side: picks-shelf.side;
                                     pick: self.m;
@@ -11758,6 +12139,13 @@ export component AppWindow inherits Window {
                             for shelf[index] in root.shelves: home-row := VerticalLayout {
                                 property <length> top: self.y + home.y + home-scroll.content-y;
                                 property <bool> on-screen: self.top + self.height > 0px && self.top < home-scroll.height;
+                                // The keys' sections after For you, a shelf each.
+                                property <int> picked: KeyPick.section == index + 1 ? KeyPick.at : -1;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        home-scroll.reveal(self.y, self.height, Chrome.top-room);
+                                    }
+                                }
                                 if !shelf.loaded || shelf.cards.length > 0: section := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
@@ -11773,6 +12161,7 @@ export component AppWindow inherits Window {
                                     count: shelf.cards.length;
                                     loading: !shelf.loaded;
                                     live: home-row.on-screen;
+                                    picked: home-row.picked;
                                     // A column of cards (one) or tiles. A source's feed mixes albums, playlists and artists in
                                     // a shelf: each opens or plays as what it is. Its items are held at their count, as the
                                     // section's columns are, so a newer answer keeps them (and a press on one).
@@ -11798,6 +12187,13 @@ export component AppWindow inherits Window {
                                                 card: shelf.cards[self.at];
                                                 round: self.card.kind == 1;
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
+                                                picked: home-row.picked == self.at;
+                                                property <int> asked: KeyPick.menu-asked;
+                                                changed asked => {
+                                                    if self.picked {
+                                                        Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                    }
+                                                }
                                                 open => {
                                                     if self.card.kind == 1 {
                                                         root.open-artist(self.card);
@@ -11844,6 +12240,7 @@ export component AppWindow inherits Window {
                                                 width: songs-column.width;
                                                 card: shelf.cards[self.at];
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
+                                                picked: home-row.picked == self.at;
                                                 play => { root.home-song(index, self.at, -1); }
                                                 menu => { return root.home-song-menu(index, self.at); }
                                                 act(kind, id) => { root.home-song(index, self.at, kind); }
@@ -11893,7 +12290,7 @@ export component AppWindow inherits Window {
                     }
                     VerticalLayout {
                         opacity: search-wait.answer;
-                        Remembered {
+                        search-flick := Remembered {
                             vertical-stretch: 1;
                             content-height: found.preferred-height;
                             found := VerticalLayout {
@@ -12053,6 +12450,14 @@ export component AppWindow inherits Window {
                                             TopResult {
                                                 y: 46px;
                                                 height: 224px;
+                                                // The keys' first section (app.rs's `Section`s), then the songs, albums, artists
+                                                // and playlists.
+                                                picked: KeyPick.section == 0 && KeyPick.at == 0;
+                                                changed picked => {
+                                                    if self.picked {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
                                                 dimmed: root.search-library-only && root.search-top.remote;
                                                 card: root.search-top;
                                                 kind: root.search-top-kind;
@@ -12076,6 +12481,12 @@ export component AppWindow inherits Window {
                                             for s[i] in root.search-songs: ShelfSong {
                                                 dimmed: root.search-library-only && s.remote;
                                                 y: 46px + i * 56px;
+                                                picked: KeyPick.section == 1 && KeyPick.at == i;
+                                                changed picked => {
+                                                    if self.picked {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
                                                 width: parent.width;
                                                 card: { id: s.art, title: s.title, sub: s.artist, art: s.art, sub-artist: s.artist-id, kind: 3, remote: s.remote };
                                                 time: s.time;
@@ -12088,6 +12499,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-albums.length > 0: albums-found := ShelfView {
+                                        picked: KeyPick.section == 2 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12102,12 +12519,25 @@ export component AppWindow inherits Window {
                                             x: albums-found.gap + i * albums-found.step;
                                             side: albums-found.side;
                                             card: c;
+                                            picked: albums-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-album(c); }
                                             play => { root.play-album(c.id, c.source); }
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-artists.length > 0: artists-found := ShelfView {
+                                        picked: KeyPick.section == 3 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12123,6 +12553,13 @@ export component AppWindow inherits Window {
                                             x: artists-found.gap + i * artists-found.step;
                                             side: artists-found.side;
                                             card: c;
+                                            picked: artists-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             round: true;
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-artist(c); }
@@ -12130,6 +12567,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.search-picked < 0 && root.search-playlists.length > 0: playlists-found := ShelfView {
+                                        picked: KeyPick.section == 4 ? KeyPick.at : -1;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                            }
+                                        }
                                         flow: root.slide-flow;
                                         lag: root.page-lag;
                                         swing: root.slide-swing;
@@ -12144,16 +12587,32 @@ export component AppWindow inherits Window {
                                             x: playlists-found.gap + i * playlists-found.step;
                                             side: playlists-found.side;
                                             card: c;
+                                            picked: playlists-found.picked == i;
+                                            property <int> asked: KeyPick.menu-asked;
+                                            changed asked => {
+                                                if self.picked {
+                                                    Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                }
+                                            }
                                             picture: root.art(c.art, 0, root.covers-rev);
                                             open => { root.open-playlist(c); }
                                             play => { root.play-playlist(c.id, c.source, c.mixed); }
                                         }
                                     }
                                     // Songs picked: every song, as the library's lists have them.
-                                    if root.search-picked == 0: VerticalLayout {
+                                    if root.search-picked == 0: search-songs := VerticalLayout {
                                         padding-left: -8px;
                                         padding-right: -8px;
+                                        // The row the keys chose comes into view: where the songs start in the page's
+                                        // content, from where they stand in the window.
+                                        property <int> picked: KeyPick.at;
+                                        changed picked => {
+                                            if self.picked >= 0 {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + self.picked * 56px, 56px, Chrome.top-room);
+                                            }
+                                        }
                                         for s[i] in root.search-songs: SongLine {
+                                            picked: KeyPick.at == i;
                                             dimmed: root.search-library-only && s.remote;
                                             song: s;
                                             number: i + 1;
@@ -12175,6 +12634,10 @@ export component AppWindow inherits Window {
                                             bottom: 0;
                                             interactive: false;
                                             remember: false;
+                                            keyed: true;
+                                            picked-row(top, h) => {
+                                                search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + top, h, Chrome.top-room);
+                                            }
                                             library-only: root.search-library-only;
                                             round: root.search-picked == 2;
                                             cards: root.search-picked == 1 ? root.search-albums : root.search-picked == 2 ? root.search-artists : root.search-playlists;
@@ -12276,6 +12739,7 @@ export component AppWindow inherits Window {
                 if root.view == View.all || (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     cards-grid := Grid {
+                        keyed: true;
                         flow: root.slide-flow;
                         lag: root.page-lag;
                         swing: root.slide-swing;
@@ -12468,17 +12932,36 @@ export component AppWindow inherits Window {
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         opacity: waiting.answer;
-                        for a in root.artists: Rectangle {
+                        // The row the keys chose comes into view.
+                        property <int> picked: KeyPick.section == 0 ? KeyPick.at : -1;
+                        changed picked => {
+                            if self.picked >= 0 {
+                                self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                            }
+                        }
+                        for a[i] in root.artists: artists-row := Rectangle {
                             height: 56px;
+                            // The keys' region 0 is the artists; their releases beside are the next.
+                            property <bool> picked: KeyPick.section == 0 && KeyPick.at == i;
+                            accessible-role: list-item;
+                            accessible-item-selected: self.picked;
+                            // The row the keys chose opens its menu when asked, as a right click does.
+                            property <int> menu-asked: KeyPick.menu-asked;
+                            changed menu-asked => {
+                                if self.picked {
+                                    Go.card-menu(a, @image-url(""), self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                                }
+                            }
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
-                                // The one chosen is raised, a step of paper and a hairline, never filled.
+                                // The one chosen is raised, a step of paper and a hairline, never filled; the one the
+                                // keys chose is outlined in the accent.
                                 Rectangle {
                                     border-radius: 9px;
-                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover, ar.pressed, transparent);
-                                    border-width: root.artist-chosen == a.id ? 1px : 0;
-                                    border-color: Theme.hairline;
+                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || artists-row.picked, ar.pressed, transparent);
+                                    border-width: root.artist-chosen == a.id || artists-row.picked ? 1px : 0;
+                                    border-color: artists-row.picked ? Theme.accent : Theme.hairline;
                                     HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
@@ -12614,6 +13097,12 @@ export component AppWindow inherits Window {
                                 lag: root.inner-lag;
                                 swing: root.inner-swing;
                                 shelves: root.artist-shelves;
+                                // The keys' regions after the artists' column.
+                                keyed: true;
+                                first-region: 1;
+                                picked-row(top, h) => {
+                                    chosen-flick.content-y = KeyPick.shown-at(chosen-flick.content-y, chosen-flick.height, chosen-flick.content-height, top - chosen-flick.absolute-position.y - chosen-flick.content-y, h, 0, Chrome.bottom-room);
+                                }
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
                                 open(c) => { root.open-album(c); }
@@ -12673,6 +13162,13 @@ export component AppWindow inherits Window {
                                 opacity: waiting.sketch;
                             }
                             songs-list := ListView {
+                                // The row the keys chose comes into view.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 width: parent.width;
                                 height: parent.height;
                                 vertical-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -12698,6 +13194,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -12818,6 +13315,13 @@ export component AppWindow inherits Window {
                             liked-songs := Rectangle {
                                 opacity: waiting.answer;
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
+                                // The row the keys chose comes into view, under the page's head that stays.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        favorites-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                    }
+                                }
                                 property <length> seen-from: -favorites-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -favorites-flick.content-y - self.y - self.head + favorites-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
@@ -12838,6 +13342,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -12875,15 +13380,24 @@ export component AppWindow inherits Window {
                                 ordered(i) => { root.genre-sort-chosen(i); }
                             }
                         }
-                        for g in root.view == View.genres ? root.genres : []: PlainLine {
+                        for g[i] in root.view == View.genres ? root.genres : []: PlainLine {
                             opacity: waiting.answer;
+                            picked: KeyPick.at == i;
+                            // The line the keys chose comes into view, clear of the Library's head.
+                            changed picked => {
+                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            }
                             text: g.title;
                             count: g.count;
                             clicked => { root.open-genre(g.id); }
                             menu(x, y) => { Go.card-menu(g, @image-url(""), x, y); }
                         }
-                        for d in root.view == View.decades ? root.decades : []: PlainLine {
+                        for d[i] in root.view == View.decades ? root.decades : []: PlainLine {
                             opacity: waiting.answer;
+                            picked: KeyPick.at == i;
+                            changed picked => {
+                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            }
                             text: d.name;
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
@@ -12920,8 +13434,15 @@ export component AppWindow inherits Window {
                         tree-rows := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            for node in root.folder-tree: FolderTreeLine {
+                            for node[i] in root.folder-tree: FolderTreeLine {
                                 node: node;
+                                // The keys' section 0 is the tree; the line they chose comes into view.
+                                picked: KeyPick.section == 0 && KeyPick.at == i;
+                                changed picked => {
+                                    if self.picked {
+                                        folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, self.y, self.height, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 chosen => { root.choose-folder(node.id, node.source); }
                                 toggled => { root.toggle-folder(node.id, node.source); }
                                 expanded => {
@@ -13043,8 +13564,15 @@ export component AppWindow inherits Window {
                                 folder-sub-rows := VerticalLayout {
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    for f in root.folder-children: FolderSubLine {
+                                    for f[i] in root.folder-children: FolderSubLine {
                                         text: f.title;
+                                        // The keys' section 1 is the folder shown: its subfolders, then its songs.
+                                        picked: KeyPick.section == 1 && KeyPick.at == i;
+                                        changed picked => {
+                                            if self.picked {
+                                                folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
+                                            }
+                                        }
                                         clicked => { root.open-subfolder(f.id, f.source); }
                                         menu(x, y) => { Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), x, y); }
                                     }
@@ -13068,6 +13596,12 @@ export component AppWindow inherits Window {
                                     width: parent.width + 16px;
                                     y: folder-song-rows.top-gap + folder-song-rows.head + i * 56px;
                                     height: 56px;
+                                    property <bool> picked: KeyPick.section == 1 && KeyPick.at == root.folder-children.length + i;
+                                    changed picked => {
+                                        if self.picked {
+                                            folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
+                                        }
+                                    }
                                     if (i + 1) * 56px > folder-song-rows.seen-from && i * 56px < folder-song-rows.seen-to: SongLine {
                                         width: parent.width;
                                         song: s;
@@ -13075,6 +13609,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         show-album: true;
                                         thumb: true;
+                                        picked: parent.picked;
                                         picture: root.art(s.art, 0, root.covers-rev);
                                         menu-picture: root.art(s.art, 0, root.covers-rev);
                                         play => { root.song(6, s.index, s.id, -1); }
@@ -13146,6 +13681,13 @@ export component AppWindow inherits Window {
                                 opacity: waiting.sketch;
                             }
                             history-list := ListView {
+                                // The row the keys chose comes into view.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 opacity: waiting.answer;
                                 width: parent.width;
                                 height: parent.height;
@@ -13169,6 +13711,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -13593,6 +14136,13 @@ export component AppWindow inherits Window {
                             if root.downloads-picked < 0 || root.downloads-picked == 2: kept-songs := Rectangle {
                                 opacity: waiting.answer;
                                 property <length> head: root.songs.length > 0 ? 28px : 0;
+                                // The row the keys chose comes into view, under the page's head that stays.
+                                property <int> picked: KeyPick.at;
+                                changed picked => {
+                                    if self.picked >= 0 {
+                                        downloads-flick.reveal(self.y + self.head + self.picked * 56px, 56px, Frame.head-end);
+                                    }
+                                }
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -downloads-flick.content-y - self.y - self.head + downloads-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
@@ -13613,6 +14163,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
+                                        picked: KeyPick.at == i;
                                         play => { root.song(1, i, s.id, -1); }
                                         menu => { return root.song-menu(1, i, s.id); }
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
@@ -13928,6 +14479,11 @@ export component AppWindow inherits Window {
                                         placeholder: L10n.t("Filter");
                                         text <=> root.find-text;
                                         edited(t) => { root.find-edited(t); }
+                                        property <int> asked: KeyPick.find-asked;
+                                        changed asked => { self.take-focus(); }
+                                        leads-down: true;
+                                        down => { root.into-list(); }
+                                        accepted => { root.into-list(); }
                                     }
                                     if root.page-songs.length == 0: Text {
                                         text: root.find-note;
@@ -13944,6 +14500,13 @@ export component AppWindow inherits Window {
                                     property <length> row-h: self.mixed ? 56px : 44px;
                                     // Their column heads, right over the rows.
                                     property <length> head: self.mixed && root.page-songs.length > 0 ? 28px : 0;
+                                    // The row the keys chose comes into view.
+                                    property <int> picked: KeyPick.at;
+                                    changed picked => {
+                                        if self.picked >= 0 {
+                                            page-flick.reveal(self.y + self.head + self.picked * self.row-h, self.row-h, Chrome.top-room);
+                                        }
+                                    }
                                     property <length> seen-from: -page-flick.content-y - self.y - self.head - 400px;
                                     property <length> seen-to: -page-flick.content-y - self.y - self.head + page-flick.height + 400px;
                                     height: self.head + root.page-songs.length * self.row-h;
@@ -13965,6 +14528,7 @@ export component AppWindow inherits Window {
                                             thumb: song-rows.mixed;
                                             picture: song-rows.mixed ? root.art(s.art, 0, root.covers-rev) : root.art("", 0, 0);
                                             menu-picture: root.art(s.art, 0, root.covers-rev);
+                                            picked: KeyPick.at == i;
                                             play => { root.song(0, s.index, s.id, -1); }
                                             menu => { return root.song-menu(0, s.index, s.id); }
                                             act(kind, id) => { root.song(0, s.index, s.id, kind); }
@@ -14346,7 +14910,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 // A field that narrows what the page lists.
-                if root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites): Field {
+                if root.list-find-shown: Field {
                     x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
                     width: 226px;
@@ -14356,6 +14920,11 @@ export component AppWindow inherits Window {
                     placeholder: L10n.f("Find in {value}", root.list-name);
                     text <=> root.find-text;
                     edited(t) => { root.find-edited(t); }
+                    property <int> asked: KeyPick.find-asked;
+                    changed asked => { self.take-focus(); }
+                    leads-down: true;
+                    down => { root.into-list(); }
+                    accepted => { root.into-list(); }
                 }
                 if root.in-library: Flickable {
                     x: root.page-gutter;
@@ -14808,6 +15377,7 @@ export component AppWindow inherits Window {
                 title: root.now-title;
                 line: root.now-album != "" ? root.now-artist + " · " + root.now-album : root.now-artist;
                 lines: root.player-lines;
+                dismissed => { player-pop.close(); }
                 // The menu closes after: closed, it can no longer reach the window.
                 chosen(m, i) => {
                     if m.kind == 1 {
@@ -14841,6 +15411,7 @@ export component AppWindow inherits Window {
                 line: root.row-line;
                 lines: root.row-lines;
                 playable: !Jam.guest;
+                dismissed => { row-pop.close(); }
                 play => {
                     root.search-preview-open = false;
                     root.song(root.row-list, root.row-index, root.row-id, -1);
@@ -16347,6 +16918,59 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Done");
                     clicked => { root.details-open = false; }
+                }
+            }
+        }
+
+        if root.shortcuts-open: Dialog {
+            title: L10n.t("Keyboard shortcuts");
+            sheet-width: 520px;
+            dismissed => { root.shortcuts-open = false; }
+            // What scrolls past either edge fades into the sheet, while there is more that way, as the Support
+            // page's.
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: min(groups.preferred-height, 120px);
+                preferred-height: groups.preferred-height;
+                shortcuts-flick := Flickable {
+                    content-width: self.width;
+                    content-height: groups.preferred-height;
+                    groups := VerticalLayout {
+                        width: parent.width;
+                        spacing: 12px;
+                        for g in root.shortcut-groups: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                Caption {
+                                    text: g.title;
+                                }
+                            }
+                            DialogGroup {
+                                for r[i] in g.rows: ShortcutLine {
+                                    words: r.label;
+                                    keys: r.value;
+                                    divider: i < g.rows.length - 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Veil {
+                    scrolled: -shortcuts-flick.content-y;
+                }
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 28px;
+                    opacity: clamp((shortcuts-flick.content-height + shortcuts-flick.content-y - shortcuts-flick.height) / 28px, 0, 1);
+                    background: @linear-gradient(0deg, Theme.ground 0%, Theme.ground.transparentize(1) 100%);
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Capsule {
+                    text: L10n.t("Done");
+                    clicked => { root.shortcuts-open = false; }
                 }
             }
         }
@@ -18010,6 +18634,7 @@ export component TopBar inherits Window {
     in property <View> tab;
     in property <LibraryTabs> tabs;
     in property <bool> previewing;
+    in property <bool> can-back: root.view != View.home;
     in-out property <string> search-text;
     in property <Mark> profile-mark;
     callback go(View);
@@ -18056,6 +18681,7 @@ export component TopBar inherits Window {
         tab: root.tab;
         tabs: root.tabs;
         previewing: root.previewing;
+        can-back: root.can-back;
         search-text <=> root.search-text;
         profile-mark: root.profile-mark;
         go(v) => { root.go(v); }

@@ -103,6 +103,9 @@ struct State {
     welcome_signing: bool,
     /// How far the page shown is scrolled down, in logical pixels.
     scroll: f32,
+    /// The item of the page's list chosen with the keys (-1 for none), and its section on a page of them.
+    chosen: i32,
+    section: i32,
 }
 
 fn dispatch(ui: &AppWindow, command: Command) -> State {
@@ -187,6 +190,8 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         setup: if ui.get_setup_open() { ui.get_setup_at() } else { -1 },
         welcome_signing: ui.get_welcome_signing(),
         scroll: ui.global::<crate::Scroll>().get_at(),
+        chosen: ui.global::<crate::KeyPick>().get_at(),
+        section: ui.global::<crate::KeyPick>().get_section(),
     }
 }
 

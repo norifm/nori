@@ -204,6 +204,9 @@ struct Shared {
     hidden: Cell<bool>,
     /// Run on the mouse's back (false) and forward (true) buttons.
     on_history: RefCell<Option<History>>,
+    /// Asked first of every key pressed, wherever the keys go: true when it was a shortcut, which then goes
+    /// no further.
+    on_shortcut: RefCell<Option<Shortcut>>,
     /// Run once the main window exists on Windows, with its HWND (for SMTC and taskbar thumbnail buttons).
     #[cfg(target_os = "windows")]
     on_window: RefCell<Option<Box<dyn FnOnce(isize)>>>,
@@ -617,6 +620,7 @@ pub fn install() -> Result<Compositor, String> {
         on_close: RefCell::new(None),
         hidden: Cell::new(false),
         on_history: RefCell::new(None),
+        on_shortcut: RefCell::new(None),
         #[cfg(target_os = "windows")]
         on_window: RefCell::new(None),
         clipboard: RefCell::new(None),
@@ -854,6 +858,12 @@ impl Compositor {
         *self.0.on_history.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// `f` is asked of each key pressed, with its text (as Slint's) and modifiers, before the layer that has
+    /// the keys sees it; it answers true for a shortcut it ran.
+    pub fn on_shortcut(&self, f: impl Fn(&str, crate::keys::Mods) -> bool + 'static) {
+        *self.0.on_shortcut.borrow_mut() = Some(Rc::new(f));
+    }
+
     /// Closes every open menu, in any layer.
     pub fn close_menus(&self) {
         close_menus(&self.0, None);
@@ -877,6 +887,7 @@ fn close_menus(s: &Shared, kept: Option<Role>) -> bool {
 type ShownChanged = Rc<dyn Fn(bool)>;
 /// Called with true for forward, false for back.
 type History = Rc<dyn Fn(bool)>;
+type Shortcut = Rc<dyn Fn(&str, crate::keys::Mods) -> bool>;
 /// Called with whether the window is maximized now.
 type Maximized = Rc<dyn Fn(bool)>;
 
@@ -1185,14 +1196,20 @@ impl Runner {
     }
 
     fn key(&self, event: &winit::event::KeyEvent) {
-        // Ctrl+Q quits, as ⌘Q does from the macOS menu bar, wherever the keys go.
-        #[cfg(not(target_os = "macos"))]
-        if event.state == ElementState::Pressed && self.modifiers.control_key() && matches!(&event.logical_key, WKey::Character(c) if c.eq_ignore_ascii_case("q")) {
-            let _ = self.shared.proxy.send_event(Wake::Quit);
-            return;
+        let Some(text) = key_text(event) else { return };
+        // A shortcut that works wherever the keys go (Ctrl+F, Ctrl+Q) is taken before any text field sees it.
+        if event.state == ElementState::Pressed {
+            let mac = cfg!(target_os = "macos");
+            let m = self.modifiers;
+            // The other modifier (Control on macOS, the Windows or Super key elsewhere) belongs to the system.
+            let other = if mac { m.control_key() } else { m.super_key() };
+            let mods = crate::keys::Mods { primary: if mac { m.super_key() } else { m.control_key() }, shift: m.shift_key(), alt: m.alt_key() };
+            let shortcut = self.shared.on_shortcut.borrow().clone();
+            if !other && shortcut.is_some_and(|f| f(&text, mods)) {
+                return;
+            }
         }
         let Some(to) = self.keys() else { return };
-        let Some(text) = key_text(event) else { return };
         let e = match (event.state, event.repeat) {
             (ElementState::Pressed, false) => WindowEvent::KeyPressed { text },
             (ElementState::Pressed, true) => WindowEvent::KeyPressRepeated { text },
@@ -1313,6 +1330,19 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
             NamedKey::Alt => named(Key::Alt),
             NamedKey::Control => named(if mac { Key::Meta } else { Key::Control }),
             NamedKey::Super | NamedKey::Meta => named(if mac { Key::Control } else { Key::Meta }),
+            NamedKey::ContextMenu => named(Key::Menu),
+            NamedKey::F1 => named(Key::F1),
+            NamedKey::F2 => named(Key::F2),
+            NamedKey::F3 => named(Key::F3),
+            NamedKey::F4 => named(Key::F4),
+            NamedKey::F5 => named(Key::F5),
+            NamedKey::F6 => named(Key::F6),
+            NamedKey::F7 => named(Key::F7),
+            NamedKey::F8 => named(Key::F8),
+            NamedKey::F9 => named(Key::F9),
+            NamedKey::F10 => named(Key::F10),
+            NamedKey::F11 => named(Key::F11),
+            NamedKey::F12 => named(Key::F12),
             _ => None,
         },
         WKey::Character(c) => Some(event.text.as_ref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control)).map_or_else(|| c.as_str().into(), |t| t.as_str().into())),

@@ -26,6 +26,8 @@ use nori_look::cover::CoverColours;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 
 use crate::compositor::{Compositor, Focus, Raised};
+use crate::keyed::{list_key, unchoose};
+use crate::keys;
 use crate::session::{self, CoverKey, CoverSize, Data, Fetch, Msg, PlaylistChange, PlaylistInput, Req, Session, Tx};
 use nori_core::menus::PlaylistRefusal;
 use nori_core::sources::{PlaylistAt, PlaylistChanged};
@@ -54,72 +56,129 @@ const GONE: Duration = Duration::from_millis(1500);
 /// How long a row leaving the queue takes to fold away (app.slint's QueueView).
 const QUEUE_FOLD_MS: u64 = 180;
 
-/// The way back from the page shown: the pages opened from one another before it, and the tab the first
-/// of them was opened from, each with where it was scrolled; and the pages Back left, for Forward.
-#[derive(Default)]
-struct PageTrail {
-    /// The page shown, and those before it, oldest first.
-    shown: Option<PageAsk>,
-    before: Vec<(PageAsk, f32)>,
-    tab: View,
-    tab_at: f32,
-    /// The pages Back left, the nearest last.
-    ahead: Vec<(PageAsk, f32)>,
+/// Where a page or tab was left, for Back and Forward to return to: its scroll ([`crate::Scroll`]) and the
+/// row or card of its list chosen with the keys ([`crate::KeyPick`]), with the section it is in on a page of
+/// them ([`Section`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Spot {
+    scroll: f32,
+    chosen: Option<usize>,
+    section: usize,
 }
 
-/// Where Back leads.
-#[derive(Debug, PartialEq)]
-enum Back {
+impl Spot {
+    /// Where `ui` shows its page now.
+    fn of(ui: &AppWindow) -> Self {
+        let pick = ui.global::<crate::KeyPick>();
+        let chosen = usize::try_from(pick.get_at()).ok();
+        Spot { scroll: ui.global::<crate::Scroll>().get_at(), chosen, section: pick.get_section().max(0) as usize }
+    }
+
+    /// The next page or tab `ui` shows starts here.
+    fn start(self, ui: &AppWindow) {
+        let scroll = ui.global::<crate::Scroll>();
+        scroll.set_want(self.scroll);
+        scroll.set_at(self.scroll);
+        scroll.set_asked(scroll.get_asked().wrapping_add(1));
+        let pick = ui.global::<crate::KeyPick>();
+        pick.set_section(self.section as i32);
+        pick.set_at(self.chosen.map_or(-1, |at| at as i32));
+    }
+}
+
+/// Where the window is, for Back and Forward: a view, a page (`View::Page`), or a folder of the folders'
+/// explorer.
+#[derive(Clone, Debug, PartialEq)]
+enum Where {
+    View(View),
     Page(PageAsk),
-    Tab(View),
+    Folder(FolderKey),
 }
 
-impl PageTrail {
-    /// `ask` is shown, opened from tab `from` (or from the page shown, when `from` is the page view) scrolled
-    /// to `at`.
-    fn opened(&mut self, ask: PageAsk, from: View, at: f32) {
-        if from == View::Page {
-            self.before.extend(self.shown.take().map(|page| (page, at)));
-        } else {
-            self.before.clear();
-            self.tab = from;
-            self.tab_at = at;
+impl Where {
+    /// The view it shows.
+    fn view(&self) -> View {
+        match self {
+            Where::View(view) => *view,
+            Where::Page(_) => View::Page,
+            Where::Folder(_) => View::Folders,
+        }
+    }
+
+    /// Whether Back and Forward return to it: the sign-in's and an import's forms are left for good.
+    fn kept(&self) -> bool {
+        !matches!(self.view(), View::Login | View::Import)
+    }
+
+    /// Whether going to `to` from here stays where it is: the same place, or the view shown again.
+    fn holds(&self, to: &Where) -> bool {
+        self == to || matches!(to, Where::View(view) if *view == self.view())
+    }
+}
+
+/// How many places Back keeps; the oldest go.
+const HISTORY_KEPT: usize = 200;
+
+/// The places shown before, each with where it was left, and those Back left, for Forward: as a browser's,
+/// every view, page and folder gone to is a step back.
+#[derive(Default)]
+struct History {
+    back: Vec<(Where, Spot)>,
+    ahead: Vec<(Where, Spot)>,
+}
+
+impl History {
+    /// `to` is shown, from `from` left at `at`: Back returns there, and Forward has nothing left.
+    fn moved(&mut self, from: Where, at: Spot, to: &Where) {
+        if from.holds(to) {
+            return;
         }
         self.ahead.clear();
-        self.shown = Some(ask);
-    }
-
-    /// Back from the page shown, scrolled to `at`: the page before it (now shown), else the tab it was opened
-    /// from, and where that was scrolled.
-    fn back(&mut self, at: f32) -> (Back, f32) {
-        self.ahead.extend(self.shown.take().map(|page| (page, at)));
-        match self.before.pop() {
-            Some((page, was)) => {
-                self.shown = Some(page.clone());
-                (Back::Page(page), was)
+        if from.kept() {
+            self.back.push((from, at));
+            if self.back.len() > HISTORY_KEPT {
+                self.back.remove(0);
             }
-            None => (Back::Tab(self.tab), self.tab_at),
         }
     }
 
-    /// Forward from what is shown, scrolled to `at`: the page Back last left, and where it was scrolled.
-    fn forward(&mut self, at: f32) -> Option<(PageAsk, f32)> {
-        let (page, was) = self.ahead.pop()?;
-        match self.shown.replace(page.clone()) {
-            Some(left) => self.before.push((left, at)),
-            None => self.tab_at = at,
+    /// Back from `here`, left at `at`: the place before it and where it was left.
+    fn back(&mut self, here: Where, at: Spot) -> Option<(Where, Spot)> {
+        let before = self.back.pop()?;
+        if here.kept() {
+            self.ahead.push((here, at));
         }
-        Some((page, was))
+        Some(before)
     }
 
-    /// The tab lit while `view` is shown: a page's is the tab it was opened from, as Android keeps the tab
+    /// Back with nothing before (the window opened there): Forward returns to `here`.
+    fn up(&mut self, here: Where, at: Spot) {
+        if here.kept() {
+            self.ahead.push((here, at));
+        }
+    }
+
+    /// Forward from `here`, left at `at`: the place Back last left and where it was left.
+    fn forward(&mut self, here: Where, at: Spot) -> Option<(Where, Spot)> {
+        let after = self.ahead.pop()?;
+        if here.kept() {
+            self.back.push((here, at));
+        }
+        Some(after)
+    }
+
+    /// The tab lit while `view` is shown: a page's is the view it was opened under, as Android keeps the tab
     /// a page was opened under.
     fn lit(&self, view: View) -> View {
-        if view == View::Page { self.tab } else { view }
+        if view != View::Page {
+            return view;
+        }
+        self.back.iter().rev().map(|(place, _)| place.view()).find(|v| *v != View::Page).unwrap_or(View::Home)
     }
 
-    /// A tab is chosen: Forward has nothing left to return to.
-    fn left(&mut self) {
+    /// Another profile: its places are not this one's.
+    fn clear(&mut self) {
+        self.back.clear();
         self.ahead.clear();
     }
 }
@@ -182,37 +241,17 @@ fn newer_shelves(shown: ModelRc<Shelf>, fresh: Vec<Shelf>, set: impl FnOnce(Mode
     }
 }
 
-/// Where Back leads from what the pages show.
-#[derive(Debug, PartialEq)]
-enum BackTo {
-    /// The plugin's page before the one shown.
-    PluginPage,
-    /// The page shown was opened from ([`PageTrail::back`]).
-    Trail,
-    View(View),
-}
-
-/// Where Back leads from `view`, with a plugin's page open on Settings: the one before it; from a page of
-/// Settings' (the equalizer, support, the licenses), Settings; from Downloads or History, `place_from`,
-/// the tab they were opened on; from the listening stats, History; from the genres or the decades opened
-/// from Search's browse, Search; from a page, back along the trail; from a tab or a page of Home's, Home.
-fn back_from(view: View, plugin_page: bool, place_from: View, browse_from_search: bool) -> BackTo {
+/// Where Back leads from `view` with nothing before it (the window opened there): up to what holds it. From
+/// a page of Settings' (the equalizer, support, the licenses), Settings; from the listening stats, History;
+/// from an import, Playlists; from Home, nowhere; from anything else, Home.
+fn up_from(view: View) -> Option<View> {
     match view {
-        View::Settings if plugin_page => BackTo::PluginPage,
-        View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
-        View::Downloads | View::History => BackTo::View(place_from),
-        View::Stats => BackTo::View(View::History),
-        View::Import => BackTo::View(View::Playlists),
-        View::Genres | View::Decades if browse_from_search => BackTo::View(View::Search),
-        View::Page => BackTo::Trail,
-        _ => BackTo::View(View::Home),
+        View::Equalizer | View::Support | View::Licences | View::HomeRows => Some(View::Settings),
+        View::Stats => Some(View::History),
+        View::Import => Some(View::Playlists),
+        View::Home => None,
+        _ => Some(View::Home),
     }
-}
-
-/// The view Back returns to from a page opened on `view`. Search keeps its field and answer while a page
-/// is open, so Back finds them as they were.
-fn opened_from(view: View) -> View {
-    if view == View::Login { View::Home } else { view }
 }
 
 /// Weak handle to the app for callbacks and timers.
@@ -769,8 +808,6 @@ pub struct App {
     search_kinds: Vec<nori_core::search::SearchKind>,
     /// The search field's preview of the answer shown, line by line as the main window lists it.
     search_preview: Vec<nori_core::search::PreviewLine>,
-    /// The tab the search page was opened from: Escape in an empty field goes back to it.
-    search_from: View,
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
@@ -850,12 +887,8 @@ pub struct App {
     filter_query: String,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
-    /// The Library section Downloads or History was opened from, which Back returns to.
-    place_from: View,
     /// The Library hub section last shown, reopened when clicking the Library tab.
     library_section: View,
-    /// Genres or Decades was opened from Search's empty browse, so Back returns to Search.
-    browse_from_search: bool,
     /// What the listening stats show: how far back, whose plays, and how the server account's plays stood
     /// once asked for (they are asked for once a page).
     stats_period: nori_core::browse::StatsPeriod,
@@ -877,8 +910,10 @@ pub struct App {
     /// page no longer draws it.
     page_tint: Option<nori_look::cover::PageTint>,
     page_tint_asked: Option<Ticket>,
-    /// The view a page was opened from, which back returns to.
-    trail: PageTrail,
+    /// The places shown before and those Back left, for Back and Forward.
+    history: History,
+    /// The page shown (`View::Page`), as asked for.
+    page_ask: Option<PageAsk>,
     /// The last cards opened, newest last: a page shows what its card knew until it is read.
     known: VecDeque<Card>,
     /// The look worn (or fading in), and the cross-fade to it.
@@ -1009,7 +1044,7 @@ fn to_main_with<A>(ui: &AppWindow, f: impl Fn(&AppWindow, A) + 'static) -> impl 
 }
 
 /// Where in the main window a menu asked for at `x` in the player pill opens: above the pill.
-fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
+pub(crate) fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
     let chrome = m.global::<crate::Chrome>();
     (chrome.get_player_x() + x, chrome.get_window_height() - chrome.get_bottom_room())
 }
@@ -1133,6 +1168,51 @@ fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
         View::Downloads => tabs.downloads,
         View::History => tabs.history,
         _ => false,
+    }
+}
+
+/// Whether the profile offers `view` for a shortcut to go to: Home, Search and Settings always.
+fn go_offered(tabs: &LibraryTabs, view: View) -> bool {
+    match view {
+        View::Favorites => tabs.favorites,
+        v if is_library_section(v) => library_section_offered(tabs, v),
+        _ => true,
+    }
+}
+
+/// The section of [`keys::GO`] `[` (`on` false) or `]` leads to from `view`, past those the profile lacks; none
+/// past the ends or from elsewhere, as the terminal's `[` and `]` step.
+fn go_step(tabs: &LibraryTabs, view: View, on: bool) -> Option<View> {
+    let at = keys::GO.iter().position(|&v| v == view)?;
+    let offered = |v: &View| go_offered(tabs, *v);
+    if on { keys::GO[at + 1..].iter().copied().find(offered) } else { keys::GO[..at].iter().rev().copied().find(offered) }
+}
+
+/// A page's own row of chips, which `[` and `]` step through before the sections: how many it has, the one
+/// chosen, and how one is chosen, as a click on it. Search's kinds, the downloads' kinds, the stats' periods
+/// and Settings' categories, as the terminal's `[` and `]` step its.
+struct ChipRow {
+    len: usize,
+    at: usize,
+    pick: fn(&AppWindow, i32),
+}
+
+impl ChipRow {
+    fn of(m: &AppWindow) -> Option<ChipRow> {
+        let row = |len: usize, at: i32, pick| (len > 1).then(|| ChipRow { len, at: at.clamp(0, len as i32 - 1) as usize, pick });
+        match m.get_view() {
+            View::Search => row(m.get_search_chips().row_count(), m.get_search_chip(), |m, i| m.invoke_search_chip_picked(i)),
+            View::Downloads => row(m.get_downloads_chips().row_count(), m.get_downloads_chip(), |m, i| m.invoke_downloads_chip_picked(i)),
+            View::Stats => row(m.get_stats_periods().row_count(), m.get_stats_period(), |m, i| m.invoke_stats_period_chosen(i)),
+            // Support stands in Settings' rail.
+            View::Settings | View::Support => row(m.get_settings_tabs().row_count(), m.get_settings_tab(), |m, i| m.invoke_settings_tab_chosen(i)),
+            _ => None,
+        }
+    }
+
+    /// The chip before (`on` false) or after the one chosen; none past the ends.
+    fn step(&self, on: bool) -> Option<usize> {
+        if on { (self.at + 1 < self.len).then_some(self.at + 1) } else { self.at.checked_sub(1) }
     }
 }
 
@@ -1449,7 +1529,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             search_layout: Default::default(),
             search_kinds: Vec::new(),
             search_preview: Vec::new(),
-            search_from: View::Home,
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
             output: String::new(),
@@ -1496,9 +1575,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             filter_picking: None,
             filter_query: String::new(),
             history_pages: Paged::new(None),
-            place_from: View::Home,
             library_section: View::All,
-            browse_from_search: false,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
             stats_source: nori_core::browse::StatsSource::Device,
             stats_server: None,
@@ -1512,7 +1589,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             now_cover: None,
             page_tint: None,
             page_tint_asked: None,
-            trail: PageTrail { tab: View::Home, ..Default::default() },
+            history: History::default(),
+            page_ask: None,
             known: VecDeque::new(),
             look: None,
             fade: Fade::default(),
@@ -1631,7 +1709,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         }
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
-        menu_actions(ui, &a.compositor);
+        shortcuts(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
         a.compositor.set_focus_source(move || lyrics_focus(&weak.upgrade()?));
@@ -1697,27 +1775,130 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
     Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
-/// Menu bar items do what the window's buttons and keys do.
-fn menu_actions(ui: &AppWindow, compositor: &Compositor) {
+/// Runs shortcut `action` (keys.rs), from a key or a macOS menu item. False where it does nothing now (a
+/// dialog is open, the sign-in is shown), so the key goes on to whatever else takes it.
+fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
+    use keys::Action::*;
+    if action == Quit {
+        let _ = slint::quit_event_loop();
+        return true;
+    }
+    // The sheet is a dialog of its own: its keys close it again.
+    if action == Shortcuts && (m.get_shortcuts_open() || !m.get_dialog_open()) {
+        if !m.get_shortcuts_open() {
+            m.set_shortcut_groups(shortcut_groups());
+        }
+        m.set_shortcuts_open(!m.get_shortcuts_open());
+        return true;
+    }
+    // Space still plays and pauses over a dialog, as before the table; the rest wait for it to close.
+    if m.get_dialog_open() && action != TogglePlay {
+        return false;
+    }
+    match action {
+        Back => m.invoke_back_step(),
+        Forward => m.invoke_forward_step(),
+        // The sign-in and the first run's pages have no player nor sections yet.
+        _ if !m.get_pages_shown() && !m.get_full_player() => return false,
+        TogglePlay => m.invoke_toggle(),
+        Next => m.invoke_next(),
+        Previous => m.invoke_previous(),
+        SeekBack | SeekForward | SeekBackLong | SeekForwardLong => {
+            let s = if matches!(action, SeekBackLong | SeekForwardLong) { 30_000 } else { 5_000 };
+            m.invoke_seek_by(if matches!(action, SeekBack | SeekBackLong) { -s } else { s });
+        }
+        VolumeUp => m.invoke_wheel_volume(1),
+        VolumeDown => m.invoke_wheel_volume(-1),
+        Shuffle => m.invoke_toggle_shuffle(),
+        Repeat => m.invoke_cycle_repeat(),
+        // On a list with a Find field, that first; from a field, the search.
+        Search if !m.get_full_player() && !m.get_search_preview_open() && m.invoke_find_in_page() => {}
+        Search | Settings | Go(_) => {
+            let view = match action {
+                Search => View::Search,
+                Settings => View::Settings,
+                Go(n) => keys::GO[n as usize],
+                _ => unreachable!(),
+            };
+            if !go_offered(&m.get_library_tabs(), view) {
+                return false;
+            }
+            m.set_full_player(false);
+            m.invoke_go(view);
+        }
+        // The page's chips first, then the sections; past a row's ends the key is taken and nothing moves.
+        SectionBack | SectionOn if !m.get_full_player() && ChipRow::of(m).is_some() => {
+            let Some(row) = ChipRow::of(m) else { return false };
+            if let Some(to) = row.step(action == SectionOn) {
+                (row.pick)(m, to as i32);
+            }
+        }
+        SectionBack | SectionOn if !m.get_full_player() => match go_step(&m.get_library_tabs(), m.get_view(), action == SectionOn) {
+            Some(view) => m.invoke_go(view),
+            None => return false,
+        },
+        SectionBack | SectionOn => return false,
+        Queue => m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }),
+        Lyrics => m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }),
+        // The panel is there only with something to play on (as its button in the player bar).
+        Devices if m.get_inspector() == Panel::Devices => m.set_inspector(Panel::None),
+        Devices if m.get_devices_on() => m.set_inspector(Panel::Devices),
+        Devices => return false,
+        NowPlaying if m.get_has_song() => m.set_full_player(!m.get_full_player()),
+        NowPlaying | Shortcuts => return false,
+        Up | Down | Left | Right | PageUp | PageDown | Top | Bottom | Open | Menu | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick => return list_key(m, action),
+        Quit => unreachable!(),
+    }
+    true
+}
+
+/// The shortcuts sheet's groups, in the app's language.
+fn shortcut_groups() -> ModelRc<crate::ShortcutGroup> {
+    let groups = keys::sheet().into_iter().map(|(title, rows)| crate::ShortcutGroup {
+        title: title.into(),
+        rows: ModelRc::new(VecModel::from(rows.into_iter().map(|(keys, words)| crate::Detail { label: words.into(), value: keys.into(), link: SharedString::new() }).collect::<Vec<_>>())),
+    });
+    ModelRc::new(VecModel::from(groups.collect::<Vec<_>>()))
+}
+
+/// The keys answer the shortcuts' table: a chord that works from a text field (Ctrl+F) as the compositor
+/// hands it each key, the rest as the page passes on the keys it did not take. Menu bar items run the same.
+fn shortcuts(ui: &AppWindow, compositor: &Compositor) {
+    let main = ui.as_weak();
+    compositor.on_shortcut(move |text, mods| {
+        let Some(m) = main.upgrade() else { return false };
+        take_lost_keys(&m);
+        keys::actions(text, mods, true).any(|a| shortcut(&m, a))
+    });
+    page_shortcuts(ui);
+    for b in keys::BINDINGS.iter().filter(|b| keys::in_mac_menu(b.action)) {
+        let a = b.action;
+        compositor.menu().action(&crate::menu::MenuBar::id(a), to_main(ui, move |m| {
+            take_lost_keys(m);
+            shortcut(m, a);
+        }));
+    }
     let on = |id: &str, f: fn(&AppWindow)| compositor.menu().action(id, to_main(ui, f));
-    on("toggle", |m| m.invoke_toggle());
-    on("next", |m| m.invoke_next());
-    on("previous", |m| m.invoke_previous());
+    on(&crate::menu::MenuBar::id(keys::Action::TogglePlay), |m| m.invoke_toggle());
     on("shuffle", |m| m.invoke_toggle_shuffle());
     on("repeat", |m| m.invoke_cycle_repeat());
-    on("home", |m| m.invoke_go(View::Home));
-    on("albums", |m| m.invoke_go(View::Albums));
-    on("artists", |m| m.invoke_go(View::Artists));
-    on("songs", |m| m.invoke_go(View::Songs));
-    on("search", |m| m.invoke_go(View::Search));
-    on("settings", |m| m.invoke_go(View::Settings));
     on("join-jam", |m| m.set_join_open(true));
-    on("queue", |m| m.set_inspector(if m.get_inspector() == Panel::Queue { Panel::None } else { Panel::Queue }));
-    on("lyrics", |m| m.set_inspector(if m.get_inspector() == Panel::Lyrics { Panel::None } else { Panel::Lyrics }));
-    on("full", |m| {
-        if m.get_has_song() {
-            m.set_full_player(!m.get_full_player());
-        }
+}
+
+/// A text field that had the keys and let them go (Escape), or went with its page, leaves nothing in the
+/// window to take them, not even the page's shortcuts: the page takes them back.
+fn take_lost_keys(m: &AppWindow) {
+    if i_slint_core::window::WindowInner::from_pub(m.window()).focus_item.borrow().upgrade().is_none() {
+        m.invoke_take_keys();
+    }
+}
+
+/// The keys the page passes on, as the table has them.
+fn page_shortcuts(ui: &AppWindow) {
+    let main = ui.as_weak();
+    ui.on_shortcut(move |text, primary, shift, alt, in_field| {
+        let Some(m) = main.upgrade() else { return false };
+        keys::actions(&text, keys::Mods { primary, shift, alt }, in_field).any(|a| shortcut(&m, a))
     });
 }
 
@@ -1808,10 +1989,7 @@ fn matching_choices(options: ModelRc<SharedString>, query: SharedString) -> Mode
 
 fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
-    on!(ui.on_go, h, |a, v| {
-        a.trail.left();
-        a.go(v);
-    });
+    on!(ui.on_go, h, |a, v| a.go(v));
     on!(ui.on_shelf_song, h, |a, shelf, id| {
         let shelf = shelf.max(0) as usize;
         // Shown whole, the row's songs as they have come.
@@ -1850,6 +2028,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_play_playlist, h, |a, id, source, mixed| a.play_fetch(Fetch::Playlist(id.into(), playlist_of(&source, mixed))));
     on!(ui.on_play_mix, h, |a, id| a.play_fetch(Fetch::Mix(id.into())));
     on!(ui.on_queue_card, h, |a, kind, id, source, mixed, next| a.queue_card(kind, id.into(), &source, mixed, next));
+    on!(ui.on_play_card, h, |a, kind, id, source, mixed, shuffle| a.play_card(kind, id.into(), &source, mixed, shuffle));
     let plugin_menus = ui.global::<crate::PluginMenus>();
     plugin_menus.on_matches(matching_choices);
     on!(plugin_menus.on_run, h, |a, kind, i, id, title| a.plugin_card_menu(kind, i as usize, None, id.into(), title.into()));
@@ -2188,7 +2367,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
-    on!(ui.on_choose_folder, h, |a, id, source| a.choose_folder(id.into(), source_of(&source), None));
+    on!(ui.on_choose_folder, h, |a, id, source| a.go_folder(id.into(), source_of(&source), None));
     on!(ui.on_toggle_folder, h, |a, id, source| a.toggle_folder(id.into(), source_of(&source)));
     on!(ui.on_open_subfolder, h, |a, id, source| a.open_subfolder(id.into(), source_of(&source)));
     on!(ui.on_play_folder, h, |a, id, source, shuffle| a.play_folder(id.into(), source_of(&source), shuffle));
@@ -2594,7 +2773,6 @@ impl App {
                 ui.set_favorites_offered(s.rules().stars);
                 let tabs = library_tabs(&s.rules());
                 self.library_section = first_library_section(&tabs);
-                self.browse_from_search = false;
                 self.reset_folders();
                 ui.set_library_tabs(tabs);
                 ui.set_can_shuffle(s.rules().account);
@@ -2605,8 +2783,8 @@ impl App {
                 self.filter_picking = None;
                 self.filter_query.clear();
                 ui.set_meta_filter_open(false);
-                // The last profile's pages are not this one's: Back and Forward start again.
-                self.trail = PageTrail { tab: View::Home, ..Default::default() };
+                // The last profile's places are not this one's: Back and Forward start again.
+                self.history.clear();
                 // An import's matches are the last profile's songs: it ends.
                 self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (self.review, self.import_link) = (None, None);
@@ -2626,7 +2804,7 @@ impl App {
                 self.playback = Playback::Here;
                 self.follow();
                 self.jam_shown();
-                self.go(View::Home);
+                self.show_view(View::Home, Spot::default());
                 self.follow_sync();
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
@@ -2781,12 +2959,43 @@ impl App {
         }
     }
 
+    /// Goes to `view`, at its top: a step Back returns from.
     fn go(&mut self, view: View) {
-        self.go_at(view, 0.0);
+        self.moved(Where::View(view));
+        self.show_view(view, Spot::default());
     }
 
-    /// Shows tab `view` scrolled to `at`.
-    fn go_at(&mut self, view: View, at: f32) {
+    /// Where the window is now.
+    fn here(&self) -> Where {
+        match self.ui().get_view() {
+            View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
+            View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
+            view => Where::View(view),
+        }
+    }
+
+    /// `to` is about to show: where the window is goes into the history, as it was left.
+    fn moved(&mut self, to: Where) {
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        self.history.moved(here, at, &to);
+    }
+
+    /// Shows `place` as it was left at `at`.
+    fn show_where(&mut self, place: Where, at: Spot) {
+        match place {
+            Where::View(view) => self.show_view(view, at),
+            Where::Page(ask) => self.show_page(ask, at),
+            Where::Folder((source, id)) => {
+                if self.ui().get_view() != View::Folders {
+                    self.show_view(View::Folders, at);
+                }
+                self.choose_folder(id, source, None);
+            }
+        }
+    }
+
+    /// Shows view `view` as it was left at `at`.
+    fn show_view(&mut self, view: View, at: Spot) {
         if view != self.ui().get_view() {
             self.page_left();
         }
@@ -2817,26 +3026,25 @@ impl App {
             self.sync.stop();
             return;
         }
-        let prev = ui.get_view();
-        if view == View::Search && prev != View::Search {
-            // A tab to go back to: a page or the sign-in is left for Home.
-            self.search_from = match prev {
-                View::Page | View::Login => View::Home,
-                tab => tab,
-            };
-        }
         if is_library_section(view) {
             self.library_section = view;
         }
-        self.browse_from_search = matches!(view, View::Genres | View::Decades) && prev == View::Search;
         ui.set_view(view);
         if view != View::Settings {
             self.sync.stop();
         }
         nori_host::page_shown(&format!("{view:?}"));
-        // The search page's field is the top pill's.
+        // The search page's field is the top pill's: it takes the keys, but on a search Back returns to with
+        // something of it chosen, which the keys move on from.
         if let Some(top) = &self.top {
-            if view == View::Search { top.invoke_focus_search() } else { top.invoke_end_search() }
+            if view == View::Search && at.chosen.is_none() {
+                top.invoke_focus_search();
+            } else {
+                top.invoke_end_search();
+            }
+        }
+        if view == View::Search && at.chosen.is_some() {
+            ui.invoke_take_keys();
         }
         if view == View::Search && self.top.as_ref().is_none_or(|t| t.get_search_text().trim().is_empty()) {
             self.search_edited("");
@@ -3022,13 +3230,11 @@ impl App {
     }
 
     fn open_page(&mut self, ask: PageAsk) {
-        let at = self.ui().global::<crate::Scroll>().get_at();
-        let from = self.ui().get_view();
-        if from == View::Search {
+        if self.ui().get_view() == View::Search {
             self.search_used();
         }
-        self.trail.opened(ask.clone(), opened_from(from), at);
-        self.show_page(ask, 0.0);
+        self.moved(Where::Page(ask.clone()));
+        self.show_page(ask, Spot::default());
     }
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
@@ -3046,17 +3252,13 @@ impl App {
         }
     }
 
-    /// The next page or tab shown starts scrolled to `at` ([`crate::Scroll`]).
-    fn start_at(&self, at: f32) {
-        let ui = self.ui();
-        let scroll = ui.global::<crate::Scroll>();
-        scroll.set_want(at);
-        scroll.set_at(at);
-        scroll.set_asked(scroll.get_asked().wrapping_add(1));
+    /// The next page or tab shown starts at `at`: a new one at the top with nothing chosen.
+    fn start_at(&self, at: Spot) {
+        at.start(&self.ui());
     }
 
-    /// Shows page `ask` scrolled to `at`, the way back already kept ([`PageTrail`]).
-    fn show_page(&mut self, ask: PageAsk, at: f32) {
+    /// Shows page `ask` as it was left at `at`, the way back already kept ([`History`]).
+    fn show_page(&mut self, ask: PageAsk, at: Spot) {
         self.page_left();
         self.start_at(at);
         if !self.find.is_empty() {
@@ -3081,6 +3283,7 @@ impl App {
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
+        self.page_ask = Some(ask.clone());
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {
@@ -4414,7 +4617,6 @@ impl App {
 
     /// Opens Downloads or History, a place the library keeps, from the section shown; Back returns to it.
     fn open_place(&mut self, view: View) {
-        self.place_from = self.ui().get_view();
         self.go(view);
     }
 
@@ -4426,7 +4628,6 @@ impl App {
         } else {
             first_library_section(&tabs)
         };
-        self.trail.left();
         self.go(target);
     }
 
@@ -4566,7 +4767,14 @@ impl App {
 
     fn open_subfolder(&mut self, id: String, source: Option<String>) {
         let parent = self.folders.selected().cloned();
-        self.choose_folder(id, source, parent);
+        self.go_folder(id, source, parent);
+    }
+
+    /// Goes to folder `id` in the explorer ([`Self::choose_folder`]): a step Back returns from, to the folder
+    /// shown before.
+    fn go_folder(&mut self, id: String, source: Option<String>, from_parent: Option<FolderKey>) {
+        self.moved(Where::Folder((source.clone(), id.clone())));
+        self.choose_folder(id, source, from_parent);
     }
 
     fn toggle_folder(&mut self, id: String, source: Option<String>) {
@@ -4659,7 +4867,7 @@ impl App {
         let kind = i.checked_sub(1).and_then(|k| self.search_kinds.get(k).copied());
         let Some(s) = &self.session else { return };
         let v = s.search_pick(kind);
-        self.start_at(0.0);
+        self.start_at(Spot::default());
         self.show_search(v);
     }
 
@@ -4667,7 +4875,7 @@ impl App {
     fn downloads_chip_picked(&mut self, i: usize) {
         let picked = i.checked_sub(1).and_then(|at| self.downloads_kinds.get(at).copied());
         self.downloads_kind = if picked == self.downloads_kind { None } else { picked };
-        self.start_at(0.0);
+        self.start_at(Spot::default());
         self.show_downloads();
     }
 
@@ -4759,8 +4967,7 @@ impl App {
             self.search_edited("");
             return;
         } else {
-            self.trail.left();
-            self.go(self.search_from);
+            self.back();
         }
         if let Some(top) = &self.top {
             top.invoke_end_search();
@@ -4771,6 +4978,16 @@ impl App {
     fn search_step(&mut self, by: i32) {
         let ui = self.ui();
         if !ui.get_search_preview_open() {
+            // On the search's page, down leaves the field for the first of what it found, where the keys move on.
+            if by > 0 && ui.get_view() == View::Search {
+                unchoose(&ui);
+                if list_key(&ui, keys::Action::Down) {
+                    if let Some(top) = &self.top {
+                        top.invoke_end_search();
+                    }
+                    ui.invoke_take_keys();
+                }
+            }
             return;
         }
         ui.set_search_preview_at(preview_step(&ui.get_search_preview(), ui.get_search_library_only(), ui.get_search_preview_at(), by));
@@ -4785,7 +5002,6 @@ impl App {
         } else {
             ui.set_search_preview_open(false);
             self.search_used();
-            self.trail.left();
             self.go(View::Search);
         }
     }
@@ -4812,10 +5028,7 @@ impl App {
         match line {
             Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => self.open_card(card),
             Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
-            Some(PreviewLine::All) => {
-                self.trail.left();
-                self.go(View::Search);
-            }
+            Some(PreviewLine::All) => self.go(View::Search),
             Some(PreviewLine::Top | PreviewLine::Head { .. }) | None => {}
         }
     }
@@ -4835,6 +5048,13 @@ impl App {
         }
         if let Some(what) = card_fetch(kind, id, source, mixed) {
             self.on_session(|s| s.enqueue_later(what, next));
+        }
+    }
+
+    /// Card `id` of `kind` (`Card::kind`, or 4 a mix) plays, shuffled or in order.
+    fn play_card(&self, kind: i32, id: String, source: &SharedString, mixed: bool, shuffle: bool) {
+        if let Some(what) = card_fetch(kind, id, source, mixed) {
+            self.on_session(|s| s.play_later(what, shuffle));
         }
     }
 
@@ -7735,7 +7955,8 @@ impl App {
         }
         if let Some(t) = &self.top {
             t.set_view(ui.get_view());
-            t.set_tab(self.trail.lit(ui.get_view()));
+            t.set_tab(self.history.lit(ui.get_view()));
+            t.set_can_back(!self.history.back.is_empty() || up_from(ui.get_view()).is_some());
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
         }
@@ -9012,25 +9233,29 @@ impl App {
         }
     }
 
-    /// Back among the pages ([`back_from`]).
+    /// Back to the place shown before ([`History`]); a plugin's page on Settings goes back to the one before
+    /// it, and with nothing before, Back leads up to what holds the view ([`up_from`]).
     fn back(&mut self) {
-        match back_from(self.ui().get_view(), !self.plugged.stack.is_empty(), self.place_from, self.browse_from_search) {
-            BackTo::PluginPage => self.plugin_act(crate::settings::PluginAct::Back),
-            BackTo::Trail => match self.trail.back(self.ui().global::<crate::Scroll>().get_at()) {
-                (Back::Page(page), at) => self.show_page(page, at),
-                (Back::Tab(tab), at) => self.go_at(tab, at),
-            },
-            BackTo::View(view) => {
-                self.trail.left();
-                self.go(view);
+        let view = self.ui().get_view();
+        if view == View::Settings && !self.plugged.stack.is_empty() {
+            return self.plugin_act(crate::settings::PluginAct::Back);
+        }
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        match self.history.back(here.clone(), at) {
+            Some((place, was)) => self.show_where(place, was),
+            None => {
+                let Some(up) = up_from(view) else { return };
+                self.history.up(here, at);
+                self.show_view(up, Spot::default());
             }
         }
     }
 
-    /// Forward: the page Back last left, scrolled where it was.
+    /// Forward: the place Back last left, as it was left.
     fn forward(&mut self) {
-        if let Some((page, at)) = self.trail.forward(self.ui().global::<crate::Scroll>().get_at()) {
-            self.show_page(page, at);
+        let (here, at) = (self.here(), Spot::of(&self.ui()));
+        if let Some((place, was)) = self.history.forward(here, at) {
+            self.show_where(place, was);
         }
     }
 
@@ -9759,6 +9984,861 @@ pub(crate) mod tests {
         ui
     }
 
+    /// Presses `key` holding `mods`, as the compositor sends them: Control is ⌘ on macOS.
+    pub(crate) fn chord(ui: &AppWindow, mods: &[slint::platform::Key], key: impl Into<SharedString>) {
+        use slint::platform::WindowEvent::{KeyPressed, KeyReleased};
+        let key = key.into();
+        for m in mods {
+            ui.window().dispatch_event(KeyPressed { text: (*m).into() });
+        }
+        ui.window().dispatch_event(KeyPressed { text: key.clone() });
+        ui.window().dispatch_event(KeyReleased { text: key });
+        for m in mods {
+            ui.window().dispatch_event(KeyReleased { text: (*m).into() });
+        }
+    }
+
+    /// What the player and the page are asked to do, as words, for the keys' tests.
+    fn heard(ui: &AppWindow) -> Rc<RefCell<Vec<String>>> {
+        let heard = Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen = heard.clone();
+        ui.on_go(move |v| seen.borrow_mut().push(format!("go {v:?}")));
+        let seen = heard.clone();
+        ui.on_toggle(move || seen.borrow_mut().push("toggle".into()));
+        let seen = heard.clone();
+        ui.on_next(move || seen.borrow_mut().push("next".into()));
+        let seen = heard.clone();
+        ui.on_previous(move || seen.borrow_mut().push("previous".into()));
+        let seen = heard.clone();
+        ui.on_seek_by(move |ms| seen.borrow_mut().push(format!("seek {ms}")));
+        let seen = heard.clone();
+        ui.on_wheel_volume(move |n| seen.borrow_mut().push(format!("volume {n}")));
+        let seen = heard.clone();
+        ui.on_back(move || seen.borrow_mut().push("back".into()));
+        heard
+    }
+
+    /// [ and ] step through Home, the Library's sections and Favorites past those the profile lacks, and stop
+    /// at the ends; from a page they leave the keys alone.
+    #[test]
+    fn brackets_step_through_the_sections() {
+        let tabs = LibraryTabs { albums: true, songs: true, folders: true, favorites: true, ..Default::default() };
+        let on = |view| go_step(&tabs, view, true);
+        let back = |view| go_step(&tabs, view, false);
+        assert_eq!(on(View::Home), Some(View::Albums), "past All, which the profile lacks");
+        assert_eq!(on(View::Albums), Some(View::Songs));
+        assert_eq!(on(View::Songs), Some(View::Folders));
+        assert_eq!(on(View::Folders), Some(View::Favorites));
+        assert_eq!(on(View::Favorites), None, "the last");
+        assert_eq!(back(View::Albums), Some(View::Home));
+        assert_eq!(back(View::Home), None, "the first");
+        assert_eq!(on(View::Page), None);
+        assert_eq!(on(View::Downloads), None, "Downloads has no number");
+    }
+
+    /// [ and ] step a page's own chips first, as the terminal's do: Search's kinds, the downloads' kinds, the
+    /// stats' periods, Settings' categories; at a row's ends they stay, and elsewhere they step the sections.
+    #[test]
+    fn brackets_step_a_pages_chips() {
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_search_chip_picked(move |i| seen.borrow_mut().push(format!("kind {i}")));
+        let seen = heard.clone();
+        ui.on_downloads_chip_picked(move |i| seen.borrow_mut().push(format!("downloads {i}")));
+        let seen = heard.clone();
+        ui.on_stats_period_chosen(move |i| seen.borrow_mut().push(format!("period {i}")));
+        let seen = heard.clone();
+        ui.on_settings_tab_chosen(move |i| seen.borrow_mut().push(format!("category {i}")));
+        let words = |n: usize| ModelRc::new(VecModel::from((0..n).map(|i| SharedString::from(format!("Chip {i}"))).collect::<Vec<_>>()));
+        ui.set_search_chips(words(4));
+        ui.set_search_chip(1);
+        ui.set_downloads_chips(words(3));
+        ui.set_downloads_chip(2);
+        ui.set_stats_periods(words(3));
+        ui.set_stats_period(0);
+        ui.set_settings_tabs(words(5));
+        ui.set_settings_tab(3);
+        ui.set_library_tabs(LibraryTabs { albums: true, artists: true, ..Default::default() });
+        ui.show().unwrap();
+        for (view, keys) in [(View::Search, ["]", "["]), (View::Downloads, ["]", "["]), (View::Stats, ["[", "]"]), (View::Support, ["]", "["]), (View::Albums, ["]", "["])] {
+            ui.set_view(view);
+            settled(&ui);
+            for key in keys {
+                chord(&ui, &[], key);
+            }
+        }
+        assert_eq!(
+            *heard.borrow(),
+            ["kind 2", "kind 0", "downloads 1", "period 1", "category 4", "category 2", "go Artists", "go Home"],
+            "the downloads' last and the stats' first stay"
+        );
+    }
+
+    /// The page's keys run the shortcuts' table on every platform, not only from the macOS menu bar: search
+    /// and a section with Ctrl, the next section with ], seeking, the volume and Next. A section the profile
+    /// lacks (Ctrl+2's All) is not gone to; over a dialog only Space answers, and on the sign-in nothing does.
+    #[test]
+    fn the_keys_run_the_shortcuts() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        ui.set_view(View::Home);
+        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[Key::Control], "f");
+        chord(&ui, &[Key::Control], "2");
+        chord(&ui, &[Key::Control], "3");
+        chord(&ui, &[], "]");
+        chord(&ui, &[], " ");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[Key::Shift], Key::RightArrow);
+        chord(&ui, &[Key::Control], Key::RightArrow);
+        chord(&ui, &[Key::Control], Key::DownArrow);
+        chord(&ui, &[Key::Alt], Key::LeftArrow);
+        // On macOS the menu bar answers the chords with ⌘ (and page history is ⌘[), so the page leaves them.
+        let expected: &[&str] = if cfg!(target_os = "macos") {
+            &["go Albums", "toggle", "seek -5000", "seek 30000"]
+        } else {
+            &["go Search", "go Albums", "go Albums", "toggle", "seek -5000", "seek 30000", "next", "volume -1", "back"]
+        };
+        assert_eq!(*heard.borrow(), expected);
+
+        heard.borrow_mut().clear();
+        ui.set_join_open(true);
+        settled(&ui);
+        chord(&ui, &[Key::Control], "1");
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], " ");
+        assert_eq!(*heard.borrow(), ["toggle"], "over a dialog");
+        ui.set_join_open(false);
+        settled(&ui);
+        chord(&ui, &[], Key::RightArrow);
+        assert_eq!(*heard.borrow(), ["toggle", "seek 5000"], "the page has the keys again");
+
+        heard.borrow_mut().clear();
+        ui.set_view(View::Login);
+        settled(&ui);
+        chord(&ui, &[], " ");
+        chord(&ui, &[Key::Control], "1");
+        assert!(heard.borrow().is_empty(), "the sign-in: {:?}", heard.borrow());
+    }
+
+    #[test]
+    fn c_shows_the_devices_when_there_are_any() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        ui.set_view(View::Home);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::None, "nothing to play on");
+        ui.set_devices_on(true);
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::Devices);
+        chord(&ui, &[Key::Shift], "Q");
+        assert_eq!(ui.get_inspector(), Panel::Queue, "from one panel to another");
+        chord(&ui, &[Key::Shift], "C");
+        chord(&ui, &[Key::Shift], "C");
+        assert_eq!(ui.get_inspector(), Panel::None, "again closes it");
+    }
+
+    /// F1 opens the shortcuts sheet, its groups as the table has them, over the page; F1 or Escape closes it,
+    /// and the page has the keys again.
+    #[test]
+    fn f1_shows_the_shortcuts() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        ui.set_view(View::Home);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::F1);
+        let shot = settled(&ui);
+        assert!(ui.get_shortcuts_open() && ui.get_dialog_open());
+        let titles: Vec<String> = ui.get_shortcut_groups().iter().map(|g| g.title.to_string()).collect();
+        assert_eq!(titles, ["Controls", "View", "Lists and pages"]);
+        assert!(middle(&ui, "Back or forward 5 seconds").is_some(), "its rows show");
+        keep_shot(&shot, "keyboard-shortcuts");
+        chord(&ui, &[], Key::F1);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open(), "F1 again");
+        chord(&ui, &[], Key::F1);
+        settled(&ui);
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open(), "Escape");
+        chord(&ui, &[], " ");
+        assert_eq!(*heard.borrow(), ["toggle"]);
+    }
+
+    /// Keys typed alone are the terminal's, while the page has the keys; in a text field of the page they type
+    /// (and Backspace and Escape edit) instead, and once the field lets go they are shortcuts again.
+    #[test]
+    fn single_keys_are_shortcuts_outside_text_fields() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_toggle_shuffle(move || seen.borrow_mut().push("shuffle".into()));
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let seen = typed.clone();
+        ui.on_find_edited(move |t| seen.borrow_mut().push(t.to_string()));
+        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_page_filter_offered(true);
+        ui.show().unwrap();
+        settled(&ui);
+        for key in ["n", "s", "3"] {
+            chord(&ui, &[], key);
+        }
+        chord(&ui, &[], Key::Escape);
+        chord(&ui, &[], Key::Backspace);
+        assert_eq!(*heard.borrow(), ["next", "shuffle", "go Albums", "back", "back"]);
+        chord(&ui, &[Key::Shift], "?");
+        settled(&ui);
+        assert!(ui.get_shortcuts_open(), "? shows the shortcuts");
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert!(!ui.get_shortcuts_open());
+
+        heard.borrow_mut().clear();
+        let field = middle(&ui, "Filter").expect("the page's filter field");
+        press(ui.window(), field.0, field.1, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        chord(&ui, &[], "n");
+        chord(&ui, &[], Key::Backspace);
+        chord(&ui, &[], Key::Backspace);
+        chord(&ui, &[], Key::Escape);
+        chord(&ui, &[Key::Control], Key::RightArrow);
+        assert!(heard.borrow().is_empty(), "the field's keys: {:?}", heard.borrow());
+        assert_eq!(typed.borrow().first().map(String::as_str), Some("n"), "n is typed");
+    }
+
+    /// A text field lets go of the keys on Escape, and one that goes with its page leaves none: either way the
+    /// page takes them back as the next key comes, and its shortcuts answer again.
+    #[test]
+    fn the_page_takes_back_the_keys_a_field_leaves() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let typed = Rc::new(RefCell::new(Vec::new()));
+        let seen = typed.clone();
+        ui.on_find_edited(move |t| seen.borrow_mut().push(t.to_string()));
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_page_filter_offered(true);
+        ui.show().unwrap();
+        settled(&ui);
+        // As the compositor does before it hands the window a key.
+        let key = |text: &str| {
+            take_lost_keys(&ui);
+            chord(&ui, &[], text);
+        };
+        let field = middle(&ui, "Filter").expect("the page's filter field");
+        for leave in ["Escape", "the page"] {
+            press(ui.window(), field.0, field.1, slint::platform::PointerEventButton::Left);
+            settled(&ui);
+            key("p");
+            assert!(heard.borrow().is_empty(), "typed: {:?}", heard.borrow());
+            if leave == "Escape" {
+                key(&SharedString::from(Key::Escape));
+            } else {
+                ui.set_view(View::Albums);
+                settled(&ui);
+            }
+            key("n");
+            assert_eq!(*heard.borrow(), ["next"], "after {leave}");
+            heard.borrow_mut().clear();
+            ui.set_view(View::Page);
+            settled(&ui);
+        }
+        assert_eq!(*typed.borrow(), ["p", "pp"], "the field typed until it let go");
+    }
+
+    /// A list's keys: Down chooses the first song and moves on, Enter plays from it, a and A queue it, f
+    /// favorites it, End reaches the last, which comes into view, and the Menu key opens its menu; the arrows
+    /// still seek. Escape lets go of it, and again goes back.
+    #[test]
+    fn the_keys_move_in_a_list_of_songs() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        let titles: Vec<String> = (1..=60).map(|n| format!("Track {n}")).collect();
+        let rows: Vec<SongRow> = titles.iter().enumerate().map(|(i, t)| SongRow { title: t.into(), id: format!("s{i}").into(), index: i as i32, ..Default::default() }).collect();
+        ui.set_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_view(View::Songs);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "j");
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 1);
+        keep_shot(&settled(&ui), "keys-song-chosen");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "a");
+        chord(&ui, &[Key::Shift], "A");
+        chord(&ui, &[], "f");
+        chord(&ui, &[], Key::RightArrow);
+        assert_eq!(*heard.borrow(), ["song 1 1 s1 -1", "song 1 1 s1 6", "song 1 1 s1 5", "song 1 1 s1 0", "seek 5000"]);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 59);
+        // The list draws only the rows in view: the last is drawn once the list scrolled to it.
+        let last = middle(&ui, "Track 60").expect("the last row is drawn");
+        assert!(last.1 > 0.0 && last.1 < 820.0, "and in the window: {last:?}");
+        assert!(middle(&ui, "Track 1").is_none(), "the first went out of view");
+        chord(&ui, &[], Key::Menu);
+        settled(&ui);
+        assert_eq!(i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len(), 1, "its menu");
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        heard.borrow_mut().clear();
+        chord(&ui, &[], Key::Escape);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), -1, "let go");
+        assert!(heard.borrow().is_empty());
+        chord(&ui, &[], Key::Escape);
+        assert_eq!(*heard.borrow(), ["back"]);
+
+        // A page's songs, each played by its own index.
+        heard.borrow_mut().clear();
+        let rows: Vec<SongRow> = titles.iter().enumerate().map(|(i, t)| SongRow { title: t.into(), id: format!("s{i}").into(), index: i as i32 + 100, ..Default::default() }).collect();
+        ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_view(View::Page);
+        settled(&ui);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let last = middle(&ui, "Track 60").expect("the page's last row is drawn");
+        assert!(last.1 > 76.0 && last.1 < 820.0 - 96.0, "clear of the pills: {last:?}");
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["song 0 159 s59 -1"]);
+    }
+
+    /// In a grid of cards the arrows move by a card and by a row once one is chosen (before that, left and
+    /// right seek), and Enter opens it as a click does.
+    #[test]
+    fn the_keys_move_in_a_grid_of_cards() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        ui.set_albums(cards((1..=30).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        let columns = ui.global::<crate::KeyPick>().get_columns();
+        assert!(columns > 2, "{columns} columns");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 1 + columns);
+        keep_shot(&settled(&ui), "keys-card-chosen");
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::UpArrow);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "the first row stays");
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*heard.borrow(), ["seek -5000", "open Album 1"]);
+
+        // Away and Back again, as the app's Back does it (`History`): the last card is chosen still, and the
+        // grid is scrolled where it was.
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let left = Spot::of(&ui);
+        assert!(left.scroll > 0.0 && left.chosen == Some(29), "{left:?}");
+        ui.set_view(View::Artists);
+        Spot::default().start(&ui);
+        settled(&ui);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), -1, "another page starts with nothing chosen");
+        ui.set_view(View::Albums);
+        left.start(&ui);
+        settled(&ui);
+        assert_eq!(Spot::of(&ui), left, "back where it was left");
+    }
+
+    /// `/` takes the list's Find field (and from it, searches); Down there, or Enter, goes on to the first of
+    /// what it found, where the keys move on.
+    #[test]
+    fn find_leads_down_to_its_list() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_find_edited(move |t| seen.borrow_mut().push(format!("find {t}")));
+        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.set_albums(cards((1..=30).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], "/");
+        chord(&ui, &[], "j");
+        assert_eq!(*heard.borrow(), ["find j"], "/ took the field, where j is typed");
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "down: the first album");
+        chord(&ui, &[], "j");
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), ui.global::<crate::KeyPick>().get_columns(), "the keys move in the grid");
+        chord(&ui, &[], "/");
+        chord(&ui, &[], Key::Return);
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "Enter: the first again");
+        chord(&ui, &[], "/");
+        chord(&ui, &[], "/");
+        assert_eq!(heard.borrow().last().map(String::as_str), Some("find j/"), "from the field, / is typed");
+        if !cfg!(target_os = "macos") {
+            chord(&ui, &[Key::Control], "f");
+            assert_eq!(heard.borrow().last().map(String::as_str), Some("go Search"), "and Ctrl+F searches");
+        }
+    }
+
+    /// The search's All: the top result, the songs, then a shelf of each kind, each opened or played as a click
+    /// does; down from the search field leads into them.
+    #[test]
+    fn the_keys_move_through_what_search_found() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        let seen = heard.clone();
+        ui.on_search_top_open(move || seen.borrow_mut().push("top".into()));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        ui.set_view(View::Search);
+        ui.set_search_picked(-1);
+        ui.set_search_has_top(true);
+        ui.set_search_top(Card { title: "Alpha Waves".into(), kind: 1, ..Default::default() });
+        ui.set_search_songs(song_rows(&["One", "Two", "Three"]));
+        ui.set_search_albums(cards((1..=12).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "a");
+        for _ in 0..2 {
+            chord(&ui, &[], Key::DownArrow);
+        }
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (2, 0), "down past the songs, the first album");
+        for _ in 0..9 {
+            chord(&ui, &[], Key::RightArrow);
+        }
+        settled(&ui);
+        let tenth = middle(&ui, "Album 10").expect("the shelf scrolled to the tenth");
+        assert!(tenth.0 > 0.0 && tenth.0 < 1280.0, "in the window: {tenth:?}");
+        keep_shot(&settled(&ui), "keys-search-chosen");
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["top", "song 2 1  -1", "song 2 1  6", "open Album 10"], "the second song (the helper gives no ids)");
+    }
+
+    /// Home: For you, then a shelf at a time; Enter opens a mix or a card.
+    #[test]
+    fn the_keys_move_through_home() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_mix(move |id| seen.borrow_mut().push(format!("mix {id}")));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("open {}", c.title)));
+        let seen = heard.clone();
+        ui.on_home_song(move |shelf, at, how| seen.borrow_mut().push(format!("home {shelf} {at} {how}")));
+        ui.set_view(View::Home);
+        ui.set_picks_loaded(true);
+        ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Recent", ShelfShape::Cards, 10), shelf("Tracks", ShelfShape::Songs, 9)])));
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[Key::Shift], "A");
+        settled(&ui);
+        let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
+        assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
+        assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+    }
+
+    /// Every page the keys move in answers them alike: ↓ chooses the first row and End the last, each drawn
+    /// as the one selected and in the window; Escape lets go. A page added to `Keyed::of` belongs here.
+    #[test]
+    fn every_list_answers_the_keys_alike() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        heard(&ui);
+        let many = |what: &str, kind: i32| cards((1..=60).map(|n| Card { title: format!("{what} {n}").into(), id: format!("{what}{n}").into(), kind, ..Default::default() }));
+        let songs = |n: usize| song_rows(&(1..=n).map(|i| format!("Song {i}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        ui.set_songs(songs(80));
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_songs(songs(80));
+        ui.set_search_songs(songs(5));
+        ui.set_search_has_top(true);
+        ui.set_search_top(Card { title: "Alpha Waves".into(), kind: 1, ..Default::default() });
+        ui.set_search_albums(many("Found", 0));
+        ui.set_search_artists(many("Singer", 1));
+        ui.set_search_playlists(many("List", 2));
+        ui.set_library_cards(many("Pinned", 0));
+        ui.set_shelf_cards(many("Fed", 0));
+        ui.set_albums(many("Album", 0));
+        ui.set_artists(many("Artist", 1));
+        ui.set_playlists(many("Playlist", 2));
+        ui.set_genres(many("Genre", 6));
+        ui.set_decades(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
+        ui.set_picks_loaded(true);
+        ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        ui.set_shelves(ModelRc::new(VecModel::from((0..6).map(|i| shelf(&format!("Shelf{i}"), if i % 2 == 0 { ShelfShape::Cards } else { ShelfShape::Songs }, 9)).collect::<Vec<_>>())));
+        let node = |i: usize| crate::FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
+        ui.set_folder_tree(ModelRc::new(VecModel::from((0..40).map(node).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        let selected = |ui: &AppWindow| {
+            i_slint_backend_testing::ElementQuery::from_root(ui)
+                .match_predicate(|e| e.accessible_item_selected() == Some(true))
+                .find_all()
+                .into_iter()
+                .filter(|e| e.is_valid() && e.size().height > 0.0)
+                .map(|e| (e.absolute_position().y, e.absolute_position().y + e.size().height))
+                .collect::<Vec<_>>()
+        };
+        let pages = [
+            (View::Songs, -1),
+            (View::Favorites, -1),
+            (View::History, -1),
+            (View::Downloads, -1),
+            (View::Page, -1),
+            (View::Search, -1),
+            (View::Search, 0),
+            (View::Search, 1),
+            (View::Search, 2),
+            (View::Search, 3),
+            (View::All, -1),
+            (View::Shelf, -1),
+            (View::Albums, -1),
+            (View::Artists, -1),
+            (View::Playlists, -1),
+            (View::Home, -1),
+            (View::Genres, -1),
+            (View::Decades, -1),
+            (View::Folders, -1),
+        ];
+        for (view, picked) in pages {
+            ui.set_view(view);
+            ui.set_search_picked(picked);
+            ui.set_downloads_picked(picked);
+            crate::keyed::unchoose(&ui);
+            settled(&ui);
+            assert!(crate::keyed::Keyed::of(&ui).is_some(), "{view:?} {picked}: the keys move in it");
+            for (key, what) in [(Key::DownArrow, "the first"), (Key::End, "the last")] {
+                chord(&ui, &[], key);
+                settled(&ui);
+                let shown = selected(&ui);
+                assert_eq!(shown.len(), 1, "{view:?} {picked}: {what} drawn as the one selected: {shown:?}");
+                let (top, foot) = shown[0];
+                assert!(top >= 0.0 && foot <= 820.0, "{view:?} {picked}: {what} in the window: {top}..{foot}");
+            }
+            chord(&ui, &[], Key::Escape);
+            settled(&ui);
+            assert_eq!(selected(&ui), [], "{view:?} {picked}: Escape lets go");
+        }
+    }
+
+    /// Down from the row before a shorter last one goes to its last card, from a column past its end too.
+    #[test]
+    fn down_reaches_a_shorter_last_row() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let albums = |n: i32| cards((1..=n).map(|i| Card { title: format!("Album {i}").into(), id: format!("a{i}").into(), ..Default::default() }));
+        ui.set_albums(albums(30));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        let pick = ui.global::<crate::KeyPick>();
+        let columns = pick.get_columns();
+        // Two whole rows and one card under them.
+        ui.set_albums(albums(2 * columns + 1));
+        settled(&ui);
+        pick.set_at(2 * columns - 1);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns, "the last row's only card");
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns, "the last row stays");
+        pick.set_at(columns - 1);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(pick.get_at(), 2 * columns - 1, "a whole row below: straight down");
+    }
+
+    /// A menu the keys open lights its first line; up and down light another, Enter does it, and Escape or
+    /// Backspace closes the menu.
+    #[test]
+    fn the_keys_move_in_a_menu() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_song(move |list, i, id, how| seen.borrow_mut().push(format!("song {list} {i} {id} {how}")));
+        ui.on_song_menu(|_, _, _| {
+            let line = |title: &str, kind, place| SongGo { title: title.into(), kind, place, enabled: true, ..Default::default() };
+            ModelRc::new(VecModel::from(vec![line("Play next", 5, SongPlace::Main), line("Add to queue", 6, SongPlace::Main), line("Favorite", 0, SongPlace::Title)]))
+        });
+        let seen = heard.clone();
+        ui.on_queue_card(move |kind, id, _, _, next| seen.borrow_mut().push(format!("queue {kind} {id} {next}")));
+        let main = ui.as_weak();
+        ui.global::<crate::Go>().on_card_menu(move |card, picture, x, y| main.unwrap().invoke_card_menu_at(card, picture, x, y));
+        let rows: Vec<SongRow> = ["One", "Two"].iter().enumerate().map(|(i, t)| SongRow { title: (*t).into(), id: format!("s{i}").into(), index: i as i32, ..Default::default() }).collect();
+        ui.set_songs(ModelRc::new(VecModel::from(rows)));
+        ui.set_view(View::Songs);
+        ui.show().unwrap();
+        settled(&ui);
+        let popups = || i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
+        let lit = || ui.global::<crate::MenuKeys>().get_at();
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        settled(&ui);
+        assert_eq!((popups(), lit()), (1, 0), "the song's menu, Play lit");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        assert_eq!(lit(), 2, "Play, then its two rows; the favorite in its head is not a row");
+        keep_shot(&settled(&ui), "keys-menu-lit");
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(*heard.borrow(), ["song 1 0 s0 5"], "Enter did Play next, and not the list's");
+        assert_eq!(popups(), 0, "and closed the menu");
+        chord(&ui, &[], "m");
+        settled(&ui);
+        chord(&ui, &[], Key::Backspace);
+        settled(&ui);
+        assert_eq!(popups(), 0, "Backspace closes it");
+        assert_eq!(heard.borrow().len(), 1, "and goes nowhere: {:?}", heard.borrow());
+
+        ui.set_albums(cards((1..=4).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        Spot::default().start(&ui);
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        settled(&ui);
+        assert_eq!((popups(), lit()), (1, 0), "the album's menu");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        settled(&ui);
+        assert_eq!(heard.borrow().last().map(String::as_str), Some("queue 0 a1 false"), "Add to queue");
+        chord(&ui, &[], "m");
+        settled(&ui);
+        chord(&ui, &[], Key::Escape);
+        settled(&ui);
+        assert_eq!(popups(), 0, "Escape closes it");
+        assert_eq!(ui.global::<crate::KeyPick>().get_at(), 0, "and leaves the album chosen");
+    }
+
+    /// x plays the card chosen and X shuffles it, a and A queue it; with nothing chosen on a page, x and X are
+    /// its Play and Shuffle.
+    #[test]
+    fn x_plays_what_is_chosen() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
+        let seen = heard.clone();
+        ui.on_queue_card(move |kind, id, _, _, next| seen.borrow_mut().push(format!("queue {kind} {id} {next}")));
+        let seen = heard.clone();
+        ui.on_play_page(move |shuffle| seen.borrow_mut().push(format!("page {shuffle}")));
+        let seen = heard.clone();
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        ui.set_albums(cards((1..=6).map(|n| Card { title: format!("Album {n}").into(), id: format!("a{n}").into(), ..Default::default() })));
+        ui.set_view(View::Albums);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], "x");
+        assert!(heard.borrow().is_empty(), "nothing chosen, and no page: {:?}", heard.borrow());
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "x");
+        chord(&ui, &[Key::Shift], "X");
+        chord(&ui, &[], "a");
+        chord(&ui, &[Key::Shift], "A");
+        assert_eq!(*heard.borrow(), ["play 0 a1 false", "play 0 a1 true", "queue 0 a1 false", "queue 0 a1 true"]);
+
+        heard.borrow_mut().clear();
+        ui.set_page_songs(song_rows(&["One", "Two"]));
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_view(View::Page);
+        Spot::default().start(&ui);
+        settled(&ui);
+        chord(&ui, &[], "x");
+        chord(&ui, &[Key::Shift], "X");
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "x");
+        assert_eq!(*heard.borrow(), ["page false", "page true", "song 0 0 -1"], "the page, then its song chosen");
+    }
+
+    /// The artists' column: Enter shows the artist's releases beside it and leads the keys to them, where Enter
+    /// opens an album; ← returns to the artist, where Enter again opens its page (a click and a double click).
+    #[test]
+    fn enter_on_an_artist_leads_to_its_albums() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_choose_artist(move |id, _| seen.borrow_mut().push(format!("choose {id}")));
+        let seen = heard.clone();
+        ui.on_open_artist(move |c| seen.borrow_mut().push(format!("open {}", c.id)));
+        let seen = heard.clone();
+        ui.on_open_album(move |c| seen.borrow_mut().push(format!("album {}", c.id)));
+        ui.set_artists(cards((1..=40).map(|n| Card { title: format!("Artist {n}").into(), id: format!("ar{n}").into(), kind: 1, ..Default::default() })));
+        ui.set_view(View::Artists);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        // The app shows the artist's releases beside.
+        ui.set_artist_chosen("ar2".into());
+        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })) };
+        ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![shelf("Album", 5), shelf("Single", 2)])));
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (1, 0), "the first album");
+        keep_shot(&settled(&ui), "keys-artist-albums");
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::LeftArrow);
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!((pick.get_section(), pick.get_at()), (0, 1), "back on the artist shown");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::RightArrow);
+        assert_eq!(*heard.borrow(), ["choose ar2", "album Album2", "open ar2", "seek 5000"]);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let last = middle(&ui, "Artist 40").expect("the last is drawn");
+        assert!(last.1 > 0.0 && last.1 < 820.0, "in the window: {last:?}");
+    }
+
+    /// The genres and the decades: the keys move down them, Enter opens one, and x plays a genre as its menu does;
+    /// the last comes into view. A decade has no menu, and ← seeks beside them as beside songs.
+    #[test]
+    fn the_keys_move_through_genres_and_decades() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_genre(move |id| seen.borrow_mut().push(format!("genre {id}")));
+        let seen = heard.clone();
+        ui.on_open_decade(move |start| seen.borrow_mut().push(format!("decade {start}")));
+        let seen = heard.clone();
+        ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
+        ui.set_genres(cards((1..=60).map(|n| Card { title: format!("Genre {n}").into(), id: format!("g{n}").into(), kind: 6, ..Default::default() })));
+        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { start: 2010, name: "2010s".into(), count: 2 }])));
+        ui.set_view(View::Genres);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "x");
+        assert_eq!(*heard.borrow(), ["genre g2", "play 6 g2 false"]);
+        chord(&ui, &[], Key::End);
+        keep_shot(&settled(&ui), "keys-genres");
+        let last = middle(&ui, "Genre 60").expect("the last is drawn");
+        assert!(last.1 > 0.0 && last.1 < 820.0, "in the window: {last:?}");
+
+        heard.borrow_mut().clear();
+        ui.set_view(View::Decades);
+        ui.global::<crate::KeyPick>().set_at(-1);
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!(*heard.borrow(), ["decade 2010", "seek -5000"]);
+    }
+
+    /// The folders' explorer with the keys: ↓ into the tree, → opens a folder, Enter shows it and leads the
+    /// keys to it, where Enter opens a subfolder or plays a song, and ← returns to the tree.
+    #[test]
+    fn the_keys_move_through_folders() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_toggle_folder(move |id, _| seen.borrow_mut().push(format!("fold {id}")));
+        let seen = heard.clone();
+        ui.on_choose_folder(move |id, _| seen.borrow_mut().push(format!("choose {id}")));
+        let seen = heard.clone();
+        ui.on_open_subfolder(move |id, _| seen.borrow_mut().push(format!("open {id}")));
+        let seen = heard.clone();
+        ui.on_song(move |list, at, _, how| seen.borrow_mut().push(format!("song {list} {at} {how}")));
+        let node = |id: &str, depth, has_children, expanded| crate::FolderNode { id: id.into(), name: id.into(), depth, has_children, expanded, ..Default::default() };
+        let tree = |nodes: Vec<crate::FolderNode>| ModelRc::new(VecModel::from(nodes));
+        ui.set_folder_tree(tree(vec![node("A", 0, true, false), node("B", 0, false, false)]));
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        // The app opens A beside its subfolder.
+        ui.set_folder_tree(tree(vec![node("A", 0, true, true), node("A1", 1, false, false), node("B", 0, false, false)]));
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        ui.set_folder_tree(tree(vec![node("A", 0, true, true), crate::FolderNode { selected: true, ..node("A1", 1, false, false) }, node("B", 0, false, false)]));
+        ui.set_folder_chosen("A1".into());
+        ui.set_folder_children(cards(std::iter::once(Card { id: "A1a".into(), title: "A1a".into(), ..Default::default() })));
+        ui.set_folder_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        keep_shot(&settled(&ui), "keys-folders-song");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["fold A", "choose A1", "song 6 1 -1", "open A1a"]);
+        chord(&ui, &[], Key::LeftArrow);
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (0, 1), "back on the folder shown in the tree");
+        keep_shot(&settled(&ui), "keys-folders-tree");
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!(pick.get_at(), 0, "out to A");
+    }
+
     #[test]
     fn download_refreshes_pause_off_screen() {
         i_slint_backend_testing::init_no_event_loop();
@@ -9832,31 +10912,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// With nothing before it, Back leads up to what holds the view: Settings' pages to Settings, the stats to
+    /// History, an import to Playlists, the rest to Home, and from Home nowhere.
     #[test]
-    fn back_leads_one_step_from_each_view() {
+    fn back_leads_up_with_nothing_before() {
         let steps = [
-            (View::Equalizer, false, BackTo::View(View::Settings)),
-            (View::Support, false, BackTo::View(View::Settings)),
-            (View::Licences, false, BackTo::View(View::Settings)),
-            (View::HomeRows, false, BackTo::View(View::Settings)),
-            (View::Settings, true, BackTo::PluginPage),
-            (View::Settings, false, BackTo::View(View::Home)),
-            (View::Page, false, BackTo::Trail),
-            (View::Shelf, false, BackTo::View(View::Home)),
-            (View::ForYou, false, BackTo::View(View::Home)),
-            (View::Albums, false, BackTo::View(View::Home)),
-            (View::Favorites, false, BackTo::View(View::Home)),
-            (View::History, false, BackTo::View(View::Songs)),
-            (View::Downloads, false, BackTo::View(View::Songs)),
-            (View::Genres, false, BackTo::View(View::Home)),
-            (View::Decades, false, BackTo::View(View::Home)),
-            (View::Stats, false, BackTo::View(View::History)),
+            (View::Equalizer, Some(View::Settings)),
+            (View::Support, Some(View::Settings)),
+            (View::Licences, Some(View::Settings)),
+            (View::HomeRows, Some(View::Settings)),
+            (View::Stats, Some(View::History)),
+            (View::Import, Some(View::Playlists)),
+            (View::Settings, Some(View::Home)),
+            (View::Page, Some(View::Home)),
+            (View::Albums, Some(View::Home)),
+            (View::Downloads, Some(View::Home)),
+            (View::Home, None),
         ];
-        for (view, plugin_page, to) in steps {
-            assert_eq!(back_from(view, plugin_page, View::Songs, false), to, "{view:?}");
+        for (view, to) in steps {
+            assert_eq!(up_from(view), to, "{view:?}");
         }
-        assert_eq!(back_from(View::Genres, false, View::Songs, true), BackTo::View(View::Search));
-        assert_eq!(back_from(View::Decades, false, View::Songs, true), BackTo::View(View::Search));
     }
 
     /// A right press on every kind of place an album, artist, playlist or mix is drawn opens its menu, the same
@@ -9989,36 +11064,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// Back retraces every place gone to, views, pages and folders alike, each as it was left, and Forward the
+    /// places Back left; going somewhere new forgets those ahead. The sign-in and an import are not returned to.
     #[test]
-    fn back_retraces_pages_then_the_tab() {
-        let (artist, album) = (PageAsk::Artist("ar".into(), None), PageAsk::Album("al".into(), None));
-        let mut trail = PageTrail::default();
-        trail.opened(artist.clone(), View::Favorites, 300.0);
-        trail.opened(album.clone(), View::Page, 120.0);
-        assert_eq!(trail.back(40.0), (Back::Page(artist.clone()), 120.0), "the album opened from the artist goes back to it, scrolled as it was");
-        assert_eq!(trail.back(0.0), (Back::Tab(View::Favorites), 300.0), "then where the artist was opened from");
-        assert_eq!(trail.forward(10.0), Some((artist, 0.0)), "forward retraces the pages back left");
-        assert_eq!(trail.forward(0.0), Some((album, 40.0)));
-        assert_eq!(trail.forward(0.0), None);
-        trail.opened(PageAsk::Album("x".into(), None), View::Home, 0.0);
-        assert_eq!(trail.back(0.0).0, Back::Tab(View::Home), "a page opened from a tab forgets the pages before");
-        trail.left();
-        assert_eq!(trail.forward(0.0), None, "a tab chosen forgets the pages ahead");
-        trail.opened(PageAsk::Artist("ar".into(), None), opened_from(View::Search), 0.0);
-        assert_eq!(trail.back(0.0).0, Back::Tab(View::Search), "an artist found by search goes back to the search");
+    fn back_retraces_every_place_gone_to() {
+        let (artist, album) = (Where::Page(PageAsk::Artist("ar".into(), None)), Where::Page(PageAsk::Album("al".into(), None)));
+        let folder = |id: &str| Where::Folder((None, id.into()));
+        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen, section: 0 };
+        let top = Spot::default();
+        let mut history = History::default();
+        history.moved(Where::View(View::Genres), at(300.0, Some(7)), &Where::View(View::Albums));
+        history.moved(Where::View(View::Albums), at(50.0, Some(2)), &artist);
+        history.moved(artist.clone(), at(120.0, None), &album);
+        assert_eq!(history.back(album.clone(), at(40.0, Some(3))), Some((artist.clone(), at(120.0, None))), "the album opened from the artist goes back to it, scrolled as it was");
+        assert_eq!(history.back(artist.clone(), top), Some((Where::View(View::Albums), at(50.0, Some(2)))), "then the albums, the card chosen still");
+        assert_eq!(history.back(Where::View(View::Albums), top), Some((Where::View(View::Genres), at(300.0, Some(7)))), "then the section before, not Home");
+        assert_eq!(history.forward(Where::View(View::Genres), top), Some((Where::View(View::Albums), top)), "forward retraces what Back left");
+        assert_eq!(history.forward(Where::View(View::Albums), top), Some((artist.clone(), top)));
+        history.moved(artist.clone(), top, &Where::View(View::Folders));
+        assert_eq!(history.forward(Where::View(View::Folders), top), None, "somewhere new forgets the places ahead");
+        history.moved(folder("a"), top, &folder("a/b"));
+        assert_eq!(history.back(folder("a/b"), top), Some((folder("a"), top)), "up from a subfolder to its folder");
+        history.moved(folder("a"), top, &Where::View(View::Folders));
+        assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the folders shown again is no step");
+        history.moved(Where::View(View::Login), top, &Where::View(View::Settings));
+        assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the sign-in is not returned to");
     }
 
-    /// A page lights the tab it was opened from, however deep: a mix or an album opened from Home keeps Home.
+    /// A page lights the tab it was opened under, however deep: a mix or an album opened from Home keeps Home.
     #[test]
     fn a_page_lights_the_tab_it_was_opened_from() {
-        let mut trail = PageTrail::default();
-        trail.opened(PageAsk::Mix("quick".into()), View::Home, 0.0);
-        assert_eq!(trail.lit(View::Page), View::Home);
-        trail.opened(PageAsk::Album("al".into(), None), View::Page, 0.0);
-        assert_eq!(trail.lit(View::Page), View::Home, "an album opened from the mix");
-        trail.opened(PageAsk::Playlist("pl".into(), nori_core::sources::PlaylistAt::Source { source: None }), View::Favorites, 0.0);
-        assert_eq!(trail.lit(View::Page), View::Favorites);
-        assert_eq!(trail.lit(View::Albums), View::Albums, "a tab lights itself");
+        let mut history = History::default();
+        let mix = Where::Page(PageAsk::Mix("quick".into()));
+        history.moved(Where::View(View::Home), Spot::default(), &mix);
+        assert_eq!(history.lit(View::Page), View::Home);
+        history.moved(mix, Spot::default(), &Where::Page(PageAsk::Album("al".into(), None)));
+        assert_eq!(history.lit(View::Page), View::Home, "an album opened from the mix");
+        history.moved(Where::View(View::Favorites), Spot::default(), &Where::Page(PageAsk::Mix("x".into())));
+        assert_eq!(history.lit(View::Page), View::Favorites);
+        assert_eq!(history.lit(View::Albums), View::Albums, "a tab lights itself");
     }
 
     /// Support opens beside Settings' rail, raised in it, as every other category does.

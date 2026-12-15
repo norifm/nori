@@ -12,6 +12,8 @@ mod i18n_gen;
 mod icon;
 mod import;
 mod jam;
+mod keyed;
+mod keys;
 #[cfg(unix)]
 mod local_api;
 mod look;

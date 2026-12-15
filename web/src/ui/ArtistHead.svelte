@@ -58,8 +58,8 @@
 <header class="head">
   <h1 {...itemMark("artist", id, { title: name, cover }, { source })}>{name}</h1>
   <div class="actions">
-    <button class="glyph shuffle" aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /></button>
-    <button class="pill play" onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
+    <button class="glyph shuffle" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /></button>
+    <button class="pill play" data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
     {@render actions?.()}
   </div>
 </header>

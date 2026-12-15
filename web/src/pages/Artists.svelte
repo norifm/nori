@@ -91,22 +91,24 @@
     <p class="empty"><Icon name="user" />{W.empty}</p>
   {:else if ui.wide}
     <div class="panes">
-      <ul class="names" role="listbox" aria-label={W.artists}>
+      <!-- The keys (shortcuts.svelte.ts): Enter on an artist shows it beside and leads them to its albums; on
+           the one shown, it opens its page, as a double click. -->
+      <ul class="names" role="listbox" aria-label={W.artists} data-key-pane="side" data-key-open-chosen>
         {#each shown as a, ki (keyAt(shown, ki, (a) => itemKey(a.id, a)))}
           <li>
-            <button class="name" class:chosen={a === chosen} role="option" aria-selected={a === chosen} onclick={() => (picked = itemKey(a.id, a))} ondblclick={() => goItem("artist", a.id, a)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
+            <button class="name" class:chosen={a === chosen} role="option" aria-selected={a === chosen} onclick={() => (picked = itemKey(a.id, a))} ondblclick={() => goItem("artist", a.id, a)} onkeydown={(e) => e.key === "Enter" && a === chosen && (e.preventDefault(), goItem("artist", a.id, a))} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
               <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
               <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
             </button>
           </li>
         {/each}
       </ul>
-      <section class="chosen-pane">
+      <section class="chosen-pane" data-key-pane="beside">
         <div class="title">
           {#if chosen}
             <a class="clip" href={itemHref("artist", chosen.id, chosen)}>{chosen.name}</a>
-            <button class="plate" aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
-            <button class="plate" aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
+            <button class="plate" data-key-play aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
+            <button class="plate" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
           {/if}
           {@render field()}
         </div>

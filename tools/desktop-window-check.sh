@@ -97,6 +97,63 @@ start_player() {
   check "the tray is available" wait_until 10 find_tray
 }
 
+# The shortcuts from the window's own keys, which reach the app through the compositor rather than Slint: a
+# section and Search with Ctrl, Ctrl+1 from the search field, a key typed alone, and Space.
+shortcuts() {
+  view_is() { [[ $(python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c 'import json, sys; print(json.load(sys.stdin)["view"])') == "$1" ]]; }
+  xdotool windowfocus --sync "$(window)" key ctrl+3
+  check "Ctrl+3 opens Albums" wait_until 10 view_is Albums
+  # On Albums, Ctrl+F finds in it first; from its field, it searches.
+  xdotool key ctrl+f ctrl+f
+  check "Ctrl+F twice opens Search from Albums" wait_until 10 view_is Search
+  xdotool type nori
+  xdotool key ctrl+1
+  check "Ctrl+1 goes Home from the search field" wait_until 10 view_is Home
+  xdotool key 4
+  check "4 opens Artists" wait_until 10 view_is Artists
+  xdotool key bracketright
+  check "] opens the next section, Songs" wait_until 10 view_is Songs
+  xdotool key bracketleft
+  check "[ the one before" wait_until 10 view_is Artists
+  # Back retraces every view gone to, not only pages, and Forward returns.
+  xdotool key BackSpace
+  check "Backspace returns to the view before, Songs" wait_until 10 view_is Songs
+  xdotool key BackSpace BackSpace
+  check "  and on back to Home" wait_until 10 view_is Home
+  xdotool key alt+Right
+  check "Alt+Right goes forward to Artists" wait_until 10 view_is Artists
+  xdotool key space
+  check "Space pauses" wait_until 10 status Paused
+  xdotool key space
+  check "  and plays again" wait_until 10 status Playing
+  state() { python3 "$here/desktop-app.py" --socket "$work/control" state | python3 -c "import json, sys; print(json.load(sys.stdin)['$1'])"; }
+  chosen() { state chosen; }
+  # Down in a field: on to its list once there is something in it.
+  down_chooses() { xdotool key Down; [[ $(chosen) -ge 0 ]]; }
+  xdotool key ctrl+3
+  check "Ctrl+3 opens Albums again" wait_until 10 view_is Albums
+  xdotool key slash
+  xdotool type 'Album 1'
+  check "/ finds in Albums, and down leads into what it found" wait_until 10 down_chooses
+  xdotool key Return
+  check "  where Enter opens the album" wait_until 10 view_is Page
+  xdotool key ctrl+f
+  check "Ctrl+F opens Search from a page" wait_until 10 view_is Search
+  xdotool type window
+  check "down leads from the search field into what it found" wait_until 10 down_chooses
+  # Down past the top result (the song) and the songs: the albums found, the third section.
+  back_on_search() { view_is Search && [[ $(state section) -eq 2 ]]; }
+  albums_found() { [[ $(state section) -eq 2 ]] || { xdotool key Down; false; }; }
+  check "  and on to the albums found" wait_until 10 albums_found
+  xdotool key Return
+  check "  where Enter opens one" wait_until 10 view_is Page
+  xdotool key BackSpace
+  check "Backspace from the album returns to what search found, the album chosen still" wait_until 10 back_on_search
+  # The keys stay with the page, not the search field: 1 goes Home rather than being typed.
+  xdotool key 1
+  check "  where the keys go on from it" wait_until 10 view_is Home
+}
+
 hidden_playback() {
   local before
   before=$(position)
@@ -136,6 +193,7 @@ x11() {
 
   start_player
   wait_until 60 shown
+  shortcuts
   python3 "$here/desktop-app.py" --socket "$work/control" language 2 >/dev/null
   check "the tray switches to Spanish" wait_until 10 tray_label Salir
   python3 "$here/desktop-app.py" --socket "$work/control" language 1 >/dev/null

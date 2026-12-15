@@ -5,7 +5,8 @@
   // `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
   // place (a playlist's); `one`, a click plays that song alone (a search's results). Each seal is the core's,
   // asked again once the marks move elsewhere (`sealed`).
-  import { sealed } from "../state/library.svelte";
+  import { library, sealed } from "../state/library.svelte";
+  import { keyed } from "../state/shortcuts.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
@@ -43,6 +44,14 @@
     const list = songs;
     void songMenu(shownAs(s), pointer(e), { play: () => play(i, list), extra: extra(s, i) });
   };
+  /** What the keys do to row `i` (shortcuts.svelte.ts): x plays from it, X shuffles the list, a and A queue it,
+   * f seals it or not. */
+  const keysOf = (s: Song, i: number) => ({
+    play: () => play(i),
+    shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id),
+    queue: (next: boolean) => player.enqueue([s], next),
+    star: () => library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
+  });
 </script>
 
 {#if ui.wide && !numbered && !one}
@@ -55,7 +64,7 @@
   {#each drawn as i (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} use:keyed={keysOf(s, i)}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
