@@ -719,6 +719,10 @@ impl OffloadOutput for Fake {
         c.stamps.then(|| c.counted())
     }
 
+    fn timestamp_anchor(&self) -> Option<u64> {
+        self.0.lock().stale_stamp.map(|(frames, _)| frames)
+    }
+
     fn data_requested(&mut self) -> bool {
         let mut c = self.0.lock();
         c.sync_now();
@@ -2614,15 +2618,24 @@ fn early_opus_join_keeps_the_song_the_chip_is_playing() {
     rig.engine.play_at(0, 0);
     assert!(written_up_to(&rig, &fake, 30 * 48_000));
     let joins = fake.0.lock().joins.clone().unwrap();
-    // Two zero readings close to the join, then the original count returns.
+    // One zero near the join, first held and then extrapolated until the real count returns.
     rig.run(8_500);
     fake.advance(8_500 * 48);
     rig.run(100);
     fake.0.lock().frozen_stamp = Some(0);
     fake.advance(100 * 48);
-    rig.run(400);
-    fake.0.lock().frozen_stamp = None;
-    fake.advance(400 * 48);
+    rig.run(100);
+    {
+        let mut c = fake.0.lock();
+        c.frozen_stamp = None;
+        c.stale_stamp = Some((0, c.head));
+    }
+    for _ in 0..2 {
+        fake.advance(100 * 48);
+        rig.run(100);
+    }
+    fake.0.lock().stale_stamp = None;
+    fake.advance(200 * 48);
     rig.run(10);
     assert!(!rig.heard_song("a") && rig.engine.status().position_ms == 9_000);
 
@@ -2644,6 +2657,11 @@ fn early_opus_join_keeps_the_song_the_chip_is_playing() {
     fake.tear_down();
     assert!(rig.wait(5, |r| r.card.heard.lock().len() >= 48_000));
     assert!(rig.events.lock().contains(&Event::Placed { index: 2, ms: 6_000 }), "{:?}", rig.events.lock());
+    rig.engine.look();
+    rig.run(10);
+    let s = rig.engine.status();
+    let played_ms = rig.card.heard.lock().len() as i64 / (2 * 48);
+    assert!(s.index == Some(2) && s.position_ms.abs_diff(6_000 + played_ms) <= 10, "{s:?} after {played_ms} ms on the CPU");
     // Count rising zero crossings on the left channel in the first half second on the CPU.
     let crossings = rig.card.heard.lock()[..48_000].windows(3).step_by(2).filter(|w| w[0] <= 0.0 && w[2] > 0.0).count();
     assert!((320..=340).contains(&crossings), "expected half a second of b at 660 Hz, got {crossings} cycles");
@@ -3952,7 +3970,8 @@ fn timestamped_containers_seek_to_their_place() {
         rig.engine.go_to(0, 20_000);
         rig.run(1_000);
         let at = rig.engine.status().position_ms;
-        assert!((20_000..22_500).contains(&at), "a from about 20 s: {at} ms");
+        // Opening can take part of that second. Jumping to a later WebM cluster runs ahead of it.
+        assert!((20_000..=21_050).contains(&at), "one second after seeking to 20 s in {format}: {at} ms");
         assert!(rig.wait(30, |r| r.heard_song("b")), "{:?}", rig.events.lock());
         let placed: Vec<i64> = rig.events.lock().iter().filter_map(|e| match e { Event::Placed { ms, .. } => Some(*ms), _ => None }).collect();
         assert!(placed.iter().skip_while(|&&ms| ms < 20_000).all(|&ms| ms >= 20_000), "never placed back before the seek: {placed:?}");

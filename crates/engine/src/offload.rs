@@ -64,6 +64,11 @@ pub trait OffloadOutput: Send {
     /// playing as media3 does; counted like [`OffloadOutput::head`]. Preferred to the play head, which
     /// never moves on some phones.
     fn timestamp(&mut self) -> Option<u64>;
+    /// The frame the platform actually reported for the last timestamp, before extrapolation.
+    /// Outputs that report the count directly can use the timestamp itself.
+    fn timestamp_anchor(&self) -> Option<u64> {
+        None
+    }
     /// The platform asked for more since last asked (`onDataRequest`): the track has room.
     fn data_requested(&mut self) -> bool;
     /// Everything written up to the last end of stream was played.
@@ -788,10 +793,17 @@ impl Offload {
         } else {
             None
         };
-        let (join, restart, most) = match early {
-            Some(start) if count.lower.is_some_and(|lower| raw > lower) => (Some(start), false, start + raw),
-            Some(_) => (None, false, most),
-            None => (join, restart, most),
+        let (raw, join, restart, most) = if let Some(start) = early {
+            // Android can run one bad timestamp on by the clock across several reads.
+            // Compare the hardware readings, then use the extrapolated time for playback.
+            let measured = stamp.and_then(|_| self.out.timestamp_anchor()).unwrap_or(raw);
+            if count.lower.is_some_and(|lower| measured > lower) {
+                (raw, Some(start), false, start + raw)
+            } else {
+                (measured, None, false, most)
+            }
+        } else {
+            (raw, join, restart, most)
         };
         let was = self.t.heard_at;
         let last = count.last;

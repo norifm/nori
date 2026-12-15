@@ -832,6 +832,10 @@ impl OffloadOutput for JavaOffload {
         open.stamped_now()
     }
 
+    fn timestamp_anchor(&self) -> Option<u64> {
+        Some(self.open.as_ref()?.stamp?.frames)
+    }
+
     fn data_requested(&mut self) -> bool {
         self.events.wants.swap(false, Ordering::AcqRel)
     }

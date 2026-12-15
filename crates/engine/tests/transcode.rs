@@ -251,10 +251,15 @@ fn webm_seek_lands_in_its_cached_copy() {
     let a = common::ffmpeg_cached("webm", &[], None, &["-f", "lavfi", "-i", &input, "-ac", "2", "-c:a", "libopus", "-b:a", "192k"]).expect("ffmpeg made a.webm");
     let phone = Arc::new(Phone { songs: HashMap::from([("a".into(), Arc::new(a)), ("b".into(), b.clone())]), forgot: Mutex::default() });
     let rig = Rig::new(phone.clone(), false, Virtual::default());
+    // play_a_then counts the whole tone. Including the first five seconds in the
+    // last ten hid a seek that jumped ahead by an entire five-second cluster.
+    let mut before_seek = 0.0;
     let heard = rig.play_a_then(0, || {
         assert!(rig.time.until(Duration::from_secs(20), || rig.card.heard.lock().len() >= 5 * 48_000 * 2), "a plays");
+        before_seek = rig.card.heard.lock().len() as f64 / (48_000 * 2) as f64;
         rig.engine.go_to(0, A_SECS as i64 * 1000 - 10_000);
     });
-    assert!((9.5..=10.5).contains(&heard), "the last ten seconds of a: {heard} s");
+    let tail = heard - before_seek;
+    assert!((9.5..=10.5).contains(&tail), "the last ten seconds of a: {tail} s");
     assert!(phone.forgot.lock().is_empty(), "the copy kept: {:?}", phone.forgot.lock());
 }
