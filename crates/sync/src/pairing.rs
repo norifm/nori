@@ -11,7 +11,7 @@
 //! (words.rs). The commitment comes before the nonce, so nobody in the middle can pick a key that reads
 //! as the same words. Both users confirm: the new device's yes goes sealed from its lock (`Accept`), and
 //! only after both does the group key go, sealed from the revealed key to the new device's lock
-//! (`Welcome`). The code dies after five minutes, by the server's clock.
+//! (`Welcome`). The code dies after five minutes, by the server's clock or the local pairing deadline.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,7 +76,7 @@ pub enum Came {
 pub struct Confirmation {
     /// The new device's name.
     pub name: String,
-    /// The profiles it receives that it can play.
+    /// All synced profiles. Even a device without a plugin can read its shared sign-in.
     pub profiles: u32,
     /// When the new device leaves a group: that group's other devices.
     pub leaves: Option<u32>,
@@ -124,7 +124,7 @@ impl Code {
             return Err(PairingRefused::Newer);
         }
         let text_of = |k| field(k).and_then(unb64).and_then(|b| String::from_utf8(b).ok());
-        let server = text_of("s").filter(|s| s.starts_with("https://") || s.starts_with("http://")).ok_or(NotACode)?;
+        let server = text_of("s").filter(|s| crate::wire::server_url(s).is_some()).ok_or(NotACode)?;
         let plays = match field("p") {
             Some("s") => Plays::Servers,
             Some("a") => Plays::ServersAndPlugins,
@@ -545,7 +545,7 @@ impl Admitting {
     fn confirmation(&self, own: Option<&Session>, servers: &[SavedServer], words: Vec<String>) -> Confirmation {
         Confirmation {
             name: self.code.name.clone(),
-            profiles: servers.iter().filter(|s| !s.sync_off && !guest(s) && self.code.plays.plays(&s.kind)).count() as u32,
+            profiles: servers.iter().filter(|s| !s.sync_off && !guest(s)).count() as u32,
             leaves: self.code.group.as_ref().map(|(others, _)| *others),
             words,
             asks_keep_copy: own.is_none(),

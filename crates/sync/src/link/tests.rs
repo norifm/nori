@@ -231,3 +231,57 @@ fn a_keep_alive_goes_out_after_fifty_seconds_without_traffic() {
     link.leave_all();
     assert_eq!(link.ping_at(), None);
 }
+
+#[test]
+fn stale_frames_and_impossible_clock_samples_do_not_change_the_connection() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![]));
+    link.heard();
+    link.ask_time(&room);
+    link.frame(0, &Down::Time { t1: UNIX, t2: i64::MIN, t3: i64::MAX }.encode());
+    assert!(link.heard().is_empty());
+    link.ended(0, Ended::Dropped);
+    let retry = link.due_at();
+    link.frame(0, &welcome(2, vec![]));
+    assert_eq!(link.due_at(), retry);
+    assert!(link.heard().is_empty());
+    assert_eq!(opened(&sockets.take()), 0);
+}
+
+#[test]
+fn a_socket_that_never_welcomes_us_is_replaced() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    let id = opened(&sockets.take());
+    link.at(15_000_000);
+    link.tick();
+    assert_eq!(sockets.take(), [Asked::Close(id)]);
+    link.frame(id, &welcome(4, vec![]));
+    assert!(link.heard().is_empty());
+    link.at(link.due_at().unwrap());
+    link.tick();
+    let next = opened(&sockets.take());
+    assert_ne!(id, next);
+    link.frame(next, &welcome(5, vec![]));
+    assert_eq!(link.room(&room), Some(RoomState::Open));
+    assert_eq!(link.due_at(), None);
+}
+
+#[test]
+fn reconnect_does_not_dispatch_commands_from_a_previous_session() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![2]));
+    link.ended(0, Ended::Dropped);
+    link.send(&room, To::Member(Member(2)), b"old".to_vec());
+    link.at(link.due_at().unwrap());
+    link.tick();
+    let next = opened(&sockets.take());
+    link.send(&room, To::Member(Member(2)), b"also old".to_vec());
+    link.frame(next, &welcome(1, vec![2]));
+    assert!(sockets.take().is_empty(), "a member number can now mean a different device");
+}

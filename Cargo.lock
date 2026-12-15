@@ -5503,6 +5503,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "uniffi",
+ "url",
 ]
 
 [[package]]

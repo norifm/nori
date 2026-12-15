@@ -72,7 +72,8 @@ fn a_device_that_cannot_play_a_profile_gets_its_sign_in_too() {
     let copies = crate::profile::Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
     let mut pixel = Device::new(&hub, "Pixel", copies.clone(), vec![navidrome("a", "https://m.example"), youtube("y")]);
     let (mut web, mut mac) = (Device::new(&hub, "Browser", browser(), vec![]), Device::new(&hub, "MacBook", copies, vec![]));
-    pair(&mut pixel, &mut web, NOW);
+    let confirmation = pair(&mut pixel, &mut web, NOW);
+    assert_eq!(confirmation.profiles, 2, "the permission prompt includes the plugin sign-in");
     pair(&mut pixel, &mut mac, NOW);
     settle(&mut [&mut pixel, &mut web, &mut mac], NOW);
     let key = |d: &Device, name: &str| d.servers.iter().find(|s| s.name == name).map(|s| (s.password.clone(), s.api_key.clone())).unwrap();
@@ -264,7 +265,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
     let room = mac.session().room();
     let key = mac.session().key().clone();
     let newer = |said: serde_json::Value| {
-        let env = serde_json::json!({ "v": 2, "readBy": 2, "said": said });
+        let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
     let older = Card { device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
@@ -413,4 +414,82 @@ fn a_message_in_parts_missing_one_is_dropped_and_the_next_one_still_arrives() {
     pixel.edit(NOW + 2, |s| s[0].name = format!("{long}!"));
     settle(&mut [&mut pixel, &mut mac], NOW + 2);
     assert_eq!(mac.names(), [format!("{long}!")]);
+}
+
+#[test]
+fn a_control_message_is_for_one_connection_and_runs_once() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let send = |mac: &Device, to: &Device| {
+        assert!(mac.session().remote_say(&mac.link, Some(&to.session().group().device), "a", serde_json::json!("next")));
+        let [message]: [Heard; 1] = to.link.heard().try_into().expect("one command");
+        message
+    };
+    let receive = |d: &mut Device, message| d.act(|s, l| s.heard(l, message, &[], &phone(), NOW)).remote;
+    let message = send(&mac, &pixel);
+    assert_eq!(receive(&mut pixel, message.clone()).len(), 1);
+    assert!(receive(&mut pixel, message.clone()).is_empty(), "duplicate");
+    assert!(receive(&mut ipad, message).is_empty(), "redirected to another device");
+    let late = send(&mac, &pixel);
+    pixel.link.drop_connection();
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    assert!(receive(&mut pixel, late).is_empty(), "from a previous connection");
+    let fresh = send(&mac, &pixel);
+    assert_eq!(receive(&mut pixel, fresh).len(), 1);
+}
+
+#[test]
+fn an_unreadable_copy_survives_local_edits() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    let before = hub.copy(&room).unwrap();
+    let mut damaged = before.clone();
+    damaged[0] ^= 1;
+    let other = hub.link();
+    other.join(&room, RoomKind::Group);
+    other.swap_copy(&room, pixel.session().key().copy_secret(), Replaces::Copy(sha256(&before)), damaged.clone());
+    pixel.act(|_, l| l.get_copy(&room));
+    settle(&mut [&mut pixel], NOW);
+    assert!(pixel.take_events().contains(&SyncEvent::Refused { reason: Refusal::Invalid }));
+    pixel.edit(NOW + 1, |s| s[0].name = "Edited".into());
+    settle(&mut [&mut pixel], NOW + 1);
+    assert!(hub.copy(&room).as_ref() == Some(&damaged), "preserve an unreadable copy");
+    other.swap_copy(&room, pixel.session().key().copy_secret(), Replaces::Copy(sha256(&damaged)), before.clone());
+    pixel.act(|_, l| l.get_copy(&room));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert_ne!(hub.copy(&room), Some(before), "a readable copy can be brought up to date again");
+    assert_eq!(pixel.names(), ["Edited"]);
+}
+
+#[test]
+fn a_relay_cannot_reintroduce_a_departed_device_with_its_recorded_proof() {
+    let hub = Hub::new(NOW);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![]);
+    let mut mac = Device::new(&hub, "Mac", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    pixel.run(NOW);
+    mac.run(NOW);
+    let recorded = pixel.link.heard();
+    let member = recorded.iter().find_map(|h| match h {
+        Heard::Message { from, .. } => Some(*from),
+        _ => None,
+    }).expect("the other device's challenge");
+    let deliver = |pixel: &mut Device, h| pixel.act(|s, l| s.heard(l, h, &[], &phone(), NOW));
+    for h in &recorded {
+        deliver(&mut pixel, h.clone());
+    }
+    assert!(pixel.session().devices()[0].online, "the original proof worked");
+    mac.link.drop_connection();
+    pixel.run(NOW);
+    let room = pixel.session().room();
+    deliver(&mut pixel, Heard::Arrived { room, member });
+    for h in recorded.into_iter().filter(|h| matches!(h, Heard::Message { .. })) {
+        assert!(deliver(&mut pixel, h).remote.is_empty());
+    }
+    assert!(!pixel.session().devices()[0].online, "a reused member number needs a fresh proof");
 }

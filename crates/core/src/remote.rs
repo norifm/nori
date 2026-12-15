@@ -1802,6 +1802,12 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
+    fn ready(&self, device: String) {
+        if let Some(r) = self.0.upgrade() {
+            r.say_here(Some(device), false);
+        }
+    }
+
     fn heard(&self, device: String, message: serde_json::Value) {
         // What a newer nori says that this one cannot read is passed over.
         if let (Some(r), Ok(said)) = (self.0.upgrade(), serde_json::from_value(message)) {
@@ -3163,7 +3169,7 @@ impl Remote {
             return;
         }
         let me = self.id.clone();
-        self.transfer(&Via::Group, &me, to, None, false);
+        let _ = self.transfer(&Via::Group, &me, to, None, false);
     }
 
     /// The group's devices with this profile but another open, by group id, as their remotes say they
@@ -3685,7 +3691,10 @@ impl Remote {
     /// listen along.
     #[cfg(not(target_arch = "wasm32"))]
     fn guest_may_play(&self, id: &str) -> Result<crate::ItemKey, lan::Unanswered> {
-        let key = crate::ItemKey::from_text(id);
+        let mut key = crate::ItemKey::from_text(id);
+        if let Some(n) = Naming::of(&self.client) {
+            n.in_source(&mut key.source);
+        }
         let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().contains(&key));
         plays.then_some(key).ok_or(lan::Unanswered::NotAllowed)
     }
@@ -4557,7 +4566,7 @@ impl Remote {
             true => None,
             false => match self.inner.lock().link_to(&to) {
                 Some(link) => Some(link),
-                None => return,
+                None => return Ok(()),
             },
         };
         let session = &self.client.core.session;
@@ -5427,19 +5436,16 @@ mod tests {
     }
 
     #[test]
-    fn a_group_speaks_as_its_server_member() {
+    fn a_group_names_its_songs_for_paired_devices_only() {
         let (_dir, g, _a, _b) = crate::sources::tests::saved_group();
-        let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
-        let me = || RemoteMe { name: "T".into(), kind: DeviceKind::Desktop };
-        let laptop = Remote::new(g.clone(), me(), Arc::new(Quiet), Arc::new(Quiet), None, None);
-        let phone = Remote::new(phone, me(), Arc::new(Quiet), Arc::new(Quiet), None, None);
-        assert!(laptop.account_tag().is_some() && laptop.account_tag() == phone.account_tag(), "found by the member's account");
-        assert!(laptop.relay_url("noriRemote.poll", &[]).starts_with("http://a/"), "through the member's server");
+        let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+        assert!(laptop.door_tag().is_none(), "an account alone does not grant remote access");
         let kind = laptop.state_now(&laptop.inner.lock()).source;
         assert_eq!(kind.as_deref(), Some("subsonic"), "of the member's kind, whose songs the account's devices play");
 
         let device = |source: &str| Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: Some(DeviceState { source: Some(source.into()), ..Default::default() }) };
-        laptop.inner.lock().rooms = vec![Room { room: "u".into(), jam: false, members: vec![device("subsonic")] }];
+        laptop.inner.lock().group = vec![device("subsonic")];
+        laptop.inner.lock().routes.insert("phone".into(), "paired".into());
         let add = |source: &str| Op::Add { songs: vec![Song { id: "s".into(), source: Some(source.into()), ..Default::default() }], next: false };
         laptop.clone().command(1, "phone".into(), add("a"));
         assert_eq!(laptop.inner.lock().refused.get("phone").copied(), None, "the member's song goes");
@@ -5465,16 +5471,17 @@ mod tests {
         let song = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
         let take = || Op::Transfer { to: "phone".into(), listen_handoff: false };
         g.core.session.set(vec![song("a", "1"), song("b", "2")], Some(0), false, None);
-        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 1, take()), Err(Refusal::OtherSource));
+        assert_eq!(laptop.carry_out(&Via::Group, "phone", 1, take()), Err(Refusal::OtherSource));
         assert!(player.0.lock().is_empty(), "it plays on here");
         assert_eq!(laptop.inner.lock().handed_to, None);
         g.core.session.set(vec![song("a", "1")], Some(0), false, None);
-        assert_eq!(laptop.carry_out(&Via::Relay(None), "phone", 2, take()), Ok(()));
+        assert_eq!(laptop.carry_out(&Via::Group, "phone", 2, take()), Ok(()));
         assert_eq!(*player.0.lock(), [Op::Pause], "handed over");
 
         let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
         let phone = Remote::new(phone, RemoteMe { name: "P".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None, None);
         phone.inner.lock().active.set_mirror(Some(Mirrored::new("laptop".into(), 0)));
+        phone.inner.lock().routes.insert("laptop".into(), "paired".into());
         phone.pull("laptop".into());
         let asked = phone.inner.lock().active.taking().map(|t| t.id).expect("asked for the laptop's queue");
         note(&mut phone.inner.lock(), "laptop", asked, Some(Refusal::OtherSource), 0);
@@ -5495,7 +5502,7 @@ mod tests {
         let sends = Arc::new(Sends::default());
         *laptop.out.lock() = Some(Outbox(sends.clone()));
         let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
-        laptop.inner.lock().peers.push(Peer { library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        laptop.inner.lock().peers.push(Peer { clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
         laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
         let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {

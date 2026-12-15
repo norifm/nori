@@ -2,6 +2,7 @@
 //! theirs, keeps the group's copy on the server, and notices devices arriving and leaving. Everything
 //! it says is sealed with the group key; the server passes it on unread.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,9 +19,9 @@ use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To,
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 /// The oldest version that reads what this one says.
-const READ_BY: u32 = 1;
+const READ_BY: u32 = 2;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
 /// A part's head: the message's id, the part's index and how many parts there are.
@@ -63,7 +64,10 @@ pub struct Elsewhere {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 enum Said {
-    /// Who the device is: `answer` to another's hello, `new` when it was just paired.
+    /// Each end challenges the other when the relay introduces them.
+    Challenge { nonce: Token },
+    Proof { echo: Token, card: Card, new: bool },
+    /// LAN profile exchange and legacy version notices. `answer` to another's hello, `new` when it was just paired.
     Hello { card: Card, answer: bool, new: bool },
     /// Profiles and markers, and the kept copy's choice: `whole` when it is everything the device holds.
     Profiles { changes: Changes, keep: KeepCopy, whole: bool },
@@ -83,7 +87,33 @@ enum Said {
 struct Envelope {
     v: u32,
     read_by: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live: Option<Live>,
     said: Value,
+}
+
+type Token = [u8; 16];
+
+/// Inside the authenticated envelope. Relay-assigned member numbers are routing hints only.
+#[derive(Serialize, Deserialize)]
+struct Live {
+    sender: Token,
+    target: Option<Token>,
+    sequence: u64,
+}
+
+enum Peer {
+    Waiting { nonce: Token, sender: Option<Token> },
+    Ready { sender: Token, last: u64 },
+}
+
+impl Peer {
+    fn sender(&self) -> Option<Token> {
+        match self {
+            Self::Waiting { sender, .. } => *sender,
+            Self::Ready { sender, .. } => Some(*sender),
+        }
+    }
 }
 
 /// The group's kept copy.
@@ -129,6 +159,8 @@ enum OnServer {
     Unknown,
     /// What a save is to replace.
     Known(Replaces),
+    /// An unreadable or newer copy must survive subsequent local changes.
+    Unreadable,
     /// The group turned it off: nothing saves until a device turns it on.
     Off,
 }
@@ -136,6 +168,8 @@ enum OnServer {
 /// What remote control hears in the group room.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RemoteHeard {
+    /// A peer can now receive the initial playback state.
+    Ready { device: String },
     /// Device `device` (its group id) said `message` for synced profile `profile`.
     Said { device: String, profile: String, message: Value },
     /// Device `device` left the room.
@@ -159,6 +193,9 @@ pub struct Outcome {
 pub struct Session {
     kept: Kept,
     store: Arc<Settings>,
+    connection: Token,
+    sequence: Cell<u64>,
+    peers: BTreeMap<Member, Peer>,
     /// The members that said who they are.
     members: BTreeMap<Member, Card>,
     /// Just paired: its hellos say so while this session lasts, to the devices that reach the room late too.
@@ -188,6 +225,9 @@ impl Parts {
         let (head, piece) = plain.split_at_checked(PART_HEAD)?;
         let id: [u8; 8] = head[..8].try_into().expect("8 bytes");
         let (index, count) = (u16::from_be_bytes([head[8], head[9]]), u16::from_be_bytes([head[10], head[11]]));
+        if count == 0 || index >= count {
+            return None;
+        }
         if index == 0 {
             parts.insert(from, Parts { id, count, next: 0, bytes: Vec::new() });
         }
@@ -209,7 +249,7 @@ impl Session {
     }
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
-        Session { kept, store, members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
+        Session { kept, store, connection: random(), sequence: Cell::new(0), peers: BTreeMap::new(), members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
     }
 
     /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
@@ -340,9 +380,33 @@ impl Session {
         !there.is_empty()
     }
 
+    fn challenge(&mut self, relay: &dyn Relay, member: Member) {
+        if self.peers.contains_key(&member) {
+            return;
+        }
+        let nonce = random();
+        self.peers.insert(member, Peer::Waiting { nonce, sender: None });
+        self.say(relay, To::Member(member), &Said::Challenge { nonce });
+    }
+
     /// Sends `said`; larger than the server passes, in parts.
     fn say(&self, relay: &dyn Relay, to: To, said: &Said) {
-        let (key, room, plain) = (&self.group().key, self.room(), self.plain(said));
+        let live = if to == To::Member(DIRECT) {
+            None
+        } else {
+            let target = match to {
+                To::Everyone => None,
+                To::Member(_) if matches!(said, Said::Challenge { .. }) => None,
+                To::Member(member) => {
+                    let Some(sender) = self.peers.get(&member).and_then(Peer::sender) else { return };
+                    Some(sender)
+                }
+            };
+            let sequence = self.sequence.get() + 1;
+            self.sequence.set(sequence);
+            Some(Live { sender: self.connection, target, sequence })
+        };
+        let (key, room, plain) = (&self.group().key, self.room(), self.plain(said, live));
         let whole = key.seal(Sealed::Message, &plain);
         if whole.len() <= PAYLOAD_MOST {
             return relay.send(&room, to, whole);
@@ -354,16 +418,16 @@ impl Session {
         }
     }
 
-    fn plain(&self, said: &Said) -> Vec<u8> {
+    fn plain(&self, said: &Said, live: Option<Live>) -> Vec<u8> {
         let read_by = if matches!(said, Said::Hello { .. }) { 1 } else { READ_BY };
-        let envelope = Envelope { v: VERSION, read_by, said: serde_json::to_value(said).expect("what is said serializes") };
+        let envelope = Envelope { v: VERSION, read_by, live, said: serde_json::to_value(said).expect("what is said serializes") };
         serde_json::to_vec(&envelope).expect("an envelope serializes")
     }
 
     /// What this device says first to a device of the group it reaches directly, on one network: who
     /// it is. The other answers with who it is and everything it holds.
     pub(crate) fn direct_hello(&self, here: &Here) -> Vec<u8> {
-        self.group().key.seal(Sealed::Message, &self.plain(&Said::Hello { card: self.card(here), answer: false, new: false }))
+        self.group().key.seal(Sealed::Message, &self.plain(&Said::Hello { card: self.card(here), answer: false, new: false }, None))
     }
 
     /// What a device of the group reached directly said, handled as from a member of the room, with
@@ -393,14 +457,14 @@ impl Session {
     /// answer's merge saves. Too large, it is not saved, and the event says so once.
     fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
         let replaces = match self.on_server {
-            OnServer::Off => return None,
+            OnServer::Off | OnServer::Unreadable => return None,
             OnServer::Unknown => {
                 relay.get_copy(&self.room());
                 return None;
             }
             OnServer::Known(replaces) => replaces,
         };
-        let copy = Copy { v: VERSION, read_by: READ_BY, changes: self.kept.book.state(), keep: self.group().keep.clone() };
+        let copy = Copy { v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
         let (key, room) = (&self.group().key, self.room());
         let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
@@ -468,14 +532,25 @@ impl Session {
     pub fn heard(&mut self, relay: &dyn Relay, heard: Heard, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
         let room = self.room();
         match heard {
-            Heard::Joined { room: r, .. } if r == room => {
+            Heard::Joined { room: r, members, .. } if r == room => {
+                self.on_server = OnServer::Unknown;
+                self.connection = random();
+                self.peers.clear();
+                self.members.clear();
                 self.parts.clear();
-                self.say(relay, To::Everyone, &Said::Hello { card: self.card(here), answer: false, new: self.new });
+                for member in members {
+                    self.challenge(relay, member);
+                }
                 // Read with the copy off too: a copy still there was turned off where the server never heard.
                 relay.get_copy(&room);
                 Outcome::default()
             }
+            Heard::Arrived { room: r, member } if r == room => {
+                self.challenge(relay, member);
+                Outcome::default()
+            }
             Heard::Left { room: r, member } if r == room => {
+                self.peers.remove(&member);
                 self.parts.remove(&member);
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
                 self.kept.group.saw(&card.device, &card.name, now_ms);
@@ -499,10 +574,51 @@ impl Session {
         }
     }
 
+    /// Only a response to this connection's challenge can bind a sender to a room member.
+    fn authenticate(&mut self, relay: &dyn Relay, from: Member, live: Live, said: &Said, here: &Here) -> bool {
+        if live.sender == self.connection || live.target.is_some_and(|t| t != self.connection) {
+            return false;
+        }
+        match said {
+            Said::Challenge { nonce } => {
+                if self.peers.values().any(|p| p.sender() == Some(live.sender)) {
+                    return false;
+                }
+                if let Some(Peer::Waiting { sender: slot @ None, .. }) = self.peers.get_mut(&from) {
+                    *slot = Some(live.sender);
+                    self.say(relay, To::Member(from), &Said::Proof { echo: *nonce, card: self.card(here), new: self.new });
+                }
+                return false;
+            }
+            Said::Proof { echo, .. } => {
+                let Some(Peer::Waiting { nonce, sender: Some(sender) }) = self.peers.get(&from) else { return false };
+                if echo != nonce || *sender != live.sender || live.target != Some(self.connection) {
+                    return false;
+                }
+                self.peers.insert(from, Peer::Ready { sender: live.sender, last: live.sequence });
+            }
+            Said::Hello { .. } => return false,
+            _ => {
+                let Some(Peer::Ready { sender, last }) = self.peers.get_mut(&from) else { return false };
+                if *sender != live.sender || live.sequence <= *last {
+                    return false;
+                }
+                *last = live.sequence;
+            }
+        }
+        true
+    }
+
     fn message(&mut self, relay: &dyn Relay, from: Member, payload: &[u8], servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
+        if from != DIRECT && !self.peers.contains_key(&from) {
+            return Outcome::default();
+        }
         let key = &self.group().key;
         let plain = match key.open(Sealed::Message, payload) {
             Some(plain) => Some(plain),
+            // A challenge or proof fits in a single frame. A relay must not be able to
+            // replay a large first part under thousands of invented member numbers.
+            None if from != DIRECT && !matches!(self.peers.get(&from), Some(Peer::Ready { .. })) => return Outcome::default(),
             None => key.open(Sealed::Part, payload).and_then(|part| Parts::take(&mut self.parts, from, &part)),
         };
         let Some(envelope) = plain.and_then(|p| serde_json::from_slice::<Envelope>(&p).ok()) else { return Outcome::default() };
@@ -512,8 +628,28 @@ impl Session {
         // A kind of message a newer nori added, which this one may pass over.
         let Ok(said) = serde_json::from_value::<Said>(envelope.said) else { return Outcome::default() };
         let mut out = Outcome::default();
+        if from == DIRECT {
+            // A LAN exchange has no room membership and only carries profile sync.
+            if envelope.live.is_some() || !matches!(said, Said::Hello { .. } | Said::Profiles { .. }) {
+                return out;
+            }
+        } else {
+            let Some(live) = envelope.live else {
+                if let Said::Hello { card, .. } = said {
+                    out.events.push(SyncEvent::UpdateOther { name: card.name });
+                }
+                return out;
+            };
+            if !self.authenticate(relay, from, live, &said, here) {
+                return out;
+            }
+        }
+        if matches!(said, Said::Hello { answer: false, .. }) {
+            self.say(relay, To::Member(from), &Said::Hello { card: self.card(here), answer: true, new: self.new });
+        }
         match said {
-            Said::Hello { card, answer, new } => {
+            Said::Challenge { .. } => unreachable!("handled above"),
+            Said::Proof { card, new, .. } | Said::Hello { card, new, .. } => {
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 if news {
@@ -522,10 +658,10 @@ impl Session {
                 if card.version < READ_BY {
                     out.events.push(SyncEvent::UpdateOther { name: card.name.clone() });
                 }
-                if !answer {
-                    self.say(relay, To::Member(from), &Said::Hello { card: self.card(here), answer: true, new: self.new });
-                }
                 self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
+                if from != DIRECT {
+                    out.remote.push(RemoteHeard::Ready { device: card.device.clone() });
+                }
                 if card.open.is_some() {
                     out.remote.push(RemoteHeard::Opened);
                 }
@@ -545,6 +681,7 @@ impl Session {
                 }
             }
             Said::Bye => {
+                self.peers.remove(&from);
                 if let Some(card) = self.members.remove(&from) {
                     self.kept.group.seen.retain(|s| s.device != card.device);
                     self.save();
@@ -571,15 +708,19 @@ impl Session {
     /// The kept copy arrived: older than what is here, it changes nothing, and what is here newer goes
     /// back into it.
     fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
-        self.on_server = OnServer::Known(blob.as_deref().map_or(Replaces::Nothing, |b| Replaces::Copy(sha256(b))));
-        let copy = blob.and_then(|b| self.group().key.open(Sealed::Copy, &b)).and_then(|p| serde_json::from_slice::<Copy>(&p).ok());
-        let Some(copy) = copy else {
+        let Some(blob) = blob else {
+            self.on_server = OnServer::Known(Replaces::Nothing);
             let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
             return Outcome { events, ..Outcome::default() };
+        };
+        self.on_server = OnServer::Unreadable;
+        let Some(copy) = self.group().key.open(Sealed::Copy, &blob).and_then(|p| serde_json::from_slice::<Copy>(&p).ok()) else {
+            return Outcome { events: vec![SyncEvent::Refused { reason: Refusal::Invalid }], ..Outcome::default() };
         };
         if copy.read_by > VERSION {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
+        self.on_server = OnServer::Known(Replaces::Copy(sha256(&blob)));
         let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if !self.keeps_copy() {
@@ -670,6 +811,9 @@ impl Session {
         relay.leave(&self.room());
         self.kept.group.key = GroupKey::new();
         self.kept.group.seen.clear();
+        self.peers.clear();
+        self.parts.clear();
+        self.on_server = OnServer::Unknown;
         self.members.clear();
         self.save();
         self.connect(relay);

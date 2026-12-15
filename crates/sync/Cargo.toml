@@ -45,6 +45,7 @@ rand_core = "0.6"
 # What a jam's host says is signed with its key, which its invite pins: Ed25519.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 base64 = "0.22"
+url = "2"
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }

@@ -121,6 +121,9 @@ pub(crate) fn shown(link: &HubLink, joining: &mut Joining) -> String {
 /// Pairs `new` into `old`'s group (making it, keeping a copy, if `old` has none), both users saying yes,
 /// and connects both; what `old` was asked to confirm.
 pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmation {
+    // Dispatch pending group events before the meeting consumes this link's inbox.
+    old.run(now_ms);
+    new.run(now_ms);
     let mut joining = Joining::start(Some(&new.link), SERVER.into(), new.name.into(), new.here.plays, new.session.as_ref(), Duration::ZERO, now_ms);
     let link = shown(&new.link, &mut joining);
     let admitting = Admitting::read(&link, old.name.into(), old.session.as_ref()).expect("a code to take");

@@ -349,6 +349,9 @@ fn what_sync_brings_keeps_the_profile_in_use_unless_it_went() {
 struct RoomLog(Mutex<Vec<String>>);
 
 impl RemoteRoom for RoomLog {
+    fn ready(&self, _: String) {
+        self.0.lock().unwrap().push("ready".into());
+    }
     fn in_room(&self, now: InRoom) {
         self.0.lock().unwrap().push(match now { InRoom::Entered => "in", InRoom::Renamed => "renamed", InRoom::Left => "out" }.into());
     }
@@ -448,7 +451,7 @@ fn remote_control_leaves_the_room_with_its_connection_and_learns_the_clock_again
     assert_eq!((on_mac.take(), mac.syncing.server_clock()), (vec!["left".to_string(), "out".to_string()], None));
     mac.tasks.pass(5 * S);
     settle(&[&pixel, &mac]);
-    assert_eq!(on_mac.take(), ["in"]);
+    assert_eq!(on_mac.take(), ["in", "ready"]);
     assert!(mac.syncing.server_clock().is_some());
 }
 
@@ -789,4 +792,29 @@ fn a_paired_device_s_sync_tells_its_client_nothing_before_the_client_has_it() {
     let again = Syncing::new(pixel.settings.clone(), Net::new(&hub, None), told.clone(), Reach::Computer, Box::new(move || tasks.clone() as Arc<dyn Tasks>));
     assert_eq!(told.changed.load(Ordering::Relaxed), 0, "nothing while it is made");
     assert_eq!(again.state(), SyncState::Connecting, "and it starts at once");
+}
+
+#[test]
+fn pairing_expires_on_both_devices_without_a_server_close() {
+    let hub = Hub::new(NOW);
+    let old = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let new = Device::new(&hub, Reach::Computer, vec![]);
+    new.syncing.pair_show("MacBook".into());
+    settle(&[&old, &new]);
+    let PairingView::Code { link } = new.syncing.pairing() else { panic!("code") };
+    assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
+    settle(&[&old, &new]);
+    new.syncing.pair_join();
+    settle(&[&old, &new]);
+    for device in [&old, &new] {
+        device.tasks.pass(300 * S);
+        device.tasks.settle();
+        assert_eq!(device.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Expired });
+        assert_eq!(device.net.open_sockets(), 0);
+    }
+    old.syncing.pair_confirm(true);
+    assert!(!paired(&old.settings));
+    new.syncing.pair_show("MacBook".into());
+    settle(&[&new]);
+    assert!(matches!(new.syncing.pairing(), PairingView::Code { .. }));
 }

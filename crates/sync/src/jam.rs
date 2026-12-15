@@ -13,7 +13,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
@@ -96,6 +96,9 @@ impl JamSeal {
     /// [`JamSeal::host_text`] wrote them; None for anything else.
     pub fn joining(key: &str, host: &str) -> Option<JamSeal> {
         let host = VerifyingKey::from_bytes(&bytes32(host)?).ok()?;
+        if host.is_weak() {
+            return None;
+        }
         Some(JamSeal { key: bytes32(key)?, host, signer: None, session: JamSession([0; 16]), lock: Lock::new(), signed: AtomicU64::new(0) })
     }
 
@@ -182,7 +185,7 @@ impl JamSeal {
         match kind {
             HOST | HOST_TO_ONE => {
                 let (signature, head_bytes, plain) = (rest.get(..64)?, rest.get(64..92)?, rest.get(92..)?);
-                self.host.verify(&[SIGNED, &[kind], head_bytes, plain].concat(), &Signature::from_slice(signature).ok()?).ok()?;
+                self.host.verify_strict(&[SIGNED, &[kind], head_bytes, plain].concat(), &Signature::from_slice(signature).ok()?).ok()?;
                 let plain = match kind {
                     HOST => plain.to_vec(),
                     _ => self.lock.open(plain, &self.private_info(), None)?,
@@ -192,7 +195,7 @@ impl JamSeal {
             GUEST_SAID => {
                 let (id, signature, head_bytes, plain) = (rest.get(..32)?, rest.get(32..96)?, rest.get(96..124)?, rest.get(124..)?);
                 let key = VerifyingKey::from_bytes(id.try_into().ok()?).ok()?;
-                key.verify(&[GUEST, self.room().as_str().as_bytes(), id, head_bytes, plain].concat(), &Signature::from_slice(signature).ok()?).ok()?;
+                key.verify_strict(&[GUEST, self.room().as_str().as_bytes(), id, head_bytes, plain].concat(), &Signature::from_slice(signature).ok()?).ok()?;
                 Some((plain.to_vec(), Signed::Guest { id: b64(id), signed: head(head_bytes)? }))
             }
             _ => None,
@@ -414,6 +417,7 @@ mod tests {
         assert_eq!(guest.open(&renumbered), None, "another number than the host signed");
         assert_eq!(JamSeal::hosting().open(&seal(&host, b"state", 1)), None, "another jam's key");
         assert!(JamSeal::joining(&host.key_text(), "short").is_none() && JamSeal::joining("short", &host.host_text()).is_none());
+        assert!(JamSeal::joining(&host.key_text(), &b64(&[0; 32])).is_none(), "reject a weak signing key");
         assert_ne!(host.room(), JamSeal::hosting().room());
     }
 

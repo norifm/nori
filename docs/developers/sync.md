@@ -40,7 +40,7 @@ repository). `wire.rs` encodes it, and its tests pin the bytes.
 - A room is named by 43 base64url characters. Whoever knows the name may join.
 - A member gets a number when it joins, and hears who is there, who arrives and who leaves.
 - A message goes to every other member or to one, and arrives unchanged with the sender's number. The
-  server stores nothing and replays nothing.
+  relay has no message history. Clients still check for replay inside the encrypted channel.
 - A meeting room holds two members and closes after about five minutes. A group room may hold one kept
   copy. A save (`swap_copy`) names what it replaces: the copy by its SHA-256, nothing, or the off
   marker. The server refuses a save naming another copy than the one stored (`Heard::CopyChanged`).
@@ -58,8 +58,14 @@ repository). `wire.rs` encodes it, and its tests pin the bytes.
 writes through `Sockets`. Android uses OkHttp, the web worker the browser's WebSocket, and the desktop,
 the terminal and the iPod `nori-http`'s `WebSockets`.
 
-- What the crate sends to a room before its welcome waits for the welcome. A time request is stamped
-  when it leaves, so the server's clock is read from the way there and back, as NTP does.
+Use HTTPS for a public relay. HTTP is available for local addresses, including private and shared
+IPv4 ranges, local IPv6 addresses and names such as `nas.local`. Even with encrypted payloads, a
+cleartext connection exposes the room name and the write secret for a kept copy. Use TLS on a
+network you do not trust. A path prefix works. Credentials, queries and fragments are rejected.
+
+- A connection has 15 seconds to deliver its welcome. Initial requests wait for that first welcome,
+  up to 128 requests or 4 MiB. A reconnect drops stale commands and exchanges current state again.
+  Time requests are stamped on send so the client can measure the round trip.
 - A connection that drops comes back after a random wait of 1 to 5 s. The wait doubles while connecting
   fails, up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
 - A refusal waits with the time to try again, and a client shows it as `SyncState::Refused`. The daily
@@ -119,7 +125,10 @@ English on every client, so two screens in different languages still compare.
 
 ## Pairing
 
-The code holds nothing secret: a photographed or forwarded code is useless.
+The code includes the device name and meeting address. Anyone who sees it can try to join.
+Compare all three words on both screens before accepting. A different set of words means cancel
+and start again. Each device also closes its pairing attempt after five minutes on its own
+monotonic clock, even if the relay stops responding.
 
 1. The new device starts `Joining`. It makes a one-time lock, joins a random meeting room and asks the
    server's time. It then shows the code (`PairingView::Code`), without words.
@@ -147,7 +156,7 @@ The code holds nothing secret: a photographed or forwarded code is useless.
    It keeps the device's profile sync and stores the new group. It takes the profiles that came with the
    key, and a profile on both devices takes the sending device's sync identity. So two devices paired
    without the server control each other on their network at once.
-7. The new device joins the group room. Its hellos say that it is new while that session lasts. A
+7. The new device joins the group room. Its proofs say that it is new while that session lasts. A
    device reports `NewDevice` for a new device it has not seen yet. So a device that reaches the room
    late reports it too. The device that sent the key lists it already. The new device reports none of
    the devices the key came with.
@@ -219,6 +228,24 @@ that is not paired answers `pairing_not_restored`, and the client offers **Pair 
 The group holds the key, the server, this device's id and name, and the kept copy's choice. It also
 lists the devices it saw, with when each was last seen. A device names itself, so the list informs and does not prove.
 
+### Live messages
+
+On each connection, each device generates a random 128-bit sender ID. For every other member it
+sends a fresh encrypted challenge. A valid proof echoes that challenge and names the receiver's
+current sender ID. Only then does the receiver accept that peer's profile changes or playback
+commands. Directed messages name their recipient and every message carries an increasing sequence
+number. A duplicate, an older sequence or a message from a previous connection is ignored.
+
+This is version 2 of the encrypted group messages. Both devices need it for live sync. The relay
+protocol and kept copy remain compatible with version 1. Direct LAN profile exchanges accept
+only greetings and profile changes. They use the profile merge rules to handle duplicates.
+
+The group key proves membership. Any paired device can speak for another and read the group's
+copy. Resetting one device does not erase keys or sign-ins on the others. If a device is lost,
+start a fresh group on a trusted device, pair the remaining devices again and revoke exposed
+sign-ins at their providers. The relay can observe traffic timing, sizes and room membership.
+It can also withhold data or serve an old, valid copy to a device with no newer local history.
+
 A message larger than the server passes (`PAYLOAD_MOST`, its 64 KiB frame less a message's head) goes
 in parts, each sealed apart (`Sealed::Part`) with the message's random id, its index and how many there
 are. The server passes a sender's frames in order, so a device takes a member's parts in order and
@@ -238,8 +265,8 @@ profile, so its downloads, history and queue stay with it.
 
 A profile travels as the profile list stores it (`server_json` in `nori-settings`). What stays on each
 device is left out: its id, its client certificate and Sync this profile. Its sign-in (`user`,
-`password`, `apiKey`) travels only to a device that plays the profile, and only when the provider lets it
-go. So a profile that arrives without its sign-in names no account, and every client shows it as not
+`password`, `apiKey`) travels to every paired device when the sending provider permits copying it.
+The pairing prompt counts all synced profiles, including those the new device cannot play. So a profile that arrives without its sign-in names no account, and every client shows it as not
 signed in until a sign-in here. A profile also names the plugin it needs. For a sign-in that is not
 copied, it names the account it is signed in to: its stable identifier and its name.
 
@@ -277,7 +304,7 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
   in use here, else the first (`MergeOffer::kept`). `keep_apart` stops the offer.
 
-When a device sees a hello, it sends that device everything it holds. A device that hears a state answers
+After verifying a peer, a device sends that peer its current state. A device that hears a state answers
 with what it holds newer, so two devices agree after one exchange.
 
 ### Sync this profile
@@ -333,6 +360,10 @@ made over a copy another device replaced meanwhile is refused; the device then r
 it, and saves again. A copy older than what the device holds changes nothing, and the device writes
 back what is newer.
 
+If the copy fails authentication, cannot be decoded or requires a newer reader, local edits leave
+it intact. The device retries the read on reconnect. Explicitly switching off the kept copy still
+requests its deletion.
+
 Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
 heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
 still there, whose own choice is not newer, was turned off where the server never heard, and the device
@@ -354,6 +385,7 @@ then tells it, through `RemoteRoom`:
 
 | Call | When |
 |---|---|
+| `ready` | A peer answered its challenge and can receive the current playback state |
 | `in_room(Entered)` | The device is in the group room, and the profile syncs |
 | `in_room(Renamed)` | The profile's sync identity changed, as when two profiles merge at a pairing |
 | `in_room(Left)` | The connection dropped, the profile stopped syncing, or the device left the group |
@@ -377,7 +409,7 @@ there without an account, and its remote control works all the same.
 ### A device with another profile open
 
 Each device tells the group room which synced profile its remote control has open, with the remote's own
-card (`Said::Opened`, also in its hello). A message goes only when that changes, so switching profiles
+card (`Said::Opened`, also in its proof). A message goes only when that changes, so switching profiles
 costs one. `Syncing::remote_elsewhere` lists the devices in the room that play the profile but have
 another one open. `Remote::devices` lists them after the others, with `RemoteDevice::elsewhere`.
 

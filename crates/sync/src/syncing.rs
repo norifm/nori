@@ -57,6 +57,8 @@ pub trait RemoteRoom: Send + Sync {
     /// The profiles changed here: the group's devices reached directly hear of it
     /// ([`Syncing::direct_hello`]).
     fn changed(&self);
+    /// Device `device` proved it is live. Publish the playback state it missed during setup.
+    fn ready(&self, device: String);
     /// Device `device` (its group id) with the same synced profile open said `message`.
     fn heard(&self, device: String, message: serde_json::Value);
     /// Device `device` left the room.
@@ -98,6 +100,7 @@ struct Attached {
 
 /// What remote control is told.
 enum ToRemote {
+    Ready(String),
     InRoom(InRoom),
     Keyed,
     Clock,
@@ -220,12 +223,12 @@ struct Paired {
 enum Pair {
     /// The new device: in the meeting room on the server unless sync is off, and for devices nearby
     /// through its pairing door, whose next answer `outbox` waits for.
-    Joining { joining: Joining, link: Option<Link>, outbox: Vec<Vec<u8>> },
+    Joining { expires: i64, joining: Joining, link: Option<Link>, outbox: Vec<Vec<u8>> },
     /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
     /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
     /// server while sync is on, and through its pairing door when sync is off or the server is out of
     /// reach.
-    Admitting { admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
+    Admitting { expires: i64, admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
 }
 
 /// How the device with the profiles reaches the new device.
@@ -241,6 +244,12 @@ enum Via {
 const NEARBY_POLL_US: i64 = 1_000_000;
 
 impl Pair {
+    fn expires(&self) -> i64 {
+        match self {
+            Self::Joining { expires, .. } | Self::Admitting { expires, .. } => *expires,
+        }
+    }
+
     fn link(&self) -> Option<&Link> {
         match self {
             Pair::Joining { link, .. } => link.as_ref(),
@@ -393,7 +402,7 @@ impl Syncing {
             let at = Duration::from_micros(now.max(0) as u64);
             let mut answer = Vec::new();
             for payload in payloads {
-                let Some(Pair::Joining { joining, link, outbox }) = running.pair.as_mut() else { break };
+                let Some(Pair::Joining { joining, link, outbox, .. }) = running.pair.as_mut() else { break };
                 answer.append(outbox);
                 let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
                 let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, payload };
@@ -500,6 +509,15 @@ impl Syncing {
             link.at(now);
         }
         let due = self.next_due(&inner);
+        // Check before every action, including a late tap or socket callback after sleep.
+        if let Some(running) = inner.running.as_mut() {
+            if let Some(pair) = running.pair.take_if(|pair| now >= pair.expires()) {
+                if let Some(link) = pair.link() {
+                    link.leave_all();
+                }
+                inner.pairing = PairingView::Refused { reason: PairingRefused::Expired };
+            }
+        }
         let r = f(self, &mut inner, now);
         let mut tells = Vec::new();
         // `f` may have started sync on an executor of its own.
@@ -580,9 +598,12 @@ impl Syncing {
         let pings = p.pings() == Pings::Timer;
         let link_due = |l: &Link| [l.due_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
         let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), p.let_go_at()].into_iter().flatten().min());
-        let pair = r.pair.as_ref().and_then(|pair| match pair {
-            Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
-            pair => link_due(pair.link()?),
+        let pair = r.pair.as_ref().map(|pair| {
+            let next = match pair {
+                Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
+                pair => pair.link().and_then(link_due),
+            };
+            next.map_or(pair.expires(), |at| at.min(pair.expires()))
         });
         let jam = r.jam.as_ref().filter(|j| !j.resting).and_then(|j| {
             let ping = jam_pings(p, j).then(|| j.link.ping_at()).flatten();
@@ -692,6 +713,7 @@ impl Syncing {
         let Some((a, (ours, _))) = remote.and_then(|a| Some((a, a.in_room.as_ref()?))) else { return };
         for h in heard {
             let told = match h {
+                RemoteHeard::Ready { device } => ToRemote::Ready(device),
                 RemoteHeard::Said { profile, device, message } if profile == *ours => ToRemote::Heard { device, message },
                 RemoteHeard::Said { .. } => continue,
                 RemoteHeard::Left { device } => ToRemote::Left { device },
@@ -1254,7 +1276,7 @@ impl Syncing {
             let previous = running.paired.as_ref().map(|p| &p.session);
             let at = Duration::from_micros(now.max(0) as u64);
             let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, plays, previous, at, (now + running.unix_offset) / 1000);
-            Some(Pair::Joining { joining, link, outbox: Vec::new() })
+            Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, joining, link, outbox: Vec::new() })
         });
         // Without the server the code shows at once.
         let mut tells = Vec::new();
@@ -1275,7 +1297,7 @@ impl Syncing {
         self.with(|_, inner, _| {
             let PairingView::Join { name, .. } = &inner.pairing else { return };
             let name = name.clone();
-            let Some(Pair::Joining { joining, link, outbox }) = inner.running.as_mut().and_then(|r| r.pair.as_mut()) else { return };
+            let Some(Pair::Joining { joining, link, outbox, .. }) = inner.running.as_mut().and_then(|r| r.pair.as_mut()) else { return };
             let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
             if joining.accept(&direct) {
                 outbox.extend(direct.answer());
@@ -1309,7 +1331,7 @@ impl Syncing {
                     Via::Server(link)
                 }
             };
-            Some(Pair::Admitting { admitting, via, approved: None, nearby: service })
+            Some(Pair::Admitting { expires: now + crate::CODE_MS * 1000, admitting, via, approved: None, nearby: service })
         });
         if let Some(reason) = refused {
             self.with(|_, inner, _| inner.pairing = PairingView::Refused { reason });
@@ -1639,6 +1661,7 @@ impl Syncing {
                         }
                     }));
                 }
+                Tell::Remote(room, ToRemote::Ready(device)) => room.ready(device),
                 Tell::Remote(room, ToRemote::InRoom(now)) => room.in_room(now),
                 Tell::Remote(room, ToRemote::Keyed) => room.keyed(),
                 Tell::Remote(room, ToRemote::Clock) => room.clock_changed(),

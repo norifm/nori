@@ -195,9 +195,14 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
 
     /**
      * The sync server's WebSockets: the one pool, none of a profile's TLS options (the sync server is no
-     * profile's server), and no read timeout, as a socket waits for news.
+     * profile's server). Never forward a room URL to a redirect target. The core times the welcome.
      */
-    val sockets: OkHttpClient by lazy { build(null) { Hosts(null) }.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+    val sockets: OkHttpClient by lazy {
+        build(null) { Hosts(null) }.newBuilder()
+            .followRedirects(false)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken

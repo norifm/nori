@@ -60,7 +60,7 @@ fn both_screens_show_the_same_words_and_each_pairing_others() {
     let (words, c) = asked(&mut m, &[youtube("y"), navidrome("a", "https://m")]);
     assert_eq!(c.words, words);
     assert_eq!(words.len(), 3);
-    assert_eq!(c.profiles, 1, "a browser receives the server's profile, not the plugin's");
+    assert_eq!(c.profiles, 2, "a browser gets both profiles even when it can only play one");
     let (mac2, pixel2) = (hub.link(), hub.link());
     let (again, _) = asked(&mut meeting(&mac2, &pixel2), &[]);
     assert_ne!(again, words, "new keys, new words");

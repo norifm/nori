@@ -266,21 +266,35 @@ impl Code {
     }
 }
 
-/// The address of `room` on `server` (`https://…`, or `http://…` for a local one, with a path prefix if
-/// it has one); None for an address that is neither.
+/// Pairing links and settings must name the same origin and path on every WebSocket implementation.
+pub(crate) fn server_url(server: &str) -> Option<url::Url> {
+    let (_, rest) = server.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() || authority.contains('@') || server.contains('\\') || server.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let url = url::Url::parse(server).ok()?;
+    if url.query().is_some() || url.fragment().is_some() || url.port() == Some(0) {
+        return None;
+    }
+    match url.scheme() {
+        "https" => Some(url),
+        "http" if nori_remote::is_home_only(url.as_str()) || matches!(url.host(), Some(url::Host::Ipv4(ip)) if matches!(ip.octets(), [100, 64..=127, _, _])) => Some(url),
+        _ => None,
+    }
+}
+
+/// The room under the server's optional path prefix.
 pub fn room_url(server: &str, room: &RoomName, kind: RoomKind) -> Option<String> {
-    let (scheme, rest) = server.trim().split_once("://")?;
-    let scheme = match scheme {
-        "https" => "wss",
-        "http" => "ws",
-        _ => return None,
-    };
+    let mut url = server_url(server)?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme).ok()?;
     let kind = match kind {
         RoomKind::Group => "group",
         RoomKind::Meeting => "meeting",
         RoomKind::Jam => "jam",
     };
-    Some(format!("{scheme}://{}/room/{}?v={VERSION}&kind={kind}", rest.trim_end_matches('/'), room.as_str()))
+    Some(format!("{}/room/{}?v={VERSION}&kind={kind}", url.as_str().trim_end_matches('/'), room.as_str()))
 }
 
 /// The server's side, for tests that stand in for it.
@@ -451,6 +465,10 @@ mod tests {
         assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=1&kind=meeting"));
         assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=1&kind=jam"));
         assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=1&kind=group"));
+        for invalid in ["https://", "https:///path", "https://user:pass@example.org", "https://relay.example:invalid", "https://relay.example/path?x=1", "https://relay.example/#key", "https://relay.example/\\other", "https://relay.example/\r\nheader", "http://public.example"] {
+            assert_eq!(room_url(invalid, &room, RoomKind::Group), None, "{invalid:?}");
+        }
+        assert_eq!(room_url("http://[::1]:8080/nori/", &room, RoomKind::Group).unwrap(), format!("ws://[::1]:8080/nori/room/{a}?v=1&kind=group"));
         assert_eq!(room_url("ftp://example.com", &room, RoomKind::Group), None);
     }
 }

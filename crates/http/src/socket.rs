@@ -126,7 +126,7 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
         Ok(c) => c,
         Err(Failed::Status(status, body)) => return Ended::Status { status, body },
         Err(Failed::Io(e)) => {
-            nori_core::alog::info(&format!("sync socket: {url}: {e}"));
+            nori_core::alog::info(&format!("sync socket: connection failed ({:?})", e.kind()));
             return Ended::Dropped;
         }
     };
@@ -263,6 +263,8 @@ fn dial(host: &str, port: u16) -> io::Result<TcpStream> {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
             Ok(s) => {
                 s.set_nodelay(true)?;
+                s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+                s.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
                 return Ok(s);
             }
             Err(e) => failed = e,
@@ -326,11 +328,23 @@ fn mask() -> [u8; 4] {
     m
 }
 
+/// No extensions or subprotocols were offered in the upgrade request.
+fn accepts_upgrade(headers: &[(String, String)], key: &str) -> bool {
+    let has_token = |name: &str, token: &str| {
+        headers.iter().any(|(n, v)| n == name && v.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)))
+    };
+    let mut accepts = headers.iter().filter(|(name, _)| name == "sec-websocket-accept");
+    has_token("upgrade", "websocket")
+        && has_token("connection", "upgrade")
+        && accepts.next().is_some_and(|(_, value)| *value == accept_key(key))
+        && accepts.next().is_none()
+        && !headers.iter().any(|(n, _)| matches!(n.as_str(), "sec-websocket-extensions" | "sec-websocket-protocol"))
+}
+
 /// Opens `url`: TCP, TLS, the WebSocket handshake.
 fn connect(url: &str) -> Result<(Reader, Writer, Frames), Failed> {
     let a = address(url).ok_or_else(|| invalid("not a WebSocket address"))?;
     let stream = tcp(&a, url)?;
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let (mut reader, mut writer) = if a.tls {
         let name = rustls::pki_types::ServerName::try_from(a.host.clone()).map_err(|_| invalid("not a server name"))?;
         let mut tls = ClientConnection::new(tls_config(), name).map_err(io::Error::other)?;
@@ -344,7 +358,10 @@ fn connect(url: &str) -> Result<(Reader, Writer, Frames), Failed> {
         (Reader::Plain(stream.try_clone()?), Writer::Plain(stream))
     };
     let key = STANDARD.encode(mask().iter().chain(&mask()).chain(&mask()).chain(&mask()).copied().collect::<Vec<u8>>());
-    let host = if a.port == if a.tls { 443 } else { 80 } { a.host.clone() } else { format!("{}:{}", a.host, a.port) };
+    let mut host = if a.host.contains(':') { format!("[{}]", a.host) } else { a.host.clone() };
+    if a.port != if a.tls { 443 } else { 80 } {
+        host.push_str(&format!(":{}", a.port));
+    }
     let ask = format!(
         "GET {} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: {}\r\n\r\n",
         a.target,
@@ -355,9 +372,8 @@ fn connect(url: &str) -> Result<(Reader, Writer, Frames), Failed> {
     if status != 101 {
         return Err(Failed::Status(status, body_start(rest, &mut reader)));
     }
-    let accepted = headers.iter().any(|(n, v)| n == "sec-websocket-accept" && *v == accept_key(&key));
-    if !accepted {
-        return Err(Failed::Io(invalid("a handshake answered with the wrong key")));
+    if !accepts_upgrade(&headers, &key) {
+        return Err(Failed::Io(invalid("invalid WebSocket upgrade")));
     }
     reader.timeout(None)?;
     Ok((reader, writer, Frames { buf: rest, ..Frames::default() }))
@@ -542,7 +558,16 @@ mod tests {
 
     #[test]
     fn a_handshake_is_accepted_by_the_key_rfc_6455_gives() {
-        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let accept = ("sec-websocket-accept".into(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".into());
+        let mut headers = vec![("upgrade".into(), "WebSocket".into()), ("connection".into(), "keep-alive, Upgrade".into()), accept];
+        assert!(accepts_upgrade(&headers, key));
+        assert!(!accepts_upgrade(&headers, "another key"));
+        assert!(!accepts_upgrade(&headers[1..], key));
+        headers.push(headers[2].clone());
+        assert!(!accepts_upgrade(&headers, key));
+        headers[3] = ("sec-websocket-extensions".into(), "permessage-deflate".into());
+        assert!(!accepts_upgrade(&headers, key));
     }
 
     #[test]

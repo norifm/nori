@@ -59,6 +59,8 @@ pub(crate) enum RoomState {
 
 /// A keep-alive goes out after this long without traffic on a connection.
 pub(crate) const PING_AFTER_US: i64 = 50 * 1_000_000;
+/// Includes the WebSocket handshake and the relay's first frame.
+const OPEN_TIMEOUT_US: i64 = 15_000_000;
 /// The first wait before connecting again is random between these.
 const RETRY_US: (i64, i64) = (1_000_000, 5_000_000);
 /// The longest wait while connecting keeps failing.
@@ -76,13 +78,25 @@ struct Room {
     kind: RoomKind,
     socket: SocketId,
     state: RoomState,
-    /// Frames asked for while the room is not open, sent after its welcome.
-    queued: Vec<Queued>,
+    /// Only the first welcome drains these. After a drop, member numbers and keys may change.
+    queued: Option<Vec<Queued>>,
     /// Connections in a row that failed, which the wait before the next grows with.
     failures: u32,
     members: BTreeSet<u16>,
+    time_requests: Vec<i64>,
     /// The last traffic either way, on the link's clock.
     active_us: i64,
+}
+
+impl Room {
+    fn retry_delay(&self) -> i64 {
+        (between(RETRY_US.0, RETRY_US.1) << self.failures.min(8)).min(RETRY_MAX_US)
+    }
+
+    fn wait(&mut self, until: i64, refused: Option<Refusal>) {
+        self.failures = self.failures.saturating_add(1);
+        self.state = RoomState::Waiting { until, refused };
+    }
 }
 
 struct State {
@@ -97,6 +111,15 @@ enum Queued {
     Frame(Vec<u8>),
     /// A time request, stamped as it leaves: the server's clock is told from the way there and back.
     Time,
+}
+
+impl Queued {
+    fn bytes(&self) -> usize {
+        match self {
+            Queued::Frame(frame) => frame.len(),
+            Queued::Time => 0,
+        }
+    }
 }
 
 /// What a call asks of the sockets, done once the state is let go, so a platform answering at once
@@ -165,16 +188,26 @@ impl Link {
         self.state.lock().expect("not poisoned").rooms.get(room).map(|r| r.state)
     }
 
-    /// When a room waiting to connect again is due; [`Link::tick`] then.
+    /// The next welcome deadline or reconnect attempt; [`Link::tick`] then.
     pub fn due_at(&self) -> Option<i64> {
         let s = self.state.lock().expect("not poisoned");
-        s.rooms.values().filter_map(|r| if let RoomState::Waiting { until, .. } = r.state { Some(until) } else { None }).min()
+        s.rooms.values().filter_map(|r| match r.state {
+            RoomState::Opening => Some(r.active_us + OPEN_TIMEOUT_US),
+            RoomState::Waiting { until, .. } => Some(until),
+            _ => None,
+        }).min()
     }
 
     /// Connects again the rooms whose wait is over.
     pub fn tick(&self) {
         let server = self.server.clone();
         self.run(|s, now, todo| {
+            for room in s.rooms.values_mut() {
+                if room.state == RoomState::Opening && now >= room.active_us + OPEN_TIMEOUT_US {
+                    todo.push(Do::Close(room.socket));
+                    room.wait(now + room.retry_delay(), None);
+                }
+            }
             let due: Vec<RoomName> = s.rooms.iter().filter(|(_, r)| matches!(r.state, RoomState::Waiting { until, .. } if until <= now)).map(|(n, _)| n.clone()).collect();
             for name in due {
                 s.connect(&server, &name, now, todo);
@@ -214,7 +247,9 @@ impl Link {
         self.run(|s, now, todo| {
             let Some((name, r)) = s.rooms.iter_mut().find(|(_, r)| r.socket == id) else { return };
             let name = name.clone();
-            r.active_us = now;
+            if !matches!(r.state, RoomState::Open | RoomState::Opening) {
+                return;
+            }
             let down = match Down::decode(frame) {
                 Ok(down) => down,
                 Err(e) => {
@@ -225,14 +260,18 @@ impl Link {
                     return s.lost(&name, members, Some((room::Asked::Join, Refusal::Invalid)));
                 }
             };
+            if matches!(down, Down::Welcome(_)) != (r.state == RoomState::Opening) {
+                return;
+            }
+            r.active_us = now;
             let heard = match down {
                 Down::Welcome(w) => {
                     r.state = RoomState::Open;
                     r.failures = 0;
                     r.members = w.members.iter().copied().collect();
-                    todo.extend(r.queued.drain(..).map(|q| match q {
+                    todo.extend(r.queued.take().into_iter().flatten().map(|q| match q {
                         Queued::Frame(f) => Do::Send(id, f),
-                        Queued::Time => Do::Send(id, Up::Time(now + unix_offset).encode()),
+                        Queued::Time => Do::Send(id, time_request(&mut r.time_requests, now + unix_offset)),
                     }));
                     Heard::Joined { room: name, me: Member(w.you.into()), members: w.members.into_iter().map(|m| Member(m.into())).collect() }
                 }
@@ -248,8 +287,20 @@ impl Link {
                 Down::Time { t1, t2, t3 } => {
                     // As NTP: the server's clock less this one's, from the request's way out and back.
                     let t4 = now + unix_offset;
-                    let offset = ((t2 - t1) + (t3 - t4)) / 2;
-                    Heard::Time { room: name, ms: (t4 + offset) / 1000, rtt_us: (t4 - t1) - (t3 - t2) }
+                    let Some(at) = r.time_requests.iter().position(|&sent| sent == t1) else { return };
+                    r.time_requests.remove(at);
+                    // The peer supplies all three timestamps. Only a plausible round trip
+                    // can update playback timing or the pairing clock.
+                    if t2 < 0 || t3 < t2 || t3 > 253_402_300_799_999_999 || t4 < t1 {
+                        return;
+                    }
+                    let rtt_us = (t4 - t1) - (t3 - t2);
+                    // The server clock can be coarser than the local one.
+                    if rtt_us < -1_000 {
+                        return;
+                    }
+                    let rtt_us = rtt_us.max(0);
+                    Heard::Time { room: name, ms: (t3 + rtt_us / 2) / 1000, rtt_us }
                 }
                 Down::Kept(blob) => Heard::Copy { room: name, blob },
                 Down::Done(_) => return,
@@ -276,6 +327,10 @@ impl Link {
         self.run(|s, now, _| {
             let Some((name, r)) = s.rooms.iter_mut().find(|(_, r)| r.socket == id) else { return };
             let name = name.clone();
+            if !matches!(r.state, RoomState::Open | RoomState::Opening) {
+                return;
+            }
+            r.time_requests.clear();
             let members = std::mem::take(&mut r.members);
             let code = match &how {
                 Ended::Closed { code } => Code::of(*code),
@@ -300,13 +355,21 @@ impl Link {
                     let unix = now + unix_offset;
                     (unix.div_euclid(DAY_US) + 1) * DAY_US - unix + between(0, WALL_SPREAD_US)
                 }
-                _ => (between(RETRY_US.0, RETRY_US.1) << r.failures.min(8)).min(RETRY_MAX_US),
+                _ => r.retry_delay(),
             };
-            r.failures += 1;
-            r.state = RoomState::Waiting { until: now + wait, refused };
+            r.wait(now + wait, refused);
             s.lost(&name, members, refused.map(|reason| (room::Asked::Join, reason)));
         });
     }
+}
+
+/// Bound unanswered samples even on a connection that never replies.
+fn time_request(pending: &mut Vec<i64>, now: i64) -> Vec<u8> {
+    if pending.len() == 16 {
+        pending.remove(0);
+    }
+    pending.push(now);
+    Up::Time(now).encode()
 }
 
 impl State {
@@ -341,12 +404,20 @@ impl State {
     fn send(&mut self, name: &RoomName, frame: Queued, now: i64, unix_us: i64, todo: &mut Vec<Do>) {
         let Some(r) = self.rooms.get_mut(name) else { return };
         if r.state != RoomState::Open {
-            return r.queued.push(frame);
+            let Some(queue) = &mut r.queued else { return };
+            if matches!(r.state, RoomState::Stopped(_)) {
+                return;
+            }
+            // Bound both tiny requests and large encrypted copies while the relay is unreachable.
+            if queue.len() < 128 && queue.iter().map(Queued::bytes).sum::<usize>() + frame.bytes() <= 4 << 20 {
+                queue.push(frame);
+            }
+            return;
         }
         r.active_us = now;
         todo.push(Do::Send(r.socket, match frame {
             Queued::Frame(f) => f,
-            Queued::Time => Up::Time(unix_us).encode(),
+            Queued::Time => time_request(&mut r.time_requests, unix_us),
         }));
     }
 }
@@ -367,7 +438,7 @@ impl Relay for Link {
     fn join(&self, room: &RoomName, kind: RoomKind) {
         let server = self.server.clone();
         self.run(|s, now, todo| {
-            if let Some(old) = s.rooms.insert(room.clone(), Room { kind, socket: 0, state: RoomState::Opening, queued: Vec::new(), failures: 0, members: BTreeSet::new(), active_us: now }) {
+            if let Some(old) = s.rooms.insert(room.clone(), Room { kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now }) {
                 todo.push(Do::Close(old.socket));
             }
             s.connect(&server, room, now, todo);

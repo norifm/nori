@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import dev.nori.music.Nori
-import dev.nori.music.NoriLog
 import dev.nori.music.ffi.sync.Ended
 import dev.nori.music.ffi.sync.Here
 import dev.nori.music.ffi.sync.NearbyDevice
@@ -31,7 +30,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -41,12 +39,12 @@ import java.util.concurrent.Executors
  */
 private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
     @Volatile var sync: Syncing? = null
-    private val open = ConcurrentHashMap<ULong, WebSocket>()
+    private val open = mutableMapOf<ULong, WebSocket>()
 
     override fun open(id: ULong, url: String) {
-        open[id] = client().newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (open.containsKey(id)) sync?.frame(id, bytes.toByteArray())
+                if (synchronized(open) { open[id] === webSocket }) sync?.frame(id, bytes.toByteArray())
             }
 
             // The text keep-alive's answer, `pong`.
@@ -63,24 +61,28 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
                 val body = if (status != null) runCatching { response.peekBody(16L shl 10).string() }.getOrDefault("") else ""
                 ended(id, if (status != null) Ended.Status(status.toUShort(), body) else Ended.Dropped)
             }
-        })
+        }
+        // A fast welcome or failure can race newWebSocket returning. Register before any
+        // callback looks up the socket, and always release this lock before entering Rust.
+        val request = Request.Builder().url(url).build()
+        synchronized(open) { open[id] = client().newWebSocket(request, listener) }
     }
 
     /** Told once, unless sync closed it. */
     private fun ended(id: ULong, how: Ended) {
-        if (open.remove(id) != null) sync?.ended(id, how)
+        if (synchronized(open) { open.remove(id) } != null) sync?.ended(id, how)
     }
 
     override fun send(id: ULong, frame: ByteArray) {
-        open[id]?.send(frame.toByteString())
+        synchronized(open) { open[id] }?.send(frame.toByteString())
     }
 
     override fun ping(id: ULong) {
-        open[id]?.send("ping")
+        synchronized(open) { open[id] }?.send("ping")
     }
 
     override fun close(id: ULong) {
-        open.remove(id)?.close(1000, null)
+        synchronized(open) { open.remove(id) }?.close(1000, null)
     }
 }
 
@@ -186,7 +188,6 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     override fun profiles(synced: ProfilesSynced) = main.post { nori.profilesSynced(synced) }.let {}
 
     override fun event(event: SyncEvent) {
-        NoriLog.i("sync: $event")
         _events.tryEmit(event)
     }
 

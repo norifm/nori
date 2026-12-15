@@ -217,6 +217,10 @@ impl HubLink {
             s.refuse(self.link, room, asked, Refusal::DailyWall);
             return None;
         }
+        // An offline device cannot read or write the server's copy.
+        if asked != Asked::Join && !s.rooms.get(room)?.members.iter().any(|(_, link)| *link == self.link) {
+            return None;
+        }
         Some(s)
     }
 }

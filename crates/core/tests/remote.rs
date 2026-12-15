@@ -416,6 +416,7 @@ struct Puppet {
 struct PuppetRoom(Arc<Mutex<Vec<GroupSaid>>>);
 
 impl RemoteRoom for PuppetRoom {
+    fn ready(&self, _: String) {}
     fn in_room(&self, _: nori_core::sync::InRoom) {}
     fn keyed(&self) {}
     fn clock_changed(&self) {}
