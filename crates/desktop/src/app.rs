@@ -8106,14 +8106,14 @@ impl App {
     /// Shows `rows` in the queue: leaving rows fold away first, then the list settles.
     fn queue_shown(&mut self, rows: Vec<SongRow>) {
         if let Some(next) = self.queue_next.take() {
-            settle(&self.queue_rows, next);
+            self.queue_settle(next);
         }
         self.queue_timer.stop();
         let m = &self.queue_rows;
         let keep: HashSet<i32> = rows.iter().map(|r| r.index).collect();
         let gone: Vec<usize> = (0..m.row_count()).filter(|&i| m.row_data(i).is_some_and(|r| !keep.contains(&r.index))).collect();
         if gone.is_empty() || gone.len() == m.row_count() {
-            settle(m, rows);
+            self.queue_settle(rows);
             return;
         }
         for i in gone {
@@ -8127,10 +8127,18 @@ impl App {
         self.queue_timer.start(TimerMode::SingleShot, Duration::from_millis(QUEUE_FOLD_MS), move || {
             me.with(|a| {
                 if let Some(next) = a.queue_next.take() {
-                    settle(&a.queue_rows, next);
+                    a.queue_settle(next);
                 }
             })
         });
+    }
+
+    /// Settles the queue shown on `rows`, and tells the list where the song playing is now: it makes only
+    /// the rows in sight, so it cannot look for it.
+    fn queue_settle(&self, rows: Vec<SongRow>) {
+        settle(&self.queue_rows, rows);
+        let playing = self.queue_rows.iter().position(|r| r.playing);
+        self.ui().set_queue_playing(playing.map_or(-1, |i| i as i32));
     }
 
     /// Takes the song at list index `index` out of the queue shown (here, or on the device playing), and
@@ -13186,6 +13194,138 @@ pub(crate) mod tests {
         assert_eq!(j[1], j[0] + 10, "{j:?}");
     }
 
+    /// A long queue opens on the song playing, at its top, and makes only the rows in sight: made all at
+    /// once, 10,000 songs froze the window for seconds whenever it opened.
+    #[test]
+    fn a_long_queue_opens_on_the_song_playing_with_only_its_rows_in_sight() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen = jumped.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        let row = |i: i32, playing: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == playing, played: i < playing, ..Default::default() };
+        let click = || {
+            press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
+            settle();
+        };
+        // The row under the pointer with the song playing at the top, as a short queue shows it.
+        let mut queue = Rc::new(VecModel::default());
+        for (count, playing) in [(40, 0), (10_000, 5_000)] {
+            ui.set_inspector(Panel::None);
+            settle();
+            queue = Rc::new(VecModel::from((0..count).map(|i| row(i, playing)).collect::<Vec<_>>()));
+            ui.set_queue(ModelRc::from(queue.clone()));
+            ui.set_queue_playing(playing);
+            ui.set_inspector(Panel::Queue);
+            settle();
+            settle();
+            let made = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "QueueView::qrow").count();
+            assert!((1..40).contains(&made), "{made} rows made for {count} songs");
+            click();
+        }
+        // A song far down starts: the list goes to it.
+        for i in 5_000..=7_000 {
+            queue.set_row_data(i, row(i as i32, 7_000));
+        }
+        ui.set_queue_playing(7_000);
+        settle();
+        settle();
+        click();
+        let j = jumped.borrow();
+        assert_eq!(j.len(), 3, "{j:?}");
+        assert_eq!(j[1..], [j[0] + 5_000, j[0] + 7_000], "{j:?}");
+    }
+
+    /// Scrolled away from the song playing, the queue stays put when the next song starts; scrolled back to
+    /// the song playing, it follows again. A wheel's notch scrolls over several frames, as the window gets
+    /// it, and the list must not pull it back on any of them.
+    #[test]
+    fn a_queue_scrolled_away_stays_until_scrolled_back() {
+        use slint::platform::WindowEvent;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_inspector(Panel::Queue);
+        let row = |i: i32, playing: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == playing, played: i < playing, ..Default::default() };
+        // Songs just put in open once: a row made again as it scrolls back into sight is already open.
+        let queue = Rc::new(VecModel::from((0..60).map(|i| SongRow { fresh: (11..15).contains(&i), ..row(i, 10) }).collect::<Vec<_>>()));
+        ui.set_queue(ModelRc::from(queue.clone()));
+        ui.set_queue_playing(10);
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen = jumped.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        let play = |playing: i32| {
+            for i in 0..60 {
+                queue.set_row_data(i, row(i as i32, playing));
+            }
+            ui.set_queue_playing(playing);
+            settle();
+        };
+        let position = slint::LogicalPosition::new(1100.0, 400.0);
+        let scroll = |dy: f32| {
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(WindowEvent::internal(i_slint_core::input::BackendMouseEvent::Wheel {
+                position: i_slint_core::lengths::logical_point_from_api(position), delta_x: 0.0, delta_y: dy,
+                phase: i_slint_core::input::TouchPhase::Moved, event_time: None,
+            }));
+            for _ in 0..40 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                ui.window().take_snapshot().unwrap();
+            }
+        };
+        let clicked = || {
+            press(ui.window(), 1100.0, 271.0, slint::platform::PointerEventButton::Left);
+            settle();
+            *jumped.borrow().last().unwrap()
+        };
+        // Made, then opened, then open.
+        settle();
+        settle();
+        settle();
+        assert!((11..15).all(|i| !queue.row_data(i).unwrap().fresh));
+        // Song 10 at the top.
+        let at = clicked();
+        // Ten rows down, song 11 starts: the list stays.
+        scroll(-540.0);
+        assert_eq!(clicked(), at + 10);
+        play(11);
+        assert_eq!(clicked(), at + 10);
+        // Back up to song 11, which is 54 px further down than song 10 was, then song 12 starts: it is
+        // followed to the top.
+        scroll(486.0);
+        play(12);
+        assert_eq!(clicked(), at + 2);
+        // From the song playing at the top, a notch of two rows, then a row in small steps.
+        scroll(-108.0);
+        assert_eq!(clicked(), at + 4);
+        for _ in 0..6 {
+            scroll(-9.0);
+        }
+        assert_eq!(clicked(), at + 5);
+    }
+
     /// A queue row's right press opens the song's menu there: Play jumps to the row's song, and a line
     /// reaches the app as the queue's (list 3) by the row's list index.
     #[test]
@@ -13326,6 +13466,7 @@ pub(crate) mod tests {
         let row = |i: i32, n: i32| SongRow { title: format!("Song {n}").into(), index: i, playing: i == 0, ..Default::default() };
         let queue = Rc::new(VecModel::from((0..6).map(|i| row(i, i)).collect::<Vec<_>>()));
         ui.set_queue(ModelRc::from(queue.clone()));
+        ui.set_queue_playing(0);
         ui.set_queue_clearable(true);
         let moves = Rc::new(RefCell::new(Vec::new()));
         let (seen, model) = (moves.clone(), queue.clone());
