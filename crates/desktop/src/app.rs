@@ -2433,6 +2433,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             r.jam_remote_songs(on);
         }
     });
+    on!(jam.on_set_auto_accept, h, |a, on| {
+        if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
+            r.jam_auto_accept(on);
+        }
+    });
     on!(jam.on_set_along, h, |a, on| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
             r.jam_along(on);
@@ -8877,7 +8882,9 @@ impl App {
         g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });
         g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
         g.set_along(view.as_ref().is_some_and(|v| v.along));
+        g.set_remote_songs_offered(view.as_ref().is_some_and(|v| v.remote_songs_offered));
         g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
+        g.set_auto_accept(view.as_ref().is_some_and(|v| v.auto_accept));
         let listening = view.as_ref().filter(|_| guest).map_or(nori_core::remote::Listening::Watching, |v| v.listening);
         g.set_here(listening != nori_core::remote::Listening::Watching);
         g.set_along_note(words::jam_along(listening).into());

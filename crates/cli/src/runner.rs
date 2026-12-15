@@ -1547,6 +1547,9 @@ impl Runner {
             Cmd::JamRemoteSongs(on) => {
                 if let Some(r) = s.remote() { r.jam_remote_songs(on); }
             }
+            Cmd::JamAutoAccept(on) => {
+                if let Some(r) = s.remote() { r.jam_auto_accept(on); }
+            }
             Cmd::Listen(on) => {
                 if let Some(r) = s.remote() {
                     r.listen(on);

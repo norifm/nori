@@ -1401,6 +1401,7 @@ fn a_jam_takes_requests_through_its_host() {
     dee.until("Dee's role", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.name == "Dee" && m.role == Role::Admin)));
 
     assert!(!view.remote_songs);
+    assert!(host.remote.jam_view().unwrap().remote_songs_offered);
     host.remote.clone().jam_remote_songs(true);
     gus.until("provider permission", |r| r.jam_view().filter(|v| v.remote_songs));
 
@@ -1439,6 +1440,17 @@ fn a_jam_takes_requests_through_its_host() {
     assert_eq!(added.get("ext-deezer-song-9").map(String::as_str), Some("Gus"), "added by who asked, not who accepted");
     assert_eq!(added.get("s5").map(String::as_str), Some("Dee"));
     assert_eq!(added.len(), 2, "the host's own songs are nobody's: {added:?}");
+
+    // Auto-accept appends a guest's pick even when they asked to play it next.
+    assert!(!host.remote.jam_view().unwrap().auto_accept);
+    host.remote.jam_auto_accept(true);
+    assert!(host.remote.jam_view().unwrap().auto_accept);
+    let pick = Song { id: "s6".into(), title: "Green".into(), ..Default::default() };
+    gus.remote.clone().jam_add(vec![pick.clone()], true);
+    assert_eq!(host.told(), Op::Add { songs: vec![pick], next: false });
+    assert_eq!(host.remote.jam_added().get("s6").map(String::as_str), Some("Gus"));
+    assert!(host.remote.jam_view().unwrap().pending.is_empty());
+    host.remote.jam_auto_accept(false);
 
     // A guest cannot accept, and is told.
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s4".into(), ..Default::default() } });

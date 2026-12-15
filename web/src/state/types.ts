@@ -145,7 +145,9 @@ export type Jam = {
   members: { id: string; name: string; role: string }[];
   pending: { request: number; from: string; fromId: string; provider: boolean; song: Song }[];
   along: boolean;
+  remoteSongsOffered: boolean;
   remoteSongs: boolean;
+  autoAccept: boolean;
   listening: string | null;
   asks: boolean;
 };

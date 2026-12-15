@@ -428,6 +428,8 @@
     <string name="settings_hint_playlist_notes">Opisy playlist. Tekst pod nazwą playlisty</string>
     <string name="jam_remote_songs">Pozwól na utwory zdalne</string>
     <string name="jam_remote_songs_line">Goście mogą prosić o utwory z zewnętrznych źródeł.</string>
+    <string name="jam_auto_accept">Automatycznie akceptuj prośby</string>
+    <string name="jam_auto_accept_line">Nowe utwory trafiają od razu do kolejki.</string>
     <string name="download_mobile_title">Pobrać przez sieć komórkową?</string>
     <string name="download_mobile_text">Nie masz Wi-Fi. Utwory pobiorą się teraz przez sieć komórkową.</string>
     <string name="download_mobile_yes">Pobierz</string>

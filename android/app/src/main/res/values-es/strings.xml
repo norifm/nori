@@ -410,6 +410,8 @@
     <string name="settings_hint_playlist_notes">Descripciones de playlists. El texto bajo el nombre</string>
     <string name="jam_remote_songs">Permitir canciones remotas</string>
     <string name="jam_remote_songs_line">Los invitados pueden pedir canciones de proveedores externos.</string>
+    <string name="jam_auto_accept">Aceptar peticiones automáticamente</string>
+    <string name="jam_auto_accept_line">Las nuevas peticiones van directamente a la cola.</string>
     <string name="download_mobile_title">¿Descargar con datos móviles?</string>
     <string name="download_mobile_text">No estás con Wi-Fi. Las canciones se descargarán ahora con datos móviles.</string>
     <string name="download_mobile_yes">Descargar</string>

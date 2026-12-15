@@ -417,12 +417,21 @@ internal fun JamSettings(j: JamView) {
         }
         NoriSwitch(j.along, null)
     }
-    Row(Modifier.fillMaxWidth().clickable { vm.jamRemoteSongs(!j.remoteSongs) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(words(R.string.jam_remote_songs), style = MaterialTheme.typography.bodyLarge)
-            Text(words(R.string.jam_remote_songs_line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (j.remoteSongsOffered) {
+        Row(Modifier.fillMaxWidth().clickable { vm.jamRemoteSongs(!j.remoteSongs) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(words(R.string.jam_remote_songs), style = MaterialTheme.typography.bodyLarge)
+                Text(words(R.string.jam_remote_songs_line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            NoriSwitch(j.remoteSongs, null)
         }
-        NoriSwitch(j.remoteSongs, null)
+    }
+    Row(Modifier.fillMaxWidth().clickable { vm.jamAutoAccept(!j.autoAccept) }.padding(horizontal = Space.gutter, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(words(R.string.jam_auto_accept), style = MaterialTheme.typography.bodyLarge)
+            Text(words(R.string.jam_auto_accept_line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        NoriSwitch(j.autoAccept, null)
     }
 }
 

@@ -886,6 +886,8 @@ export const W = localized({
   shareFailed: "Couldn’t make the link",
   jamRemoteSongs: "Allow remote songs",
   jamRemoteSongsLine: "Guests can request songs from external providers.",
+  jamAutoAccept: "Auto-accept song requests",
+  jamAutoAcceptLine: "New requests go straight to the queue.",
   jamMakeAdmin: "Make admin",
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
