@@ -59,6 +59,9 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # tests/perf_bench.rs: the process's CPU time.
 libc = "0.2"
 
-# The measuring thread's priority, lowered below everything else.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# Keep background analysis below playback.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

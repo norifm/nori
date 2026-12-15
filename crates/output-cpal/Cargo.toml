@@ -10,9 +10,14 @@ name = "nori_output_cpal"
 
 [dependencies]
 nori-engine = { path = "../engine" }
-cpal = "0.18"
 parking_lot = "0.12"
+
+[target.'cfg(not(windows))'.dependencies]
+cpal = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-audio = "0.3"
 objc2-core-foundation = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+cpal = { version = "0.18", features = ["realtime"] }

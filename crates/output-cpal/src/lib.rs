@@ -9,6 +9,8 @@
 mod macos;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(any(windows, test))]
+mod wasapi;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -54,6 +56,8 @@ struct Opened {
     device: Device,
     config: StreamConfig,
     format: SampleFormat,
+    #[cfg(windows)]
+    diagnostics: Arc<wasapi::Diagnostics>,
 }
 
 /// This output's clock for [`Heard`], µs from an arbitrary base.
@@ -220,25 +224,25 @@ fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig)
         .ok_or_else(|| format!("the device only takes {format:?} samples"))
 }
 
-/// The period. The sound server's own default is a few ms, which wakes the callback hundreds of times a
-/// second for music buffered seconds ahead. It stays this while the equalizer is tuned: the engine's
-/// ring goes shallow ([`AudioOutput::shallow`] is left as nothing here), and a stream rebuilt for a
-/// shorter period was a gap in the music on entering and leaving the equalizer.
-const PERIOD_MS: u32 = 100;
+/// Keep the output buffer steady while tuning the equalizer. The engine's ring goes shallow,
+/// but rebuilding the stream on entering or leaving the equalizer would interrupt playback.
+const BUFFER_MS: u32 = 100;
 
-fn buffer_size(rate: u32, ms: u32, periods: Option<(u32, u32)>) -> BufferSize {
+fn buffer_size(rate: u32, periods: Option<(u32, u32)>, wasapi: bool) -> BufferSize {
+    let frames = rate * BUFFER_MS / 1000;
     match periods {
-        Some((min, max)) => BufferSize::Fixed((rate * ms / 1000).clamp(min, max)),
+        // CPAL reports the WASAPI shared-mode device period as both bounds. It sets the
+        // callback cadence, but the endpoint can hold several periods to cover late callbacks.
+        Some((min, max)) if wasapi && min == max => BufferSize::Fixed(frames.max(min)),
+        Some((min, max)) => BufferSize::Fixed(frames.clamp(min, max)),
         None => BufferSize::Default,
     }
 }
 
 /// Builds a paused stream that pulls `feed`, scales by `volume` and records when it is heard. A contended
 /// feed lock (only possible while a replaced stream is still stopping) plays silence.
-#[allow(clippy::too_many_arguments)]
 fn build_stream<T: SizedSample + Default + Send + 'static>(
-    device: &Device,
-    config: StreamConfig,
+    opened: &Opened,
     feed: Arc<Mutex<Feed>>,
     volume: Volume,
     heard: Arc<Heard>,
@@ -246,8 +250,16 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     pull: fn(&mut Feed, &mut [T]) -> usize,
     scale: fn(T, f32) -> T,
 ) -> Result<Stream, String> {
+    let config = opened.config;
     let rate = config.sample_rate;
-    let stream = device
+    #[cfg(windows)]
+    let diagnostics = opened.diagnostics.clone();
+    #[cfg(windows)]
+    let buffer_us = match config.buffer_size {
+        BufferSize::Fixed(frames) => u64::from(frames) * 1_000_000 / u64::from(rate),
+        BufferSize::Default => u64::MAX,
+    };
+    let stream = opened.device
         .build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -258,7 +270,10 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                 let music = pull(&mut feed, data);
                 let t = info.timestamp();
                 let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
-                heard.pulled(clock_us() + delay, music, rate, feed.taken());
+                let now = clock_us();
+                #[cfg(windows)]
+                diagnostics.callback(now, buffer_us);
+                heard.pulled(now + delay, music, rate, feed.taken());
                 // A flush wakes the engine before its discarded frames are accounted for here.
                 if feed.flushed() {
                     feed.wake_engine();
@@ -277,9 +292,8 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     Ok(stream)
 }
 
-/// A stream error other than a device change: one that stops the stream for good tells the engine
-/// ([`AudioOutput::failed`]) and wakes it to hear it; others are only logged. WASAPI's worker exits after
-/// any error it reports; elsewhere only a device gone stops the stream (PipeWire reports notices too).
+/// The caller handles device changes and priority warnings. The remaining WASAPI errors
+/// stop playback. Other backends also send notices that leave the stream running.
 fn stream_failed(wasapi: bool, kind: ErrorKind, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("nori: the output stream failed: {detail}\n"));
     if wasapi || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
@@ -299,11 +313,14 @@ impl CpalOutput {
 
     /// A paused stream on `opened` pulling `feed`.
     fn build(&self, opened: &Opened, feed: &Arc<Mutex<Feed>>) -> Result<Stream, String> {
-        let Opened { device, config, format } = opened;
+        #[cfg(windows)]
+        let diagnostics = opened.diagnostics.clone();
         // Only follows the default device; a named device stays put.
         let watch = self.watch.clone().filter(|_| self.wanted.is_none());
         let (failed, stopped) = (self.failed.clone(), feed.clone());
         let on_error = move |e: cpal::Error| match e.kind() {
+            #[cfg(windows)]
+            _ if diagnostics.priority_warning(&e) => {}
             ErrorKind::DeviceChanged => {
                 if let (Some(w), Some(d)) = (&watch, cpal::default_host().default_output_device().as_ref().and_then(describe)) {
                     w(d);
@@ -312,9 +329,9 @@ impl CpalOutput {
             kind => stream_failed(cfg!(target_os = "windows"), kind, e.to_string(), &failed, || stopped.lock().wake_engine()),
         };
         let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
-        match format {
-            SampleFormat::F32 => build_stream(device, *config, feed, volume, heard, on_error, Feed::pull, |s, v| s * v),
-            _ => build_stream(device, *config, feed, volume, heard, on_error, Feed::pull_i16, |s, v| (s as f32 * v) as i16),
+        match opened.format {
+            SampleFormat::F32 => build_stream(opened, feed, volume, heard, on_error, Feed::pull, |s, v| s * v),
+            _ => build_stream(opened, feed, volume, heard, on_error, Feed::pull_i16, |s, v| (s as f32 * v) as i16),
         }
     }
 }
@@ -329,13 +346,17 @@ impl AudioOutput for CpalOutput {
             cpal::SupportedBufferSize::Range { min, max } if max >= min => Some((min, max)),
             _ => None,
         };
-        let buffer_size = buffer_size(chosen.sample_rate(), PERIOD_MS, periods);
+        let buffer_size = buffer_size(chosen.sample_rate(), periods, cfg!(target_os = "windows"));
         let config = StreamConfig { channels: chosen.channels(), sample_rate: chosen.sample_rate(), buffer_size };
         let got = OutputFormat { rate: config.sample_rate, channels: config.channels as usize, bits: 0 };
         if let (Some(w), Some(d)) = (&self.watch, describe(&device)) {
             w(d);
         }
-        self.state = State::Opened(Opened { device, config, format });
+        self.state = State::Opened(Opened {
+            device, config, format,
+            #[cfg(windows)]
+            diagnostics: Arc::default(),
+        });
         Ok(got)
     }
 
@@ -344,6 +365,8 @@ impl AudioOutput for CpalOutput {
             State::Closed => return Err("not open".into()),
             State::Opened(opened) | State::Started { opened, .. } => opened,
         };
+        #[cfg(windows)]
+        opened.diagnostics.resume();
         self.heard.follow(feed.pulled());
         let feed = Arc::new(Mutex::new(feed));
         let built = self.build(&opened, &feed).and_then(|stream| {
@@ -372,6 +395,12 @@ impl AudioOutput for CpalOutput {
     }
 
     fn resume(&mut self) {
+        #[cfg(windows)]
+        if !self.playing {
+            if let State::Started { opened, .. } = &self.state {
+                opened.diagnostics.resume();
+            }
+        }
         self.playing = true;
         if let State::Started { stream, .. } = &self.state {
             if let Err(e) = stream.play() {
@@ -390,6 +419,14 @@ impl AudioOutput for CpalOutput {
 
     fn holding(&self) -> bool {
         self.latency_us() > 0
+    }
+
+    #[cfg(windows)]
+    fn take_warning(&mut self) -> Option<String> {
+        match &self.state {
+            State::Started { opened, .. } => opened.diagnostics.take_warning(),
+            _ => None,
+        }
     }
 
     fn failed(&mut self) -> Option<String> {
@@ -449,6 +486,14 @@ mod tests {
         let rate = |converts| config(&ranges, song, converts, own).map(|c| c.sample_rate());
         assert_eq!(rate(true), Ok(192_000));
         assert_eq!(rate(false), Ok(44_100));
+    }
+
+    #[test]
+    fn wasapi_device_period_does_not_cap_the_playback_buffer() {
+        let period = Some((480, 480));
+        assert_eq!(buffer_size(48_000, period, true), BufferSize::Fixed(4_800));
+        assert_eq!(buffer_size(48_000, period, false), BufferSize::Fixed(480));
+        assert_eq!(buffer_size(48_000, Some((240, 960)), true), BufferSize::Fixed(960));
     }
 
     #[test]

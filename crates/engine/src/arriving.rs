@@ -419,8 +419,19 @@ impl Turned {
     }
 }
 
-/// Lowers the calling thread to the lowest priority.
+/// Keep background analysis below playback and interactive work.
 pub(crate) fn lower_priority() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: PRIO_DARWIN_THREAD with 0 affects only this dedicated analysis worker.
+    unsafe {
+        libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        // SAFETY: the pseudo-handle refers to this worker. Analysis can still run if denied.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: a plain syscall; on Linux PRIO_PROCESS with 0 is the calling thread.
     unsafe {
