@@ -777,15 +777,14 @@
     <string name="stats_month">Miesiąc</string>
     <string name="stats_year">Rok</string>
     <string name="stats_all_time">Cały czas</string>
-    <string name="stats_headline">odtworzeń · %1$s słuchania</string>
+    <string name="stats_time">%1$s słuchania</string>
     <string name="stats_this_device">To urządzenie</string>
     <string name="stats_all_devices">Wszystkie urządzenia</string>
-    <string name="stats_server_headline">odtworzeń na koncie serwera</string>
     <string name="stats_server_unreached">Serwer nie odpowiedział. Pokazuję wcześniej pobrane odtworzenia.</string>
     <string name="stats_server_unavailable">Twój serwer nie udostępnia historii słuchania. Wymaga Navidrome 0.59 lub nowszego i logowania hasłem.</string>
     <string name="stats_server_since">Navidrome liczy odtworzenia od aktualizacji do 0.59, bez pominięć i czasu słuchania.</string>
     <string name="stats_habit">Najczęściej około %1$d:00</string>
-    <string name="stats_habit_day">Najczęściej około %1$d:00, głównie %2$s</string>
+    <string name="stats_day">Najwięcej słuchasz %1$s</string>
     <string-array name="stats_weekdays">
         <item>w poniedziałki</item>
         <item>we wtorki</item>
@@ -795,12 +794,36 @@
         <item>w soboty</item>
         <item>w niedziele</item>
     </string-array>
-    <string name="stat_songs">utwory</string>
-    <string name="stat_artists">wykonawcy</string>
-    <string name="stat_albums">albumy</string>
-    <string name="stat_skips">pominięcia</string>
-    <string name="stat_active_days">aktywne dni</string>
-    <string name="stat_day_streak">dni z rzędu</string>
+    <plurals name="stats_plays">
+        <item quantity="one">%s odtworzenie</item>
+        <item quantity="few">%s odtworzenia</item>
+        <item quantity="many">%s odtworzeń</item>
+        <item quantity="other">%s odtworzenia</item>
+    </plurals>
+    <plurals name="stat_artists">
+        <item quantity="one">%d wykonawca</item>
+        <item quantity="few">%d wykonawców</item>
+        <item quantity="many">%d wykonawców</item>
+        <item quantity="other">%d wykonawcy</item>
+    </plurals>
+    <plurals name="stat_skips">
+        <item quantity="one">%d pominięcie</item>
+        <item quantity="few">%d pominięcia</item>
+        <item quantity="many">%d pominięć</item>
+        <item quantity="other">%d pominięcia</item>
+    </plurals>
+    <plurals name="stat_active_days">
+        <item quantity="one">%d aktywny dzień</item>
+        <item quantity="few">%d aktywne dni</item>
+        <item quantity="many">%d aktywnych dni</item>
+        <item quantity="other">%d aktywnego dnia</item>
+    </plurals>
+    <plurals name="stat_day_streak">
+        <item quantity="one">%d dzień z rzędu</item>
+        <item quantity="few">%d dni z rzędu</item>
+        <item quantity="many">%d dni z rzędu</item>
+        <item quantity="other">%d dnia z rzędu</item>
+    </plurals>
     <string name="about_title">nori %1$s</string>
     <string name="about_build">%1$s %2$s  ·  %3$s  ·  Android %4$s (API %5$d)</string>
     <string name="about_debug">debug</string>

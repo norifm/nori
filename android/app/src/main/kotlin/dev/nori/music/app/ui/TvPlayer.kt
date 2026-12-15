@@ -178,13 +178,19 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                 .focusRequester(rest).focusable(),
         ) {
             if (backdrop != null) Cover(backdrop, 0.dp, Modifier.fillMaxSize(), radius = 0.dp, plate = false)
-            // The picture gives way to the page under the words: more under the lyrics and the queue, and along the
-            // bottom only while the controls are there.
+            // On artwork the song stays at the bottom. Keep the gradient behind it as the controls sink.
+            val keepSong = panel == Panel.ART
             val under by animateFloatAsState(if (panel == Panel.ART) 0f else 1f, tween(if (AppMotion.reduce) 0 else CONTROLS_FADE_MS), label = "tv dim")
             Box(
                 Modifier.fillMaxSize().drawBehind {
                     drawRect(page.copy(alpha = 0.2f + 0.6f * under))
-                    drawRect(Brush.verticalGradient(0.4f to page.copy(alpha = 0f), 0.72f to page.copy(alpha = 0.8f * shown), 1f to page.copy(alpha = 0.95f * shown)))
+                    val shade = if (keepSong) 1f else shown
+                    val shift = if (keepSong) 1f - shown else 0f
+                    drawRect(Brush.verticalGradient(
+                        (0.4f + 0.22f * shift) to page.copy(alpha = 0f),
+                        (0.72f + 0.12f * shift) to page.copy(alpha = 0.8f * shade),
+                        1f to page.copy(alpha = 0.95f * shade),
+                    ))
                 },
             )
             Column(Modifier.fillMaxSize().padding(top = 36.dp, bottom = 28.dp)) {
@@ -193,15 +199,18 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                         Box(Modifier.fillMaxSize().widthIn(max = 900.dp)) { LyricsView(vm, actions, state.advancing) { panel = Panel.ART } }
                     }
                 }
-                // Going, they sink as they fade and give their room to the lyrics or the queue above; gone, nothing in them ticks.
+                // The song moves down with the collapsing controls. Lyrics get the full height at rest.
+                if (keepSong) NowPlayingLine(state, coverUrl)
                 if (!gone) Column(
                     Modifier.layout { measurable, constraints ->
                         val p = measurable.measure(constraints)
                         layout(p.width, (p.height * shown).roundToInt()) { p.place(0, 0) }
                     }.graphicsLayer { alpha = shown },
                 ) {
-                    Spacer(Modifier.size(20.dp))
-                    NowPlayingLine(state, coverUrl)
+                    if (!keepSong) {
+                        Spacer(Modifier.size(20.dp))
+                        NowPlayingLine(state, coverUrl)
+                    }
                     // Down from the seek bar lands on play, not on whichever glyph sits under its middle.
                     // The bar keeps its line [PLAYER_GUTTER] in from its own edges, and that line ends at the others'.
                     Box(Modifier.padding(horizontal = TV_EDGE - PLAYER_GUTTER).then(if (state.offersPlayPause) Modifier.focusProperties { down = sheet.play } else Modifier)) {

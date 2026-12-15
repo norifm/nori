@@ -110,6 +110,21 @@
     "songs": {
       "other": "%d 首歌"
     },
+    "stat_active_days": {
+      "other": "活躍 %d 天"
+    },
+    "stat_artists": {
+      "other": "%d 位藝人"
+    },
+    "stat_day_streak": {
+      "other": "連續 %d 天"
+    },
+    "stat_skips": {
+      "other": "略過 %d 次"
+    },
+    "stats_plays": {
+      "other": "播放 %s 次"
+    },
     "stop_all_text": {
       "other": "%d 首未下載完成的歌曲將移出佇列。已下載的歌曲會保留。"
     },
@@ -195,6 +210,7 @@
     "%1$s is on %2$s, so it takes only songs from there": "%1$s 位於 %2$s，因此只接受來自那裡的歌曲",
     "%1$s key": "%1$s 金鑰",
     "%1$s left": "剩餘 %1$s",
+    "%1$s listened": "已聽 %1$s",
     "%1$s s": "%1$s 秒",
     "%1$s signed you out. Sign in again to see your library and likes.": "%1$s 已將你登出。重新登入即可查看音樂庫和喜歡的內容。",
     "%1$s turned the code down. Scan the one it shows now.": "%1$s 拒絕了此配對碼。請掃描它現在顯示的配對碼。",
@@ -1255,6 +1271,7 @@
     "Most played": "最常播放",
     "Most played albums": "最常播放的專輯",
     "Most played songs": "最常播放的歌曲",
+    "Most plays on %1$s": "%1$s聽歌最多",
     "Motion": "動畫",
     "Mouse": "滑鼠",
     "Mouse off: the terminal selects text": "滑鼠已關閉：終端機選取文字",

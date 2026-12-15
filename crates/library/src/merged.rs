@@ -44,8 +44,11 @@ pub trait OneItem: Clone {
     /// have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
-    /// What [`merged`] finds this item's candidates by: any two items [`OneItem::same`] share one key.
-    fn match_keys(&self) -> Vec<String>;
+    /// Candidate keys for [`merged`]. Two items that [`OneItem::same`] can match must share at least
+    /// one key. A shared key alone never establishes a match.
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::once(self.likeness())
+    }
 
     /// Its id in its source.
     fn id(&self) -> &str;
@@ -76,18 +79,6 @@ pub fn brainz_id(id: &Option<String>) -> Option<String> {
     id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_ascii_lowercase)
 }
 
-/// Texts as a [`OneItem::match_keys`] key, each [`plain`]; none where one says nothing, which [`alike`]
-/// never matches.
-fn tags_key(texts: &[&str]) -> Option<String> {
-    let plain: Vec<String> = texts.iter().map(|t| plain(t)).collect();
-    plain.iter().all(|t| !t.is_empty()).then(|| format!("tags\0{}", plain.join("\0")))
-}
-
-/// A MusicBrainz id as a [`OneItem::match_keys`] key.
-fn brainz_key(id: &Option<String>) -> Option<String> {
-    brainz_id(id).map(|id| format!("brainz\0{id}"))
-}
-
 impl OneItem for Song {
     fn held(&self, source: SourceKind) -> SourceKind {
         if self.is_provider() { SourceKind::Service } else { source }
@@ -111,10 +102,10 @@ impl OneItem for Song {
         format!("{}\0{}", plain(&self.title), plain(&self.artist))
     }
 
-    /// The recording, the title and artist, and one file's size: what [`OneItem::same`] matches by.
-    fn match_keys(&self) -> Vec<String> {
-        let size = (self.size > 0).then(|| format!("size\0{}", self.size));
-        [tags_key(&[&self.title, &self.artist]), brainz_key(&self.music_brainz_id), size].into_iter().flatten().collect()
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        let tags = (self.duration > 0 && !self.title.trim().is_empty() && !self.artist.trim().is_empty() && !self.album.trim().is_empty()).then(|| self.likeness());
+        let file = self.path.as_deref().filter(|_| self.size > 0).and_then(|path| folders(path).next()).map(|name| format!("{}\0{}", self.size, name));
+        tags.into_iter().chain(brainz_id(&self.music_brainz_id)).chain(file)
     }
 
     fn id(&self) -> &str {
@@ -127,6 +118,10 @@ impl OneItem for Song {
 
 }
 
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
+}
+
 /// How many folders at the end of two songs' paths, the file's name among them, are the same: a server
 /// gives a path within its library, under a name of its own for the library's folder (gonic's), a device
 /// the whole. 0 unless both songs say the same size and format, which one file has, and come from two
@@ -136,9 +131,6 @@ pub fn file_ending(a: &Song, b: &Song) -> usize {
         return 0;
     }
     let (Some(a), Some(b)) = (a.path.as_deref(), b.path.as_deref()) else { return 0 };
-    fn folders(path: &str) -> impl Iterator<Item = &str> {
-        path.split(['/', '\\']).filter(|f| !f.is_empty()).rev()
-    }
     folders(a).zip(folders(b)).take_while(|(a, b)| a == b).count()
 }
 
@@ -160,8 +152,8 @@ impl OneItem for Album {
         format!("{}\0{}", plain(&self.name), plain(&self.artist))
     }
 
-    fn match_keys(&self) -> Vec<String> {
-        [tags_key(&[&self.name, &self.artist]), brainz_key(&self.music_brainz_id)].into_iter().flatten().collect()
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::once(self.likeness()).chain(brainz_id(&self.music_brainz_id))
     }
 
     fn id(&self) -> &str {
@@ -188,10 +180,6 @@ impl OneItem for Artist {
         plain(&self.name)
     }
 
-    fn match_keys(&self) -> Vec<String> {
-        tags_key(&[&self.name]).into_iter().collect()
-    }
-
     fn id(&self) -> &str {
         &self.id
     }
@@ -216,9 +204,8 @@ impl OneItem for Playlist {
         plain(&self.name)
     }
 
-    /// None: it is never the same as another.
-    fn match_keys(&self) -> Vec<String> {
-        Vec::new()
+    fn merge_keys(&self) -> impl Iterator<Item = String> {
+        std::iter::empty()
     }
 
     fn id(&self) -> &str {
@@ -236,19 +223,22 @@ impl OneItem for Playlist {
 /// else the first listed, in the place the first took.
 pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
     let mut shown: Vec<(SourceKind, T)> = Vec::new();
-    // Where in `shown` the items of each match key went. Comparing each item with every one shown took
-    // minutes for a library's artists; only those sharing a key can be the same. A copy that takes
-    // another's place adds its keys to the old ones.
     let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut keys = Vec::new();
     for list in lists {
         for item in list.items {
             let held = item.held(list.kind);
-            let keys = item.match_keys();
-            let mut candidates: Vec<usize> = keys.iter().filter_map(|k| by_key.get(k)).flatten().copied().collect();
-            // The first shown that is the same, as a walk through them all finds it.
-            candidates.sort_unstable();
-            candidates.dedup();
-            let at = match candidates.into_iter().find(|&i| shown[i].1.same(&item)) {
+            keys.clear();
+            keys.extend(item.merge_keys());
+            // Different keys can point at different matches. Keep the first in display order, even
+            // when a replacement added its keys later. Old keys are harmless: check the current copy.
+            let mut same = None;
+            for &i in keys.iter().filter_map(|k| by_key.get(k)).flatten() {
+                if same.is_none_or(|first| i < first) && shown[i].1.same(&item) {
+                    same = Some(i);
+                }
+            }
+            let at = match same {
                 Some(i) if held < shown[i].0 => {
                     shown[i] = (held, item);
                     i
@@ -259,11 +249,8 @@ pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
                     shown.len() - 1
                 }
             };
-            for key in keys {
-                let at_key = by_key.entry(key).or_default();
-                if at_key.last() != Some(&at) {
-                    at_key.push(at);
-                }
+            for key in keys.drain(..) {
+                by_key.entry(key).or_default().push(at);
             }
         }
     }
@@ -498,6 +485,36 @@ mod tests {
         assert_eq!(ids(&merged(vec![list(Service, &[&theirs]), list(Device, &[&file])])), ["local-1"], "a device's over a service's");
     }
 
+    #[test]
+    fn merged_finds_the_first_match_and_tracks_the_current_copy() {
+        let first = Song { music_brainz_id: Some(" MB-1 ".into()), ..song("a", "One", "A", "B", 300) };
+        let second = song("b", "Two", "A", "B", 300);
+        // The device copy matches the second song by tags but the first by recording.
+        let device = Song {
+            source: Some("local".into()), music_brainz_id: Some("mb-1".into()), path: Some(r"C:\Music\01.flac".into()), size: 100, suffix: "FLAC".into(),
+            ..song("file", "Two", "A", "B", 300)
+        };
+        // Its file is now a match, and once the server replaces it the old recording no longer is.
+        let server = Song { path: Some("Music/01.flac".into()), size: 100, suffix: "flac".into(), ..song("server", "", "", "", 0) };
+        let again = Song { id: "again".into(), ..first.clone() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![first, second] },
+            Sourced { kind: Device, items: vec![device] },
+            Sourced { kind: Library, items: vec![server, again] },
+        ]);
+        assert_eq!(ids(&result), ["server", "b", "again"]);
+    }
+
+    #[test]
+    fn merged_albums_find_releases_even_with_different_names() {
+        let release = |name: &str, id: &str| Album { name: name.into(), artist: "Air".into(), music_brainz_id: Some(id.into()), ..Default::default() };
+        let result = merged(vec![
+            Sourced { kind: Service, items: vec![release("Moon Safari", "A"), release("Moon Safari", "B")] },
+            Sourced { kind: Library, items: vec![release("Moon Safari (Deluxe)", " a ")] },
+        ]);
+        assert_eq!(result.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Moon Safari (Deluxe)", "Moon Safari"]);
+    }
+
     /// A list across sources is read a page at a time, each source on from where it stopped: in the list's
     /// order where both know it, else taking turns; an album both have shows once, the library's.
     #[test]
@@ -631,9 +648,6 @@ mod tests {
             }
             fn likeness(&self) -> String {
                 self.0.likeness()
-            }
-            fn match_keys(&self) -> Vec<String> {
-                self.0.match_keys()
             }
             fn id(&self) -> &str {
                 self.0.id()
