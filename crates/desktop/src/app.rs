@@ -8277,8 +8277,10 @@ impl App {
         use crate::macos_widgets::WidgetRoute;
         self.compositor.remote().show(None);
         let ui = self.ui();
+        // Pages and the inspector would otherwise open behind the full player.
+        ui.set_full_player(matches!(route, WidgetRoute::Player));
         match route {
-            WidgetRoute::Player => ui.set_full_player(true),
+            WidgetRoute::Player => {}
             WidgetRoute::Queue => ui.set_inspector(Panel::Queue),
             WidgetRoute::Devices => ui.set_inspector(Panel::Devices),
             WidgetRoute::Stats => self.go(View::Stats),

@@ -1,16 +1,48 @@
 import AppIntents
 import AppKit
 import Foundation
+import Security
+import SwiftUI
+import CryptoKit
 import WidgetKit
+
+protocol WidgetAction: AppIntent {
+    var command: [String: Any] { get }
+}
+
+// macOS can fail to resolve intents for an ad hoc extension with no Team ID.
+// Keep in-place actions for team-signed builds.
+private let hasTeam: Bool = {
+    var code: SecStaticCode?
+    var info: CFDictionary?
+    guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess, let code,
+          SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess
+    else { return false }
+    return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] != nil
+}()
+
+@ViewBuilder
+func widgetButton<Intent: WidgetAction, Label: View>(intent: Intent, @ViewBuilder label: () -> Label) -> some View {
+    if hasTeam {
+        Button(intent: intent, label: label)
+    } else if let bytes = try? Data(contentsOf: WidgetCommand.keyFile), bytes.count == 32,
+              let link = try? WidgetCommand.link(intent.command, key: SymmetricKey(data: bytes)) {
+        Link(destination: link, label: label)
+    } else {
+        Link(destination: URL(string: "nori-widget://open")!, label: label)
+    }
+}
 
 // MARK: - Playback & Queue Interactive Intents
 
-struct TogglePlaybackIntent: AppIntent {
+struct TogglePlaybackIntent: WidgetAction {
     static let title: LocalizedStringResource = "Play or Pause"
     static let description = IntentDescription("Toggle playback in nori.")
 
+    var command: [String: Any] { ["op": "toggle"] }
+
     func perform() async throws -> some IntentResult {
-        if !WidgetStore.sendCommand(["op": "toggle"]) {
+        if !WidgetCommand.sendCommand(command) {
             launchNoriApp()
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
@@ -19,42 +51,48 @@ struct TogglePlaybackIntent: AppIntent {
     }
 }
 
-struct NextTrackIntent: AppIntent {
+struct NextTrackIntent: WidgetAction {
     static let title: LocalizedStringResource = "Next Track"
     static let description = IntentDescription("Skip to the next track in nori.")
 
+    var command: [String: Any] { ["op": "next"] }
+
     func perform() async throws -> some IntentResult {
-        _ = WidgetStore.sendCommand(["op": "next"])
+        _ = WidgetCommand.sendCommand(command)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.upNext)
         return .result()
     }
 }
 
-struct PreviousTrackIntent: AppIntent {
+struct PreviousTrackIntent: WidgetAction {
     static let title: LocalizedStringResource = "Previous Track"
     static let description = IntentDescription("Return to the previous track in nori.")
 
+    var command: [String: Any] { ["op": "previous"] }
+
     func perform() async throws -> some IntentResult {
-        _ = WidgetStore.sendCommand(["op": "previous"])
+        _ = WidgetCommand.sendCommand(command)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.upNext)
         return .result()
     }
 }
 
-struct ToggleFavoriteIntent: AppIntent {
+struct ToggleFavoriteIntent: WidgetAction {
     static let title: LocalizedStringResource = "Toggle Favorite"
     static let description = IntentDescription("Mark or unmark the playing track as a favorite.")
 
+    var command: [String: Any] { ["op": "favorite"] }
+
     func perform() async throws -> some IntentResult {
-        _ = WidgetStore.sendCommand(["op": "favorite"])
+        _ = WidgetCommand.sendCommand(command)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
         return .result()
     }
 }
 
-struct JumpToQueueEntryIntent: AppIntent {
+struct JumpToQueueEntryIntent: WidgetAction {
     static let title: LocalizedStringResource = "Jump to Queue Entry"
     static let description = IntentDescription("Play a specific track from the current queue.")
 
@@ -74,15 +112,17 @@ struct JumpToQueueEntryIntent: AppIntent {
         self.index = index
     }
 
+    var command: [String: Any] { ["op": "jump", "revision": revision, "index": index] }
+
     func perform() async throws -> some IntentResult {
-        _ = WidgetStore.sendCommand(["op": "jump", "revision": revision, "index": index])
+        _ = WidgetCommand.sendCommand(command)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.upNext)
         return .result()
     }
 }
 
-struct PlayAlbumIntent: AppIntent {
+struct PlayAlbumIntent: WidgetAction {
     static let title: LocalizedStringResource = "Play Album"
     static let description = IntentDescription("Start playing an album in nori.")
 
@@ -102,7 +142,7 @@ struct PlayAlbumIntent: AppIntent {
         self.source = source ?? ""
     }
 
-    func perform() async throws -> some IntentResult {
+    var command: [String: Any] {
         var payload: [String: Any] = [
             "op": "playAlbum",
             "id": itemId,
@@ -110,7 +150,11 @@ struct PlayAlbumIntent: AppIntent {
         if !source.isEmpty {
             payload["source"] = source
         }
-        if !WidgetStore.sendCommand(payload) {
+        return payload
+    }
+
+    func perform() async throws -> some IntentResult {
+        if !WidgetCommand.sendCommand(command) {
             launchNoriApp()
         }
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetKind.nowPlaying)
@@ -119,7 +163,7 @@ struct PlayAlbumIntent: AppIntent {
     }
 }
 
-struct OpenNoriRouteIntent: AppIntent {
+struct OpenNoriRouteIntent: WidgetAction {
     static let title: LocalizedStringResource = "Open in nori"
     static let description = IntentDescription("Bring nori forward and open a page.")
 
@@ -144,11 +188,15 @@ struct OpenNoriRouteIntent: AppIntent {
         self.source = source ?? ""
     }
 
-    func perform() async throws -> some IntentResult {
+    var command: [String: Any] {
         var payload: [String: Any] = ["op": "open", "route": route]
         if !itemId.isEmpty { payload["id"] = itemId }
         if !source.isEmpty { payload["source"] = source }
-        if !WidgetStore.sendCommand(payload) {
+        return payload
+    }
+
+    func perform() async throws -> some IntentResult {
+        if !WidgetCommand.sendCommand(command) {
             launchNoriApp()
         }
         return .result()

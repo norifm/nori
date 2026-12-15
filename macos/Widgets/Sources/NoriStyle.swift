@@ -253,7 +253,7 @@ struct PlaybackButton: View {
     let size: CGFloat
 
     var body: some View {
-        Button(intent: TogglePlaybackIntent()) {
+        widgetButton(intent: TogglePlaybackIntent()) {
             NoriGlyph(playing ? Iconoir.pauseSolid : Iconoir.playSolid, size: size)
                 .foregroundStyle(appearance.primaryInk)
                 .contentShape(Rectangle())
@@ -268,7 +268,7 @@ struct FavoriteButton: View {
     let appearance: NoriAppearance
 
     var body: some View {
-        Button(intent: ToggleFavoriteIntent()) {
+        widgetButton(intent: ToggleFavoriteIntent()) {
             NoriGlyph(filled ? Iconoir.seal : Iconoir.sealOutline, size: 25)
                 .foregroundStyle(filled ? appearance.accentInk : appearance.primaryInk)
                 .widgetAccentable(filled)
