@@ -239,20 +239,36 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
         covers: ModelRc::new(VecModel::from(covers)),
         activity: if has_activity { activity.join("  ·  ").into() } else { SharedString::default() },
         day: page.busiest_weekday.map(words::stats_day).unwrap_or_default().into(),
+        peak_label: page.busiest_hour.map(words::stats_hour).unwrap_or_default().into(),
         peak: page.busiest_hour.unwrap_or_default() as i32,
         curve: listening_curve(&page.hours).into(),
         note: if server { words::stats_server_note(server_history) } else { "" }.into(),
         warning: server && matches!(server_history, Some(ServerHistory::Unavailable | ServerHistory::Unreached)),
     });
-    let line = |title: &str, sub: String, plays: u32, art: &Option<String>| crate::RankLine { title: title.into(), sub: sub.into(), count: plays.to_string().into(), art: art.clone().unwrap_or_default().into() };
-    let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|t| line(&t.name, if timed { nori_core::numbers::clock(t.listened_ms / 1000, false) } else { String::new() }, t.plays, &t.cover_art)).collect::<Vec<_>>();
+    let line = |title: &str, sub: String, plays: u32, art: Option<&str>| crate::RankLine {
+        title: title.into(),
+        sub: sub.into(),
+        count: plays.to_string().into(),
+        art: art.unwrap_or_default().into(),
+    };
+    let songs = st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, t.song.cover_art.as_deref()));
+    let artists = st.top_artists.iter().map(|t| {
+        let time = if server { String::new() } else { nori_core::numbers::clock(t.listened_ms / 1000, false) };
+        line(&t.name, time, t.plays, None)
+    });
+    let albums = st.top_albums.iter().map(|t| line(&t.name, String::new(), t.plays, t.cover_art.as_deref()));
+    let genres = st.top_genres.iter().map(|t| line(&t.name, String::new(), t.plays, None));
     let tops = [
-        (words::top_songs(), st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, &t.song.cover_art)).collect::<Vec<_>>(), false),
-        (words::top_artists(), entries(&st.top_artists, !server), true),
-        (words::top_albums(), entries(&st.top_albums, false), false),
-        (words::top_genres(), entries(&st.top_genres, false), false),
+        (words::top_songs(), songs.collect::<Vec<_>>()),
+        (words::top_artists(), artists.collect()),
+        (words::top_albums(), albums.collect()),
+        (words::top_genres(), genres.collect()),
     ];
-    let tops = tops.into_iter().filter(|(_, rows, _)| !rows.is_empty()).map(|(title, rows, round)| crate::TopList { title: title.into(), rows: ModelRc::new(VecModel::from(rows)), round });
+    let tops = tops.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| crate::TopList {
+        title: title.into(),
+        artwork: rows.iter().any(|row| !row.art.is_empty()),
+        rows: ModelRc::new(VecModel::from(rows)),
+    });
     ui.set_stats_tops(ModelRc::new(VecModel::from(tops.collect::<Vec<_>>())));
     ui.set_stats_ready(true);
 }
@@ -16382,13 +16398,23 @@ pub(crate) mod tests {
             }
             scrolled(0.0);
             settled(&ui);
-            let (plays, peak) = (middle(&ui, "1,284 plays").unwrap(), middle(&ui, "21:00").unwrap());
+            let (plays, peak) = (middle(&ui, "1,284 plays").unwrap(), middle(&ui, "Most around 21:00").unwrap());
             assert!(peak.0 > plays.0 + 300.0 && (peak.1 - plays.1).abs() < 120.0, "{w}: the chart beside the plays");
         }
+        let mut mixed = stats_sample(StatsSource::Device);
+        mixed.stats.top_songs[1].song.cover_art = None;
+        mixed.stats.top_albums[1].cover_art = None;
+        show_stats(&ui, &mixed, None);
+        keep_shot(&settled(&ui), "stats-mixed");
         ui.window().set_size(slint::LogicalSize::new(1280.0, 2400.0));
         settled(&ui);
         let (songs, artists, albums) = (middle(&ui, "Top songs").unwrap(), middle(&ui, "Top artists").unwrap(), middle(&ui, "Top albums").unwrap());
         assert!(artists.0 > songs.0 && artists.1 == songs.1 && albums.1 > songs.1, "the top lists two across");
+        let left = |label| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap().absolute_position().x;
+        assert_eq!(left("Glass Harbour"), left("Paper Moon"));
+        assert_eq!(left("Night Swim"), left("Blue Hour"));
+        assert_eq!(ui.get_stats_tops().iter().map(|top| top.artwork).collect::<Vec<_>>(), [true, false, true, false]);
+        assert!(middle(&ui, "21:00").is_none() && middle(&ui, "06").is_none());
         assert!(middle(&ui, "211 skips  ·  214 active days  ·  19-day streak").is_some());
         assert!(middle(&ui, "Most plays on Fridays").is_some());
         choose_option(&ui, "This device", 1);
@@ -16420,7 +16446,8 @@ pub(crate) mod tests {
             }
             show_stats(&ui, &nori_core::browse::StatsPage::new(StatsSource::Device, stats), None);
             keep_shot(&settled(&ui), &format!("stats-peak-{peak}"));
-            assert!(middle(&ui, &format!("{peak:02}:00")).is_some());
+            assert!(middle(&ui, &format!("Most around {peak}:00")).is_some());
+            assert!(!ui.get_stats_tops().row_data(0).unwrap().artwork);
         }
         ui.set_stats_source(1);
         let empty = nori_core::browse::StatsPage::new(StatsSource::ServerAccount, Default::default());

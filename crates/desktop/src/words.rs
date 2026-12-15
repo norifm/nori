@@ -980,6 +980,10 @@ pub fn stats_server_note(h: Option<nori_core::browse::ServerHistory>) -> &'stati
     }
 }
 
+pub fn stats_hour(hour: u32) -> String {
+    tr("Most around %1$d:00").replace("%1$d", &hour.to_string())
+}
+
 pub fn stats_day(day: u32) -> String {
     let days = [tr("Mondays"), tr("Tuesdays"), tr("Wednesdays"), tr("Thursdays"), tr("Fridays"), tr("Saturdays"), tr("Sundays")];
     days.get(day as usize).map(|name| tr("Most plays on %1$s").replace("%1$s", name)).unwrap_or_default()
