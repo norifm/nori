@@ -4,7 +4,9 @@ import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.data.key
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -293,9 +295,9 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
     DeleteQuestion(deleting, { it.name }, { actions.deletePlaylist(it) }, { deleting = null })
     NoriDialog(editing, { editing = null }) { p -> PlaylistEditor(p, actions) { editing = null } }
     var picking by remember(card) { mutableStateOf(false) }
-    NoriSheet((card as? CardItem.OfAlbum)?.takeIf { picking }, onDismiss) { album ->
-        var songs by remember(album) { mutableStateOf<List<Song>?>(null) }
-        LaunchedEffect(album) { songs = actions.albumForPlaylist(album) ?: return@LaunchedEffect onDismiss() }
+    NoriSheet(card?.takeIf { picking && (it is CardItem.OfAlbum || it is CardItem.OfFolder) }, onDismiss) { target ->
+        var songs by remember(target) { mutableStateOf<List<Song>?>(null) }
+        LaunchedEffect(target) { songs = actions.songsForPlaylist(target) ?: return@LaunchedEffect onDismiss() }
         songs?.let { PlaylistPicker(it, actions, onDismiss) } ?: LoadingDots(Modifier.fillMaxWidth().padding(vertical = 16.dp).wrapContentWidth())
     }
     NoriSheet(card?.takeUnless { picking }, onDismiss) { card ->
@@ -304,15 +306,35 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
             is CardItem.OfPlaylist -> Triple(card.playlist.name, card.playlist.owner.orEmpty(), card.playlist.coverArt)
             is CardItem.OfArtist -> Triple(card.artist.name, card.artist.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty(), card.artist.coverArt)
             is CardItem.OfMix -> Triple(card.mix.title, "", null)
+            is CardItem.OfFolder -> Triple(say.folderTitle(card.folder.name), "", null)
         }
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
-            SheetHead(if (card is CardItem.OfMix) card.mix.covers.firstOrNull() else actions.cover(art, CoverSize.ROW), title, line, round = card is CardItem.OfArtist)
+            SheetHead(
+                if (card is CardItem.OfMix) card.mix.covers.firstOrNull() else actions.cover(art, CoverSize.ROW),
+                title,
+                line,
+                round = card is CardItem.OfArtist,
+                leading = if (card is CardItem.OfFolder) ({
+                    Box(
+                        Modifier.size(44.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        androidx.compose.ui.Alignment.Center,
+                    ) {
+                        Icon(Iconoir.Folder, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }) else null,
+            )
             SheetGroup {
-                if (!LocalRules.current.asks) Item(say.play, Iconoir.Play) { actions.play(card); onDismiss() }
+                if (!LocalRules.current.asks) {
+                    Item(say.play, Iconoir.Play) { actions.play(card); onDismiss() }
+                    if (card is CardItem.OfFolder) Item(say.shuffle, Iconoir.Shuffle) { actions.shuffle(card); onDismiss() }
+                }
                 Item(say.menuPlayNext, Iconoir.PlaylistPlay) { actions.queue(card, next = true); onDismiss() }
-                val album = card is CardItem.OfAlbum && LocalRules.current.playlists
-                Item(say.addToQueue, Iconoir.Playlist, divider = album) { actions.queue(card, next = false); onDismiss() }
-                if (album) Item(say.addToPlaylist, Iconoir.PlusCircle, divider = false) { picking = true }
+                val toPlaylist = (card is CardItem.OfAlbum || card is CardItem.OfFolder) && LocalRules.current.playlists
+                val download = card is CardItem.OfFolder && LocalRules.current.downloads
+                Item(say.addToQueue, Iconoir.Playlist, divider = toPlaylist || download) { actions.queue(card, next = false); onDismiss() }
+                if (toPlaylist) Item(say.addToPlaylist, Iconoir.PlusCircle, divider = download) { picking = true }
+                if (download) Item(say.downloadAll, Iconoir.Download, divider = false) { actions.download(card); onDismiss() }
             }
             LibraryPinItem(card, actions, onDismiss)
             if (card is CardItem.OfPlaylist && actions.editable(card.playlist)) SheetGroup {
@@ -323,7 +345,7 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
                 is CardItem.OfAlbum -> PluginItems(actions, dev.nori.music.ffi.plugins.ItemKind.ALBUM, dev.nori.music.ffi.plugins.Items.Albums(listOf(card.album)), onDismiss)
                 is CardItem.OfPlaylist -> PluginItems(actions, dev.nori.music.ffi.plugins.ItemKind.PLAYLIST, dev.nori.music.ffi.plugins.Items.Playlists(listOf(card.playlist)), onDismiss)
                 is CardItem.OfArtist -> PluginItems(actions, dev.nori.music.ffi.plugins.ItemKind.ARTIST, dev.nori.music.ffi.plugins.Items.Artists(listOf(card.artist)), onDismiss)
-                is CardItem.OfMix -> {}
+                is CardItem.OfMix, is CardItem.OfFolder -> {}
             }
         }
     }
@@ -340,7 +362,7 @@ private fun LibraryPinItem(card: CardItem, actions: ActionsViewModel, onDismiss:
         is CardItem.OfPlaylist -> dev.nori.music.ffi.library.LibraryItem.Playlist(card.playlist) to null
         is CardItem.OfAlbum -> dev.nori.music.ffi.library.LibraryItem.Album(card.album) to remember(card.album) { actions.sealed(dev.nori.music.data.StarKind.ALBUM, card.album.key, card.album.starred) }.collectAsState(card.album.starred).value
         is CardItem.OfArtist -> dev.nori.music.ffi.library.LibraryItem.Artist(card.artist) to remember(card.artist) { actions.sealed(dev.nori.music.data.StarKind.ARTIST, card.artist.key, card.artist.starred) }.collectAsState(card.artist.starred).value
-        is CardItem.OfMix -> return
+        is CardItem.OfMix, is CardItem.OfFolder -> return
     }
     if (favorite == false) return
     val pinned = remember(item) { actions.libraryPinned(item) }.collectAsState(false).value
@@ -430,9 +452,9 @@ internal val KeepUpwardDrags = object : androidx.compose.ui.input.nestedscroll.N
 
 /** The song or record a menu is about, right under the sheet's handle: its cover, its name, a line, [more], and [trailing] at the right. */
 @Composable
-private fun SheetHead(cover: String?, title: String, line: String, round: Boolean = false, trailing: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, more: @Composable () -> Unit = {}) {
+private fun SheetHead(cover: String?, title: String, line: String, round: Boolean = false, leading: (@Composable () -> Unit)? = null, trailing: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, more: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = SHEET_INSET, end = SHEET_GLYPH_END, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Cover(cover, 44.dp, radius = if (round) 22.dp else Radius.cover)
+        if (leading != null) leading() else Cover(cover, 44.dp, radius = if (round) 22.dp else Radius.cover)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

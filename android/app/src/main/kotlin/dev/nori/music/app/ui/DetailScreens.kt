@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -659,19 +660,23 @@ fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = vi
     }
 }
 
-/** One level of the folder tree: subfolders first, then the songs in it. */
+/** One level of the folder tree: subfolders first, then the songs in it. Folder actions live on long press. */
 @Composable
 fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: FolderViewModel = viewModel()) {
     LaunchedEffect(id, source) { vm.open(id, source) }
     val load by vm.ui.collectAsStateWithLifecycle()
     val list = rememberSongListState(actions)
     val nav = LocalNav.current
+    val cardMenu = LocalCardMenu.current
     val from = rememberOrigin(OriginKind.FOLDER, id, source)
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { d ->
         val whole = rememberPageWhole(d.songs, list.downloaded)
         val sealed = rememberSealed(d.songs, actions)
-        SongListPage(
-            remember(d.name) { say.folderTitle(d.name) }, d.songs, list.downloaded, from, actions,
+        val selfFolder = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, false) }
+        HeroPage(
+            coverUrl = null,
+            title = remember(d.name) { say.folderTitle(d.name) },
+            onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(selfFolder)) },
             headLabel = remember(d) { say.folderCaption(d.folders.size, d.songs.size, d.songs.sumOf { it.duration.toLong() }) },
         ) {
             items(d.folders, key = { "f-${it.source.orEmpty()}-${it.id}" }) { f ->
@@ -680,6 +685,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
                     { nav.folder(f.id, f.source) },
                     leading = { Icon(Iconoir.Folder, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     chevron = true,
+                    onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(f)) },
                 )
             }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)

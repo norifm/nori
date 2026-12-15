@@ -1,27 +1,466 @@
 <script lang="ts">
-  // Top-level music folders, each opening its directory listing (`Read::FolderIndex`).
+  // Music folders as a two-pane file explorer on wide windows (collapsible directory tree on the left,
+  // breadcrumbs, subfolders and songs on the right), and a drill-down list on phones. Folder-level
+  // playback and queue actions live in the right-click / long-press context menu.
   import { read } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
+  import { folderMark } from "../state/menus";
   import { itemHref, itemKey } from "../state/route.svelte";
-  import type { Folder } from "../state/types";
+  import { ui } from "../state/ui.svelte";
+  import type { Directory, Folder } from "../state/types";
   import { W } from "../words";
   import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
+  import SongList from "../ui/SongList.svelte";
 
   const page = reading("folders", () => ({ kind: "folders" }), (asked) => read<{ folders: Folder[] }>(asked).then((p) => p.folders ?? []));
+  const roots = $derived(page.data ?? []);
   let find = $state("");
-  const kept = found(() => page.data ?? [], (f) => [f.name], () => find);
+  const kept = found(() => roots, (f) => [f.name], () => find);
+
+  let loaded = $state<Record<string, Directory>>({});
+  let expanded = $state<Record<string, boolean>>({});
+  let loading = $state<Record<string, boolean>>({});
+  let trail = $state<Folder[]>([]);
+  let folderError = $state<string | null>(null);
+
+  const keyOf = (f: Folder) => itemKey(f.id, f);
+
+  function fetchDir(f: Folder) {
+    const k = keyOf(f);
+    if (loaded[k] || loading[k]) return;
+    loading = { ...loading, [k]: true };
+    void read<Directory>({ kind: "folder", id: f.id, source: f.source })
+      .then((d) => {
+        loaded = { ...loaded, [k]: d };
+        if (chosen && keyOf(chosen) === k) folderError = null;
+      })
+      .catch((e) => {
+        if (chosen && keyOf(chosen) === k) folderError = e instanceof Error ? e.message : String(e);
+      })
+      .finally(() => {
+        const next = { ...loading };
+        delete next[k];
+        loading = next;
+      });
+  }
+
+  function findPath(targetKey: string): Folder[] | null {
+    const seen = new Set<string>();
+    function walk(node: Folder, path: Folder[]): Folder[] | null {
+      const k = keyOf(node);
+      if (seen.has(k)) return null;
+      seen.add(k);
+      const next = [...path, node];
+      if (k === targetKey) return next;
+      const dir = loaded[k];
+      if (dir) {
+        for (const child of dir.folders) {
+          const hit = walk(child, next);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+    for (const r of roots) {
+      const hit = walk(r, []);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function choose(f: Folder, fromParent?: Folder) {
+    const k = keyOf(f);
+    const existing = trail.findIndex((c) => keyOf(c) === k);
+    if (existing >= 0) {
+      trail = trail.slice(0, existing + 1);
+    } else if (fromParent && chosen && keyOf(chosen) === keyOf(fromParent)) {
+      expanded = { ...expanded, [keyOf(fromParent)]: true };
+      trail = [...trail, f];
+    } else {
+      trail = findPath(k) ?? [f];
+    }
+    folderError = null;
+    fetchDir(f);
+  }
+
+  function toggle(f: Folder) {
+    const k = keyOf(f);
+    const open = !expanded[k];
+    expanded = { ...expanded, [k]: open };
+    if (open) fetchDir(f);
+  }
+
+  function openSubfolder(f: Folder) {
+    choose(f, chosen);
+  }
+
+  // Keep the first root selected on wide windows until another is picked (and reset across profile switches).
+  $effect(() => {
+    if (!ui.wide) return;
+    if (!roots.length) {
+      if (trail.length) trail = [];
+      return;
+    }
+    const rootKey = trail[0] ? keyOf(trail[0]) : null;
+    if (!rootKey || !roots.some((r) => keyOf(r) === rootKey)) {
+      loaded = {};
+      expanded = {};
+      loading = {};
+      trail = [roots[0]];
+      folderError = null;
+      fetchDir(roots[0]);
+    }
+  });
+
+  const chosen = $derived(trail[trail.length - 1]);
+  const chosenKey = $derived(chosen ? keyOf(chosen) : "");
+  const chosenDir = $derived(chosenKey ? loaded[chosenKey] : undefined);
+  const chosenLoading = $derived(chosenKey ? !!loading[chosenKey] : false);
+  const subfolders = $derived(chosenDir?.folders ?? []);
+  const songs = $derived(chosenDir?.songs ?? []);
+  const seconds = $derived(songs.reduce((sum, s) => sum + (s.duration || 0), 0));
+  const caption = $derived(chosenDir ? W.folderCaption(subfolders.length, songs.length, seconds) : "");
+
+  type TreeNode = { key: string; folder: Folder; name: string; depth: number; expanded: boolean; hasChildren: boolean; selected: boolean };
+
+  const treeNodes = $derived.by(() => {
+    const q = find.trim().toLowerCase();
+    const out: TreeNode[] = [];
+    const seen = new Set<string>();
+    function collect(f: Folder, depth: number, target: TreeNode[]): boolean {
+      const k = keyOf(f);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      const name = W.folderTitle(f.name);
+      const dir = loaded[k];
+      const hasChildren = dir ? dir.folders.length > 0 : true;
+      const isExpanded = !!expanded[k];
+      const selected = k === chosenKey;
+      if (!q) {
+        target.push({ key: k, folder: f, name, depth, expanded: isExpanded, hasChildren, selected });
+        if (isExpanded && dir) {
+          for (const child of dir.folders) collect(child, depth + 1, target);
+        }
+        return true;
+      }
+      const selfHit = name.toLowerCase().includes(q);
+      const childRows: TreeNode[] = [];
+      let childHit = false;
+      if (dir) {
+        for (const child of dir.folders) {
+          if (collect(child, depth + 1, childRows)) childHit = true;
+        }
+      }
+      if (!selfHit && !childHit) return false;
+      target.push({ key: k, folder: f, name, depth, expanded: isExpanded || childHit, hasChildren, selected });
+      target.push(...childRows);
+      return true;
+    }
+    for (const r of roots) collect(r, 0, out);
+    return out;
+  });
 </script>
 
 <Page section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
   {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
-  {#if find.trim() && !kept.rows.length}
-    <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
-  {:else if page.data && !page.data.length}
+  {#if page.data && !roots.length}
     <p class="empty"><Icon name="folder" />{W.noFolders}</p>
+  {:else if ui.wide}
+    {#if find.trim() && !treeNodes.length}
+      <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
+    {:else if roots.length}
+      <div class="panes">
+        <ul class="tree" role="tree" aria-label={W.librarySections.Folders}>
+          {#each treeNodes as n (n.key)}
+            <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined}>
+              <div
+                class="node"
+                class:chosen={n.selected}
+                style:--depth={Math.min(n.depth, 6)}
+                role="button"
+                tabindex="0"
+                {...folderMark(n.folder.id, n.name, n.folder)}
+                onclick={() => choose(n.folder)}
+                ondblclick={() => {
+                  choose(n.folder);
+                  if (n.hasChildren && !n.expanded) toggle(n.folder);
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    choose(n.folder);
+                  } else if (e.key === "ArrowRight" && n.hasChildren && !n.expanded) {
+                    e.preventDefault();
+                    toggle(n.folder);
+                  } else if (e.key === "ArrowLeft" && n.hasChildren && n.expanded) {
+                    e.preventDefault();
+                    toggle(n.folder);
+                  }
+                }}
+              >
+                <span class="fold-slot">
+                  {#if n.hasChildren}
+                    <button
+                      type="button"
+                      class="fold"
+                      aria-label={n.name}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        toggle(n.folder);
+                      }}
+                    >
+                      <Icon name={n.expanded ? "nav-arrow-down" : "nav-arrow-right"} />
+                    </button>
+                  {/if}
+                </span>
+                <span class="folder-icon" class:lit={n.selected}><Icon name="folder" /></span>
+                <span class="clip node-name">{n.name}</span>
+              </div>
+            </li>
+          {/each}
+        </ul>
+        <section class="chosen-pane">
+          {#if chosen}
+            <nav class="crumbs" aria-label={W.librarySections.Folders}>
+              {#each trail as c, i (keyOf(c))}
+                {#if i > 0}<span class="sep"><Icon name="nav-arrow-right" /></span>{/if}
+                {#if i + 1 < trail.length}
+                  <button type="button" class="crumb" {...folderMark(c.id, W.folderTitle(c.name), c)} onclick={() => choose(c)}>{W.folderTitle(c.name)}</button>
+                {:else}
+                  <span class="crumb-now clip" {...folderMark(c.id, W.folderTitle(c.name), c)}>{W.folderTitle(c.name)}</span>
+                {/if}
+              {/each}
+            </nav>
+            <div class="caption">{caption}</div>
+            {#if folderError}
+              <p class="empty">{folderError}</p>
+            {:else if chosenDir}
+              {#if subfolders.length}
+                <ul class="subfolders">
+                  {#each subfolders as f (keyOf(f))}
+                    <li>
+                      <button type="button" class="sub-row" {...folderMark(f.id, W.folderTitle(f.name), f)} onclick={() => openSubfolder(f)}>
+                        <span class="sub-icon"><Icon name="folder" /></span>
+                        <span class="clip sub-name">{W.folderTitle(f.name)}</span>
+                        <span class="sub-arrow"><Icon name="nav-arrow-right" /></span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if songs.length}
+                <div class:after-folders={subfolders.length > 0}>
+                  <SongList {songs} kind="Folder" id={chosen.id} />
+                </div>
+              {:else if !subfolders.length && !chosenLoading}
+                <p class="empty"><Icon name="folder" />{W.empty}</p>
+              {/if}
+            {/if}
+          {/if}
+        </section>
+      </div>
+    {/if}
+  {:else}
+    {#if find.trim() && !kept.rows.length}
+      <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
+    {/if}
+    <Lines lines={kept.rows.map((f) => ({ key: itemKey(f.id, f), href: itemHref("folder", f.id, f), name: W.folderTitle(f.name), icon: "folder" }))} />
   {/if}
-  <Lines lines={kept.rows.map((f) => ({ key: itemKey(f.id, f), href: itemHref("folder", f.id, f), name: W.folderTitle(f.name), icon: "folder" }))} />
 </Page>
+
+<style>
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink2);
+  }
+  /* Matches Desktop's two-pane geometry: collapsible directory tree on the left, contents on the right. */
+  .panes {
+    position: sticky;
+    top: var(--top-h);
+    height: calc(100dvh - var(--top-h));
+    margin: 0 calc(-1 * var(--gutter)) calc(-1 * (var(--bar-h) + var(--gap-section)));
+    display: grid;
+    grid-template-columns: calc(var(--gutter) + 288px) 1fr;
+  }
+  .tree,
+  .chosen-pane {
+    overflow-y: auto;
+    padding-bottom: calc(var(--bar-h) + 12px);
+  }
+  .tree {
+    padding: 0 12px calc(var(--bar-h) + 12px) calc(var(--gutter) - 12px);
+    border-right: 1px solid var(--hair);
+  }
+  .node {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    height: 36px;
+    padding: 0 10px 0 calc(6px + var(--depth, 0) * 16px);
+    border-radius: 8px;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+    user-select: none;
+  }
+  .node:hover {
+    background: var(--hover);
+  }
+  .node:active {
+    background: var(--press);
+  }
+  .node.chosen {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 var(--hairline) var(--hair);
+    font-weight: 600;
+  }
+  .fold-slot {
+    width: 22px;
+    height: 26px;
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+  .fold {
+    width: 22px;
+    height: 26px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--ink2);
+  }
+  .fold:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .fold :global(.icon) {
+    width: 13px;
+    height: 13px;
+  }
+  .folder-icon {
+    display: grid;
+    place-items: center;
+    color: var(--ink2);
+    flex: none;
+    margin-inline-end: 2px;
+  }
+  .folder-icon.lit {
+    color: var(--ink);
+  }
+  .folder-icon :global(.icon) {
+    width: 15px;
+    height: 15px;
+  }
+  .node-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .chosen-pane {
+    padding: 0 var(--gutter) calc(var(--bar-h) + 12px) 30px;
+    min-width: 0;
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 30px;
+  }
+  .sep {
+    display: grid;
+    place-items: center;
+    color: var(--ink2);
+    flex: none;
+  }
+  .sep :global(.icon) {
+    width: 13px;
+    height: 13px;
+  }
+  .crumb {
+    padding: 2px 5px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink2);
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .crumb:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .crumb-now {
+    font-size: 22px;
+    line-height: 30px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: var(--ink);
+    min-width: 0;
+  }
+  .caption {
+    margin: 4px 0 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink2);
+    min-height: 15px;
+  }
+  .subfolders {
+    margin: 0 -8px;
+  }
+  .sub-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 40px;
+    padding: 0 8px;
+    border-radius: 8px;
+    font-size: 14px;
+    text-align: left;
+  }
+  .sub-row:hover {
+    background: var(--hover);
+  }
+  .sub-row:active {
+    background: var(--press);
+  }
+  .sub-icon,
+  .sub-arrow {
+    display: grid;
+    place-items: center;
+    color: var(--ink2);
+    flex: none;
+  }
+  .sub-icon :global(.icon) {
+    width: 16px;
+    height: 16px;
+  }
+  .sub-arrow :global(.icon) {
+    width: 15px;
+    height: 15px;
+  }
+  .sub-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .after-folders {
+    margin-top: 12px;
+  }
+</style>

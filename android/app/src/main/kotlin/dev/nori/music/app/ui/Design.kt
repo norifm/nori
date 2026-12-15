@@ -590,6 +590,7 @@ fun GroupRow(
     chevron: Boolean = false,
     divider: Boolean = true,
     minHeight: Dp = 52.dp,
+    onLongClick: (() -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -597,7 +598,13 @@ fun GroupRow(
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = minHeight).remoteRow(links)
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .then(
+                    when {
+                        onClick != null && onLongClick != null -> Modifier.secondaryClick(onLongClick).combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                        onClick != null -> Modifier.clickable(onClick = onClick)
+                        else -> Modifier
+                    },
+                )
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

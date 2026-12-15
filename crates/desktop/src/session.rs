@@ -29,6 +29,7 @@ pub use nori_core::transport::block_on;
 pub enum PlaylistInput {
     Songs(Vec<nori_core::Song>),
     Album(String, Option<String>),
+    Folder(String, Option<String>),
 }
 
 pub struct Picker {
@@ -398,6 +399,7 @@ impl Session {
                 let songs = match input {
                     PlaylistInput::Songs(songs) => songs,
                     PlaylistInput::Album(id, source) => client.clone().album_songs_in(source, id).await?,
+                    PlaylistInput::Folder(id, source) => Fetch::Folder(id, source).songs(&client).await?,
                 };
                 let choices = if songs.is_empty() { Vec::new() } else { client.playlist_choices(songs.clone()).await? };
                 Ok(Picker { songs, choices })

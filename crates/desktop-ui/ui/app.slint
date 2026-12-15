@@ -30,7 +30,7 @@ export enum View { home, search, all, albums, artists, playlists, songs, page, l
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
-export enum PageLayout { album, artist, list, folder }
+export enum PageLayout { album, artist, list }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
 // artist, the rest; a bare glyph beside the title; the song's format at the start of the line under the head
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
@@ -62,6 +62,24 @@ export struct DecadeLine {
     start: int,
     name: string,
     count: int,
+}
+
+// A row in the Folders explorer tree: its depth, fold state and whether it is the folder shown.
+export struct FolderNode {
+    id: string,
+    source: string,
+    name: string,
+    depth: int,
+    expanded: bool,
+    has-children: bool,
+    selected: bool,
+}
+
+// A segment of the chosen folder's breadcrumb path.
+export struct FolderCrumb {
+    id: string,
+    source: string,
+    name: string,
 }
 
 // A kind of scrobbling account to add: its service, and what it costs where it does.
@@ -2507,9 +2525,13 @@ component CollectionMenu inherits PopupWindow {
     in property <string> title;
     in property <string> line;
     callback play;
+    in property <bool> can-shuffle;
+    callback shuffle;
     callback queue(bool);
     in property <bool> add-album;
     callback pick-album;
+    in property <bool> can-download;
+    callback download;
     callback jam;
     in property <bool> editable;
     callback edit;
@@ -2537,6 +2559,11 @@ component CollectionMenu inherits PopupWindow {
                     text: L10n.t("Play");
                     clicked => { root.play(); root.close(); }
                 }
+                if root.can-shuffle && !Jam.guest: MenuLine {
+                    icon: Icons.shuffle;
+                    text: L10n.t("Shuffle");
+                    clicked => { root.shuffle(); root.close(); }
+                }
                 MenuLine {
                     icon: Icons.playlist-play;
                     text: L10n.t("Play next");
@@ -2545,14 +2572,20 @@ component CollectionMenu inherits PopupWindow {
                 MenuLine {
                     icon: Icons.playlist;
                     text: L10n.t("Add to queue");
-                    divider: root.add-album || root.pin > 0 || root.jams || root.extra.length > 0;
+                    divider: root.add-album || root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.queue(false); root.close(); }
                 }
                 if root.add-album: MenuLine {
                     icon: Icons.plus-circle;
                     text: L10n.t("Add to playlist");
-                    divider: root.pin > 0 || root.jams || root.extra.length > 0;
+                    divider: root.can-download || root.pin > 0 || root.jams || root.extra.length > 0;
                     clicked => { root.pick-album(); root.close(); }
+                }
+                if root.can-download: MenuLine {
+                    icon: Icons.download;
+                    text: L10n.t("Download");
+                    divider: root.pin > 0 || root.jams || root.extra.length > 0;
+                    clicked => { root.download(); root.close(); }
                 }
                 if root.pin > 0: MenuLine {
                     icon: Icons.pin;
@@ -3280,9 +3313,6 @@ component Grid inherits Remembered {
 component PlainLine inherits Rectangle {
     in property <string> text;
     in property <int> count;
-    in property <bool> has-icon;
-    in property <Glyph> icon;
-    in property <bool> show-count: true;
     callback clicked();
     callback menu(length, length);
     height: 48px;
@@ -3292,13 +3322,6 @@ component PlainLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 12px;
-        if root.has-icon: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: root.icon;
-            colour: Theme.dim;
-            width: 18px;
-            height: 18px;
-        }
         Text {
             horizontal-stretch: 1;
             text: root.text;
@@ -3307,7 +3330,7 @@ component PlainLine inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
-        if root.show-count: Text {
+        Text {
             text: root.count;
             color: Theme.dim;
             font-size: 13px;
@@ -3319,6 +3342,118 @@ component PlainLine inherits Rectangle {
             colour: Theme.dim;
             width: 18px;
             height: 18px;
+        }
+    }
+    touch := RightPress {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        menu(x, y) => { root.menu(x, y); }
+    }
+}
+
+// A row in the Folders explorer's left tree: indented by depth, with a disclosure chevron when it can expand.
+component FolderTreeLine inherits Rectangle {
+    in property <FolderNode> node;
+    callback chosen();
+    callback toggled();
+    callback expanded();
+    callback menu(length, length);
+    height: 36px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Rectangle {
+            border-radius: 8px;
+            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover, row-touch.pressed, transparent);
+            border-width: root.node.selected ? 1px : 0;
+            border-color: Theme.hairline;
+            row-touch := RightPress {
+                mouse-cursor: pointer;
+                clicked => { root.chosen(); }
+                double-clicked => { root.expanded(); }
+                menu(x, y) => { root.menu(x, y); }
+            }
+            HorizontalLayout {
+                padding-left: 6px + min(root.node.depth, 6) * 16px;
+                padding-right: 10px;
+                spacing: 4px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 22px;
+                    height: 26px;
+                    if root.node.has-children: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 6px;
+                        background: Theme.wash(fold-touch.has-hover, fold-touch.pressed, transparent);
+                        Icon {
+                            glyph: root.node.expanded ? Icons.nav-arrow-down : Icons.nav-arrow-right;
+                            colour: Theme.dim;
+                            width: 13px;
+                            height: 13px;
+                        }
+                        fold-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
+                            clicked => { root.toggled(); }
+                        }
+                    }
+                }
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.folder;
+                    colour: root.node.selected ? Theme.text : Theme.dim;
+                    width: 15px;
+                    height: 15px;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.node.name;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: root.node.selected ? 600 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+// A compact subfolder row inside the Folders explorer's right pane.
+component FolderSubLine inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    callback menu(length, length);
+    height: 40px;
+    border-radius: 8px;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.folder;
+            colour: Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.nav-arrow-right;
+            colour: Theme.dim;
+            width: 15px;
+            height: 15px;
         }
     }
     touch := RightPress {
@@ -9989,8 +10124,23 @@ export component AppWindow inherits Window {
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
     callback open-decade(int);
-    in property <[Card]> folders;
-    callback open-folder(string, string);
+    // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
+    // subfolders and songs on the right. Folder actions live in the right-click context menu.
+    in property <[FolderNode]> folder-tree;
+    in property <string> folder-chosen;
+    in property <[FolderCrumb]> folder-crumbs;
+    in property <string> folder-caption;
+    in property <[Card]> folder-children;
+    in property <[SongRow]> folder-songs;
+    in property <bool> folder-reading;
+    in property <[SketchPart]> folder-sketch;
+    callback choose-folder(string, string);
+    callback toggle-folder(string, string);
+    callback open-subfolder(string, string);
+    callback play-folder(string, string, /* shuffle */ bool);
+    callback download-folder(string, string);
+    callback pick-folder-playlist(string, string);
+    in property <bool> menu-download;
     // Downloads: what is on its way ("4 to go · 1 failed"), the kind chips (All first, -1 All, 0 albums,
     // 1 artists, 2 songs, 3 playlists), and what is kept (songs in `songs`).
     in property <string> downloads-line;
@@ -10115,7 +10265,6 @@ export component AppWindow inherits Window {
     in property <string> page-caption;
     in property <string> page-art;
     in property <[SongRow]> page-songs;
-    in property <[Card]> page-folders;
     // More songs wait behind Show all: an artist's (callback all-songs: 0 the page).
     in property <bool> page-songs-more;
     // The playlist shown is still filling in: the rest of its songs are on their way.
@@ -10338,7 +10487,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folders.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12699,8 +12848,8 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // The genres by name, decades newest first, or music folders, each opening what it holds.
-                if root.view == View.genres || root.view == View.decades || root.view == View.folders: Fade {
+                // The genres by name, or decades newest first, each opening what it holds.
+                if root.view == View.genres || root.view == View.decades: Fade {
                     if waiting.sketch > 0: PageSketch {
                         x: root.page-gutter;
                         y: Frame.library-bar-y;
@@ -12724,18 +12873,213 @@ export component AppWindow inherits Window {
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
                         }
-                        for f in root.view == View.folders ? root.folders : []: PlainLine {
-                            opacity: waiting.answer;
-                            has-icon: true;
-                            icon: Icons.folder;
-                            show-count: false;
-                            text: f.title;
-                            clicked => { root.open-folder(f.id, f.source); }
-                        }
                     }
                     Veil {
                         scrolled: -lines-list.content-y;
                         solid: Frame.library-head-end;
+                    }
+                }
+
+                // Folders as a two-pane file explorer: collapsible directory tree on the left,
+                // breadcrumbs, compact actions, subfolders and songs on the right.
+                if root.view == View.folders: Fade {
+                    folder-wait := Waiting { reading: root.folder-reading; }
+                    property <length> list-x: root.page-gutter - 12px;
+                    if waiting.sketch > 0: PageSketch {
+                        x: parent.list-x;
+                        y: Frame.library-bar-y;
+                        width: 300px;
+                        pad: 20px;
+                        parts: root.sketch;
+                        fill: parent.height - self.y;
+                        opacity: waiting.sketch;
+                    }
+                    folders-list := Flickable {
+                        x: parent.list-x;
+                        y: Frame.library-bar-y;
+                        width: 300px;
+                        height: parent.height - self.y;
+                        content-width: self.width;
+                        content-height: tree-rows.preferred-height;
+                        opacity: waiting.answer;
+                        tree-rows := VerticalLayout {
+                            width: parent.width;
+                            padding-bottom: 100px;
+                            for node in root.folder-tree: FolderTreeLine {
+                                node: node;
+                                chosen => { root.choose-folder(node.id, node.source); }
+                                toggled => { root.toggle-folder(node.id, node.source); }
+                                expanded => {
+                                    root.choose-folder(node.id, node.source);
+                                    if node.has-children && !node.expanded {
+                                        root.toggle-folder(node.id, node.source);
+                                    }
+                                }
+                                menu(x, y) => { Go.card-menu({ kind: 7, id: node.id, source: node.source, title: node.name }, @image-url(""), x, y); }
+                            }
+                        }
+                    }
+                    Veil {
+                        x: folders-list.x;
+                        y: folders-list.y;
+                        width: folders-list.width;
+                        scrolled: -folders-list.content-y;
+                    }
+                    SlimScrollBar {
+                        x: folders-list.x + 300px - self.width;
+                        y: folders-list.y;
+                        height: max(0px, folders-list.height - Chrome.bottom-room);
+                        content-height: folders-list.content-height;
+                        visible-height: folders-list.height;
+                        content-y <=> folders-list.content-y;
+                    }
+                    if root.folder-tree.length > 0: Rectangle {
+                        x: folders-list.x + 300px;
+                        y: Frame.library-bar-y;
+                        height: parent.height - self.y;
+                        width: 1px;
+                        background: Theme.hairline;
+                    }
+                    folder-flick := Flickable {
+                        content-width: self.width;
+                        x: folders-list.x + 301px;
+                        y: Frame.library-bar-y;
+                        width: parent.width - self.x - root.page-gutter + 30px;
+                        height: parent.height - self.y;
+                        content-height: folder-pane.preferred-height;
+                        folder-pane := VerticalLayout {
+                            width: parent.width;
+                            padding-left: 30px;
+                            padding-right: 30px;
+                            padding-top: 2px;
+                            padding-bottom: 100px;
+                            spacing: 8px;
+                            if root.folder-chosen != "": HorizontalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                for c[i] in root.folder-crumbs: HorizontalLayout {
+                                    spacing: 4px;
+                                    if i > 0: Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        glyph: Icons.nav-arrow-right;
+                                        colour: Theme.dim;
+                                        width: 13px;
+                                        height: 13px;
+                                    }
+                                    if i + 1 < root.folder-crumbs.length: Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        border-radius: 6px;
+                                        background: Theme.wash(crumb-touch.has-hover, crumb-touch.pressed, transparent);
+                                        HorizontalLayout {
+                                            padding-left: 4px;
+                                            padding-right: 4px;
+                                            Text {
+                                                text: c.name;
+                                                color: crumb-touch.has-hover ? Theme.text : Theme.dim;
+                                                font-size: 14px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        crumb-touch := RightPress {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.choose-folder(c.id, c.source); }
+                                            menu(x, y) => { Go.card-menu({ kind: 7, id: c.id, source: c.source, title: c.name }, @image-url(""), x, y); }
+                                        }
+                                    }
+                                    if i + 1 == root.folder-crumbs.length: Text {
+                                        text: c.name;
+                                        color: Theme.text;
+                                        font-size: 22px;
+                                        font-weight: 700;
+                                        letter-spacing: -0.3px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        RightPress {
+                                            menu(x, y) => { Go.card-menu({ kind: 7, id: c.id, source: c.source, title: c.name }, @image-url(""), x, y); }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.folder-chosen != "" && root.folder-caption != "": Text {
+                                text: root.folder-caption;
+                                color: Theme.dim;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            if root.folder-chosen != "": Rectangle {
+                                height: 1px;
+                                background: Theme.hairline;
+                            }
+                            if folder-wait.sketch > 0: Rectangle {
+                                height: 0;
+                                PageSketch {
+                                    y: 0;
+                                    width: parent.width;
+                                    parts: root.folder-sketch;
+                                    opacity: folder-wait.sketch;
+                                }
+                            }
+                            if root.folder-chosen != "" && root.folder-children.length > 0: Rectangle {
+                                opacity: folder-wait.answer;
+                                height: folder-sub-rows.preferred-height;
+                                folder-sub-rows := VerticalLayout {
+                                    x: -8px;
+                                    width: parent.width + 16px;
+                                    for f in root.folder-children: FolderSubLine {
+                                        text: f.title;
+                                        clicked => { root.open-subfolder(f.id, f.source); }
+                                        menu(x, y) => { Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), x, y); }
+                                    }
+                                }
+                            }
+                            if root.folder-chosen != "" && root.folder-songs.length > 0: folder-song-rows := Rectangle {
+                                opacity: folder-wait.answer;
+                                property <length> head: 28px;
+                                property <length> top-gap: root.folder-children.length > 0 ? 8px : 0px;
+                                property <length> seen-from: -folder-flick.content-y - self.y - self.top-gap - self.head - 400px;
+                                property <length> seen-to: -folder-flick.content-y - self.y - self.top-gap - self.head + folder-flick.height + 400px;
+                                height: self.top-gap + self.head + root.folder-songs.length * 56px;
+                                SongHeads {
+                                    x: -8px;
+                                    width: parent.width + 16px;
+                                    y: folder-song-rows.top-gap;
+                                    height: folder-song-rows.head;
+                                }
+                                for s[i] in root.folder-songs: Rectangle {
+                                    x: -8px;
+                                    width: parent.width + 16px;
+                                    y: folder-song-rows.top-gap + folder-song-rows.head + i * 56px;
+                                    height: 56px;
+                                    if (i + 1) * 56px > folder-song-rows.seen-from && i * 56px < folder-song-rows.seen-to: SongLine {
+                                        width: parent.width;
+                                        song: s;
+                                        number: s.index + 1;
+                                        table: true;
+                                        show-album: true;
+                                        thumb: true;
+                                        picture: root.art(s.art, 0, root.covers-rev);
+                                        menu-picture: root.art(s.art, 0, root.covers-rev);
+                                        play => { root.song(6, s.index, s.id, -1); }
+                                        menu => { return root.song-menu(6, s.index, s.id); }
+                                        act(kind, id) => { root.song(6, s.index, s.id, kind); }
+                                    }
+                                }
+                            }
+                            if root.folder-chosen != "" && !root.folder-reading && root.folder-children.length == 0 && root.folder-songs.length == 0: EmptyNote {
+                                padding-top: 48px;
+                                icon: Icons.folder;
+                                title: L10n.t("Nothing here yet");
+                            }
+                        }
+                    }
+                    Veil {
+                        x: folder-flick.x;
+                        y: folder-flick.y;
+                        width: folder-flick.width;
+                        scrolled: -folder-flick.content-y;
                     }
                 }
 
@@ -13464,77 +13808,6 @@ export component AppWindow inherits Window {
                                         background: Theme.hairline;
                                     }
                                 }
-                                // A folder: its name, what it holds ("2 folders · 14 songs · 48:10"), Play and Shuffle
-                                // while it holds songs, then a hairline.
-                                if root.page-kind == PageLayout.folder: VerticalLayout {
-                                    spacing: 14px;
-                                    VerticalLayout {
-                                        spacing: 4px;
-                                        Text {
-                                            text: root.page-title;
-                                            color: Theme.text;
-                                            font-family: Type.title;
-                                            font-size: 34px;
-                                            font-weight: 700;
-                                            letter-spacing: -0.5px;
-                                            wrap: word-wrap;
-                                        }
-                                        if root.page-caption != "": Text {
-                                            opacity: 0;
-                                            init => { self.opacity = 1; }
-                                            animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
-                                            text: root.page-caption;
-                                            color: Theme.dim;
-                                            font-size: 13px;
-                                            overflow: elide;
-                                        }
-                                    }
-                                    if root.page-songs.length > 0: HorizontalLayout {
-                                        spacing: 2px;
-                                        PageActions {
-                                            alignment: start;
-                                            on: true;
-                                            seal: false;
-                                            liked: false;
-                                            shuffle-lit: root.page-shuffle-lit;
-                                            pausing: root.page-pausing;
-                                            can-save: root.page-can-save;
-                                            play(shuffle) => { root.play-page(shuffle); }
-                                            save => { root.page-save(); }
-                                        }
-                                        Rectangle {
-                                            horizontal-stretch: 1;
-                                        }
-                                        for a in root.page-acts: IconButton {
-                                            y: (parent.height - self.height) / 2;
-                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
-                                            quiet: true;
-                                            size: 44px;
-                                            icon: 24px;
-                                            clicked => { root.page-act(a); }
-                                        }
-                                    }
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Theme.hairline;
-                                    }
-                                }
-                                // Subfolders inside a folder page, aligned to the column's edge.
-                                if root.page-kind == PageLayout.folder && root.page-folders.length > 0: Rectangle {
-                                    opacity: waiting.answer;
-                                    height: page-folder-rows.preferred-height;
-                                    page-folder-rows := VerticalLayout {
-                                        x: -8px;
-                                        width: parent.width + 16px;
-                                        for f in root.page-folders: PlainLine {
-                                            has-icon: true;
-                                            icon: Icons.folder;
-                                            show-count: false;
-                                            text: f.title;
-                                            clicked => { root.open-folder(f.id, f.source); }
-                                        }
-                                    }
-                                }
                                 // An artist's list head: what it holds ("4 releases · 16 songs") and the core's glyphs
                                 // for its songs (`page_actions`), a hairline under.
                                 if root.page-kind == PageLayout.artist: VerticalLayout {
@@ -13697,10 +13970,10 @@ export component AppWindow inherits Window {
                                         clicked => { root.all-songs(0); }
                                     }
                                 }
-                                // A playlist, mix or folder that holds nothing says so under its head.
-                                if (root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading) || (root.page-kind == PageLayout.folder && root.page-folders.length == 0 && root.page-songs.length == 0 && !root.loading): EmptyNote {
+                                // A playlist or mix that holds nothing says so under its head.
+                                if root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading: EmptyNote {
                                     padding-top: 48px;
-                                    icon: root.page-kind == PageLayout.folder ? Icons.folder : Icons.music-note;
+                                    icon: Icons.music-note;
                                     title: L10n.t("No songs yet");
                                 }
                                 // The similar artists, a shelf that scrolls sideways as Home's do.
@@ -14586,17 +14859,27 @@ export component AppWindow inherits Window {
             x: root.pop-x;
             y: root.pop-y - Chrome.menu-lift(root.pop-y, self.height);
             picture: root.menu-picture;
-            // An artist named by a link has no picture to show.
-            pictured: root.menu-card.kind != 1 || root.menu-card.art != "";
+            // An artist named by a link, or a folder, has no cover picture to show.
+            pictured: (root.menu-card.kind != 1 || root.menu-card.art != "") && root.menu-card.kind != 7;
             round: root.menu-card.kind == 1;
             title: root.menu-card.title;
             line: root.menu-card.sub;
             pin: root.menu-pin;
             editable: root.menu-editable;
             add-album: root.menu-add-album;
+            can-shuffle: root.menu-card.kind == 7;
+            can-download: root.menu-download;
             pick-album => {
                 root.search-preview-open = false;
-                root.pick-album-playlist(root.menu-card.id, root.menu-card.source);
+                if root.menu-card.kind == 7 {
+                    root.pick-folder-playlist(root.menu-card.id, root.menu-card.source);
+                } else {
+                    root.pick-album-playlist(root.menu-card.id, root.menu-card.source);
+                }
+            }
+            download => {
+                root.search-preview-open = false;
+                root.download-folder(root.menu-card.id, root.menu-card.source);
             }
             edit => { root.search-preview-open = false; root.edit-playlist(root.menu-card); }
             remove => { root.search-preview-open = false; root.confirm-delete(root.menu-card); }
@@ -14611,9 +14894,15 @@ export component AppWindow inherits Window {
                     root.play-mix(root.menu-card.id);
                 } else if root.menu-card.kind == 6 {
                     root.play-genre(root.menu-card.id);
+                } else if root.menu-card.kind == 7 {
+                    root.play-folder(root.menu-card.id, root.menu-card.source, false);
                 } else {
                     root.play-playlist(root.menu-card.id, root.menu-card.source, root.menu-card.mixed);
                 }
+            }
+            shuffle => {
+                root.search-preview-open = false;
+                root.play-folder(root.menu-card.id, root.menu-card.source, true);
             }
             queue(next) => { root.queue-card(root.menu-card.kind, root.menu-card.id, root.menu-card.source, root.menu-card.mixed, next); }
             jam => {

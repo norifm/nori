@@ -825,6 +825,7 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
 private fun Folders(vm: FoldersViewModel = viewModel()) {
     val load by vm.roots.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    val cardMenu = LocalCardMenu.current
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { roots ->
         val scroll = rememberLazyListState()
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
@@ -834,7 +835,14 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
                 item {
                     GroupCard {
                         roots.forEachIndexed { i, f ->
-                            GroupRow(remember(f.name) { say.folderTitle(f.name) }, { nav.folder(f.id, f.source) }, icon = Iconoir.Folder, chevron = true, divider = i < roots.lastIndex)
+                            GroupRow(
+                                remember(f.name) { say.folderTitle(f.name) },
+                                { nav.folder(f.id, f.source) },
+                                icon = Iconoir.Folder,
+                                chevron = true,
+                                divider = i < roots.lastIndex,
+                                onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(f)) },
+                            )
                         }
                     }
                 }

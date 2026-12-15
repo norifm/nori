@@ -264,20 +264,30 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
-    /** An album, playlist, artist or mix [CardMenu] opened on, played or queued whole. */
+    /** An album, playlist, artist, mix or folder [CardMenu] opened on, played, shuffled, queued or downloaded whole. */
     fun play(c: CardItem) = attempt(null) { start(songsOf(c), from = originOf(c)) }
+    fun shuffle(c: CardItem) = attempt(null) {
+        val songs = songsOf(c)
+        if (songs.isEmpty()) _messages.send(say.nothingToPlay) else shuffle(songs, from = originOf(c))
+    }
     fun queue(c: CardItem, next: Boolean) = attempt(null) { songsOf(c).let { if (next) playNext(it) else enqueue(it) } }
+    fun download(c: CardItem) = attempt(null) {
+        val songs = songsOf(c)
+        if (songs.isEmpty()) _messages.send(say.nothingToPlay) else download(songs)
+    }
     private suspend fun songsOf(c: CardItem): List<Song> = when (c) {
         is CardItem.OfAlbum -> nori.library.albumSongs(c.album.id, c.album.source)
         is CardItem.OfPlaylist -> nori.library.playlistSongs(c.playlist)
         is CardItem.OfArtist -> nori.library.artistSongs(c.artist.id, c.artist.source)
         is CardItem.OfMix -> MixStore.songs(nori, c.mix.id)
+        is CardItem.OfFolder -> nori.library.folder(c.folder.id, c.folder.source).last().songs
     }
     private fun originOf(c: CardItem) = when (c) {
         is CardItem.OfAlbum -> PageOrigin(OriginKind.ALBUM, c.album.id, c.album.source)
         is CardItem.OfPlaylist -> PageOrigin(OriginKind.PLAYLIST, c.playlist.id, c.playlist.source)
         is CardItem.OfArtist -> PageOrigin(OriginKind.ARTIST, c.artist.id, c.artist.source)
         is CardItem.OfMix -> PageOrigin(OriginKind.MIX, c.mix.id)
+        is CardItem.OfFolder -> PageOrigin(OriginKind.FOLDER, c.folder.id, c.folder.source)
     }
 
     /** [songs] from [index]; [from] the page they are the list of, if they are one page's (see [tap]). */
@@ -506,7 +516,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** Where [songs] can be added, each playlist with what it already has of them; null, said why, when they cannot be read. */
     suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = playlistRead { nori.library.playlistChoices(songs) }
 
-    suspend fun albumForPlaylist(card: CardItem.OfAlbum): List<Song>? = playlistRead {
+    suspend fun songsForPlaylist(card: CardItem): List<Song>? = playlistRead {
         songsOf(card).ifEmpty { _messages.send(say.nothingToPlay); null }
     }
 
@@ -598,6 +608,7 @@ sealed interface CardItem {
     data class OfPlaylist(val playlist: Playlist) : CardItem
     data class OfArtist(val artist: Artist) : CardItem
     data class OfMix(val mix: MixCard) : CardItem
+    data class OfFolder(val folder: Artist) : CardItem
 }
 
 /** What a share sheet is about: the [kind] [key], shown as [title] over [line] beside [cover]. */
