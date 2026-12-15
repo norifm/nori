@@ -562,6 +562,13 @@ impl Artist {
     pub fn is_provider(&self) -> bool {
         self.is_external || is_provider_id(&self.id)
     }
+
+    /// For a folder ([`Directory::folders`], `Read::FolderIndex`): whether it holds folders, by the
+    /// count of them its listing gives as `album_count`. None when only reading it would tell, as
+    /// with a Subsonic folder's subfolders.
+    pub fn holds_folders(&self) -> Option<bool> {
+        self.album_count.map(|n| n > 0)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -658,7 +665,7 @@ pub struct DiscTitle {
     pub title: String,
 }
 
-/// One level of the server's folder tree.
+/// One level of the server's folder tree. A folder in it is an [`Artist`]; see [`Artist::holds_folders`].
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Directory {

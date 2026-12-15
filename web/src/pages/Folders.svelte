@@ -31,29 +31,96 @@
   let loaded = $state<Record<string, Directory>>({});
   let expanded = $state<Record<string, boolean>>({});
   let loading = $state<Record<string, boolean>>({});
+  /** The folder read ahead now, and those a read ahead could not read (they keep their arrow). */
+  let ahead = $state<string | null>(null);
+  let unreadable = $state<Record<string, boolean>>({});
+  /** When the tree was last used, and a tick for the reading ahead to look again once it is left alone. */
+  let used = $state(0);
+  let quiet = $state(0);
+  /** How long the tree is left alone before folders are read ahead: a folder opened right after another
+   * is unfolded finds the server free, not reading the one before it. */
+  const AHEAD_AFTER_MS = 1000;
   let trail = $state<Folder[]>([]);
   let folderError = $state<string | null>(null);
 
   const keyOf = (f: Folder) => itemKey(f.id, f);
 
-  function fetchDir(f: Folder) {
+  function fetchDir(f: Folder, readingAhead = false) {
     const k = keyOf(f);
     if (loaded[k] || loading[k]) return;
     loading = { ...loading, [k]: true };
-    void read<Directory>({ kind: "folder", id: f.id, source: f.source })
+    if (readingAhead) ahead = k;
+    // A folder read ahead is taken as kept for a day (`Client::folder_ahead`).
+    void read<Directory>({ kind: readingAhead ? "folderAhead" : "folder", id: f.id, source: f.source })
       .then((d) => {
+        // Nothing for a folder read ahead: it keeps its arrow, and is not read ahead again.
+        if (!d && readingAhead) {
+          unreadable = { ...unreadable, [k]: true };
+          return;
+        }
         loaded = { ...loaded, [k]: d };
         if (chosen && keyOf(chosen) === k) folderError = null;
       })
       .catch((e) => {
+        if (readingAhead) unreadable = { ...unreadable, [k]: true };
         if (chosen && keyOf(chosen) === k) folderError = e instanceof Error ? e.message : String(e);
       })
       .finally(() => {
         const next = { ...loading };
         delete next[k];
         loading = next;
+        if (ahead === k) ahead = null;
       });
   }
+
+  /** Whether the tree shows folder `f` with an arrow: unless it is known to hold no folders. */
+  function showsArrow(f: Folder): boolean {
+    const dir = loaded[keyOf(f)];
+    return dir ? dir.folders.length > 0 : (f.holdsFolders ?? true);
+  }
+
+  /** The first folder of open folders shown in the tree, top to bottom, that only reading it would tell
+   * whether it holds folders. Not the roots: a server that leaves out their counts lists artists there,
+   * which hold albums, and reading them all would ask the server once per artist each visit. */
+  function nextToReadAhead(): Folder | undefined {
+    const seen = new Set<string>();
+    function walk(f: Folder, root: boolean): Folder | undefined {
+      const k = keyOf(f);
+      if (seen.has(k)) return undefined;
+      seen.add(k);
+      const dir = loaded[k];
+      if (dir) {
+        if (!expanded[k]) return undefined;
+        for (const child of dir.folders) {
+          const hit = walk(child, false);
+          if (hit) return hit;
+        }
+        return undefined;
+      }
+      return !root && f.holdsFolders == null && !unreadable[k] && !loading[k] ? f : undefined;
+    }
+    for (const r of roots) {
+      const hit = walk(r, true);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  // Reads ahead the shown folders whose arrows only a read tells, in the background: one at a time so a
+  // long list costs the server no burst, once the tree is left alone, and none while a folder opened is
+  // read, which goes first. Folding a folder drops its folders from the reading. Only on wide windows,
+  // where the tree shows.
+  $effect(() => {
+    if (!ui.wide || ahead || Object.keys(loading).length) return;
+    void quiet;
+    const wait = used + AHEAD_AFTER_MS - Date.now();
+    if (wait > 0) {
+      const timer = setTimeout(() => quiet++, wait);
+      return () => clearTimeout(timer);
+    }
+    const next = nextToReadAhead();
+    if (next) fetchDir(next, true);
+  });
 
   function findPath(targetKey: string): Folder[] | null {
     const seen = new Set<string>();
@@ -80,6 +147,7 @@
   }
 
   function choose(f: Folder, fromParent?: Folder) {
+    used = Date.now();
     const k = keyOf(f);
     const existing = trail.findIndex((c) => keyOf(c) === k);
     if (existing >= 0) {
@@ -95,6 +163,7 @@
   }
 
   function toggle(f: Folder) {
+    used = Date.now();
     const k = keyOf(f);
     const open = !expanded[k];
     expanded = { ...expanded, [k]: open };
@@ -117,6 +186,7 @@
       loaded = {};
       expanded = {};
       loading = {};
+      unreadable = {};
       trail = [roots[0]];
       folderError = null;
       fetchDir(roots[0]);
@@ -144,7 +214,7 @@
       seen.add(k);
       const name = W.folderTitle(f.name);
       const dir = loaded[k];
-      const hasChildren = dir ? dir.folders.length > 0 : true;
+      const hasChildren = showsArrow(f);
       const isExpanded = !!expanded[k];
       const selected = k === chosenKey;
       if (!q) {

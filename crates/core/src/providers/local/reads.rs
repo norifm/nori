@@ -1,7 +1,7 @@
 //! A local profile's pages, read from the offline index its sync fills: what a Subsonic server answers
 //! from its own database, answered here the same way. Folders are the folders the files are in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Params};
@@ -116,7 +116,8 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::FolderIndex => {
             let roots = if folders.is_empty() { common_folder(c)?.into_iter().collect() } else { folders.to_vec() };
-            Page::Artists { v: roots.iter().map(|r| folder(r, SEPARATOR)).collect() }
+            let roots = roots.iter().map(|r| Ok(Artist { album_count: Some(folders_in(c, r, SEPARATOR)?.len() as u32), ..folder(r, SEPARATOR) }));
+            Page::Artists { v: roots.collect::<rusqlite::Result<_>>()? }
         }
         Read::FolderById { id } => {
             let Some(dir) = id.strip_prefix(FOLDER) else { return Ok(None) };
@@ -202,16 +203,34 @@ fn common_folder(c: &Connection) -> rusqlite::Result<Option<String>> {
     Ok(Some(common.to_string_lossy().into_owned()))
 }
 
+/// The range of paths under folder `dir`: every one sorts between it with the separator and it with
+/// the character after that.
+fn under(dir: &str, sep: char) -> (String, String) {
+    let after = char::from_u32(sep as u32 + 1).expect("a separator is ASCII");
+    (format!("{dir}{sep}"), format!("{dir}{after}"))
+}
+
+/// The folders in folder `dir` that hold music, each with the count of those in it as its
+/// `album_count` ([`Artist::holds_folders`]), so a tree knows which open further before reading them.
+fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Vec<Artist>> {
+    let (from, to) = under(dir.trim_end_matches(sep), sep);
+    let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
+    let mut below: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (sub, rest) in paths.iter().filter_map(|p| p[from.len()..].split_once(sep)) {
+        let inner = below.entry(sub).or_default();
+        if let Some((deeper, _)) = rest.split_once(sep) {
+            inner.insert(deeper);
+        }
+    }
+    Ok(below.into_iter().map(|(sub, inner)| Artist { album_count: Some(inner.len() as u32), ..folder(&format!("{from}{sub}"), sep) }).collect())
+}
+
 /// The folder at `dir`, its folders separated by `sep`: the folders in it that hold music, and its own
 /// songs.
 fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory> {
     let dir = dir.trim_end_matches(sep);
-    // Every path under it sorts between it with the separator and it with the character after that.
-    let after = char::from_u32(sep as u32 + 1).expect("a separator is ASCII");
-    let (from, to) = (format!("{dir}{sep}"), format!("{dir}{after}"));
-    let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
-    let below: BTreeSet<&str> = paths.iter().filter_map(|p| p[from.len()..].split_once(sep).map(|(sub, _)| sub)).collect();
-    let folders = below.into_iter().map(|sub| folder(&format!("{from}{sub}"), sep)).collect();
+    let folders = folders_in(c, dir, sep)?;
+    let (from, to) = under(dir, sep);
     // SQLite counts a text's characters, not its bytes.
     let mut own = songs(c, "AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0 ORDER BY disc_number, track, path", params![from, to, sep.to_string()])?;
     own.sort_by(|a, b| (a.disc_number, a.track, &a.path).cmp(&(b.disc_number, b.track, &b.path)));
@@ -255,10 +274,11 @@ mod tests {
             let at = |rest: &str| format!("{dir}{sep}{}", rest.replace('/', &sep.to_string()));
             let song = |n: u32, rest: &str| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(at(rest)), ..Song::default() };
             db::index(&mut c, &[], &[], &[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]).unwrap();
-            let shown = |d: Directory| (d.name, d.folders.into_iter().map(|f| f.name).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
+            // Each folder with whether it holds folders in turn, so a tree marks only those as opening.
+            let shown = |d: Directory| (d.name, d.folders.iter().map(|f| (f.name.clone(), f.holds_folders())).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
             let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-            assert_eq!(shown(directory(&c, dir, sep).unwrap()), ("日本".to_string(), s(&["ab"]), s(&["t1"])), "{dir}");
-            assert_eq!(shown(directory(&c, &at("ab"), sep).unwrap()), ("ab".to_string(), s(&["cd"]), s(&["t2"])), "{dir}");
+            assert_eq!(shown(directory(&c, dir, sep).unwrap()), ("日本".to_string(), vec![("ab".to_string(), Some(true))], s(&["t1"])), "{dir}");
+            assert_eq!(shown(directory(&c, &at("ab"), sep).unwrap()), ("ab".to_string(), vec![("cd".to_string(), Some(false))], s(&["t2"])), "{dir}");
         }
     }
 }

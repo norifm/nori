@@ -21,6 +21,9 @@ use crate::{Core, Genre, Starred};
 /// The artists a source is asked for to find those of the same name: YouTube Music lists a channel
 /// named as the query after a dozen others.
 const ARTISTS_ASKED: i32 = 25;
+/// How long a folder read ahead for a tree's arrows is taken as kept before its source is asked again
+/// ([`Client::folder_ahead`]): a library's folders seldom change, and one opened is read anew.
+const FOLDER_AHEAD_KEPT_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Another source of the profile: its saved profile's id and client.
 pub(crate) struct Source {
@@ -701,6 +704,21 @@ impl Client {
             Some(id) => self.in_source(&Some(id.clone()))?.read_each_for(read, &self.core.session, Some(&id), |p| each(stamped(p, &id))).await,
         }
     }
+
+    /// Folder `id` of `source`, read ahead so a tree knows which of its folders hold folders before they
+    /// are opened ([`crate::Artist::holds_folders`]): as kept when kept within a day, without asking the
+    /// source; else asked once, with what was kept standing in when the source can't be reached. None
+    /// when neither has it.
+    pub async fn folder_ahead(self: Arc<Self>, source: Option<String>, id: String) -> NetResult<Option<crate::Directory>> {
+        let c = self.in_source(&source)?;
+        let read = Read::FolderById { id };
+        let stored = c.read_stored_within(read.clone(), FOLDER_AHEAD_KEPT_MS)?;
+        let page = if stored.fresh { stored.page } else { c.read_refresh(read, stored.digest).await?.or(stored.page) };
+        Ok(match page.map(|p| match &source { Some(s) => stamped(p, s), None => p }) {
+            Some(Page::DirectoryPage { v }) => Some(v),
+            _ => None,
+        })
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -1056,6 +1074,29 @@ pub(crate) mod tests {
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
         c.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
         (c, wire)
+    }
+
+    /// A folder read ahead for a tree's arrows asks the server once a day: within that it is answered as
+    /// kept, though older than a screen's read would take, and one that can't be reached is answered as
+    /// kept too.
+    #[test]
+    fn a_folder_read_ahead_is_kept_for_a_day() {
+        let (c, wire) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let dir = r#"{"subsonic-response":{"status":"ok","directory":{"id":"7","name":"Ann","child":[{"id":"8","isDir":true,"title":"First"},{"id":"9","title":"Song"}]}}}"#;
+        let ahead = || block(c.clone().folder_ahead(None, "7".into())).unwrap().map(|d| (d.folders.len(), d.songs.len()));
+        let age = |ms: i64| {
+            c.core.kept.lock().values_mut().for_each(|k| k.at -= ms);
+            c.core.db.lock().execute("UPDATE cache SET ts = ts - ?1", [ms]).unwrap();
+        };
+        wire.answer(dir);
+        assert_eq!(ahead(), Some((1, 1)));
+        age(60 * 60 * 1000);
+        assert_eq!(ahead(), Some((1, 1)), "an hour later, as kept");
+        assert_eq!(wire.asked().len(), 1, "without asking the server again");
+        age(FOLDER_AHEAD_KEPT_MS);
+        wire.fail(crate::transport::FailureKind::Connect);
+        assert_eq!(ahead(), Some((1, 1)), "a day later the server is asked, and when it can't be reached, as kept");
+        assert!(wire.answers.lock().is_empty(), "the server was asked");
     }
 
     #[test]
