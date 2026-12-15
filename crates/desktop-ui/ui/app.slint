@@ -3508,11 +3508,22 @@ component Grid inherits Remembered {
 component PlainLine inherits Rectangle {
     in property <string> text;
     in property <int> count;
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
+    // when the keys ask.
+    in property <bool> picked;
     callback clicked();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 48px;
     border-radius: 10px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -3549,19 +3560,27 @@ component PlainLine inherits Rectangle {
 // A row in the Folders explorer's left tree: indented by depth, with a disclosure chevron when it can expand.
 component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
+    // Chosen with the keys: outlined in the accent, and it opens its menu when the keys ask.
+    in property <bool> picked;
     callback chosen();
     callback toggled();
     callback expanded();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 36px;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         Rectangle {
             border-radius: 8px;
-            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover, row-touch.pressed, transparent);
-            border-width: root.node.selected ? 1px : 0;
-            border-color: Theme.hairline;
+            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover || root.picked, row-touch.pressed, transparent);
+            border-width: root.node.selected || root.picked ? 1px : 0;
+            border-color: root.picked ? Theme.accent : Theme.hairline;
             row-touch := RightPress {
                 mouse-cursor: pointer;
                 clicked => { root.chosen(); }
@@ -3619,11 +3638,21 @@ component FolderTreeLine inherits Rectangle {
 // A compact subfolder row inside the Folders explorer's right pane.
 component FolderSubLine inherits Rectangle {
     in property <string> text;
+    // Chosen with the keys, as a song's line is.
+    in property <bool> picked;
     callback clicked();
     callback menu(length, length);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked {
+            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+    }
     height: 40px;
     border-radius: 8px;
-    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -13312,15 +13341,24 @@ export component AppWindow inherits Window {
                                 ordered(i) => { root.genre-sort-chosen(i); }
                             }
                         }
-                        for g in root.view == View.genres ? root.genres : []: PlainLine {
+                        for g[i] in root.view == View.genres ? root.genres : []: PlainLine {
                             opacity: waiting.answer;
+                            picked: KeyPick.at == i;
+                            // The line the keys chose comes into view, clear of the Library's head.
+                            changed picked => {
+                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            }
                             text: g.title;
                             count: g.count;
                             clicked => { root.open-genre(g.id); }
                             menu(x, y) => { Go.card-menu(g, @image-url(""), x, y); }
                         }
-                        for d in root.view == View.decades ? root.decades : []: PlainLine {
+                        for d[i] in root.view == View.decades ? root.decades : []: PlainLine {
                             opacity: waiting.answer;
+                            picked: KeyPick.at == i;
+                            changed picked => {
+                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            }
                             text: d.name;
                             count: d.count;
                             clicked => { root.open-decade(d.start); }
@@ -13357,8 +13395,15 @@ export component AppWindow inherits Window {
                         tree-rows := VerticalLayout {
                             width: parent.width;
                             padding-bottom: 100px;
-                            for node in root.folder-tree: FolderTreeLine {
+                            for node[i] in root.folder-tree: FolderTreeLine {
                                 node: node;
+                                // The keys' section 0 is the tree; the line they chose comes into view.
+                                picked: KeyPick.section == 0 && KeyPick.at == i;
+                                changed picked => {
+                                    if self.picked {
+                                        folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, self.y, self.height, 0, Chrome.bottom-room);
+                                    }
+                                }
                                 chosen => { root.choose-folder(node.id, node.source); }
                                 toggled => { root.toggle-folder(node.id, node.source); }
                                 expanded => {
@@ -13480,8 +13525,15 @@ export component AppWindow inherits Window {
                                 folder-sub-rows := VerticalLayout {
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    for f in root.folder-children: FolderSubLine {
+                                    for f[i] in root.folder-children: FolderSubLine {
                                         text: f.title;
+                                        // The keys' section 1 is the folder shown: its subfolders, then its songs.
+                                        picked: KeyPick.section == 1 && KeyPick.at == i;
+                                        changed picked => {
+                                            if self.picked {
+                                                folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
+                                            }
+                                        }
                                         clicked => { root.open-subfolder(f.id, f.source); }
                                         menu(x, y) => { Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), x, y); }
                                     }
@@ -13505,6 +13557,12 @@ export component AppWindow inherits Window {
                                     width: parent.width + 16px;
                                     y: folder-song-rows.top-gap + folder-song-rows.head + i * 56px;
                                     height: 56px;
+                                    property <bool> picked: KeyPick.section == 1 && KeyPick.at == root.folder-children.length + i;
+                                    changed picked => {
+                                        if self.picked {
+                                            folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
+                                        }
+                                    }
                                     if (i + 1) * 56px > folder-song-rows.seen-from && i * 56px < folder-song-rows.seen-to: SongLine {
                                         width: parent.width;
                                         song: s;
@@ -13512,6 +13570,7 @@ export component AppWindow inherits Window {
                                         table: true;
                                         show-album: true;
                                         thumb: true;
+                                        picked: parent.picked;
                                         picture: root.art(s.art, 0, root.covers-rev);
                                         menu-picture: root.art(s.art, 0, root.covers-rev);
                                         play => { root.song(6, s.index, s.id, -1); }

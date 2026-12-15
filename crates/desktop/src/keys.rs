@@ -352,7 +352,7 @@ pub fn words(a: Action) -> &'static str {
         Shortcuts => tr("Keyboard shortcuts"),
         Quit => tr("Quit"),
         Up | Down => tr("Move"),
-        Left | Right => tr("Move in a grid, once a card is chosen"),
+        Left | Right => tr("Move in a grid once a card is chosen, or open and close a folder"),
         Top | Bottom => tr("First or last"),
         PageUp | PageDown => tr("A page up or down"),
         Open => tr("Open, or play from here"),

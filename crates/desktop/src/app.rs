@@ -1826,6 +1826,12 @@ enum Keyed {
     Artists(ModelRc<crate::Card>),
     /// A page of sections, top to bottom.
     Sections(SectionsOf, Vec<Section>),
+    /// The genres by name: Enter opens one, and x, X, a and A play or queue it as its menu does.
+    Genres(ModelRc<crate::Card>),
+    /// The decades: Enter opens one.
+    Decades(ModelRc<crate::DecadeLine>),
+    /// The folders' explorer, its tree beside the folder shown ([`folder_key`]).
+    Folders,
 }
 
 /// The pages of sections.
@@ -1943,6 +1949,9 @@ impl Keyed {
             View::Search if m.get_search_picked() == 2 => Keyed::Cards(m.get_search_artists()),
             View::Search if m.get_search_picked() == 3 => Keyed::Cards(m.get_search_playlists()),
             View::Playlists if m.get_shared_playlists().row_count() == 0 => Keyed::Cards(m.get_playlists()),
+            View::Genres => Keyed::Genres(m.get_genres()),
+            View::Decades => Keyed::Decades(m.get_decades()),
+            View::Folders => Keyed::Folders,
             _ => return None,
         })
     }
@@ -1950,8 +1959,11 @@ impl Keyed {
     fn len(&self) -> usize {
         match self {
             Keyed::Songs(_, rows) => rows.row_count(),
-            Keyed::Cards(cards) | Keyed::Artists(cards) => cards.row_count(),
+            Keyed::Cards(cards) | Keyed::Artists(cards) | Keyed::Genres(cards) => cards.row_count(),
+            Keyed::Decades(decades) => decades.row_count(),
             Keyed::Sections(_, sections) => sections.iter().map(|s| s.len).sum(),
+            // Two lists, which `folder_key` reads.
+            Keyed::Folders => 0,
         }
     }
 }
@@ -1962,8 +1974,10 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
     use keys::Action::*;
     let pick = m.global::<crate::KeyPick>();
     let keyed = Keyed::of(m);
-    if let Some(Keyed::Sections(of, sections)) = &keyed {
-        return section_key(m, *of, sections, action);
+    match &keyed {
+        Some(Keyed::Sections(of, sections)) => return section_key(m, *of, sections, action),
+        Some(Keyed::Folders) => return folder_key(m, action),
+        _ => {}
     }
     let len = keyed.as_ref().map_or(0, Keyed::len);
     // A list that changed under it (a filter, a new order) may have fewer rows than the one chosen.
@@ -1975,14 +1989,14 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
         (Unpick, _, Some(_)) => pick.set_at(-1),
         (_, None, _) | (Unpick | Open | Enqueue | PlayNext | PlayAll | ShuffleAll, _, None) => return false,
         // Left and right move along a grid's row once a card is chosen; in a list of songs they seek.
-        (Left | Right, Some(Keyed::Songs(..) | Keyed::Artists(_)), _) | (Left | Right, _, None) => return false,
+        (Left | Right, Some(Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Genres(_) | Keyed::Decades(_)), _) | (Left | Right, _, None) => return false,
         (Up | Down | Left | Right | PageUp | PageDown | Top | Bottom, Some(keyed), at) => {
             if len == 0 {
                 return false;
             }
             let columns = match keyed {
                 Keyed::Cards(_) => pick.get_columns().max(1),
-                Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Sections(..) => 1,
+                Keyed::Songs(..) | Keyed::Artists(_) | Keyed::Sections(..) | Keyed::Genres(_) | Keyed::Decades(_) | Keyed::Folders => 1,
             };
             // A page: the rows the window shows, less one to keep the place.
             let chrome = m.global::<crate::Chrome>();
@@ -2011,6 +2025,8 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
             };
             pick.set_at(to);
         }
+        // A decade has no menu.
+        (Menu, Some(Keyed::Decades(_)), Some(_)) => return false,
         (Menu, _, Some(_)) => ask_menu(m),
         (Open, Some(Keyed::Cards(_)), Some(_)) => pick.set_open_asked(pick.get_open_asked().wrapping_add(1)),
         (Open, Some(Keyed::Artists(cards)), Some(at)) => {
@@ -2021,7 +2037,15 @@ fn list_key(m: &AppWindow, action: keys::Action) -> bool {
                 m.invoke_choose_artist(card.id, card.source);
             }
         }
-        (PlayAll | ShuffleAll | Enqueue | PlayNext, Some(Keyed::Cards(cards) | Keyed::Artists(cards)), Some(at)) => {
+        (Open, Some(Keyed::Genres(genres)), Some(at)) => {
+            let Some(genre) = genres.row_data(at as usize) else { return false };
+            m.invoke_open_genre(genre.id);
+        }
+        (Open, Some(Keyed::Decades(decades)), Some(at)) => {
+            let Some(decade) = decades.row_data(at as usize) else { return false };
+            m.invoke_open_decade(decade.start);
+        }
+        (PlayAll | ShuffleAll | Enqueue | PlayNext, Some(Keyed::Cards(cards) | Keyed::Artists(cards) | Keyed::Genres(cards)), Some(at)) => {
             let Some(card) = cards.row_data(at as usize) else { return false };
             return card_key(m, &card, action);
         }
@@ -2158,6 +2182,128 @@ fn section_act(m: &AppWindow, of: SectionsOf, section: usize, at: usize, action:
             open(card);
         }
         _ => return false,
+    }
+    true
+}
+
+/// Where the keys stand in the folders' explorer (`KeyPick.section`): on its tree, or on the folder shown beside
+/// it, its subfolders and then its songs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FolderPane {
+    Tree = 0,
+    Shown = 1,
+}
+
+/// What a key does in the folders' explorer.
+#[derive(Debug, PartialEq)]
+enum FolderMove {
+    /// Chooses the row of that pane.
+    To(FolderPane, usize),
+    /// Opens or closes the tree's folder at the row.
+    Fold(usize),
+    /// Nothing, but the key is taken: → on a folder with nothing to open is not a seek.
+    Stay,
+}
+
+/// Where `action` leads from row `at` of `pane` (None: nothing chosen there yet) in the folders' explorer: its
+/// `tree`, and the `shown` rows of the folder shown; a page is `page` rows. In the tree → opens a folder and
+/// then steps into it, ← closes it and then steps out to the one holding it, as file managers' trees do; from
+/// the folder shown ← returns to the tree, on the folder shown. None where the key does nothing here (→ beside
+/// the songs seeks, as in any list of them).
+fn folder_step(tree: &[crate::FolderNode], shown: usize, pane: FolderPane, at: Option<usize>, page: usize, action: keys::Action) -> Option<FolderMove> {
+    use keys::Action::*;
+    use FolderPane::*;
+    let len = match pane {
+        Tree => tree.len(),
+        Shown => shown,
+    };
+    let back_to_tree = || FolderMove::To(Tree, tree.iter().position(|n| n.selected).unwrap_or(0));
+    let Some(at) = at else {
+        return match action {
+            Left if pane == Shown && !tree.is_empty() => Some(back_to_tree()),
+            Up | Down | PageUp | PageDown | Top if len > 0 => Some(FolderMove::To(pane, 0)),
+            Bottom if len > 0 => Some(FolderMove::To(pane, len - 1)),
+            _ => None,
+        };
+    };
+    let last = len - 1;
+    Some(match (action, pane) {
+        (Up, _) => FolderMove::To(pane, at.saturating_sub(1)),
+        (Down, _) => FolderMove::To(pane, (at + 1).min(last)),
+        (PageUp, _) => FolderMove::To(pane, at.saturating_sub(page)),
+        (PageDown, _) => FolderMove::To(pane, (at + page).min(last)),
+        (Top, _) => FolderMove::To(pane, 0),
+        (Bottom, _) => FolderMove::To(pane, last),
+        (Right, Tree) => {
+            let node = &tree[at];
+            match (node.has_children, node.expanded) {
+                (true, false) => FolderMove::Fold(at),
+                (true, true) if at < last && tree[at + 1].depth > node.depth => FolderMove::To(Tree, at + 1),
+                _ => FolderMove::Stay,
+            }
+        }
+        (Left, Tree) if tree[at].expanded => FolderMove::Fold(at),
+        (Left, Tree) => tree[..at].iter().rposition(|n| n.depth < tree[at].depth).map_or(FolderMove::Stay, |up| FolderMove::To(Tree, up)),
+        (Left, Shown) if !tree.is_empty() => back_to_tree(),
+        _ => return None,
+    })
+}
+
+/// A key of the folders' explorer ([`folder_step`]): moves what is chosen, or acts on it. Enter on the tree
+/// shows its folder and leads the keys to it, ↓ then choosing its first row; on a subfolder it opens it, on a
+/// song it plays from it.
+fn folder_key(m: &AppWindow, action: keys::Action) -> bool {
+    use keys::Action::*;
+    let pick = m.global::<crate::KeyPick>();
+    let tree: Vec<crate::FolderNode> = m.get_folder_tree().iter().collect();
+    let (children, songs) = (m.get_folder_children(), m.get_folder_songs());
+    let shown = if m.get_folder_chosen().is_empty() { 0 } else { children.row_count() + songs.row_count() };
+    let pane = if pick.get_section() == FolderPane::Shown as i32 { FolderPane::Shown } else { FolderPane::Tree };
+    let len = if pane == FolderPane::Tree { tree.len() } else { shown };
+    let at = usize::try_from(pick.get_at()).ok().filter(|&at| at < len);
+    let folder = |id: SharedString, source: SharedString, title: SharedString| crate::Card { kind: 7, id, source, title, ..Default::default() };
+    match (action, pane, at) {
+        (Star | Menu, _, None) => return playing_song_key(m, action),
+        (Unpick, _, Some(_)) => pick.set_at(-1),
+        (Menu, _, Some(_)) => ask_menu(m),
+        (Open, FolderPane::Tree, Some(at)) => {
+            let node = &tree[at];
+            m.invoke_choose_folder(node.id.clone(), node.source.clone());
+            pick.set_section(FolderPane::Shown as i32);
+            pick.set_at(-1);
+        }
+        (Enqueue | PlayNext | PlayAll | ShuffleAll, FolderPane::Tree, Some(at)) => {
+            let node = &tree[at];
+            return card_key(m, &folder(node.id.clone(), node.source.clone(), node.name.clone()), action);
+        }
+        (Open | Enqueue | PlayNext | PlayAll | ShuffleAll, FolderPane::Shown, Some(at)) if at < children.row_count() => {
+            let Some(child) = children.row_data(at) else { return false };
+            if action != Open {
+                return card_key(m, &folder(child.id, child.source, child.title), action);
+            }
+            m.invoke_open_subfolder(child.id, child.source);
+            pick.set_at(-1);
+        }
+        // X on a song shuffles the folder it is in, as on a page's song.
+        (ShuffleAll, FolderPane::Shown, Some(_)) => {
+            let Some(here) = m.get_folder_crumbs().iter().last() else { return false };
+            return card_key(m, &folder(here.id, here.source, here.name), action);
+        }
+        (Open | Enqueue | PlayNext | PlayAll | Star, FolderPane::Shown, Some(at)) => {
+            let (Some(row), Some(how)) = (songs.row_data(at - children.row_count()), song_how(action)) else { return false };
+            m.invoke_song(6, row.index, row.id, how);
+        }
+        (Open | Enqueue | PlayNext | PlayAll | ShuffleAll | Star | Unpick, _, _) => return false,
+        _ => {
+            let chrome = m.global::<crate::Chrome>();
+            let page = (((chrome.get_window_height() - chrome.get_top_room() - chrome.get_bottom_room()) / 40.0) as usize).saturating_sub(1).max(1);
+            match folder_step(&tree, shown, pane, at, page, action) {
+                Some(FolderMove::To(pane, at)) => choose(m, (pane as usize, at)),
+                Some(FolderMove::Fold(at)) => m.invoke_toggle_folder(tree[at].id.clone(), tree[at].source.clone()),
+                Some(FolderMove::Stay) => {}
+                None => return false,
+            }
+        }
     }
     true
 }
@@ -10914,6 +11060,124 @@ pub(crate) mod tests {
         settled(&ui);
         let last = middle(&ui, "Artist 40").expect("the last is drawn");
         assert!(last.1 > 0.0 && last.1 < 820.0, "in the window: {last:?}");
+    }
+
+    /// The genres and the decades: the keys move down them, Enter opens one, and x plays a genre as its menu does;
+    /// the last comes into view. A decade has no menu, and ← seeks beside them as beside songs.
+    #[test]
+    fn the_keys_move_through_genres_and_decades() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_open_genre(move |id| seen.borrow_mut().push(format!("genre {id}")));
+        let seen = heard.clone();
+        ui.on_open_decade(move |start| seen.borrow_mut().push(format!("decade {start}")));
+        let seen = heard.clone();
+        ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
+        ui.set_genres(cards((1..=60).map(|n| Card { title: format!("Genre {n}").into(), id: format!("g{n}").into(), kind: 6, ..Default::default() })));
+        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { start: 2010, name: "2010s".into(), count: 2 }])));
+        ui.set_view(View::Genres);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], "x");
+        assert_eq!(*heard.borrow(), ["genre g2", "play 6 g2 false"]);
+        chord(&ui, &[], Key::End);
+        keep_shot(&settled(&ui), "keys-genres");
+        let last = middle(&ui, "Genre 60").expect("the last is drawn");
+        assert!(last.1 > 0.0 && last.1 < 820.0, "in the window: {last:?}");
+
+        heard.borrow_mut().clear();
+        ui.set_view(View::Decades);
+        ui.global::<crate::KeyPick>().set_at(-1);
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], "m");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!(*heard.borrow(), ["decade 2010", "seek -5000"]);
+    }
+
+    /// The folders' tree: → opens a folder and then steps into it, ← closes it and then steps out; the folder
+    /// shown beside it lists its subfolders and then its songs, ← leading back to the tree.
+    #[test]
+    fn folder_step_moves_in_a_tree() {
+        use keys::Action::*;
+        use FolderPane::*;
+        let node = |depth, has_children, expanded, selected| crate::FolderNode { depth, has_children, expanded, selected, ..Default::default() };
+        // A (open) holding A1 (closed, with subfolders) and A2; then B.
+        let tree = [node(0, true, true, false), node(1, true, false, true), node(1, false, false, false), node(0, false, false, false)];
+        let step = |pane, at, action| folder_step(&tree, 3, pane, at, 2, action);
+        assert_eq!(step(Tree, None, Down), Some(FolderMove::To(Tree, 0)));
+        assert_eq!(step(Tree, Some(0), Right), Some(FolderMove::To(Tree, 1)), "into the open folder");
+        assert_eq!(step(Tree, Some(1), Right), Some(FolderMove::Fold(1)), "a closed one opens");
+        assert_eq!(step(Tree, Some(2), Right), Some(FolderMove::Stay), "nothing to open, and no seek");
+        assert_eq!(step(Tree, Some(2), Left), Some(FolderMove::To(Tree, 0)), "out to the one holding it");
+        assert_eq!(step(Tree, Some(0), Left), Some(FolderMove::Fold(0)), "an open one closes");
+        assert_eq!(step(Tree, Some(3), Left), Some(FolderMove::Stay), "a top folder, closed");
+        assert_eq!(step(Tree, Some(3), Down), Some(FolderMove::To(Tree, 3)), "the last stays");
+        assert_eq!(step(Tree, Some(0), PageDown), Some(FolderMove::To(Tree, 2)));
+        assert_eq!(step(Shown, None, Down), Some(FolderMove::To(Shown, 0)));
+        assert_eq!(step(Shown, Some(2), Bottom), Some(FolderMove::To(Shown, 2)));
+        assert_eq!(step(Shown, Some(1), Left), Some(FolderMove::To(Tree, 1)), "back to the folder shown");
+        assert_eq!(step(Shown, None, Left), Some(FolderMove::To(Tree, 1)));
+        assert_eq!(step(Shown, Some(1), Right), None, "a seek, as beside songs");
+        assert_eq!(folder_step(&tree, 0, Shown, None, 2, Down), None, "the folder shown has nothing yet");
+    }
+
+    /// The folders' explorer with the keys: ↓ into the tree, → opens a folder, Enter shows it and leads the
+    /// keys to it, where Enter opens a subfolder or plays a song, and ← returns to the tree.
+    #[test]
+    fn the_keys_move_through_folders() {
+        use slint::platform::Key;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let heard = heard(&ui);
+        let seen = heard.clone();
+        ui.on_toggle_folder(move |id, _| seen.borrow_mut().push(format!("fold {id}")));
+        let seen = heard.clone();
+        ui.on_choose_folder(move |id, _| seen.borrow_mut().push(format!("choose {id}")));
+        let seen = heard.clone();
+        ui.on_open_subfolder(move |id, _| seen.borrow_mut().push(format!("open {id}")));
+        let seen = heard.clone();
+        ui.on_song(move |list, at, _, how| seen.borrow_mut().push(format!("song {list} {at} {how}")));
+        let node = |id: &str, depth, has_children, expanded| crate::FolderNode { id: id.into(), name: id.into(), depth, has_children, expanded, ..Default::default() };
+        let tree = |nodes: Vec<crate::FolderNode>| ModelRc::new(VecModel::from(nodes));
+        ui.set_folder_tree(tree(vec![node("A", 0, true, false), node("B", 0, false, false)]));
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::RightArrow);
+        // The app opens A beside its subfolder.
+        ui.set_folder_tree(tree(vec![node("A", 0, true, true), node("A1", 1, false, false), node("B", 0, false, false)]));
+        chord(&ui, &[], Key::RightArrow);
+        chord(&ui, &[], Key::Return);
+        ui.set_folder_tree(tree(vec![node("A", 0, true, true), crate::FolderNode { selected: true, ..node("A1", 1, false, false) }, node("B", 0, false, false)]));
+        ui.set_folder_chosen("A1".into());
+        ui.set_folder_children(cards(std::iter::once(Card { id: "A1a".into(), title: "A1a".into(), ..Default::default() })));
+        ui.set_folder_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        settled(&ui);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        chord(&ui, &[], Key::DownArrow);
+        keep_shot(&settled(&ui), "keys-folders-song");
+        chord(&ui, &[], Key::Return);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::UpArrow);
+        chord(&ui, &[], Key::Return);
+        assert_eq!(*heard.borrow(), ["fold A", "choose A1", "song 6 1 -1", "open A1a"]);
+        chord(&ui, &[], Key::LeftArrow);
+        let pick = ui.global::<crate::KeyPick>();
+        assert_eq!((pick.get_section(), pick.get_at()), (0, 1), "back on the folder shown in the tree");
+        keep_shot(&settled(&ui), "keys-folders-tree");
+        chord(&ui, &[], Key::LeftArrow);
+        assert_eq!(pick.get_at(), 0, "out to A");
     }
 
     #[test]
