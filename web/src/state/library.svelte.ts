@@ -145,7 +145,7 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
 type CollectionOrder = { name: string; reversed: boolean; way: string; all: string[] };
 
 /** Read the order and rows together, keeping the previous rows while the order changes. */
-export function collections<T>(top: "all" | "playlists", kind: "library" | "playlists", rows: (order: CollectionOrder) => Promise<T[]>) {
+export function collections<T>(top: "all" | "playlists" | "genres", kind: "library" | "playlists" | "genres", rows: (order: CollectionOrder) => Promise<T[]>) {
   let order = $state.raw<CollectionOrder>();
   const menu = async (name?: string): Promise<CollectionOrder> => JSON.parse(await ask<string>("collection_order", kind, name));
   const page = reading(top, () => kind, async () => {
