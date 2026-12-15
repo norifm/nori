@@ -86,9 +86,6 @@ jobs:
       - name: Install Rosetta for Intel tests
         if: runner.os == 'macOS' && runner.arch == 'ARM64' && matrix.platform == 'macos-x86_64'
         run: sudo softwareupdate --install-rosetta --agree-to-license
-      - name: Install Inno Setup
-        if: runner.os == 'Windows'
-        run: choco install innosetup --version=6.5.4 -y --no-progress
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
