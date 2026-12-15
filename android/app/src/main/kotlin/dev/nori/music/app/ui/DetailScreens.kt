@@ -324,7 +324,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
         title = album.name,
         subtitle = album.artist,
         onSubtitle = album.artistId?.let { a ->
-            { nav.artist(a, Artist(a, album.artist, album.coverArt, null, 0u, false, false)) }
+            { nav.artist(a, Artist(a, album.artist, album.coverArt, null, 0u, false, isExternal = false)) }
         },
         // Play and shuffle wait for the songs: pressing them with an empty list would queue nothing.
         // The row itself is reserved ([awaitingPlay]) so the page does not reflow when they land.

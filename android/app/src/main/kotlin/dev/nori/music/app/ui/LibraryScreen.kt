@@ -676,7 +676,7 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
                     Modifier.fillMaxWidth().then(
                         if (artist != null) Modifier.combinedClickable(
                             onClick = { nav.artist(artist) },
-                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, first.isExternal))) },
+                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, isExternal = first.isExternal))) },
                         ) else Modifier,
                     )
                         .padding(horizontal = Space.gutter).padding(bottom = 12.dp),
@@ -877,7 +877,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
     val from = rememberOrigin(OriginKind.FOLDER, id, source)
     val find by vm.find.collectAsStateWithLifecycle()
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { (d, folders, rows) ->
-        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, false) }
+        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, isExternal = false) }
         val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(self)) }
         val songs = rememberSealed(d.songs, actions)
         val scroll = rememberLazyListState()

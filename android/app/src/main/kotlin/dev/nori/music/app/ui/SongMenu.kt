@@ -157,7 +157,7 @@ fun SongMenu(
                     when (a) {
                         is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, source = song.source)
                         // The song's own cover stands in for a lone artist's until their page has one.
-                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, Artist(a.id, a.name, song.coverArt.takeIf { song.artists.size <= 1 }, null, 0u, false, false, song.source))
+                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, Artist(a.id, a.name, song.coverArt.takeIf { song.artists.size <= 1 }, null, 0u, false, isExternal = false, source = song.source))
                         else -> Unit
                     }
                     onDismiss()

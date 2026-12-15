@@ -184,6 +184,12 @@ pub struct Song {
     pub user_rating: u8,
     #[serde(deserialize_with = "flag")]
     pub starred: bool,
+    /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
+    /// favorites, a favorite kept here); None where it does not, as for a star of this session the
+    /// source has yet to list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
     pub is_external: bool,
     pub replay_gain: Option<ReplayGain>,
@@ -446,6 +452,12 @@ pub struct Album {
     pub genre: Option<String>,
     #[serde(deserialize_with = "flag")]
     pub starred: bool,
+    /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
+    /// favorites, a favorite kept here); None where it does not, as for a star of this session the
+    /// source has yet to list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
     pub is_external: bool,
     /// OpenSubsonic: "Album", "EP", "Single", "Compilation", "Live", ... Empty on older servers.
@@ -548,6 +560,12 @@ pub struct Artist {
     pub album_count: Option<u32>,
     #[serde(deserialize_with = "flag")]
     pub starred: bool,
+    /// When it was starred, in milliseconds since the epoch, where the source says (a Subsonic server's
+    /// favorites, a favorite kept here); None where it does not, as for a star of this session the
+    /// source has yet to list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub starred_at: Option<i64>,
     /// Set by octo-fiesta for provider items that are not in the library yet.
     pub is_external: bool,
     /// The profile's other source it comes from, by that source's saved id; None for the profile's

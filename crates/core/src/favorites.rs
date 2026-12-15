@@ -68,15 +68,15 @@ impl Core {
         Ok(())
     }
 
-    /// The favorites kept here, the newest sealed first, each marked starred.
+    /// The favorites kept here, the newest sealed first, each marked starred when it was sealed.
     fn favorites_here(&self) -> Result<Starred> {
         let rows = favorites::favorites(&self.db.lock())?;
         let mut kept = Starred::default();
         for f in rows {
             match f.kind {
-                ItemKind::Song => kept.songs.extend(serde_json::from_str(&f.record).ok().map(|s| Song { starred: true, ..s })),
-                ItemKind::Album => kept.albums.extend(serde_json::from_str(&f.record).ok().map(|a| Album { starred: true, ..a })),
-                ItemKind::Artist => kept.artists.extend(serde_json::from_str(&f.record).ok().map(|a| Artist { starred: true, ..a })),
+                ItemKind::Song => kept.songs.extend(serde_json::from_str(&f.record).ok().map(|s| Song { starred: true, starred_at: Some(f.sealed_ms), ..s })),
+                ItemKind::Album => kept.albums.extend(serde_json::from_str(&f.record).ok().map(|a| Album { starred: true, starred_at: Some(f.sealed_ms), ..a })),
+                ItemKind::Artist => kept.artists.extend(serde_json::from_str(&f.record).ok().map(|a| Artist { starred: true, starred_at: Some(f.sealed_ms), ..a })),
             }
         }
         Ok(kept)
