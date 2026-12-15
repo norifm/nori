@@ -265,10 +265,11 @@ pub const BINDINGS: &[Binding] = &[
     b(View, Settings, true, keys![primary(",")]),
     b(View, Back, true, if MAC { keys![primary("["), named(Key::Backspace, NONE), named(Key::Escape, NONE)] } else { keys![named(Key::LeftArrow, ALT), named(Key::Backspace, NONE), named(Key::Escape, NONE)] }),
     b(View, Forward, false, if MAC { keys![primary("]")] } else { keys![named(Key::RightArrow, ALT)] }),
-    b(View, Queue, true, keys![primary("u"), bare("Q")]),
-    b(View, Lyrics, true, keys![primary("l"), bare("L")]),
+    // The terminal has only the capitals (its q quits); here the lowercase keys are free too.
+    b(View, Queue, true, keys![primary("u"), bare("q"), bare("Q")]),
+    b(View, Lyrics, true, keys![primary("l"), bare("l"), bare("L")]),
     // The terminal's key for its devices panel is C too.
-    b(View, Devices, true, keys![primary("d"), bare("C")]),
+    b(View, Devices, true, keys![primary("d"), bare("c"), bare("C")]),
     b(View, NowPlaying, true, keys![Chord { key: Press::Char("f"), mods: PRIMARY_SHIFT }, bare("F")]),
     b(View, Shortcuts, true, keys![named(Key::F1, NONE), primary("/"), bare("?")]),
     b(View, Quit, true, keys![primary("q")]),
@@ -417,7 +418,8 @@ mod tests {
         assert_eq!(action("?", SHIFT, false), Some(Shortcuts));
         assert_eq!(action("F", SHIFT, false), Some(NowPlaying));
         assert_eq!(action("C", SHIFT, false), Some(Devices));
-        assert_eq!(action("c", NONE, false), None);
+        assert_eq!(action("c", NONE, false), Some(Devices), "lowercase too");
+        assert_eq!(action("q", NONE, true), None, "typed into a field");
         assert_eq!(action("d", PRIMARY, true), (!MAC).then_some(Devices));
         assert_eq!(action("f", NONE, false), None);
         assert_eq!(action("+", SHIFT, false), Some(VolumeUp));
