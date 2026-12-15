@@ -295,7 +295,7 @@ impl Client {
         } else if reversed {
             each(Page::Albums { v: self.core.albums_indexed(sort, reversed, offset, size)? });
         } else {
-            self.read_each(Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None }, each).await?;
+            self.read_each_album_grid(Read::AlbumList { kind: sort, size: size as i32, offset: offset as i32, genre: None }, each).await?;
         }
         Ok(())
     }

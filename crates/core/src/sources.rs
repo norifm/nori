@@ -279,6 +279,14 @@ fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
     })
 }
 
+/// A source's page of an album list shown as it was kept, though stale: the source (its place among the
+/// list's sources, the profile's own first), the read, and the kept page's digest.
+struct StalePage {
+    at: usize,
+    read: Read,
+    digest: Option<u64>,
+}
+
 /// `read` as a list of albums read a page at a time: its first page, the page asked, and its size.
 fn album_pages(read: &Read) -> Option<(Read, usize, usize)> {
     let at = |offset: i32, size: i32| (offset.max(0) as usize, size.max(0) as usize);
@@ -318,22 +326,38 @@ impl Client {
 
     /// A page of a list of albums across the sources ([`ListMerge`]): each source read on from where the
     /// list's earlier pages left it, in the list's order. The first page starts the list anew. An error
-    /// only when the page is empty and a source failed.
+    /// only when the page is empty and a source failed. With `kept_first`, a source's page kept but
+    /// stale is read as it is, and comes back among the pages to ask for again
+    /// ([`Client::albums_refreshed`]).
     /// Boxed: a source's read may come back here.
-    fn albums_merged(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> futures_util::future::BoxFuture<'_, NetResult<Page>> {
-        Box::pin(self.albums_merged_now(first, offset, size, others))
+    fn albums_merged(&self, first: Read, offset: usize, size: usize, others: &[(String, Arc<Client>)], kept_first: bool) -> futures_util::future::BoxFuture<'_, NetResult<(Page, Vec<StalePage>)>> {
+        let others = others.to_vec();
+        Box::pin(async move { self.albums_merged_now(first, offset, size, &others, kept_first).await })
     }
 
-    async fn albums_merged_now(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> NetResult<Page> {
+    async fn albums_merged_now(&self, first: Read, offset: usize, size: usize, others: &[(String, Arc<Client>)], kept_first: bool) -> NetResult<(Page, Vec<StalePage>)> {
         let key = kept_as(&first).map(|(k, _)| k).unwrap_or_default();
         let order = list_order(&first);
         let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
         let kept = if offset == 0 { None } else { self.core.album_lists.lock().remove(&key) };
         let mut list = kept.unwrap_or_else(|| ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), order));
         let mut failed = None;
+        let mut stale = Vec::new();
         while let Some((at, from)) = list.wants(offset + size) {
             let (id, c) = lanes[at];
-            let albums = match c.cached_or_fetched(from_offset(&first, from)).await {
+            let read = from_offset(&first, from);
+            let read = match c.read_stored(read.clone()) {
+                Ok(stored) if stored.page.is_some() && (stored.fresh || kept_first) => {
+                    if !stored.fresh {
+                        stale.push(StalePage { at, read, digest: stored.digest });
+                    }
+                    Ok(stored.page)
+                }
+                // `Client::cached_or_fetched`, the kept page read already.
+                Ok(stored) => c.read_refresh(read, stored.digest).await.map(|page| page.or(stored.page)),
+                Err(e) => Err(e),
+            };
+            let albums = match read {
                 Ok(page) => page.map(|p| match id {
                     Some(id) => stamped(p, id),
                     None => p,
@@ -349,15 +373,46 @@ impl Client {
         self.core.album_lists.lock().insert(key, list);
         match failed {
             Some(e) if page.is_empty() => Err(e),
-            _ => Ok(Page::Albums { v: page }),
+            _ => Ok((Page::Albums { v: page }, stale)),
         }
+    }
+
+    /// The `stale` pages of an album list asked for again, kept for the next time the list opens. One page
+    /// at a time across the profile: a client reads a whole list a page after another, each asking only
+    /// once the one before was shown, and the sources are asked no more at once than when each page waited.
+    async fn albums_refreshed(&self, stale: Vec<StalePage>, others: &[(String, Arc<Client>)]) {
+        if stale.is_empty() {
+            return;
+        }
+        let _turn = self.core.album_refreshes.lock().await;
+        for StalePage { at, read, digest } in stale {
+            let c = match at {
+                0 => self,
+                at => &*others[at - 1].1,
+            };
+            // Failing, the kept page stays, as it would have shown.
+            let _ = c.read_refresh(read, digest).await;
+        }
+    }
+
+    /// [`Client::read_each`] of a page of the album grid ([`Client::read_album_grid`]). Across sources,
+    /// what each one keeps shows at once, though stale, and the stale pages are asked for again after,
+    /// for the next time the grid opens: shown again now, a page would move the pages read after it.
+    /// Elsewhere (Home's shelves, the car) a list across sources waits for its stale pages.
+    pub(crate) async fn read_each_album_grid(&self, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
+        let others = self.others_for(&read);
+        let Some((first, offset, size)) = album_pages(&read).filter(|_| !others.is_empty()) else { return self.read_each(read, each).await };
+        let (page, stale) = self.albums_merged(first, offset, size, &others, true).await?;
+        each(page);
+        self.albums_refreshed(stale, &others).await;
+        Ok(())
     }
 
     /// [`Client::read_each`] over every source of a list read: the pages kept, merged, then the merged
     /// pages once a source answered anew. An error only when no source has anything to show.
     pub(crate) async fn read_each_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut each: impl FnMut(Page)) -> NetResult<()> {
         if let Some((first, offset, size)) = album_pages(&read) {
-            each(self.albums_merged(first, offset, size, others).await?);
+            each(self.albums_merged(first, offset, size, &others, false).await?.0);
             return Ok(());
         }
         let mut latest: Vec<Option<Sourced<Page>>> = Vec::new();
@@ -405,7 +460,7 @@ impl Client {
     pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut preview: Option<impl FnMut(Page)>) -> NetResult<Page> {
         use futures_util::{future::{select, Either}, StreamExt};
         if let Some((first, offset, size)) = album_pages(&read) {
-            return self.albums_merged(first, offset, size, others).await;
+            return Ok(self.albums_merged(first, offset, size, &others, false).await?.0);
         }
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
         let mut answers = Vec::new();
@@ -1083,6 +1138,56 @@ pub(crate) mod tests {
         assert_eq!(page(4), [yt("Fakes")]);
         let asked: Vec<bool> = wire.asked().iter().map(|u| u.contains("offset=2")).collect();
         assert_eq!(asked, [false, true], "the server asked for its first page, then on from where it stopped: {:?}", wire.asked());
+    }
+
+    /// The album grid across sources shows what each source keeps at once, though stale, and asks for the
+    /// stale pages again after: the next time the grid opens, it shows what the server answered. Other
+    /// reads of the list (Home's shelves, the car) still wait for it.
+    #[test]
+    fn album_grids_show_kept_pages_then_ask_again() {
+        let (c, wire) = merged();
+        let albums = |names: &[(&str, &str)]| {
+            let v: Vec<String> = names.iter().map(|(id, name)| format!(r#"{{"id":"{id}","name":"{name}","artist":"Ann"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, v.join(","))
+        };
+        let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: 0, genre: None };
+        let names = |pages: &mut Vec<Vec<String>>, p: Page| if let Page::Albums { v } = p { pages.push(v.into_iter().map(|a| a.name).collect()) };
+        let shown = || {
+            let mut pages = Vec::new();
+            block(c.read_each_album_grid(read.clone(), |p| names(&mut pages, p))).unwrap();
+            pages
+        };
+        // An hour passes: what is kept, in memory and on disk, is stale.
+        const HOUR_MS: i64 = 60 * 60 * 1000;
+        let aged = || {
+            c.core.kept.lock().values_mut().for_each(|k| k.at -= HOUR_MS);
+            c.core.db.lock().execute("UPDATE cache SET ts = ts - ?1", [HOUR_MS]).unwrap();
+        };
+        wire.answer(&albums(&[("a1", "Alpha"), ("a2", "Delta")]));
+        assert_eq!(shown(), [["Alpha", "Bravo"]], "nothing kept: the server's answer");
+        assert_eq!(wire.asked().len(), 1);
+        assert_eq!(shown(), [["Alpha", "Bravo"]], "kept and fresh");
+        assert_eq!(wire.asked().len(), 1, "fresh: the server is not asked");
+
+        aged();
+        wire.answer(&albums(&[("a0", "Aleph"), ("a1", "Alpha")]));
+        assert_eq!(shown(), [["Alpha", "Bravo"]], "stale: what is kept, once");
+        assert_eq!(wire.asked().len(), 2, "then the server asked again");
+        assert_eq!(shown(), [["Aleph", "Alpha"]], "its answer the next time");
+        assert_eq!(wire.asked().len(), 2);
+
+        // Read otherwise, the list still waits for the server.
+        aged();
+        wire.answer(&albums(&[("a1", "Alpha")]));
+        let mut pages = Vec::new();
+        block(c.read_each(read.clone(), |p| names(&mut pages, p))).unwrap();
+        assert_eq!(pages, [["Alpha", "Bravo"]], "a shelf: the server's answer");
+        assert_eq!(wire.asked().len(), 3);
+        aged();
+        wire.answer(&albums(&[("a0", "Aleph")]));
+        let Page::Albums { v } = block(c.read_now(read.clone())).unwrap() else { panic!("albums") };
+        assert_eq!(v.into_iter().map(|a| a.name).collect::<Vec<_>>(), ["Aleph", "Bravo"], "read whole: the server's answer");
+        assert_eq!(wire.asked().len(), 4);
     }
 
     /// A profile of several sources has one Home, from what is kept: its rows across every source, the
