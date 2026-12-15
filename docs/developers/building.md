@@ -794,12 +794,19 @@ The repository exposes a Nix flake at `flake.nix` backed by derivations in `pack
 - `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds. Its
   sccache is 0.21, since nixpkgs' 0.19 can't cache the workspace crates, and on Linux it links with lld, as
   rustup's Rust does, instead of nixpkgs' GNU ld.
+- `devShells.<system>.android` (not on Linux arm64, which has no NDK): the default shell plus what builds,
+  tests and runs the Android app: the SDK and NDK as CI pins them, the emulator with the image
+  `tools/test-avd.sh` uses, JDK 21, `cargo-ndk`, `scrcpy`, and nixpkgs' Rust release from rust-overlay with
+  the Android targets. It accepts the Android SDK license. Gradle uses the SDK's `aapt2`, since the one it
+  downloads doesn't run on NixOS. The [README](../../README.md#try-the-android-app) shows the app on the
+  emulator.
 
 ```sh
 nix run github:norifm/nori                       # run the desktop app
 nix run github:norifm/nori#nori-cli              # run the terminal app
 nix build .#nori-desktop .#nori-cli              # build both packages locally
 nix develop                                      # enter the development shell
+nix develop .#android -c ./gradlew :app:assembleDebug :app:testDebugUnitTest -PrustTargets=x86_64
 nix flake check                                  # build and run install checks
 ```
 

@@ -64,7 +64,40 @@ cargo run --release -p nori-cli                   # terminal
 tools/check.sh android -PrustTargets=arm64-v8a    # debug Android APK
 ```
 
-See [Building](docs/developers/building.md) for web and iPod builds and
+### Try the Android app
+
+`nix develop .#android` has the SDK, the NDK, the emulator and the rest; without Nix, install the
+[Android prerequisites](docs/developers/building.md#prerequisites). This runs the app on a test emulator:
+
+```sh
+nix develop .#android
+tools/test-avd.sh nori-test          # once: makes the test emulator, replacing one of that name
+tools/emulator.sh nori-test 5554     # boots it, without a window
+export ANDROID_SERIAL=emulator-5554
+tools/check.sh android               # builds the debug APK for the emulator
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+tools/app.sh launch
+scrcpy                               # shows the emulator in a window
+```
+
+On a phone, turn on USB debugging, find it with `adb devices`, set `ANDROID_SERIAL` to it and build
+with `tools/check.sh android -PrustTargets=arm64-v8a`. To browse a test library, run
+`tools/dev-server.sh` and sign in to `http://10.0.2.2:4533` (from a phone, your computer's address)
+as `admin` with password `admin`.
+
+### Try the web client
+
+```sh
+nix develop
+web/build.sh                         # later builds: --shell after a Svelte edit, --check for Rust
+tools/dev-server.sh                  # the test library, on port 4533
+python3 web/serve.py                 # leave it running and open http://localhost:8080
+```
+
+Choose **OpenSubsonic**: the page's own address is filled in, and the development server passes it on to
+the test library. Sign in as `admin` with password `admin`.
+
+See [Building](docs/developers/building.md) for the iPod build and the details of each client, and
 [Testing](docs/developers/testing.md) for the checks to run before submitting a change.
 
 ## Docs
