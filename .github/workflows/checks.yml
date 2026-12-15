@@ -293,8 +293,8 @@ jobs:
           done
           # Keep one feature set for the windows crate.
           .github/actions/nextest.sh --locked --build-jobs 4 --test-threads 4 \
-            "${flags[@]}" -p nori-mpris -p nori-host -p nori-plugins --lib \
-            -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
+            "${flags[@]}" -p nori-mpris -p nori-host -p nori-plugins -p nori-output-cpal --lib \
+            -E 'package(nori-output-cpal) | package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
   web:
     needs: changes

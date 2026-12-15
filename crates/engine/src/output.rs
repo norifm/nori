@@ -747,6 +747,7 @@ enum Card {
 /// An open device and the ring it pulls.
 struct Open {
     ring: Arc<Ring>,
+    warned_underrun: bool,
     /// What it gave, and what it was asked for (it may have given something else).
     device: OutputFormat,
     asked: OutputFormat,
@@ -1021,7 +1022,16 @@ impl RingTrack {
     }
 
     pub(crate) fn take_warning(&mut self) -> Option<String> {
-        self.output.take_warning()
+        if let Some(message) = self.output.take_warning() {
+            return Some(message);
+        }
+        // A single stall can cause many short pulls. Report the first one per ring on the engine thread.
+        let o = self.open_card_mut()?;
+        if !o.warned_underrun && o.ring.underruns.load(Ordering::Relaxed) > 0 {
+            o.warned_underrun = true;
+            return Some("the playback buffer ran out of music, the output filled the gap with silence".into());
+        }
+        None
     }
 
     /// Why the device failed, once: it would not open, or stopped and would not reopen.
@@ -1181,7 +1191,7 @@ impl Track for RingTrack {
             });
             match opened {
                 Ok((device, ring)) => {
-                    self.card = Card::Open(Open { ring, device, asked: want, float: self.float_on, format, resampler: None, untold: None, lead });
+                    self.card = Card::Open(Open { ring, warned_underrun: false, device, asked: want, float: self.float_on, format, resampler: None, untold: None, lead });
                     self.base = 0;
                     if self.playing {
                         self.output.resume();
@@ -1800,6 +1810,24 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         puller.join().expect("the puller saw only whole samples");
+    }
+
+    #[test]
+    fn a_dry_ring_warns_once_and_recovers() {
+        let (mut t, mut f, _) = by_hand();
+        let mut out = [0.0; 100];
+        assert_eq!(f.pull(&mut out), 0);
+        assert_eq!(t.take_warning(), None, "before the first write");
+        t.write(&pcm(&[16384; 60]), 60.0);
+        assert_eq!(f.pull(&mut out), 60);
+        assert!(out[60..].iter().all(|&s| s == 0.0));
+        assert!(t.take_warning().unwrap().contains("ran out of music"));
+        assert_eq!(f.pull(&mut out), 0);
+        assert_eq!(t.take_warning(), None);
+        assert_eq!(t.underruns(), 2);
+        t.write(&pcm(&[8192; 100]), 100.0);
+        assert_eq!(f.pull(&mut out), 100);
+        assert!(out.iter().all(|&s| s == 0.25));
     }
 
     #[test]
