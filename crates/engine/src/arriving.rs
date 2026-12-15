@@ -421,6 +421,11 @@ impl Turned {
 
 /// Keep background analysis below playback and interactive work.
 pub(crate) fn lower_priority() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: PRIO_DARWIN_THREAD with 0 affects only this dedicated analysis worker.
+    unsafe {
+        libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
