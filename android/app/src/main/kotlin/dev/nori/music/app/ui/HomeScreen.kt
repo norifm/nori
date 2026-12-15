@@ -248,18 +248,20 @@ private fun androidx.compose.foundation.layout.BoxScope.RefreshMark(state: PullT
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.shelf(
+/** A shelf of album prints under its [title], which opens the whole row ([more], else Home's row [route]). */
+internal fun androidx.compose.foundation.lazy.LazyListScope.shelf(
     title: String,
     albums: List<Album>,
-    vm: HomeViewModel,
+    vm: dev.nori.music.app.vm.NoriViewModel,
     route: String,
     key: String = route,
     first: Boolean = false,
+    more: (() -> Unit)? = null,
 ) {
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
+            SectionTitle(title, onMore = more ?: { nav.homeRow(route, (vm as? HomeViewModel)?.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
             }
@@ -268,18 +270,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.shelf(
 }
 
 /** Playlists laid out as the albums are, so a shelf of them reads as the same kind of thing. */
-private fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
+internal fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
     title: String,
     playlists: List<dev.nori.music.ffi.model.Playlist>,
-    vm: HomeViewModel,
+    vm: dev.nori.music.app.vm.NoriViewModel,
     route: String,
     key: String = route,
     first: Boolean = false,
+    more: (() -> Unit)? = null,
 ) {
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
+            SectionTitle(title, onMore = more ?: { nav.homeRow(route, (vm as? HomeViewModel)?.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
@@ -335,23 +338,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songShelf(
 }
 
 /** Songs as rows, three to a column, the columns scrolled sideways; the next one shows at the edge. */
-private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
+internal fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
     title: String,
     songs: List<dev.nori.music.ffi.model.Song>,
-    vm: HomeViewModel,
+    vm: dev.nori.music.app.vm.NoriViewModel,
     actions: dev.nori.music.app.vm.ActionsViewModel,
     /** The shelf: the songs played from it are its queue. */
     from: dev.nori.music.ffi.model.PageOrigin,
     route: String,
     key: String = route,
     first: Boolean = false,
+    more: (() -> Unit)? = null,
 ) {
     item(key = key, contentType = "song-columns") {
         val menu = LocalSongMenu.current
         val nav = LocalNav.current
         val width = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - Space.gutter * 2 - COLUMN_PEEK).coerceAtMost(COLUMN_MAX)
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
+            SectionTitle(title, onMore = more ?: { nav.homeRow(route, (vm as? HomeViewModel)?.filteredShelf(route)) }, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 itemsIndexed(songs.chunked(SONGS_PER_COLUMN), contentType = { _, _ -> "song-column" }) { c, column ->
                     Column(Modifier.width(width)) {

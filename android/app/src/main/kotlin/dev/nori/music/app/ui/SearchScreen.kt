@@ -348,7 +348,7 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
 
 /** The tile a genre is browsed from: its name in Literata on the surface, a cover of its songs running into the paper at the end. */
 @Composable
-private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, onClick: () -> Unit, modifier: Modifier) {
+internal fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, onClick: () -> Unit, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     androidx.compose.material3.Surface(onClick, modifier.height(GENRE_TILE), shape = TileShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, border = hairlineBorder()) {
         androidx.compose.foundation.layout.Box {

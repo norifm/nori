@@ -229,6 +229,9 @@ class Library(
         if (lifted { c.mixFavouritesRefresh(stored.digest) }) emit(Unit)
     }.flowOn(Dispatchers.IO)
     fun genres(): Flow<List<Genre>> = cached(Read.GenreList) { (it as Page.Genres).v }
+
+    /** Each page of a [read] the core chose and takes back whole, such as the All page's (`library_overview_reads`). */
+    fun pages(read: Read): Flow<Page> = cached(read) { it }
     fun radio(): Flow<List<RadioStation>> = cached(Read.RadioList) { (it as Page.Stations).v }
 
     /**

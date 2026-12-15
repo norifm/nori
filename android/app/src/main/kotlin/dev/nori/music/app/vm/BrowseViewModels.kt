@@ -7,7 +7,11 @@ import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.GenreSort
 import dev.nori.music.ffi.library.LibraryFacets
 import dev.nori.music.ffi.library.LibraryFilter
-import dev.nori.music.ffi.library.LibraryRow
+import dev.nori.music.ffi.library.LibraryShelf
+import dev.nori.music.ffi.library.librarySortDirection
+import dev.nori.music.ffi.Page
+import dev.nori.music.ffi.Read
+import kotlinx.coroutines.flow.Flow
 import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.library.albumSortKept
 import dev.nori.music.ffi.library.albumSortSaved
@@ -728,36 +732,70 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
 }
 
 /**
- * The Library's All list: the account's playlists and favorites as one list (the core's
- * `library_list`), the pinned on top. Read again on every star, playlist change and pin.
+ * The Library's All page: a shelf for each section the profile offers, the head of that section in the
+ * page's one order (the core's `library_overview`). The core says which pages the shelves take
+ * (`library_overview_reads`); each is read stored first, then from the server, and the shelves are made
+ * again as each arrives.
  */
 class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
     val sorts = librarySorts()
     private val picked = MutableStateFlow(nori.settings.value.listPrefs.let { prefs ->
-        SortPick(sorts.indexOf(librarySortSaved(prefs)).toUInt(), sortReversedSaved(prefs, SortedList.LIBRARY))
+        val sort = librarySortSaved(prefs)
+        // A shuffle has no way to turn around, whatever was kept from the order before.
+        SortPick(sorts.indexOf(sort).coerceAtLeast(0).toUInt(), sortReversedSaved(prefs, SortedList.LIBRARY) && librarySortDirection(sort) != SortDirection.SHUFFLED)
     })
     val order: StateFlow<SortPick> = picked
 
+    /**
+     * Random's shuffle: one per opening of the page (this view model lives as long as the Library tab does),
+     * so a star, a refresh or a page arriving leaves the shelves in place.
+     */
+    private val seed = kotlin.random.Random.nextLong().toULong()
+
     fun pick(index: Int) {
-        val next = sortPicked(picked.value, index.toUInt(), true)
+        val sort = sorts[index]
+        val next = sortPicked(picked.value, index.toUInt(), librarySortDirection(sort) != SortDirection.SHUFFLED)
         picked.value = next
-        val kept = librarySortKept(sorts[index])
+        val kept = librarySortKept(sort)
         val turned = sortReversedKept(SortedList.LIBRARY, next.reversed)
         nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
     }
 
-    data class Rows(val order: SortPick, val items: List<LibraryRow>)
+    data class Shelves(val order: SortPick, val shelves: List<LibraryShelf>)
+
+    /**
+     * [read]'s pages, read again when what it lists changes: the favorites on a star, the playlists when one
+     * is made or changed. Null where it cannot be read, so the other shelves still show.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun pagesOf(read: Read): Flow<Page?> = when (read) {
+        Read.StarredItems -> nori.library.starsVersion
+        Read.PlaylistList -> nori.library.playlistsVersion
+        else -> flowOf(0)
+    }.flatMapLatest {
+        nori.library.pages(read).catch<Page?> {
+            dev.nori.music.NoriLog.w("all page: $read not read", it)
+            emit(null)
+        }
+    }
+
+    /** The playlists pinned to Home, which lead the playlists shelf under Favorite (read by the core). */
+    private val pins = nori.settings.prefs.map { it.pinnedPlaylists to it.libraryPinnedPlaylists }.distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val list: StateFlow<Load<Rows>> = combine(
-        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u, emptyList())) },
-        combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() }.catch { emit(emptyList()) },
-        nori.settings.prefs.map { listOf(it.libraryPinnedPlaylists, it.libraryPinnedAlbums, it.libraryPinnedArtists) }.distinctUntilChanged(),
-        order,
-    ) { starred, playlists, _, choice ->
-        // Ordered by the core off the main thread: asking it there would open the profile on it.
-        Rows(choice, nori.core.libraryList(starred, playlists, sorts[choice.order.toInt()], choice.reversed))
-    }.flowOn(Dispatchers.IO).asLoad()
+    val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules, choice) }
+        // Anew as the profile opens and as its rules change (which sections it offers, whether it keeps an index).
+        .distinctUntilChanged()
+        .flatMapLatest { (core, _, choice) ->
+            val sort = sorts[choice.order.toInt()]
+            // Which pages, of the profile as it is now: the albums read follows the order.
+            val reads = core.libraryOverviewReads(sort)
+            val pages = if (reads.isEmpty()) flowOf(emptyList<Page>()) else combine(reads.map { pagesOf(it) }) { it.filterNotNull() }
+            // The shelves the index fills are made again as a sync changes it.
+            combine(pages, pins, nori.library.indexVersion) { read, _, _ -> Shelves(choice, core.libraryOverview(read, sort, choice.reversed, seed)) }
+        }
+        // Made by the core off the main thread: asking it there would open the profile on it.
+        .flowOn(Dispatchers.IO).asLoad()
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {
