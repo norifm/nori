@@ -373,8 +373,9 @@ pub struct HighsIn {
     pub hz: f32,
 }
 
-/// Beat-synced echo on the outgoing deck: `delay_ms` is one outgoing beat, `feedback` (0..1) what each repeat
-/// keeps, `wet_db` the repeats' level.
+/// Echo on the outgoing deck. The delay follows the outgoing beat, a
+/// subdivision before a drop or the incoming rhythm across a tempo gap.
+/// Feedback (0..1) sets what each repeat keeps, wet_db the repeats' level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Echo {

@@ -107,6 +107,7 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
         let bars: Vec<BarProfile> = (0..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, change: 0.0, ..BarProfile::default() }).collect();
         TrackAnalysis { intro_bars: bars.clone(), outro_bars: bars, ..t.clone() }
     };
+    let attacks = |ms: i64| (0_i64..120).map(|i| nori_player::types::Beat { at_ms: 250 + i * ms, downbeat: i % 4 == 0, sure: true }).collect();
     let short_outro = kicking(&TrackAnalysis {
         silence_start_ms: music_from - 1_500,
         silence_end_ms: (SONG_S * 1000.0) as i64 - 1_500,
@@ -228,6 +229,14 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
             a: a.clone(),
             b: measured("b", 160.0, lufs_b),
             logged: &["FilterRide", "filter ride"],
+            after: None,
+        },
+        Kind {
+            name: "echo bridge (DJ)",
+            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
+            a: kicking(&TrackAnalysis { outro_beats: attacks(500), ..a.clone() }),
+            b: kicking(&TrackAnalysis { intro_beats: attacks(375), ..measured("b", 160.0, lufs_b) }),
+            logged: &["EchoOut", "echo bridge"],
             after: None,
         },
         Kind {

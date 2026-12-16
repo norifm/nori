@@ -55,12 +55,18 @@ The constant end grid stays as the summary the planner already reads, measured b
 New per transition (all allocation-free once configured, all off unless a plan asks):
 - **filters on B**: low-pass and high-pass sweeps on the incoming deck ("filter in", the filter ride);
 - **mid dip** on both decks (a peaking cut shaped over the overlap) for Smooth's three-band blend and voice clashes;
-- **echo**: a send window (open on the beat chosen, closed after), repeats band-limited (about 250 Hz–3.5 kHz), and
-  ducked as B lands;
-- **reverb** on A's send (a small algorithmic reverb), for an energy drop;
+- **echo** repeats a filtered slice of the outgoing song. When the slice ends before the first repeat, the
+  taps alternate between left and right. Their sum stays the same when played in mono.
+- **reverb** leaves a longer tail over sparse openings. Over a kick or a voice the tail decays in about a bar.
+  Both effects recede as the incoming signal rises. The feedback keeps running so the tail can return in a pause.
 - **brake** (tape stop): A read at a speed falling to zero over 2–8 beats, pitch falling with it;
 - **tempo ramp over loops**: A's and B's loops played while one master tempo moves both, so gaps of 10–40 % can be
   crossed with both grooves locked (BitChord's loop mix; split per Ishizaki so neither song strays past half the gap).
+
+Even when the beats line up, the two bass notes can cancel. The mixer measures how closely the low
+frequencies move together. Identical notes share gain and independent notes share power. If the notes
+move in opposite directions, the mixer spends less time near equal gain, keeping the swap on its beat.
+The regression test uses inverted 50 Hz notes and checks every 100 ms window at 10 ms intervals.
 
 ## 5. The planner
 
@@ -73,6 +79,7 @@ A pure function, as now: candidates of every technique the pair allows, each sco
 | blend | beatless blend (intro under outro at any tempo) | a beatless end carrying the overlap | both |
 | blend | three-band natural fade (bass handed over, mid dip, highs crossed) | nothing | Smooth's fallback |
 | handover | filter ride; bass hand-off (two kicks) | A's beat | DJ |
+| handover | echo bridge across a tempo gap | two measured attacks, an instrumental exit and a clear first bar after the landing | DJ |
 | handover | echo out; filter out | A's beat, an unsung last beat (echo) | DJ |
 | handover | brake; reverb wash (marked) | energy at A's exit, an energy drop | DJ, budgeted |
 | segue | loudness segue (one-sided, ≤ 6 s), end to end after a cold ending | loudness ends | both |
@@ -80,6 +87,15 @@ A pure function, as now: candidates of every technique the pair allows, each sco
 Score: landing and exit placement, skipped music, voices together, beats together that are not locked, energy cliff
 at B's entry, dead air, key roughness over the overlap, length worth (DJ values long locked blends), and a variety
 penalty from the previous transition's technique (passed in the settings).
+
+The DJ echo bridge lines up a single pair of downbeats when the two rhythms would drift apart.
+The outgoing accent repeats in dotted eighths at the incoming tempo. If a kick appears halfway through
+a bar, the whole bar can measure as bass-heavy. The planner waits for an established kick or a section
+boundary before giving the new song the bass.
+
+A locked build can instead repeat one instrumental hit in eighths *before* the drop. The planner reads
+the hit through the final tempo curve and turns the repeats down by the downbeat. Neither effect
+requires another decoder or a change to the queue.
 
 ## 6. How it is checked
 
