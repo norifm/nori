@@ -63,6 +63,18 @@
   initial-value: transparent;
 }
 
+/* A mix card's paper and ink (MixCard), so its words, its fade and its paper change together. */
+@property --card {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --card-ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
 :root {
   --art-fade: linear-gradient(to right, #000 48%, rgb(0 0 0 / 82%) 64%, rgb(0 0 0 / 14%) 88%, transparent);
   /* The system's until the core's palette arrives (theme.ts sets these on the element itself). */

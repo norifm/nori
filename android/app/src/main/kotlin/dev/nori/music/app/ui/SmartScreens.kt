@@ -13,8 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +84,8 @@ private fun <T> Pick(value: T, options: List<T>, modifier: Modifier = Modifier, 
 /** Mix tiles' colours by mix id, kept across scrolling so a tile scrolled back into view does not ask the core again. */
 private val tileColours = android.util.LruCache<String, List<androidx.compose.ui.graphics.Color>>(64)
 
+private val cardColours = android.util.LruCache<Pair<String, Papers>, dev.nori.music.ffi.look.Palette>(64)
+
 private fun tileColours(id: String) =
     tileColours[id] ?: dev.nori.music.ffi.library.mixTileColours(id).map { androidx.compose.ui.graphics.Color(it.toInt()) }.also { tileColours.put(id, it) }
 
@@ -132,9 +133,13 @@ private fun MixArt(card: MixCard, size: androidx.compose.ui.unit.Dp) {
 
 private val MIX_COVERS_FADE = FadeTimes(inMs = stage.fadeMs.toFloat(), outMs = stage.fadeMs.toFloat(), under = true)
 
-private val MIX_CARD_WIDTH = 146.dp
+private val MIX_CARD_WIDTH = 142.dp
+private val MIX_FADE = Brush.verticalGradient(
+    0.52f to Color.Black, 0.65f to Color.Black.copy(alpha = 0.84f),
+    0.87f to Color.Black.copy(alpha = 0.16f), 1f to Color.Transparent,
+)
 
-/** A mix has a record behind its sleeve, so it reads differently from a single album. */
+/** The mix and the page it opens use the same cover colors. */
 @Composable
 internal fun MixCardView(card: MixCard, modifier: Modifier = Modifier, fill: Boolean = false, onClick: () -> Unit) {
     if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { MixCardBody(card, maxWidth, Modifier, onClick) }
@@ -143,54 +148,43 @@ internal fun MixCardView(card: MixCard, modifier: Modifier = Modifier, fill: Boo
 
 @Composable
 private fun MixCardBody(card: MixCard, width: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
-    val ink = MaterialTheme.colorScheme.onSurface
+    val papers = LocalPapers.current
+    val seal = card.favourites
+    val tint = if (seal) null else rememberCoverPalette(card.covers.firstOrNull())
+    val dyed = remember(card.id, papers) {
+        cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
+    }
+    val page = if (seal) Color(0xfffaf3e6) else tint?.background ?: Color(dyed.page.toInt())
+    val ink = if (seal) Color(0xff52281d) else tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
+    val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }
     val press = remember { MutableInteractionSource() }
     val down by press.collectIsPressedAsState()
-    val reveal = androidx.compose.animation.core.animateFloatAsState(
-        if (down && !AppMotion.reduce) 1f else 0f, AppMotion.move(if (down) 90 else stage.moveMs), label = "record",
-    )
-    val sleeve = width * 0.74f
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)
-    Column(
-        modifier.width(width)
-            .combinedClickable(interactionSource = press, indication = null, onClick = onClick, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }),
+    Box(
+        modifier.size(width, width + 30.dp).remoteRing(TileShape).clip(TileShape).background(page)
+            .secondaryClick(menu).combinedClickable(interactionSource = press, indication = null, onClick = onClick, onLongClick = menu),
     ) {
-        Box(Modifier.size(width, sleeve)) {
-            Box(
-                Modifier.offset(x = width * 0.21f).size(sleeve)
-                    .graphicsLayer { translationX = size.width * 0.067f * reveal.value }
-                    .drawWithCache {
-                        val shine = Brush.linearGradient(
-                            0f to Color(0xff171619), 0.33f to Color(0xff08080a), 0.57f to Color(0xff38373c),
-                            0.72f to Color(0xff101012), 1f to Color(0xff242327),
-                        )
-                        val groove = Stroke(1f)
-                        onDrawBehind {
-                            drawCircle(shine)
-                            for (i in 0..5) drawCircle(Color.White.copy(alpha = 0.095f), size.width * (0.25f + 0.044f * i), style = groove)
-                            drawCircle(seed, size.width * 0.20f)
-                            drawCircle(ink.copy(alpha = 0.24f), size.width * 0.49f, style = groove)
-                        }
-                    },
-            )
-            Box(Modifier.size(sleeve).clip(shape).background(if (card.favourites) Color(0xfffaf3e6) else seed)) {
-                when {
-                    card.favourites -> Icon(
-                        Kanji.Sealed, null, Modifier.align(Alignment.Center).size(sleeve * 0.58f).graphicsLayer { rotationZ = -5f },
-                        tint = Color(0xffbd3b24),
-                    )
-                    card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.align(Alignment.Center).size(sleeve * 0.48f), tint = Color.White)
-                    else -> MixCovers(card.covers, sleeve)
-                }
+        // Fade the artwork itself. Painting over it leaves hairlines when the shelf stretches.
+        Box(
+            Modifier.size(width)
+                .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                .drawWithContent { drawContent(); drawRect(MIX_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) }
+                .background(if (seal) page else seed),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = Color(0xffbd3b24))
+                card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.size(width * 0.32f), tint = Color.White)
+                else -> MixCovers(card.covers, width)
             }
         }
         Text(
-            card.title, Modifier.padding(top = 8.dp),
-            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)),
+            card.title, Modifier.align(Alignment.BottomStart).padding(start = Space.row, end = Space.row, bottom = Space.row),
+            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)),
             color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
+        if (down) Box(Modifier.fillMaxSize().background(page.copy(alpha = 0.18f)))
     }
 }
 

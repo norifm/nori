@@ -3633,6 +3633,9 @@ impl App {
         if let Some(c) = &self.now_cover {
             self.wash_to(c, FADE);
         }
+        if self.ui().get_picks_loaded() {
+            self.show_picks();
+        }
     }
 
     /// A cover's wash on the season's paper, as its page is dyed; none where pages wear no cover.
@@ -4164,21 +4167,38 @@ impl App {
         });
     }
 
+    /// Home's "For you": each mix's card on the season's paper dyed with the mix (the core's
+    /// `mix_card_colours`), or once its first cover's colors are known with those, as the mix's page wears them.
     fn show_picks(&self) {
-        use nori_core::mixes::board::mix_tile_colours;
+        use nori_core::mixes::board::{mix_card_colours, mix_tile_colours};
+        let prefs = self.root.app.settings.effective().unwrap_or_default();
+        let (dark, today) = (self.compositor.system_dark(), crate::look::Today::now());
+        let papers = crate::look::papers(&prefs, dark, today);
+        let art = self.art.borrow();
         let picks: Vec<Pick> = self
             .mixes
             .iter()
             .map(|t| {
+                let card = mix_card_colours(t.id.clone(), papers.light, papers.dark, papers.dark_theme);
+                let (page, ink) = match t.covers.first().and_then(|c| art.colours.get(c)) {
+                    Some(c) => {
+                        let look = crate::look::cover(&self.root.app, &prefs, dark, today, c);
+                        (look.page(), look.ink())
+                    }
+                    None => (card.page, card.ink),
+                };
                 Pick {
                     favorite: t.favourites,
                     title: words::mix_name(t.name).into(),
                     covers: ModelRc::new(VecModel::from(t.covers.iter().map(SharedString::from).collect::<Vec<_>>())),
                     seed: colour(mix_tile_colours(t.id.clone())[0]),
+                    page: colour(page),
+                    ink: colour(ink),
                     id: t.id.as_str().into(),
                 }
             })
             .collect();
+        drop(art);
         let ui = self.ui();
         ui.set_picks(ModelRc::new(VecModel::from(picks)));
         ui.set_picks_loaded(true);
@@ -8218,6 +8238,9 @@ impl App {
                 self.page_tint_asked = None;
                 self.page_colours(c.as_deref());
             }
+        }
+        if self.mixes.iter().any(|m| m.covers.first() == Some(&id)) && self.art.borrow().colours.contains_key(&id) {
+            self.show_picks();
         }
     }
 
@@ -15845,7 +15868,7 @@ pub(crate) mod tests {
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((0..6).map(|i| crate::Pick {
-            seed: Color::from_rgb_u8(255, 0, 0),
+            seed: Color::from_rgb_u8(255, 0, 0), page: Color::from_rgb_u8(0, 0, 255),
             covers: ModelRc::new(VecModel::from((0..4).map(|j| format!("pick-{i}-{j}").into()).collect::<Vec<_>>())),
             ..Default::default()
         }).collect::<Vec<_>>())));
@@ -16051,7 +16074,7 @@ pub(crate) mod tests {
         let pick = mosaic(&vec![image.clone(); 4]).unwrap();
         ui.on_pick_art(move |_, _| pick.clone());
         ui.on_art(move |_, _, _| image.clone());
-        let pick = crate::Pick { seed: Color::from_rgb_u8(255, 0, 0), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() };
+        let pick = crate::Pick { seed: Color::from_rgb_u8(255, 0, 0), page: Color::from_rgb_u8(0, 0, 255), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() };
         ui.set_picks(ModelRc::new(VecModel::from(vec![pick; 2])));
         ui.show().unwrap();
         for (logical_width, scale) in [(1280, 1.0), (1261, 1.0), (1258, 1.0), (1280, 1.25), (1261, 1.5), (1280, 2.0)] {
@@ -16066,9 +16089,9 @@ pub(crate) mod tests {
             let top = (0..frame.height() as usize).find(|&y| pixels[y * width as usize..(y + 1) * width as usize].iter().any(white)).expect("the pick is visible");
             let line = &pixels[(top + 20) * width as usize..(top + 21) * width as usize];
             let left = line.iter().position(white).unwrap();
-            // The mosaic occupies the sleeve, with a record and paper showing to its right.
+            // The mosaic spans the tile. Sample the fade too, excluding its rounded corners.
             let card = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PickCard").next().unwrap();
-            let side = (card.size().width * scale * 0.74).round() as usize;
+            let side = (card.size().width * scale).round() as usize;
             let inset = (10.0 * scale) as usize;
             for y in top + inset..top + side - inset {
                 for x in left + inset..left + side - inset {

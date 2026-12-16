@@ -126,7 +126,6 @@ impl Look {
         window.global::<crate::Chrome>().set_tint(crate::compositor::PILL_TINT);
     }
 
-    #[cfg(test)]
     pub fn ink(&self) -> u32 {
         self.table[dress::ON]
     }

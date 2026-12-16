@@ -614,13 +614,15 @@ export struct EqBandRow {
     shape: string,
 }
 
-// A sleeve and the record that peeks out from behind it.
+// A mix on Home, with the paper and ink of its page.
 export struct Pick {
     id: string,
     favorite: bool,
     title: string,
     covers: [string],
     seed: color,
+    page: color,
+    ink: color,
 }
 
 // How a Home section is drawn (`browse::home_shapes`): a row of cards, two rows of small tiles, or songs as
@@ -684,6 +686,7 @@ export global Chrome {
 export global Frame {
     out property <length> widest: 1440px;
     out property <length> gap: 22px;
+    out property <length> mix-caption: 32px;
     out property <length> least: 150px;
     out property <length> title-y: Chrome.top-room + 8px;
     // Center on the ink in 34px Literata, whose line box has more room above the letters.
@@ -4222,7 +4225,7 @@ component ShelfView inherits VerticalLayout {
     }
 }
 
-// A mix has a record behind its sleeve. The sleeve uses the same mosaic as the mix page.
+// A mix takes its color from the first cover, like the page it opens.
 component PickCard inherits Rectangle {
     in property <Pick> pick;
     in property <length> side;
@@ -4231,6 +4234,7 @@ component PickCard inherits Rectangle {
     in property <bool> picked;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
+    accessible-label: root.pick.title;
     accessible-item-selected: root.picked;
     property <int> menu-asked: KeyPick.menu-asked;
     changed menu-asked => {
@@ -4240,34 +4244,16 @@ component PickCard inherits Rectangle {
     }
     callback open;
     width: floor(root.side / 1phx) * 1phx;
-    height: floor((root.side * 0.74 + 54px) / 1phx) * 1phx;
-    border-radius: 10px;
-    property <length> sleeve: root.width * 0.74;
-    Rectangle {
-        property <float> reveal: touch.has-hover && !Motion.reduced ? 0.26 : 0.21;
-        x: root.width * self.reveal;
-        animate reveal { duration: Motion.move; enabled: !Motion.reduced; easing: Curves.move; }
-        y: 0px;
-        width: root.sleeve;
-        height: self.width;
-        border-radius: self.width / 2;
-        border-width: 1phx;
-        border-color: Theme.text.with-alpha(0.24);
-        background: @linear-gradient(135deg, #171619, #08080a 33%, #38373c 57%, #101012 72%, #242327);
-        for n in 6: Rectangle {
-            width: parent.width * (0.50 + 0.088 * n);
-            height: self.width;
-            border-width: 1phx;
-            border-radius: self.width / 2;
-            border-color: #ffffff19;
-        }
-        Rectangle {
-            width: parent.width * 0.40;
-            height: self.width;
-            border-radius: self.width / 2;
-            background: root.pick.seed;
-        }
-    }
+    // A card's square and the room its words take under it, so it stands on the shelves' grid.
+    height: floor((root.side + Frame.mix-caption) / 1phx) * 1phx;
+    border-radius: 14px;
+    clip: true;
+    // Its paper and ink change together, as long as the page's own colors take (app.rs's FADE): a new
+    // appearance, or its first cover's colors once they are known.
+    property <color> paper: root.pick.favorite ? #faf3e6 : root.pick.page;
+    property <color> ink: root.pick.favorite ? #52281d : root.pick.ink;
+    animate paper, ink { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
+    background: root.paper;
     // A new mosaic fades in over the one it replaces: `faded` runs from the last change's count to this one's.
     property <image> under;
     property <image> over;
@@ -4281,63 +4267,55 @@ component PickCard inherits Rectangle {
         root.changes += 1;
     }
     Rectangle {
-        x: 0px;
-        y: 0px;
-        height: root.sleeve;
-        width: root.sleeve;
-        clip: true;
-        border-radius: 8px;
-        background: root.pick.favorite ? #faf3e6 : root.pick.seed;
-        if root.pick.favorite: Icon {
-            glyph: Icons.seal;
-            colour: #bd3b24;
-            width: root.sleeve * 0.58;
-            height: self.width;
-            transform-rotation: -5deg;
-        }
-        if !root.pick.favorite && root.pick.covers.length == 0: Icon {
-            glyph: Icons.sparks;
-            colour: white;
-            width: root.sleeve * 0.48;
-            height: self.width;
-        }
+        y: 0;
+        height: root.width;
+        background: root.pick.favorite ? root.paper : root.pick.seed;
+        animate background { duration: Motion.reduced ? 0ms : 240ms; enabled: !Motion.reduced; easing: ease-out; }
         if !root.pick.favorite: Image {
-            width: 100%;
-            height: 100%;
+            width: root.width;
+            height: root.width;
             source: root.under;
             image-fit: cover;
         }
         if !root.pick.favorite: Image {
-            width: 100%;
-            height: 100%;
+            width: root.width;
+            height: root.width;
             source: root.over;
             image-fit: cover;
             opacity: clamp(root.faded - root.changes + 1, 0, 1);
         }
+        if root.pick.favorite || root.pick.covers.length == 0: Icon {
+            glyph: root.pick.favorite ? Icons.seal : Icons.sparks;
+            colour: root.pick.favorite ? #bd3b24 : white;
+            width: root.width * (root.pick.favorite ? 0.46 : 0.32);
+            height: self.width;
+            y: (root.width - self.height) * 0.44;
+        }
+        // Keep both rows of the mosaic clear, then ease into solid paper under the title.
+        Rectangle {
+            background: @linear-gradient(180deg, root.paper.with-alpha(0) 52%, root.paper.with-alpha(0.16) 65%, root.paper.with-alpha(0.84) 87%, root.paper 100%);
+        }
     }
-    Text {
-        x: 0px;
-        y: root.sleeve + 9px;
-        width: root.width;
-        height: root.height - self.y;
-        vertical-alignment: top;
-        text: root.pick.title;
-        color: Theme.text;
-        font-family: Type.title;
-        font-size: 17px;
-        font-weight: 600;
-        letter-spacing: -0.3px;
-        wrap: word-wrap;
-        max-lines: 2;
-        overflow: elide;
+    // The name low on the paper, over the end of the fade.
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
+        alignment: end;
+        Text {
+            text: root.pick.title;
+            color: root.ink;
+            font-family: Type.title;
+            font-size: 19px;
+            font-weight: 600;
+            letter-spacing: -0.3px;
+            max-lines: 2;
+            wrap: word-wrap;
+            overflow: elide;
+        }
     }
     Rectangle {
-        height: root.sleeve;
-        y: 0;
-        width: root.sleeve;
-        x: 0;
-        border-radius: 8px;
-        background: Theme.ground.with-alpha(touch.pressed ? 0.22 : 0);
+        background: root.paper.with-alpha(touch.pressed ? 0.18 : touch.has-hover ? 0.08 : 0);
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     Rectangle {
@@ -12386,9 +12364,9 @@ export component AppWindow inherits Window {
                                 show-all => { root.go(View.for-you); }
                                 count: root.picks.length;
                                 loading: !root.picks-loaded;
-                                // Let the six mixes fill a wide row. A narrower page shows whole sleeves.
+                                // Let the six mixes fill a wide row. A narrower page shows whole tiles.
                                 least: 176px;
-                                below: 54px - self.side * 0.26;
+                                below: Frame.mix-caption;
                                 // The keys' first section (app.rs's `Section`s).
                                 picked: KeyPick.section == 0 ? KeyPick.at : -1;
                                 changed picked => {
@@ -13192,7 +13170,7 @@ export component AppWindow inherits Window {
                     picks-grid := Remembered {
                         property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, 176px);
                         property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
-                        property <length> row-step: self.side * 0.74 + 54px + Frame.gap;
+                        property <length> row-step: self.side + Frame.mix-caption + Frame.gap;
                         content-height: Frame.under-title + ceil(root.picks.length / self.columns) * self.row-step + 100px;
                         property <int> first: max(0, floor((-self.content-y - Frame.under-title) / self.row-step) - 1) * self.columns;
                         property <int> visible-count: max(0, min(root.picks.length - self.first, (ceil(self.height / self.row-step) + 2) * self.columns));

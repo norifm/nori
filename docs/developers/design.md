@@ -88,8 +88,10 @@ surfaces form the season's “paper”. Derive grays from ink.
 - Listening summarizes a period. Lead with the total and fan up to three distinct top
   song covers beside it, most played in front. Keep a single cover upright and the
   numbers full width when there is no art. Keep ranked covers and genre sleeves intact.
-- Let the artwork separate items on a shelf. A sleeve with a record behind it identifies
-  a mix. When a wide page pairs a portrait with a name, keep the face in frame.
+- Let the artwork separate items on a shelf. On Home, fade the bottom of a mix’s
+  artwork into its paper so both rows of covers stay visible above the name. Use the
+  好 seal for Favorites.
+- When a wide page pairs a portrait with a name, keep the face in frame.
 - Use the square **好** seal for Favorite. Show an outline for a song the listener can add
   and fill it in when the song is in Favorites.
 - Use Literata for page titles, featured music and the listening total. Use Inter for

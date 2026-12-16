@@ -78,7 +78,7 @@
   {#if mixes.length}
     <section class="shelf" data-row="ForYou">
       <SectionTitle title={W.forYou} />
-      <Shelf count={mixes.length}>
+      <Shelf count={mixes.length} least={176}>
         {#each mixes as m, ki (keyAt(mixes, ki, (m) => m.id))}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
       </Shelf>
     </section>

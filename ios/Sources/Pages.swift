@@ -283,9 +283,14 @@ final class CardCell: UICollectionViewCell {
 final class Collage: UIView {
     private var views: [CoverView] = []
 
-    init(covers all: [String], side: CGFloat) {
+    init(covers all: [String], side: CGFloat, placeholder: UIImageView? = nil) {
         super.init(frame: .zero)
         clipsToBounds = true
+        // One mark for the whole mix, even when every request fails offline.
+        if let placeholder {
+            placeholder.center = CGPoint(x: side / 2, y: side / 2)
+            addSubview(placeholder)
+        }
         let covers = Array(all.prefix(all.count >= 4 ? 4 : 1))
         let half = covers.count == 4
         for (i, id) in covers.enumerated() {
@@ -301,7 +306,9 @@ final class Collage: UIView {
                 half && i % 2 == 1 ? v.trailingAnchor.constraint(equalTo: trailingAnchor) : v.leadingAnchor.constraint(equalTo: leadingAnchor),
                 half && i >= 2 ? v.bottomAnchor.constraint(equalTo: bottomAnchor) : v.topAnchor.constraint(equalTo: topAnchor),
             ])
-            v.show(id, points: half ? side / 2 : side)
+            v.show(id, points: half ? side / 2 : side) { [weak placeholder] in
+                placeholder?.removeFromSuperview()
+            }
             views.append(v)
         }
     }
@@ -314,60 +321,51 @@ final class Collage: UIView {
     }
 }
 
-/// The same sleeve and exposed record on the Home shelf and in the full list of mixes.
+/// A mix on Home: a portrait card on the season's paper dyed with the mix's color (the core's
+/// `mix_card_colours`), its covers a square on top running into that paper, and its name low on the paper,
+/// over the end of the fade, in the card's own ink.
 final class MixCard: UIView {
-    static func height(_ width: CGFloat) -> CGFloat { width * 0.74 + 52 }
+    static func height(_ width: CGFloat) -> CGFloat { width + 30 }
 
     init(_ item: Item, width: CGFloat) {
         super.init(frame: .zero)
-        let side = width * 0.74
-        let record = CAGradientLayer()
-        record.frame = CGRect(x: width * 0.21, y: 0, width: side, height: side)
-        record.cornerRadius = side / 2
-        record.startPoint = .zero
-        record.endPoint = CGPoint(x: 1, y: 1)
-        record.colors = [0.09, 0.035, 0.22, 0.07, 0.14].map { UIColor(white: $0, alpha: 1).cgColor }
-        record.locations = [0, 0.33, 0.57, 0.72, 1]
-        record.borderWidth = 1 / UIScreen.main.scale
-        record.borderColor = Theme.label.withAlphaComponent(0.24).cgColor
-        layer.addSublayer(record)
-        let rings = UIBezierPath()
-        for i in 0..<6 {
-            let inset = side * (0.25 - 0.044 * CGFloat(i))
-            rings.append(UIBezierPath(ovalIn: record.bounds.insetBy(dx: inset, dy: inset)))
-        }
-        let grooves = CAShapeLayer()
-        grooves.path = rings.cgPath
-        grooves.lineWidth = record.borderWidth
-        grooves.strokeColor = UIColor.white.withAlphaComponent(0.10).cgColor
-        grooves.fillColor = nil
-        record.addSublayer(grooves)
-
         var dyed = NoriPalette()
         var light = Theme.look.light, dark = Theme.look.dark
         nori_ios_mix_card(item.id, &light, &dark, Theme.look.dark_theme, &dyed)
-        // The mix name code is the same one used by Say.mix.
-        let favorite = item.count == 0
-        let art = Collage(covers: favorite ? [] : item.covers, side: side)
-        art.frame = CGRect(x: 0, y: 0, width: side, height: side)
-        art.layer.cornerRadius = 8
-        art.backgroundColor = favorite ? UIColor(argb: 0xfffaf3e6) : UIColor(argb: dyed.page)
-        if favorite || item.covers.isEmpty {
-            let stamp = UIImageView(image: Glyph.draw(favorite ? Iconoir.seal : Iconoir.sparks, side * (favorite ? 0.58 : 0.48)))
-            stamp.tintColor = favorite ? UIColor(argb: 0xffbd3b24) : UIColor(argb: dyed.ink)
-            stamp.center = CGPoint(x: side / 2, y: side / 2)
-            if favorite { stamp.transform = CGAffineTransform(rotationAngle: -.pi / 36) }
-            art.addSubview(stamp)
-        }
-        addSubview(art)
-        let name = label(Fonts.title(17, .headline), Theme.label, lines: 2)
+        let page = UIColor(argb: dyed.page), ink = UIColor(argb: dyed.ink)
+        let seal = item.count == 0
+        backgroundColor = seal ? UIColor(argb: 0xfffaf3e6) : page
+        layer.cornerRadius = Radius.tile
+        clipsToBounds = true
+        let stamp = UIImageView(image: Glyph.draw(seal ? Iconoir.seal : Iconoir.sparks, width * (seal ? 0.46 : 0.32)))
+        stamp.tintColor = seal ? UIColor(argb: 0xffbd3b24) : ink
+        let art = Collage(covers: seal ? [] : item.covers, side: width, placeholder: stamp)
+        art.frame = CGRect(x: 0, y: 0, width: width, height: width)
+        // The covers rubbed out into the card's paper below their middle.
+        let fade = CAGradientLayer()
+        fade.frame = art.bounds
+        fade.colors = [1, 0.84, 0.16, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
+        fade.locations = [0.52, 0.65, 0.87, 1]
+        art.layer.mask = fade
+        let name = label(Fonts.title(18, .headline), seal ? UIColor(argb: 0xff52281d) : ink, lines: 2)
         name.text = Say.mix(item.count)
-        let high = name.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        name.frame = CGRect(x: 0, y: side + 8, width: width, height: min(high, 44))
-        addSubview(name)
+        name.adjustsFontSizeToFitWidth = true
+        name.minimumScaleFactor = 0.8
+        let high = name.sizeThatFits(CGSize(width: width - 2 * Space.row, height: .greatestFiniteMagnitude)).height
+        name.frame = CGRect(x: Space.row, y: MixCard.height(width) - Space.row - high, width: width - 2 * Space.row, height: high)
+        for v in [art, name] { addSubview(v) }
         isUserInteractionEnabled = false
         isAccessibilityElement = true
         accessibilityLabel = name.text
+        // The mix's page wears its first cover's colors, so the card takes them too once they are known.
+        if !seal, Theme.coversTint, let first = item.covers.first {
+            Core.shared.coverLook(first) { [weak self, weak name] look in
+                guard let look else { return }
+                let fade = Motion.plain ? 0 : 0.26
+                UIView.animate(withDuration: fade) { self?.backgroundColor = look.page }
+                if let name { UIView.transition(with: name, duration: fade, options: .transitionCrossDissolve, animations: { name.textColor = look.ink }) }
+            }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -380,7 +378,7 @@ final class ShelfCell: UITableViewCell, UICollectionViewDataSource, UICollection
     static let print: CGFloat = 128
     static let small: CGFloat = 112
     private static let words: CGFloat = 44
-    static let mixWidth: CGFloat = 150
+    static let mixWidth: CGFloat = 142
 
     /// The row's height for `items` printed `side` wide.
     static func height(_ items: [Item], side: CGFloat = print) -> CGFloat {

@@ -147,7 +147,7 @@ final class CoverView: UIView {
     }
 
     /// Shows cover `id` at `points` wide; a cell reused for another row lets go of the old request.
-    func show(_ id: String, points: CGFloat) {
+    func show(_ id: String, points: CGFloat, onPicture: (() -> Void)? = nil) {
         let px = Int(points * UIScreen.main.scale)
         let key = "\(id)@\(px)"
         if shown == key { return }
@@ -159,6 +159,7 @@ final class CoverView: UIView {
         waiting(false)
         guard !id.isEmpty else { return }
         if let cached = CoverCache.images.object(forKey: key as NSString) {
+            onPicture?()
             picture.image = cached
             return
         }
@@ -168,6 +169,7 @@ final class CoverView: UIView {
         let t = Core.shared.cover(id, px: px) { [weak self] image, standIn in
             if !standIn, let image { CoverCache.put(image, id, px, asked: asked) }
             guard let self, self.shown == key else { return }
+            if image != nil && !standing { onPicture?() }
             let still = asking || UIAccessibility.isReduceMotionEnabled
             if standIn {
                 guard let image, !standing else { return }
