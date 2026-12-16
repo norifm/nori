@@ -684,6 +684,75 @@ impl Device {
     }
 }
 
+/// Pairing creates different local ids, even though both devices open the same two servers.
+#[test]
+fn paired_groups_route_art_and_transfers_to_the_right_member() {
+    use nori_core::settings::ServerKind;
+    use nori_core::Keyed;
+    let relay = Relay::new();
+    let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let settings = &phone.core.session.settings;
+    settings.change(|p| {
+        let mut servers = p.servers.clone();
+        let other = SavedServer { id: "navidrome".into(), url: "http://second.test".into(), ..servers[0].clone() };
+        let group = SavedServer { id: "both".into(), kind: ServerKind::Group, members: vec![servers[0].id.clone(), other.id.clone()], ..Default::default() };
+        servers.extend([other, group]);
+        StoredPrefs { servers, ..p.clone() }
+    });
+    phone.group.as_ref().unwrap().0.settings_changed();
+    let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.until("the group and both members", |_| desk.core.session.settings.with_prefs(|p| p.servers.iter().any(|s| s.is_group() && s.members.len() == 2)).unwrap().then_some(()));
+    let open = |device: &mut Device, kind, name: &str| {
+        stop(device);
+        let settings = &device.core.session.settings;
+        let servers = settings.with_prefs(|p| p.servers.clone()).unwrap();
+        let group = servers.iter().find(|s| s.is_group()).unwrap();
+        settings.change(|p| StoredPrefs { active_server_id: group.id.clone(), ..p.clone() });
+        let core = Core::new(String::new(), group.id.clone(), queue(settings.clone())).unwrap();
+        core.configure_profile(group.clone()).unwrap();
+        for id in &group.members {
+            let member = servers.iter().find(|s| &s.id == id).unwrap();
+            core.open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
+        }
+        device.client = Client::new(core.clone(), relay.clone(), Default::default());
+        device.core = core;
+        let (tx, rx) = channel();
+        device.ops = rx;
+        let me = RemoteMe { name: name.into(), kind };
+        device.remote = Remote::with_tasks(device.client.clone(), me, Arc::new(Player(Mutex::new(tx))), Arc::new(Shown(device.ended.clone())), None, Some(device.group.as_ref().unwrap().0.clone()), relay.sim.clone());
+        relay.devices.lock().push(Arc::downgrade(&device.remote));
+        device.remote.clone().serve(true);
+        group.members.clone()
+    };
+    let here = open(&mut phone, DeviceKind::Phone, "Phone");
+    let there = open(&mut desk, DeviceKind::Desktop, "Desk");
+    desk.remote.clone().serve(false);
+    assert_ne!(here[1], there[1]);
+    let songs: Vec<_> = here.iter().map(|member| {
+        let mut song = Song { id: "same".into(), cover_art: Some("art".into()), duration: 200, ..Default::default() };
+        song.of_source(member);
+        song
+    }).collect();
+    phone.core.session.register(songs.clone());
+    phone.core.session.set(songs.iter().map(Keyed::key).collect(), Some(1), false, None);
+    phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, ..Default::default() });
+    desk.remote.clone().watch(true);
+    let now = desk.until("the playing phone", |r| r.devices().into_iter().find(|d| d.id == phone.remote.id()).and_then(|d| d.now));
+    assert_eq!(now.source.as_ref(), Some(&there[1]));
+    let cover = now.cover_art.unwrap();
+    assert!(desk.core.cover_address(cover, 320).unwrap().starts_with("http://second.test/"));
+    desk.remote.clone().pick(Some(phone.remote.id()));
+    desk.until("mirrored", |r| r.active());
+    desk.remote.clone().pick(None);
+    let Op::Replace { songs, index: 1, play: true, .. } = desk.told() else { panic!("no playing queue") };
+    for (song, member) in songs.iter().zip(there) {
+        assert_eq!(song.source.as_ref(), Some(&member));
+        assert_eq!(ItemKey::from_text(song.cover_art.as_ref().unwrap()).source, Some(member));
+    }
+    assert!(matches!(phone.told(), Op::Pause));
+    relay.close();
+}
+
 /// Picked to play here, a device shows the one it takes over from playing until the queue comes: that
 /// device's state saying it paused, handing its playback here, is not shown on the way.
 #[test]
@@ -1096,7 +1165,7 @@ fn a_handoff_counts_one_listen() {
         desk.remote.clone().watch(true);
         desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
         if pull {
-            desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true });
+            desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
         } else {
             desk.playing(&["other"], 0);
             desk.remote.clone().serve(true);
@@ -1157,7 +1226,7 @@ fn a_handoff_during_a_mix_carries_it_on() {
     desk.remote.clone().watch(true);
     desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
 
-    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true });
+    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
     match desk.told() {
         Op::Replace { index, position_ms, mix, .. } => {
             assert_eq!(index, 0, "the song mixed out of goes on");
@@ -1204,7 +1273,7 @@ fn two_devices_control_each_other_through_their_group() {
     assert_eq!(phone.told(), Op::Remove { index: 0, rev: fresh.rev });
 
     // Playing here: the phone hands over its queue and position, then pauses.
-    desk.remote.clone().send(phone_id.clone(), Op::Transfer { to: desk.remote.id(), listen_handoff: true });
+    desk.remote.clone().send(phone_id.clone(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
     match desk.told() {
         Op::Replace { songs, index, position_ms, play, .. } => {
             assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
@@ -2111,7 +2180,7 @@ fn a_handoff_keeps_the_place_held_while_buffering() {
     phone.remote.clone().serve(true);
     desk.until("the phone", |r| r.devices().into_iter().find(|d| d.name == "Phone"));
     relay.sim.pass(Duration::from_secs(8));
-    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true });
+    desk.remote.clone().send(phone.remote.id(), Op::Transfer { to: desk.remote.id(), listen_handoff: true, sources: Vec::new() });
     let Op::Replace { position_ms, play: true, .. } = desk.told() else { panic!("no playback transferred") };
     assert_eq!(position_ms, 12_000);
     relay.close();

@@ -1966,7 +1966,7 @@ impl Remote {
             (Some(a), Some(d)) => {
                 let id = self.next_id();
                 let shown = self.inner.lock().active.mirror().and_then(|m| Some((m.shown.clone()?, m.shown_at())));
-                self.clone().command(id, a, Op::Transfer { to: d.clone(), listen_handoff: false });
+                self.clone().command(id, a, Op::Transfer { to: d.clone(), listen_handoff: false, sources: Vec::new() });
                 let how = match shown {
                     Some((state, at)) => Becomes::HandedAs { id, state: Box::new(DeviceState { handed_to: None, obeyed: Vec::new(), ..state }), at },
                     None => Becomes::Handed,
@@ -3205,7 +3205,7 @@ impl Remote {
             return;
         }
         let me = self.id.clone();
-        let _ = self.transfer(&Via::Group, &me, to, None, false);
+        let _ = self.transfer(&Via::Group, &me, to, None, false, &[]);
     }
 
     /// The group's devices with this profile but another open, by group id, as their remotes say they
@@ -3585,7 +3585,7 @@ impl Remote {
                 .map(|p| (p.member.id.clone(), p.base())).collect();
             (command, peers)
         };
-        let naming = Naming::of(&self.client);
+        let naming = self.naming();
         for (to, base) in peers {
             let mut op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
             if let Some(n) = &naming {
@@ -3927,7 +3927,7 @@ impl Remote {
             let Some(got) = self.get(url, POLL_TIMEOUT_MS, |_| true).await else { return };
             let received = self.now();
             let mut got = got.ok().and_then(|b| serde_json::from_slice::<Answer>(&b).ok());
-            if let (Some(a), Some(n)) = (&mut got, Naming::of(&self.client)) {
+            if let (Some(a), Some(n)) = (&mut got, self.naming()) {
                 n.in_answer(a);
             }
             let mut commands = Vec::new();
@@ -3982,7 +3982,7 @@ impl Remote {
     /// clock): the jam's room, with the host's state.
     fn took(self: &Arc<Self>, mut a: Answer, received: i64) {
         songs_of_guest(&mut a);
-        if let Some(n) = Naming::of(&self.client) {
+        if let Some(n) = self.naming() {
             n.in_answer(&mut a);
         }
         a.rooms.retain(|r| r.jam);
@@ -4260,7 +4260,8 @@ impl Remote {
 
     /// Carries out a command, received at `received` (this device's clock), and answers it.
     fn obey(self: &Arc<Self>, via: Via, from: String, id: u64, op: Op, received: i64) {
-        let op = match Naming::of(&self.client) {
+        let naming = if matches!(via, Via::Jam(_) | Via::LanJam) { Naming::of(&self.client) } else { self.naming() };
+        let op = match naming {
             Some(n) => n.in_op(op),
             None => op,
         };
@@ -4309,7 +4310,7 @@ impl Remote {
     }
 
     fn answer_to(&self, via: Via, to: String, body: Body) {
-        let body = match Naming::of(&self.client) {
+        let body = match self.naming() {
             Some(n) => n.out_body(body),
             None => body,
         };
@@ -4418,9 +4419,9 @@ impl Remote {
             i.obeyed.push(Obeyed { from: from.to_string(), id });
         }
         match op {
-            Op::Transfer { to, listen_handoff } => {
+            Op::Transfer { to, listen_handoff, sources } => {
                 let transfer = (to == from).then_some(id);
-                self.transfer(via, from, to, transfer, listen_handoff)?;
+                self.transfer(via, from, to, transfer, listen_handoff, &sources)?;
             }
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
@@ -4451,7 +4452,7 @@ impl Remote {
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
         // Foreseen as named here, sent as the device names it.
-        let sent = match Naming::of(&self.client) {
+        let sent = match self.naming() {
             Some(n) => n.out_op(op.clone()),
             None => op.clone(),
         };
@@ -4505,12 +4506,23 @@ impl Remote {
         self.shown.changed();
     }
 
+    fn naming(&self) -> Option<Naming> {
+        let mut names = Naming::of(&self.client)?;
+        if let Some(sync) = &self.group {
+            let members = self.client.core.others().into_iter()
+                .filter(|(_, c)| c.core.kind() != crate::settings::ServerKind::Local && c.core.rules().remote)
+                .map(|(id, _)| id);
+            names.sources = sync.remote_sources(&self.profile, members);
+        }
+        Some(names)
+    }
+
     /// Whether songs handed between this device and device `id` would not play on the other (as its last
     /// state says): they are refused here, as the device would ([`songs_refused`]).
     fn refuse_other_source(&self, id: &str) -> bool {
         let kind = speaker(&self.client).core.kind();
         let mut i = self.inner.lock();
-        let refused = i.state_of(id).and_then(|(s, _)| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
+        let refused = i.state_of(id).filter(|(s, _)| s.sources.is_empty() || !self.client.core.is_group()).and_then(|(s, _)| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
         if let Some(r) = refused {
             i.refused.insert(id.to_string(), r);
             drop(i);
@@ -4519,10 +4531,18 @@ impl Remote {
         refused.is_some()
     }
 
-    /// Whether `songs` hold a song of one of the profile's other sources, which device `id` does not
-    /// have: refused here, as songs of another source are.
+    // Check the whole queue before pausing. A device with an older client, a missing plugin or a
+    // disabled member must never be given a song it would play from another library.
+    fn accepts_sources(&self, id: &str, songs: &[Song]) -> bool {
+        let i = self.inner.lock();
+        let there = i.state_of(id).map(|(s, _)| &s.sources);
+        songs.iter().filter_map(|s| s.source.as_deref()).all(|source| {
+            source.starts_with("sync:") && there.is_some_and(|sources| sources.iter().any(|s| s.shared == source))
+        })
+    }
+
     fn refuse_sources_songs(&self, id: &str, songs: &[Song]) -> bool {
-        let other = songs.iter().any(|s| s.source.is_some());
+        let other = !self.accepts_sources(id, songs);
         if other {
             self.inner.lock().refused.insert(id.to_string(), Refusal::OtherSource);
             self.shown.changed();
@@ -4542,7 +4562,9 @@ impl Remote {
             i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
             link
         };
-        self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(Op::Transfer { to: self.id.clone(), listen_handoff: true }) }), ..Default::default() }));
+        let sources = self.naming().into_iter().flat_map(|n| n.sources.into_iter().map(|(_, shared)| shared)).collect();
+        let op = Op::Transfer { to: self.id.clone(), listen_handoff: true, sources };
+        self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(op) }), ..Default::default() }));
         self.keep_polling();
         let me = self.clone();
         self.spawn(async move {
@@ -4589,7 +4611,7 @@ impl Remote {
     /// its ending is, with the transition's plan, so the mix plays on there as it was.
     /// Refused, where `to` asked for it itself and can't play a song of the queue (another of the
     /// profile's sources'): told why, it stays here.
-    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool) -> Result<(), Refusal> {
+    fn transfer(self: &Arc<Self>, via: &Via, from: &str, to: String, transfer: Option<u64>, listen_handoff: bool, sources: &[String]) -> Result<(), Refusal> {
         if to != self.id && self.inner.lock().jams() {
             return Ok(());
         }
@@ -4604,18 +4626,18 @@ impl Remote {
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
         let (ids, index, order, shuffle, repeat) = session.playlist(|p| (p.ids().to_vec(), p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat()));
         let Some(current) = index else { return Ok(()) };
-        let naming = Naming::of(&self.client);
+        let naming = self.naming();
         let songs: Vec<Song> = ids
             .iter()
             .map(|id| {
                 let mut song = session.song(id).unwrap_or_else(|| Song::only_key(id.clone()));
                 if let Some(n) = &naming {
-                    n.out_source(&mut song.source);
+                    n.out_song(&mut song);
                 }
                 song
             })
             .collect();
-        if to == from && songs.iter().any(|s| s.source.is_some()) {
+        if to == from && songs.iter().filter_map(|s| s.source.as_ref()).any(|s| !s.starts_with("sync:") || !sources.contains(s)) {
             return Err(Refusal::OtherSource);
         }
         if to != from && self.refuse_sources_songs(&to, &songs) {
@@ -4730,6 +4752,7 @@ impl Remote {
             sync_us: None,
             rate: Some(p.rate),
             source: Some(speaker(&self.client).core.kind().id().to_string()),
+            sources: Vec::new(),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
         };
@@ -4774,9 +4797,7 @@ impl Remote {
             i.seq += 1;
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
-            if let Some(n) = Naming::of(&self.client) {
-                state = n.out_state(state);
-            }
+            state = self.published_state(state);
             // Who reads the door is read first: telling the door answers their polls.
             let far = i.serving.then(|| i.out_of_reach());
             #[cfg(not(target_arch = "wasm32"))]
@@ -4800,11 +4821,18 @@ impl Remote {
         self.shown.changed();
     }
 
+    fn published_state(&self, state: DeviceState) -> DeviceState {
+        match self.naming() {
+            Some(n) => n.out_state(state),
+            None => state,
+        }
+    }
+
     /// Tells `to` (a group id), or every device with this profile open, who this device is: with its
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
         let i = self.inner.lock();
-        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| s.clone());
+        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(s.clone()));
         self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance }) });
     }
 
@@ -4819,7 +4847,7 @@ impl Remote {
             let announce = self.reopen_door(&mut i, serving);
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
-                door.publish(state.clone());
+                door.publish(self.published_state(state.clone()));
             }
             announce
         };
@@ -4856,8 +4884,17 @@ impl Remote {
     }
 
     /// Device `device` (a group id) said `said` in the group's room.
-    fn group_heard(self: &Arc<Self>, device: String, said: GroupSaid) {
+    fn group_heard(self: &Arc<Self>, device: String, mut said: GroupSaid) {
         let received = self.now();
+        if let Some(n) = self.naming() {
+            match &mut said {
+                GroupSaid::Here { member, .. } => {
+                    if let Some(state) = &mut member.state { n.in_state(state); }
+                }
+                GroupSaid::Event { body: Body::Page { entries, .. }, .. } => n.in_entries(entries),
+                _ => {}
+            }
+        }
         let mut commands = Vec::new();
         let mut answer = false;
         let mut switched = None;
@@ -5025,45 +5062,69 @@ fn songs_of_host(op: Op) -> Op {
     }
 }
 
-/// How a group's remote names its songs to the account's other devices, which have its speaking member's
-/// server as their own ([`speaker`]): that member's songs go out as theirs, without a source, and theirs
-/// come in as that member's. Another member's songs keep their source, which no other device has, so it
-/// refuses them. Coming in, only a song naming no source is renamed: renaming twice changes nothing.
+/// Published states keep the original account and Jam naming. Paired controllers also receive
+/// the mapping to the shared identities used for commands, queue pages and transfers.
 struct Naming {
     member: String,
+    sources: Vec<(String, String)>,
 }
 
 impl Naming {
-    /// The naming of `client`'s remote; None for a profile that speaks as itself.
     fn of(client: &Client) -> Option<Naming> {
-        client.core.remote_member().map(|(member, _)| Naming { member })
+        client.core.remote_member().map(|(member, _)| Naming { member, sources: Vec::new() })
     }
 
     fn out_source(&self, source: &mut Option<String>) {
-        if source.as_deref() == Some(self.member.as_str()) {
+        if let Some((_, shared)) = self.sources.iter().find(|(local, _)| Some(local) == source.as_ref()) {
+            *source = Some(shared.clone());
+        } else if self.sources.is_empty() && source.as_ref() == Some(&self.member) {
             *source = None;
         }
     }
 
     fn in_source(&self, source: &mut Option<String>) {
-        if source.is_none() {
+        if let Some((local, _)) = self.sources.iter().find(|(_, shared)| Some(shared) == source.as_ref()) {
+            *source = Some(local.clone());
+        } else if source.is_none() {
             *source = Some(self.member.clone());
         }
     }
 
+    // Art travels independently of the song in every client. Rebuild its key in the same namespace.
+    fn art(cover: &mut Option<String>, source: &Option<String>) {
+        if let Some(id) = cover {
+            *id = crate::ItemKey { id: nori_model::cover_id(id), source: source.clone() }.text().into_owned();
+        }
+    }
+
+    fn song(&self, song: &mut Song, rename: fn(&Self, &mut Option<String>)) {
+        rename(self, &mut song.source);
+        Self::art(&mut song.cover_art, &song.source);
+    }
+
+    fn out_song(&self, song: &mut Song) {
+        self.song(song, Self::out_source);
+    }
+
     fn out_entries(&self, entries: &mut [Entry]) {
-        entries.iter_mut().for_each(|e| self.out_source(&mut e.source));
+        for e in entries {
+            self.out_source(&mut e.source);
+            Self::art(&mut e.cover_art, &e.source);
+        }
     }
 
     fn in_entries(&self, entries: &mut [Entry]) {
-        entries.iter_mut().for_each(|e| self.in_source(&mut e.source));
+        for e in entries {
+            self.in_source(&mut e.source);
+            Self::art(&mut e.cover_art, &e.source);
+        }
     }
 
     /// `op`'s songs and sources as `rename` names them.
     fn op(&self, mut op: Op, rename: fn(&Self, &mut Option<String>)) -> Op {
         match &mut op {
-            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| rename(self, &mut s.source)),
-            Op::Restore { song, .. } | Op::Request { song } => rename(self, &mut song.source),
+            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| self.song(s, rename)),
+            Op::Restore { song, .. } | Op::Request { song } => self.song(song, rename),
             Op::Star { source, .. } => rename(self, source),
             Op::LibraryMarks { marks } => marks.iter_mut().for_each(|m| rename(self, &mut m.source)),
             _ => {}
@@ -5091,14 +5152,28 @@ impl Naming {
     }
 
     fn out_state(&self, mut state: DeviceState) -> DeviceState {
-        self.out_entries(&mut state.entries);
+        let published = |id: &String| (id != &self.member).then(|| id.clone());
+        state.sources = self.sources.iter().map(|(local, shared)| wire::ProfileSource { source: published(local), shared: shared.clone() }).collect();
+        for entry in &mut state.entries {
+            entry.source = entry.source.as_ref().and_then(published);
+            Self::art(&mut entry.cover_art, &entry.source);
+        }
         state
+    }
+
+    fn in_state(&self, state: &mut DeviceState) {
+        for e in &mut state.entries {
+            if let Some(source) = state.sources.iter().find(|s| s.source == e.source) {
+                e.source = Some(source.shared.clone());
+            }
+        }
+        self.in_entries(&mut state.entries);
     }
 
     /// The queues the account's other devices listed in `a`, as their songs are here.
     fn in_answer(&self, a: &mut Answer) {
         for s in a.rooms.iter_mut().filter(|r| !r.jam).flat_map(|r| &mut r.members).filter_map(|m| m.state.as_mut()) {
-            self.in_entries(&mut s.entries);
+            self.in_state(s);
         }
         for e in &mut a.events {
             if let Body::Page { entries, .. } = &mut e.body {
@@ -5165,7 +5240,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, outputs, lyrics } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, outputs, lyrics } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -5190,6 +5265,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *repeat == now.repeat
         && *handed_to == now.handed_to
         && *obeyed == now.obeyed
+        && *sources == now.sources
         && *source == now.source
         && *outputs == now.outputs
         && *entries == now.entries
@@ -5500,7 +5576,7 @@ mod tests {
         let player = Arc::new(Player::default());
         let laptop = Remote::new(g.clone(), RemoteMe { name: "T".into(), kind: DeviceKind::Desktop }, player.clone(), Arc::new(Quiet), None, None);
         let song = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
-        let take = || Op::Transfer { to: "phone".into(), listen_handoff: false };
+        let take = || Op::Transfer { to: "phone".into(), listen_handoff: false, sources: Vec::new() };
         g.core.session.set(vec![song("a", "1"), song("b", "2")], Some(0), false, None);
         assert_eq!(laptop.carry_out(&Via::Group, "phone", 1, take()), Err(Refusal::OtherSource));
         assert!(player.0.lock().is_empty(), "it plays on here");

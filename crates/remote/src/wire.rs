@@ -211,6 +211,9 @@ pub enum Op {
     /// Hands the queue and position to device `to`, which plays on; this one pauses.
     Transfer {
         to: String,
+        /// The pulling device can be a controller that publishes no state.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
         /// The pulling device can continue the same listen.
         #[serde(default)]
         listen_handoff: bool,
@@ -340,6 +343,14 @@ pub struct MixRange {
     pub length_ms: i64,
 }
 
+/// A group member as named in this device's published queue and on its paired devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfileSource {
+    pub source: Option<String>,
+    pub shared: String,
+}
+
 /// What a device publishes whenever its playback or queue changes (not as time passes: a reader
 /// carries the position on from `at_us`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -399,6 +410,9 @@ pub struct DeviceState {
     /// Where its songs come from: its profile's kind (`ServerKind::id`); None from an older device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Only paired devices receive the mapping. Pages and commands use the shared names directly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProfileSource>,
     /// The speakers and such a plugin here can cast to; picked elsewhere, the music goes through here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<CastOutput>,

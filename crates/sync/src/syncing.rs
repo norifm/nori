@@ -1500,6 +1500,19 @@ impl Syncing {
         });
     }
 
+    /// One snapshot for a whole queue. A member that stopped syncing has no shared identity.
+    pub fn remote_sources(&self, profile: &str, members: impl Iterator<Item = String>) -> Vec<(String, String)> {
+        let inner = self.inner();
+        let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) else { return Vec::new() };
+        if p.session.sync_id(profile).is_none() {
+            return Vec::new();
+        }
+        members.filter_map(|local| {
+            let shared = p.session.sync_id(&local)?;
+            Some((local, format!("sync:{shared}")))
+        }).collect()
+    }
+
     /// The group's devices in the room that play profile `local` (its id here) but have another one
     /// open for remote control, with who their remote control says it is.
     pub fn remote_elsewhere(&self, local: &str) -> Vec<Elsewhere> {
