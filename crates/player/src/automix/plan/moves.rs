@@ -528,10 +528,13 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     let rise = if landed.is_some() && b.drop_ms as f64 <= music {
         let limit = room(RIDE_BARS).min(voices(from)).min(p.room.max_len as f64 - outro);
         let at = from + lead;
-        bar_at(&b.intro_bars, at).filter(|x| x.level_db <= EFFECT_SOURCE_DB).and_then(|x| {
-            let loud = b.intro_bars.iter().find(|y| y.start_ms as f64 > at && y.level_db >= EFFECT_SOURCE_DB && y.level_db - x.level_db >= DROP_DB)?;
+        bar_at(&b.intro_bars, at).filter(|x| x.level_db <= EFFECT_SOURCE_DB).and_then(|pickup| {
+            let loud = b.intro_bars.iter().find(|y| y.start_ms as f64 > at && y.level_db >= EFFECT_SOURCE_DB && y.level_db - pickup.level_db >= DROP_DB)?;
             let target = loud.start_ms as f64 - from;
-            let longer = lead + whole((target + bar * 0.5).min(limit) - lead);
+            // Allow one more bar if the outgoing band itself fades
+            // before the exit. The vocal and duration limits still apply.
+            let fading = bar_at(&a.outro_bars, x.at - beat).is_some_and(|b| b.level_db < LOUD_DB);
+            let longer = lead + whole((target + bar * if fading { 1.5 } else { 0.5 }).min(limit) - lead);
             (longer > lead && (longer - target).abs() <= bar && (p.room.in_dur as f64) - from >= 2.0 * longer).then_some(longer)
         })
     } else {
@@ -778,13 +781,56 @@ pub(super) fn afterglow(p: &Pair) -> Option<Move> {
     Some(Move { plan: m, worth: crossing_worth(suits(b, at) == Suits::Glow, &x) })
 }
 
-/// Catch the last full bar before a breakdown or an unusually quiet
-/// opening. Keep both clocks fixed. The mixer exposes this room only
-/// where both decks actually fall away.
+/// Keep both clocks fixed. Open the pickup sooner if the outgoing
+/// recording is already fading, and let the room cover a later pause.
 pub(super) fn carry_break(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings) {
     if !s.filter_effects || m.echo.is_some() || m.brake.is_some() || m.duration_ms < 1500 {
         return;
     }
+    if a.outro_bars.is_empty() || b.intro_bars.is_empty() {
+        return;
+    }
+    // A steady ending can carry a softer groove on its own. Leave the
+    // room off unless a bar leaves that level or the pickup is very low.
+    let first = m.out_start_ms as f64;
+    let last = first + m.out_held_ms();
+    let ending = first - bar_ms(a)..=last;
+    let uneven = a.outro_bars.iter().any(|b| ending.contains(&(b.start_ms as f64)) && b.level_db.abs() >= 1.5);
+    let entry = m.in_start_ms..=m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+    let quiet = |db| b.intro_bars.iter().any(|b| entry.contains(&b.start_ms) && b.level_db <= db);
+    if m.kind.beat_matched() && !quiet(LOUD_DB) {
+        return carry_stop(m, a, b);
+    }
+    if !uneven && !quiet(EFFECT_SOURCE_DB) {
+        return;
+    }
+    if let Some(r) = &mut m.reverb {
+        r.fill_break = true;
+        return;
+    }
+    // Advance the fader, filter and bass together. Keep the planned
+    // separation if both songs have a line to deliver.
+    let weak = bar_at(&a.outro_bars, first).is_some_and(|x| x.level_db < LOUD_DB);
+    let flexible = matches!(m.kind, TransitionKind::FilterRide | TransitionKind::MixRampFade);
+    if weak && flexible && m.in_fade_end_ms > m.in_fade_start_ms && (!sings_after(a, first) || b.vocal_end_ms == 0) {
+        let span = (bar_ms(a) * 0.75) as i64;
+        m.in_fade_end_ms = m.in_fade_end_ms.min(m.in_fade_start_ms + span);
+        if let Some(hp) = &mut m.in_high_pass {
+            hp.start_ms = m.in_fade_start_ms;
+            hp.end_ms = m.in_fade_end_ms;
+        }
+        if let Some(swap) = &mut m.bass_swap {
+            swap.at_ms = m.in_fade_start_ms;
+            swap.len_ms = m.in_fade_end_ms - m.in_fade_start_ms;
+        }
+    }
+    let send = Window { start_ms: 0, end_ms: m.duration_ms };
+    m.reverb = Some(Reverb { send, decay_s: 6.0, wet_db: 0.0, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
+}
+
+/// A matched beat usually covers the breakdown. Catch only the last
+/// full bar if the other deck will still be down when the beat stops.
+fn carry_stop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
     let incoming = |t: i64| bar_at(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(t as f64));
     let outgoing = |t: i64| bar_at(&a.outro_bars, m.out_start_ms as f64 + m.out_heard_ms(t as f64));
     let beat = (bar_ms(a) / bar_beats(a) as f64).round().clamp(250.0, 1000.0) as i64;
@@ -949,6 +995,13 @@ pub(super) fn beatless_blend(p: &Pair) -> Option<Move> {
     if let Some(from) = beatless_tail(a) {
         let end = ending.music_end;
         let start = from.max(end - max);
+        // A pad can be only the dying resonance of the last chord.
+        // Bring the pickup in under that chord, before its level falls.
+        let earlier = (start - bar_ms(a)).max(end - max);
+        let start = match (bar_at(&a.outro_bars, earlier), bar_at(&a.outro_bars, start)) {
+            (Some(full), Some(tail)) if tail.level_db < EFFECT_SOURCE_DB && full.level_db - tail.level_db >= DROP_DB && !sings_after(a, earlier) => earlier,
+            _ => start,
+        };
         let dur = end - start;
         if dur >= BEATLESS_MIN_MS && !sings_before(b, music + 0.5 * dur) && in_dur as f64 - music >= 2.0 * dur {
             let mut m = blank(TransitionKind::BeatlessBlend, start.round() as i64, music.round() as i64, dur.round() as i64, String::new());

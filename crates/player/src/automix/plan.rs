@@ -3190,6 +3190,27 @@ mod tests {
     }
 
     #[test]
+    fn a_fading_band_hands_over_early_unless_the_two_singers_need_the_space() {
+        let mut a = track(120.0);
+        let mut b = track(120.0);
+        a.outro_bars = bars(220_000.0, 2000.0, 8, |i| BarProfile { level_db: -9.0, ..band(i) });
+        b.intro_bars = bars(0.0, 2000.0, 8, band);
+        let mut p = blank(TransitionKind::FilterRide, 220_000, 0, 12_000, String::new());
+        p.bass_swap = Some(BassSwap { at_ms: 7000, len_ms: 2000, cut_hz: 200.0 });
+        let mut early = p.clone();
+        moves::carry_break(&mut early, &a, &b, &dj());
+        let swap = early.bass_swap.unwrap();
+        assert_eq!((early.in_fade_end_ms, swap.at_ms, swap.len_ms), (1500, 0, 1500));
+        assert_eq!((early.out_start_ms, early.in_start_ms, early.duration_ms), (220_000, 0, 12_000));
+        a.vocal_end_ms = 228_000;
+        b.vocal_end_ms = 90_000;
+        let mut sung = p.clone();
+        moves::carry_break(&mut sung, &a, &b, &dj());
+        assert_eq!((sung.in_fade_end_ms, sung.bass_swap), (p.in_fade_end_ms, p.bass_swap));
+        assert!(sung.reverb.unwrap().fill_break);
+    }
+
+    #[test]
     fn a_vocal_pickup_before_the_first_downbeat_stays_whole() {
         let b = sung_bars(TrackAnalysis {
             vocal_start_ms: 150, vocal_end_ms: 200_000, beat_offset_ms: 520.0, intro_beat_offset_ms: 520.0,

@@ -1,7 +1,7 @@
 //! The transition mixer: the outgoing track's tail and the incoming track's start (already time-stretched) in,
 //! one stream out, mixed as a `TransitionPlan` says: gain curves and loudness trim, bass swap with cascaded
 //! low shelves, low- and high-pass sweeps on either deck, a mid dip, vocal
-//! duck on the incoming deck, and an echo and a reverb on the outgoing deck's post-fader send.
+//! duck on the incoming deck, and post-fader echo and reverb.
 //!
 //! Past the end of the transition the output is the incoming stream untouched. Buffers are sized by
 //! [`Mixer::prepare`]; mixing allocates nothing.
@@ -508,36 +508,51 @@ struct EchoFx {
     tail: Span,
 }
 
-/// During a blend the room only fills a hole. Follow the sum of the
-/// two dry decks' powers, so a phase cancellation cannot open the room.
+/// Bridge a pause without riding the dry faders. Follow the two dry
+/// decks separately so a phase cancellation cannot open the room.
+#[derive(Default)]
 struct BreakFill {
     fast: f64,
     slow: f64,
+    wet_follow: f64,
+    decay: f64,
     power: f64,
     body: f64,
+    reference: f64,
+    room: f64,
     level: f64,
 }
 
 impl BreakFill {
     fn new(rate: f64) -> Self {
         let follow = |seconds: f64| 1.0 - (-1.0 / (rate * seconds)).exp();
-        Self { fast: follow(0.012), slow: follow(0.8), power: 0.0, body: 0.0, level: 0.0 }
+        Self { fast: follow(0.10), slow: follow(0.25), wet_follow: follow(0.03), decay: 1.0 - follow(14.0), ..Self::default() }
     }
 
-    fn gain(&mut self, power: f64) -> f64 {
+    fn gain(&mut self, power: f64, wet: f64) -> f64 {
         self.power += self.fast * (power - self.power);
         self.body += self.slow * (power - self.body);
-        let target = if self.body > 0.0 { (1.0 - 4.0 * self.power / self.body).max(0.0) } else { 0.0 };
-        // Open gradually in a pause. Close quickly under the next attack.
-        let k = if target > self.level { self.fast * 0.1 } else { self.fast };
+        // The high-passed return loses power sooner than the full mix.
+        // Track it over about 30 ms to avoid a dip as the send ends.
+        self.room += self.wet_follow * (wet - self.room);
+        // Remember the body of the last phrase through a slow fade.
+        // Ask the room for the power missing below 70% of that RMS.
+        // Cap the gain on a dying tail and close fast on a new attack.
+        self.reference = (self.reference * self.decay).max(self.body);
+        let missing = (0.7 * 0.7 * self.reference - self.power).max(0.0);
+        let target = (missing / self.room.max(1e-20)).min(5.0 * 5.0).sqrt();
+        let k = (self.fast * if target > self.level { 1.5 } else { 8.0 }).min(1.0);
         self.level += k * (target - self.level);
         self.level
     }
 }
 
-/// The reverb on the outgoing deck's post-fader send.
+/// An ordinary send uses the outgoing deck. A fill can also catch a
+/// pause in the incoming recording once the outgoing fader is down.
 struct ReverbFx {
     fill: Option<BreakFill>,
+    /// An existing wash keeps its audible accent during the planned send.
+    wash: bool,
     send: Span,
     /// The wet level fades out over this.
     tail: Span,
@@ -818,7 +833,7 @@ struct Fades {
     /// How much of the outgoing deck goes into the echo, and how much of its repeats is heard.
     echo_send: f64,
     echo: f64,
-    /// How much of the outgoing deck goes into the reverb, and how much of its tail is heard.
+    /// The reverb send window and the fade at the end of its tail.
     verb_send: f64,
     verb: f64,
 }
@@ -1067,16 +1082,19 @@ impl Mixer {
             });
             let turn = COMB_SWING_HZ.map(|hz| (2.0 * PI * hz * COMB_SWING_STEP as f64 / rate).sin_cos());
             let send = window(r.send.start_ms, r.send.end_ms);
-            // The longer decay of a fill keeps the first beat alive.
-            // Retire it after four seconds, even in a long blend.
-            let tail = if r.fill_break {
+            // A wash still follows its send. A fill can cover a later
+            // pause on either deck and takes longer to release on a long ride.
+            let wash = r.fill_break && p.kind == crate::types::TransitionKind::ReverbWash;
+            let tail = if r.fill_break && !wash {
                 let end = len.min(send.end.saturating_add(frames(4000.0)));
-                Span { start: end.saturating_sub(frames(350.0)), end }
+                let release = (end / 16).clamp(frames(500.0), frames(2000.0));
+                Span { start: end.saturating_sub(release.min(end / 4)), end }
             } else {
                 Span { start: len.saturating_sub(frames(decay * 250.0)), end: len }
             };
             ReverbFx {
                 fill: r.fill_break.then(|| BreakFill::new(rate)),
+                wash,
                 send,
                 tail,
                 wet: db_to_gain((r.wet_db as f64).clamp(-30.0, 0.0)),
@@ -1531,7 +1549,7 @@ impl Mixer {
         // The lows go to one deck at a time, so only the highs are held to one song's power, by a shelf
         // that is no filter at all once nothing is held.
         let swap = self.swap.map(|_| (self.fades.from.low_out.lerp(&self.fades.to.low_out, t), self.fades.from.low_in.lerp(&self.fades.to.low_in, t), self.fades.from.shelf.lerp(&self.fades.to.shelf, t)));
-        // The outgoing deck after its fader: what the echo and the reverb are sent.
+        // The outgoing deck after its fader, before summing the dry mix.
         let mut sent = [0f64; MAX_CHANNELS];
         for c in 0..ch {
             let (x, y) = (o[c], i[c]);
@@ -1575,14 +1593,22 @@ impl Mixer {
             }
             self.echo_pos = (self.echo_pos + 1) % e.delay;
         }
-        if let Some(r) = self.reverb.as_mut().filter(|r| p >= r.send.start && p < r.tail.end) {
-            let send = self.fades.get(t, |f| f.verb_send) / ch as f64;
-            let (l, rr) = self.room.run(r, sent[..ch].iter().sum::<f64>() * send);
-            let fill = match (&mut r.fill, &self.return_duck) {
-                (Some(fill), Some(d)) => fill.gain(d.outgoing + d.incoming),
-                _ => 1.0,
+        if let Some(r) = self.reverb.as_mut().filter(|r| (r.wash || p >= r.send.start) && p < r.tail.end) {
+            let send = self.fades.get(t, |f| f.verb_send);
+            // Prime a wash from the start so the room has something
+            // to return if the music stops before its planned accent.
+            let source = if r.fill.is_some() { &o[..ch] } else { &sent[..ch] };
+            let input = source.iter().sum::<f64>() / ch as f64;
+            let (l, rr) = self.room.run(r, if r.wash { input } else { input * send });
+            let gain = match (&mut r.fill, &self.return_duck) {
+                (Some(fill), Some(d)) => {
+                    let wet = l * l * ch.div_ceil(2) as f64 + rr * rr * (ch / 2) as f64;
+                    let support = fill.gain(d.outgoing + d.incoming, wet);
+                    if r.wash { support.max(r.wet * return_gain * send) } else { support * r.wet }
+                }
+                _ => return_gain * r.wet,
             };
-            let level = self.fades.get(t, |f| f.verb) * r.wet * return_gain * fill;
+            let level = self.fades.get(t, |f| f.verb) * gain;
             for (c, x) in o[..ch].iter_mut().enumerate() {
                 *x += level * if c % 2 == 0 { l } else { rr };
             }
@@ -2649,6 +2675,29 @@ mod tests {
         assert!((0.08..0.65).contains(&ring), "return relative to the dry band: {ring}");
         let delta: Vec<_> = filled[148_800..].iter().zip(&band[148_800..]).map(|(x, y)| x - y).collect();
         assert!(rms(&delta) < 0.001 * reference);
+    }
+
+    #[test]
+    fn a_pause_in_the_incoming_pickup_does_not_empty_the_mix() {
+        let mut p = outgoing_only(8000);
+        p.out_fade_end_ms = 1500;
+        p.out_fade_start_ms = 0;
+        p.in_fade_start_ms = 0;
+        p.in_fade_end_ms = 1500;
+        p.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, fill_break: true,
+        });
+        let mut pickup = noise(8 * 48_000);
+        for x in &mut pickup {
+            *x *= 0.1;
+        }
+        let second = |n| n * 48_000usize..(n + 1) * 48_000;
+        pickup[second(5)].fill(0.0);
+        // The outgoing song is already silent when the new one rests.
+        let heard = mix(&p, &vec![0.0; pickup.len()], &pickup);
+        let ratio = rms(&heard[second(5)]) / rms(&pickup[second(4)]);
+        assert!((0.5..0.8).contains(&ratio), "fill relative to the pickup: {ratio}");
+        assert_eq!(&heard[second(7)], &pickup[second(7)]);
     }
 
     #[test]

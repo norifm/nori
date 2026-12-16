@@ -439,7 +439,8 @@ pub struct Reverb {
     pub decay_s: f32,
     pub wet_db: f32,
     pub low_cut_hz: f32,
-    /// Bring the return up only when both decks fall away.
+    /// Feed the room from both decks and cover a pause in their combined level.
+    /// A reverb wash keeps its planned accent over the send window.
     #[cfg_attr(feature = "serde", serde(default))]
     pub fill_break: bool,
 }
