@@ -53,7 +53,7 @@ pub struct Client {
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
     /// Told the profile's second address, so covers are keyed alike through both.
-    covers: Arc<crate::covers::CoverNet>,
+    pub(crate) covers: Arc<crate::covers::CoverNet>,
 }
 
 /// Changes made here the server has not taken.

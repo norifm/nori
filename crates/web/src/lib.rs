@@ -1167,6 +1167,10 @@ impl Nori {
         client.queue_offer_done(o);
     }
 
+    pub async fn jam_cover(&self, address: String) -> Option<Vec<u8>> {
+        self.client()?.jam_cover(&address).await
+    }
+
     /// Cover `id`'s address for `px` square.
     pub fn cover(&self, id: String, px: u32) -> String {
         self.client().map_or_else(String::new, |c| pages::cover(c.core(), &id, px))

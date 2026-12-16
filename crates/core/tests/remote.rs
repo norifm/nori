@@ -171,6 +171,13 @@ impl Transport for Relay {
         }
         let navidrome = self.navidrome.load(Ordering::Relaxed);
         let body = match endpoint {
+            "search3" if params.get("query").is_some_and(|q| q == "large") => {
+                let songs = (0..100).map(|i| serde_json::json!({"id":i.to_string(),"title":"音".repeat(300),"starred":"today","playCount":7,"userRating":5,"path":"/private/song","coverArt":"file:///private/cover.jpg"})).collect::<Vec<_>>();
+                serde_json::json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}}).to_string().into_bytes()
+            }
+            "getCoverArt" if params.get("id").is_some_and(|id| id == "art & 1") => b"\xff\xd8\xfftest".to_vec(),
+            "getGenres" => br#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Ambient","songCount":2,"albumCount":1}]}}}"#.to_vec(),
+            "getLyricsBySongId" if params.get("id").is_some_and(|id| id == "guest-lyrics") => br#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#.to_vec(),
             "ping" if navidrome => br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0"}}"#.to_vec(),
             "createPlaylist" if navidrome => {
                 let id = format!("pl{}", self.asked_for("createPlaylist"));
@@ -3529,11 +3536,17 @@ fn a_guest_with_its_own_account_on_the_hosts_server_streams_with_it() {
     // Away from the host's network: its door does not answer.
     *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let own = profile_of(&ServerConfig { user: "gus".into(), password: "pw".into(), ..ann() });
-    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone()], ..p.clone() });
+    let second = profile_of(&ServerConfig { user: "second".into(), password: "pw".into(), ..ann() });
+    let unrelated = profile_of(&ServerConfig { url: "https://other.invalid".into(), ..ann() });
+    gus.core.session.settings.change(|p| StoredPrefs { servers: vec![own.clone(), unrelated.clone(), second.clone()], ..p.clone() });
     gus.until("the host's queue", |r| r.jam_view()?.queue);
     let url = gus.client.stream_resolver().expect("a guest resolves its streams").resolve("jam-song:160/s1").expect("resolved").expect("a way");
     assert!(url.starts_with(&format!("{SERVER}/rest/stream")) && url.contains("u=gus") && url.contains("id=s1") && url.contains("maxBitRate=160"), "{url}");
     assert!(gus.remote.jam_view().is_some_and(|v| v.unplayable.is_empty()));
+    let resolver = gus.client.stream_resolver().unwrap();
+    assert!(resolver.refused("jam-song:160/s1"));
+    let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
+    assert!(url.starts_with(&format!("{SERVER}/rest/stream")) && url.contains("u=second"), "{url}");
     relay.close();
 }
 
@@ -3974,5 +3987,33 @@ fn a_guest_whose_own_account_is_refused_streams_from_the_share() {
     assert!(resolver.refused("jam-song:160/s1"), "another way left");
     let url = resolver.resolve("jam-song:160/s1").unwrap().unwrap();
     assert!(!url.contains("u=gus") && url.contains("/share/"), "refused, the share's: {url}");
+    relay.close();
+}
+
+#[test]
+fn an_accountless_guest_browses_a_stock_server_through_the_host() {
+    use nori_core::cache_policy::{Page, Read};
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    guest.until("admission", |r| r.jam_view()?.queue);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let read = |r| guest.sim.run("guest page", guest.client.read_now(r)).unwrap();
+    let Page::Found { v } = read(Read::Search { query: "large".into(), songs: 100, albums: 0, artists: 0 }) else { panic!("no results") };
+    assert_eq!(v.songs.len(), 100);
+    assert_eq!(guest.core.rules().sections, nori_core::browse::profile_rules(true).sections);
+    let art = guest.core.cover_address("art & 1".into(), 300).unwrap();
+    assert!(art.starts_with("nori-jam://") && !art.contains(SERVER));
+    assert_eq!(guest.sim.run("thumbnail", guest.client.jam_cover(&art)).unwrap(), b"\xff\xd8\xfftest");
+    assert!(guest.sim.run("foreign cover", guest.client.jam_cover("nori-jam://other/YXJ0")).is_none());
+    assert_eq!(relay.asked_for("getCoverArt"), 1);
+    assert_eq!(v.songs[99].title, "音".repeat(300));
+    assert!(v.songs.iter().all(|s| !s.starred && s.play_count == 0 && s.user_rating == 0 && s.path.is_none() && s.cover_art.is_none()));
+    let Page::Genres { v } = read(Read::GenreList) else { panic!("no genres") };
+    assert_eq!(v[0].name, "Ambient");
+    let Page::LyricsPage { v } = read(Read::LyricsBySong { song_id: "guest-lyrics".into() }) else { panic!("no lyrics") };
+    assert_eq!(v.lines[0].start_ms, 1500);
+    assert_eq!(relay.asked_for("stream"), 0);
     relay.close();
 }

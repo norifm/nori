@@ -24,7 +24,7 @@ const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devi
 add <name> <url> <user> <password>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
-jam host, jam join <link> [share-server], jam listen on|off, jam view, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
+jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
 /// Prints a line at once, whichever thread says it.
@@ -272,6 +272,20 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                     }
                 }
                 Err(e) => format!("jam failed: {e:?}"),
+            },
+            ["jam", "songs"] => match session.as_ref() {
+                Some(s) if s.core.rules().asks => {
+                    let page = crate::backend::block_on(s.client.read_now(nori_core::cache_policy::Read::SongPage { offset: 0, count: 100 }));
+                    match page {
+                        Ok(nori_core::cache_policy::Page::Found { v }) => format!("songs {}", v.songs.len()),
+                        _ => "songs unavailable".into(),
+                    }
+                }
+                _ => "jam off".into(),
+            },
+            ["jam", "search", query @ ..] => match session.as_ref() {
+                Some(s) if s.core.rules().asks => format!("found {}", found(s, query).iter().map(|song| song.title.as_str()).collect::<Vec<_>>().join("|")),
+                _ => "jam off".into(),
             },
             ["jam", rest @ ..] => match session.as_ref().and_then(|s| s.remote()) {
                 Some(r) => jam(&r, rest),

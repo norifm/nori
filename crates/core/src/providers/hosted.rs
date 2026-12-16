@@ -7,11 +7,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
 use nori_remote::wire::{HostPage, HostRead, HostSource};
 use parking_lot::Mutex;
 
 use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, SignInCopy, StreamParts};
-use crate::browse::ProfileRules;
+use crate::browse::{AlbumSort, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
@@ -28,6 +29,7 @@ const SOURCE_TIMEOUT_MS: u32 = 15_000;
 /// The provider of a LAN jam's guest profile, of the host's kind.
 pub(crate) struct HostedProvider {
     pub(crate) kind: ServerKind,
+    pub(crate) cover_scope: String,
 }
 
 #[async_trait::async_trait]
@@ -45,9 +47,13 @@ impl Provider for HostedProvider {
         Ok(profile)
     }
 
-    /// A guest's, with no library of its own: it searches and opens the host's pages.
+    /// Subsonic guests browse the host's catalog without indexing or syncing it.
     fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
-        ProfileRules { sections: Vec::new(), ..crate::browse::profile_rules(true) }
+        let mut rules = crate::browse::profile_rules(true);
+        if self.kind != ServerKind::Subsonic {
+            rules.sections.clear();
+        }
+        rules
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
@@ -59,15 +65,9 @@ impl Provider for HostedProvider {
     }
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
-        let Some(asked) = host_read(&read) else { return Ok(None) };
-        if client.core.lan_jam.read().is_none() {
-            let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
-            return Ok(Some(Answer::Page(Box::new(page_of(&read, remote.jam_read(asked).await?)))));
-        }
-        let body = serde_json::to_string(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-        let url = door_url(client, "noriRemote.read", &[], "POST", body.as_bytes())?;
-        let page = answered(client.transport.send(Exchange { url, json: Some(body), ..Default::default() }).await?)?;
-        Ok(Some(Answer::Page(Box::new(page_of(&read, page)))))
+        let Some(asked) = host_read(&read, &self.kind) else { return Ok(None) };
+        let page = guest_page(client, asked).await?;
+        Ok(Some(Answer::Page(Box::new(page_of(&read, page)?))))
     }
 
     async fn write(&self, _: &Client, _: Write) -> NetResult<()> {
@@ -84,12 +84,48 @@ impl Provider for HostedProvider {
     }
 
     fn cover_address(&self, _: &Core, cover: &str, size: u32) -> String {
-        sized(cover, size)
+        if self.kind == ServerKind::Subsonic {
+            // One thumbnail across all views. A reopened guest profile has a new cache namespace.
+            format!("nori-jam://{}/{}", self.cover_scope, URL_SAFE_NO_PAD.encode(cover))
+        } else {
+            sized(cover, size)
+        }
     }
 
     fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
         Some(Arc::new(HostedResolver { client: client.clone(), parts: Mutex::default(), refusals: Mutex::default() }))
     }
+}
+
+async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
+    if client.core.lan_jam.read().is_none() {
+        let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
+        return remote.jam_read(asked).await;
+    }
+    let body = serde_json::to_string(&asked).map_err(|e| NetError::Parse { reason: e.to_string() })?;
+    let url = door_url(client, "noriRemote.read", &[], "POST", body.as_bytes())?;
+    answered(client.transport.send(Exchange { url, json: Some(body), ..Default::default() }).await?)
+}
+
+const MAX_COVER: usize = 128 * 1024;
+
+impl Client {
+    /// Resolve a guest's opaque thumbnail address only in the session that issued it.
+    pub async fn jam_cover(&self, address: &str) -> Option<Vec<u8>> {
+        let (_, encoded) = address.strip_prefix("nori-jam://")?.split_once('/')?;
+        let id = String::from_utf8(URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()?;
+        if id.contains("://") || !self.core.rules().asks || self.core.cover_address(id.clone(), 320)? != address {
+            return None;
+        }
+        let HostPage::Cover { data } = guest_page(self, HostRead::Cover { id }).await.ok()? else { return None };
+        let bytes = STANDARD.decode(data).ok()?;
+        thumbnail(&bytes).then_some(bytes)
+    }
+}
+
+fn thumbnail(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_COVER && (bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
 }
 
 /// `endpoint` at the door of the jam this guest profile is in, signed with its member key.
@@ -106,9 +142,20 @@ fn answered<T: serde::de::DeserializeOwned>(r: TransportResponse) -> NetResult<T
 }
 
 /// What the host is asked for `read`; None for a read a guest has nothing for (the empty page).
-fn host_read(read: &Read) -> Option<HostRead> {
+fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
     let n = |v: i32| v.max(0) as u32;
     Some(match read {
+        Read::AlbumList { kind, size, offset, genre } if public_order(*kind) => HostRead::Albums { order: kind.name().into(), size: n(*size), offset: n(*offset), genre: genre.clone() },
+        Read::AlbumsByYear { from, to, size, offset } => HostRead::ByYear { from: *from, to: *to, size: n(*size), offset: n(*offset) },
+        Read::ArtistIndex => HostRead::Artists,
+        Read::GenreList => HostRead::Genres,
+        Read::SongPage { offset, count } => HostRead::Songs { offset: n(*offset), count: n(*count) },
+        Read::RandomSongs { size, genre } => HostRead::Random { size: n(*size), genre: genre.clone() },
+        Read::SongsByGenre { genre, offset, count } => HostRead::ByGenre { genre: genre.clone(), offset: n(*offset), count: n(*count) },
+        Read::SimilarSongs { id, count } | Read::SimilarToArtist { id, count } => HostRead::Similar { id: id.clone(), count: n(*count), artist: matches!(read, Read::SimilarToArtist { .. }) },
+        Read::ArtistAbout { id } | Read::SimilarArtists { id } => HostRead::About { id: id.clone(), similar: matches!(read, Read::SimilarArtists { .. }) },
+        Read::TopSongs { name, id } if *kind == ServerKind::Subsonic => HostRead::Top { name: name.clone(), id: id.clone() },
+        Read::LyricsBySong { song_id } => HostRead::Lyrics { id: song_id.clone() },
         Read::Search { query, songs, albums, artists } => HostRead::Search { query: query.clone(), songs: n(*songs), albums: n(*albums), artists: n(*artists) },
         Read::AlbumById { id } | Read::AlbumSongs { id } => HostRead::Album { id: id.clone() },
         Read::ArtistById { id } | Read::TopSongs { id: Some(id), .. } => HostRead::Artist { id: id.clone() },
@@ -119,15 +166,22 @@ fn host_read(read: &Read) -> Option<HostRead> {
 }
 
 /// The page `read` asked for, from the host's answer.
-fn page_of(read: &Read, page: HostPage) -> Page {
-    match (read, page) {
+fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
+    Ok(match (read, page) {
+        (_, HostPage::Cover { .. }) => return Err(nowhere("library page")),
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
+        (_, HostPage::Albums { albums }) => Page::Albums { v: albums },
+        (_, HostPage::Artists { artists }) => Page::Artists { v: artists },
+        (_, HostPage::Genres { genres }) => Page::Genres { v: genres },
+        (_, HostPage::Songs { songs }) => Page::Songs { v: songs },
+        (_, HostPage::About { info }) => Page::About { v: info },
+        (_, HostPage::Lyrics { lyrics }) => Page::LyricsPage { v: lyrics },
         (_, HostPage::Found { songs, albums, artists, playlists }) => Page::Found { v: SearchResult { songs, albums, artists, playlists } },
         (_, HostPage::Album { album, songs }) => Page::AlbumPage { v: AlbumDetail::new(*album, songs, Vec::new()) },
         (_, HostPage::Artist { artist, albums, top_songs }) => Page::ArtistPage { v: ArtistDetail::new(artist, albums, top_songs) },
         (_, HostPage::Playlist { playlist, songs }) => Page::PlaylistPage { v: PlaylistDetail::new(playlist, songs) },
         (_, HostPage::Song { song }) => Page::OneSong { v: song.map(|s| *s) },
-    }
+    })
 }
 
 /// Which of a guest's addresses were refused: once, the host resolves it anew; again, fresh, the host's
@@ -227,10 +281,15 @@ fn guest_id(id: String, source: &Option<String>) -> String {
     ItemKey { source: source.clone(), id }.text().into_owned()
 }
 
+// Local artwork names a file on the host. A guest has neither the file nor a use for its path.
+fn guest_art(art: Option<String>) -> Option<String> {
+    art.filter(|id| !id.starts_with("file://"))
+}
+
 /// Song `s` of the host as its guests have it: of no source, its ids naming its member ([`guest_id`]).
 pub(crate) fn guest_song(s: Song) -> Song {
     let of = |id: String| guest_id(id, &s.source);
-    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, ..s }
+    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, cover_art: guest_art(s.cover_art), starred: false, user_rating: 0, play_count: 0, played: None, path: None, comment: None, ..s }
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
@@ -241,30 +300,74 @@ pub(crate) fn host_song(s: Song) -> Song {
 }
 
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Found { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } => return false,
+        HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
     };
     songs.iter().any(|s| nori_model::is_provider_id(s.id.split_once(ItemKey::SOURCE_MARK).map_or(&s.id, |(id, _)| id)))
 }
 
+// Only orders independent of the host's listening history and favorites.
+fn public_order(kind: AlbumSort) -> bool {
+    matches!(kind, AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::Newest | AlbumSort::Random | AlbumSort::ByGenre | AlbumSort::ByYear)
+}
+
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
 pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
-    let n = |v: u32| v.min(i32::MAX as u32) as i32;
+    let n = |v: u32| v.min(500) as i32;
+    let start = |v: u32| v.min(i32::MAX as u32 - 500) as i32;
     let of = |id: String, read: fn(String) -> Read| {
         let key = ItemKey::from_text(&id);
         (key.source, read(key.id))
     };
     let (source, read) = match read {
+        HostRead::Cover { id } => {
+            // The guest supplies an opaque id, never a URL, a local path, a size or an endpoint.
+            if id.is_empty() || id.len() > 1024 || id.contains("://") || id.contains(ItemKey::SOURCE_MARK) {
+                return Err(nowhere("jam cover"));
+            }
+            let bytes = client.fetch("getCoverArt", vec![("id".into(), id), ("size".into(), "320".into())]).await?;
+            if !thumbnail(&bytes) {
+                return Err(nowhere("jam thumbnail"));
+            }
+            return Ok(HostPage::Cover { data: STANDARD.encode(bytes) });
+        }
+        HostRead::Albums { order, size, offset, genre } => {
+            let kind = AlbumSort::of_name(&order).filter(|k| public_order(*k)).ok_or_else(|| nowhere("guest album order"))?;
+            (None, Read::AlbumList { kind, size: n(size), offset: start(offset), genre })
+        }
+        HostRead::ByYear { from, to, size, offset } => (None, Read::AlbumsByYear { from, to, size: n(size), offset: start(offset) }),
+        HostRead::Artists => (None, Read::ArtistIndex),
+        HostRead::Genres => (None, Read::GenreList),
+        HostRead::Songs { offset, count } => (None, Read::SongPage { offset: start(offset), count: n(count) }),
+        HostRead::Random { size, genre } => (None, Read::RandomSongs { size: n(size), genre }),
+        HostRead::ByGenre { genre, offset, count } => (None, Read::SongsByGenre { genre, offset: start(offset), count: n(count) }),
+        HostRead::Similar { id, count, artist } => {
+            let ItemKey { source, id } = ItemKey::from_text(&id);
+            (source, if artist { Read::SimilarToArtist { id, count: n(count) } } else { Read::SimilarSongs { id, count: n(count) } })
+        }
+        HostRead::About { id, similar } => {
+            let ItemKey { source, id } = ItemKey::from_text(&id);
+            (source, if similar { Read::SimilarArtists { id } } else { Read::ArtistAbout { id } })
+        }
+        HostRead::Top { name, id } => {
+            let key = id.as_deref().map(ItemKey::from_text);
+            (key.as_ref().and_then(|k| k.source.clone()), Read::TopSongs { name, id: key.map(|k| k.id) })
+        }
+        HostRead::Lyrics { id } => of(id, |song_id| Read::LyricsBySong { song_id }),
         HostRead::Search { query, songs, albums, artists } => (None, Read::Search { query, songs: n(songs), albums: n(albums), artists: n(artists) }),
         HostRead::Album { id } => of(id, |id| Read::AlbumById { id }),
         HostRead::Artist { id } => of(id, |id| Read::ArtistById { id }),
         HostRead::Playlist { id } => of(id, |id| Read::PlaylistById { id }),
         HostRead::Song { id } => of(id, |id| Read::SongById { id }),
+    };
+    let subsonic = match &source {
+        Some(_) => client.in_source(&source)?.core.kind() == ServerKind::Subsonic,
+        None => client.core.kind() == ServerKind::Subsonic,
     };
     let page = match (&read, &source) {
         // A group's search is its members'.
@@ -277,18 +380,24 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
     };
     use crate::{Album, Artist, Playlist};
     // The host's favorites are its own: a guest sees none of them.
-    let songs = |v: Vec<Song>| v.into_iter().map(|s| guest_song(Song { starred: false, ..s })).collect::<Vec<_>>();
-    let album = |a: Album| Album { id: guest_id(a.id.clone(), &a.source), artist_id: a.artist_id.clone().map(|id| guest_id(id, &a.source)), starred: false, source: None, ..a };
+    let songs = |v: Vec<Song>| v.into_iter().map(guest_song).collect::<Vec<_>>();
+    let album = |a: Album| Album { id: guest_id(a.id.clone(), &a.source), artist_id: a.artist_id.clone().map(|id| guest_id(id, &a.source)), starred: false, user_rating: 0, play_count: 0, source: None, cover_art: guest_art(a.cover_art), ..a };
     let albums = |v: Vec<Album>| v.into_iter().map(album).collect::<Vec<_>>();
-    let artist = |a: Artist| Artist { id: guest_id(a.id.clone(), &a.source), starred: false, source: None, ..a };
-    let playlist = |p: Playlist| Playlist { id: guest_id(p.id.clone(), &p.source), source: None, ..p };
+    let artist = |a: Artist| Artist { id: guest_id(a.id.clone(), &a.source), starred: false, artist_image_url: None, source: None, cover_art: guest_art(a.cover_art), ..a };
+    let playlist = |p: Playlist| Playlist { id: guest_id(p.id.clone(), &p.source), source: None, cover_art: guest_art(p.cover_art), owner: None, comment: None, ..p };
     Ok(match page {
-        Page::Found { v } => HostPage::Found { songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), playlists: v.playlists.into_iter().map(playlist).collect() },
+        Page::Albums { v } => HostPage::Albums { albums: albums(v) },
+        Page::Artists { v } => HostPage::Artists { artists: v.into_iter().map(artist).collect() },
+        Page::Genres { v } => HostPage::Genres { genres: v },
+        Page::Songs { v } => HostPage::Songs { songs: songs(v) },
+        Page::About { v } => HostPage::About { info: nori_model::ArtistInfo { similar: v.similar.into_iter().map(artist).collect(), image_url: None, ..v } },
+        Page::LyricsPage { v } => HostPage::Lyrics { lyrics: v },
+        Page::Found { v } => HostPage::Found { songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), playlists: v.playlists.into_iter().filter(|p| p.public || !subsonic).map(playlist).collect() },
         Page::AlbumPage { v } => HostPage::Album { album: Box::new(album(v.album)), songs: songs(v.songs) },
         Page::ArtistPage { v } => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs) },
-        Page::PlaylistPage { v } => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs) },
-        Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(guest_song(Song { starred: false, ..s }))) },
-        page => return Err(NetError::Parse { reason: format!("no guest page in {page:?}") }),
+        Page::PlaylistPage { v } if v.playlist.public || !subsonic => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs) },
+        Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(guest_song(s))) },
+        _ => return Err(nowhere("guest page")),
     })
 }
 
@@ -363,6 +472,17 @@ mod tests {
     use super::*;
     use crate::client::tests::block;
     use crate::Keyed;
+
+    #[test]
+    fn the_host_rejects_personal_library_orders_and_foreign_cover_addresses() {
+        let (c, wire) = crate::client::tests::client(crate::client::NetProfile::default());
+        for order in ["starred", "frequent", "recent", "undefined"] {
+            let read = HostRead::Albums { order: order.into(), size: 10, offset: 0, genre: None };
+            assert!(block(answer_read(&c, read)).is_err());
+        }
+        assert!(block(answer_read(&c, HostRead::Cover { id: "https://other.invalid".into() })).is_err());
+        assert!(wire.asked().is_empty());
+    }
 
     #[test]
     fn only_a_provider_song_offers_the_permission_in_a_group() {

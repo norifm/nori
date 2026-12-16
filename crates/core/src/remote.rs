@@ -1748,8 +1748,6 @@ pub struct Remote {
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
     retry: Notify,
-    /// A jam's host answered a read or a source this guest asked ([`RoomJam::answers`]).
-    answered: Notify,
     /// Wakes the time keeper and the foresights' end when what they wait for may have changed.
     timing: Notify,
     /// Wakes the requests waiting for an answer to check they are still wanted.
@@ -3166,6 +3164,18 @@ fn who(me: &Member) -> Vec<(String, String)> {
 }
 
 impl Remote {
+    /// Learn from real guest results on either transport without requesting a provider stream.
+    fn observe_providers(&self, page: &wire::HostPage) {
+        if crate::providers::hosted::has_provider_songs(page) {
+            let mut i = self.inner.lock();
+            if !matches!(i.providers, providers::Providers::Known(true)) {
+                i.providers = providers::Providers::Known(true);
+                drop(i);
+                self.shown.changed();
+            }
+        }
+    }
+
     /// Song `key`'s star in the queue of the device [`Remote::active`] shows, without copying that queue;
     /// None while nothing is mirrored or the song is not in it.
     pub fn mirrored_starred(&self, key: &crate::ItemKey) -> Option<bool> {
@@ -3220,12 +3230,15 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), answered: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone() };
         remote.tasks.spawn(Box::pin(send_all(sends, to)));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
+        if remote.client.core.rules().asks {
+            *remote.client.covers.guest.lock() = Arc::downgrade(&remote.client);
+        }
         if remote.client.core.lan_jam.read().is_some() {
             remote.keep_polling();
         }
@@ -3677,15 +3690,7 @@ impl Remote {
                     self.tasks.block_on(asked.as_mut());
                 }
                 let page = page.ok_or(lan::Unanswered::Failed)?.map_err(failed)?;
-                // Learn from actual results, without a probe or a request for a stream.
-                if hosted::has_provider_songs(&page) {
-                    let mut i = self.inner.lock();
-                    if !matches!(i.providers, providers::Providers::Known(true)) {
-                        i.providers = providers::Providers::Known(true);
-                        drop(i);
-                        self.shown.changed();
-                    }
-                }
+                self.observe_providers(&page);
                 Ok(lan::Told::Page(Box::new(page)))
             }
             lan::Ask::Source { id, kbps, anew } => {

@@ -1189,7 +1189,7 @@ impl Core {
         let room = nori_remote::is_guest_key(&profile.api_key) && matches!(nori_remote::parse_invite(&profile.url), Some(nori_remote::Invite::Sync { .. }));
         let provider = if lan.is_some() || room {
             *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
-            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), cover_scope: nori_remote::new_id() });
             *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
             provider
         } else {

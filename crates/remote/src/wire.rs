@@ -651,6 +651,8 @@ pub enum JamSaid {
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
     Page { to: String, id: u64, page: Option<HostPage> },
+    /// A large page's JSON follows as sealed bytes. Offsets are bytes from the start of this reply.
+    PagePart { to: String, id: u64, offset: u32, last: bool },
     /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
     Door { to: String, key: String },
     /// The host sent `member` out.
@@ -662,7 +664,7 @@ pub enum JamSaid {
 impl JamSaid {
     /// Whether only the jam's host says this.
     pub fn hosts(&self) -> bool {
-        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
     }
 }
 
@@ -709,6 +711,18 @@ pub struct Mix {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostRead {
+    Cover { id: String },
+    Albums { order: String, size: u32, offset: u32, genre: Option<String> },
+    ByYear { from: i32, to: i32, size: u32, offset: u32 },
+    Artists,
+    Genres,
+    Songs { offset: u32, count: u32 },
+    Random { size: u32, genre: Option<String> },
+    ByGenre { genre: String, offset: u32, count: u32 },
+    Similar { id: String, count: u32, artist: bool },
+    About { id: String, similar: bool },
+    Top { name: String, id: Option<String> },
+    Lyrics { id: String },
     Search { query: String, songs: u32, albums: u32, artists: u32 },
     Album { id: String },
     Artist { id: String },
@@ -720,6 +734,13 @@ pub enum HostRead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostPage {
+    Cover { data: String },
+    Albums { albums: Vec<nori_model::Album> },
+    Artists { artists: Vec<nori_model::Artist> },
+    Genres { genres: Vec<nori_model::Genre> },
+    Songs { songs: Vec<Song> },
+    About { info: nori_model::ArtistInfo },
+    Lyrics { lyrics: nori_model::Lyrics },
     Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
     Album { album: Box<nori_model::Album>, songs: Vec<Song> },
     Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },

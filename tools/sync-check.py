@@ -3,7 +3,7 @@
 nori-sync checkout, or NORI_SYNC_ROOT), with nori-cli --sync instances that have no screen.
 
     tools/sync-check.sh                      # builds what it needs, then runs this
-    python3 tools/sync-check.py NORI_CLI     # with a nori-cli already built
+    python3 tools/sync-check.py NORI_CLI SYNC_SERVER_BINARY [--fixture-port PORT]
 
 It starts the server on a free local port, pairs two devices through it, syncs a profile both ways, stops
 the server and sees both come back when it starts again, and makes a third device meet a full group
@@ -191,7 +191,7 @@ FIXTURE = "http://localhost:4533"
 
 def fixture_up():
     try:
-        with socket.create_connection(("127.0.0.1", 4533), timeout=1):
+        with socket.create_connection(("127.0.0.1", urllib.parse.urlsplit(FIXTURE).port), timeout=1):
             return True
     except OSError:
         return False
@@ -241,6 +241,7 @@ def pair(old, new):
 
 
 def main():
+    global FIXTURE
     args = sys.argv[1:]
     def option(name):
         if name not in args:
@@ -250,8 +251,14 @@ def main():
         del args[at:at + 2]
         return value
     android, web, shots = option("--android"), option("--web"), option("--shots")
+    # Run the same checks through a local octo-fiesta in front of the fixture.
+    port = option("--fixture-port")
+    if port:
+        FIXTURE = f"http://localhost:{int(port)}"
+        if not fixture_up():
+            sys.exit("fixture port is not listening")
     if len(args) != 2:
-        sys.exit("usage: sync-check.py NORI_CLI SYNC_SERVER_BINARY [--android SERIAL] [--web URL [--shots DIR]]")
+        sys.exit("usage: sync-check.py NORI_CLI SYNC_SERVER_BINARY [--fixture-port PORT] [--android SERIAL] [--web URL [--shots DIR]]")
     cli, server_binary = args
     work = Path(tempfile.mkdtemp(prefix="nori-sync-check."))
     port = free_port()
@@ -416,6 +423,8 @@ def check_jam(cli, address, work, devices, remote):
         check("the guest is unpaired and has no music account", gus.ask("devices") == "devices " and gus.ask("profiles") == "profiles ")
         check("a guest joins with its link", gus.ask(f"jam join {link.group(1)} {FIXTURE}") == "jam joined")
         check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
+        check("the guest browses the host's songs without server credentials", re.fullmatch(r"songs [1-9]\d*", gus.ask("jam songs")))
+        check("the guest searches through the host", "Long Track 05" in gus.ask("jam search Long Track 05"))
         check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
         gus.ask("jam listen on")
         check("the guest plays Long Track 04 from the public share", gus.heard(first))

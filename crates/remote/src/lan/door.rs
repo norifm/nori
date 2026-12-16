@@ -125,6 +125,8 @@ struct LanJam {
     members: Vec<(String, Member)>,
     /// The members waiting to be let in: they see only that they wait, and ask nothing.
     outside: HashSet<String>,
+    /// A signed join is not admission. The host must finish applying its admission policy first.
+    joining: HashSet<String>,
     handler: Arc<Handler>,
     changed: Arc<dyn Fn(Vec<Member>) + Send + Sync>,
     asker: Arc<Asker>,
@@ -167,7 +169,7 @@ impl Door {
     /// Opens a room whose invite and member credentials cannot control paired devices; its members'
     /// asks of the host's provider go to `asker`.
     pub fn open_jam(&self, invite: String, handler: Handler, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
-        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker), admits: None });
+        *self.shared.jam.lock() = Some(LanJam { invite, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), joining: HashSet::new(), handler: Arc::new(handler), changed: Arc::from(changed), asker: Arc::new(asker), admits: None });
         self.change(|_| {});
     }
 
@@ -175,7 +177,7 @@ impl Door {
     /// as its id in the jam's room, signed with that id's [`Door::guest_key`], while `admits` it, so
     /// [`Door::kick`] by that id shuts it out.
     pub fn open_room_jam(&self, secret: String, admits: Box<Admits>, changed: Box<dyn Fn(Vec<Member>) + Send + Sync>, asker: Asker) {
-        *self.shared.jam.lock() = Some(LanJam { invite: secret, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), handler: Arc::new(Box::new(|_, _| {})), changed: Arc::from(changed), asker: Arc::new(asker), admits: Some(Arc::from(admits)) });
+        *self.shared.jam.lock() = Some(LanJam { invite: secret, revoked: HashSet::new(), members: Vec::new(), outside: HashSet::new(), joining: HashSet::new(), handler: Arc::new(Box::new(|_, _| {})), changed: Arc::from(changed), asker: Arc::new(asker), admits: Some(Arc::from(admits)) });
         self.change(|_| {});
     }
 
@@ -386,7 +388,8 @@ pub(super) fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<
 /// The jam member whose key signed a request, by id.
 fn member(s: &Shared, method: &str, target: &str, body: &[u8]) -> Option<String> {
     let jam = s.jam.lock();
-    jam.as_ref()?.members.iter().find(|(key, _)| s.signed_with(key, method, target, body)).map(|(_, m)| m.id.clone())
+    let jam = jam.as_ref()?;
+    jam.members.iter().find(|(key, _)| !jam.joining.contains(key) && s.signed_with(key, method, target, body)).map(|(_, m)| m.id.clone())
 }
 
 /// The head and body answering a guest's `GET noriRemote.audio?id=` for the bytes of `range`, served
@@ -450,11 +453,15 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         // The jam may have closed, opened anew or sent the member out meanwhile.
         let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&joins_with(j), nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
+        jam.joining.insert(secret.clone());
         jam.members.push((secret.clone(), Member { id, name, kind: crate::wire::DeviceKind::Guest, state: None }));
         let changed = jam.changed.clone();
         let members = jam.members.iter().map(|(_, m)| m.clone()).collect();
         drop(jams);
         changed(members);
+        if let Some(jam) = s.jam.lock().as_mut() {
+            jam.joining.remove(&secret);
+        }
         return Some(("200 OK", "{}".into()));
     }
     let dev = query(target, "dev");
@@ -488,11 +495,17 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
                 if !jam.members.iter().any(|(key, member)| member.id == dev && s.signed_with(key, method, target, body)) {
                     return Some(("401 Unauthorized", "{}".into()));
                 }
-                let host = match jam.outside.contains(&dev) {
-                    true => Member { state: i.me.state.as_ref().map(crate::jam::seen_waiting), ..i.me.clone() },
-                    false => i.me.clone(),
+                let mut host = i.me.clone();
+                let members = if jam.outside.contains(&dev) {
+                    host.state = i.me.state.as_ref().map(crate::jam::seen_waiting);
+                    vec![host]
+                } else {
+                    if let Some(state) = &mut host.state {
+                        crate::jam::for_guest(state);
+                    }
+                    std::iter::once(host).chain(jam.members.iter().map(|(_, m)| m.clone())).collect()
                 };
-                ("lan-jam", std::iter::once(host).chain(jam.members.iter().map(|(_, m)| m.clone())).collect())
+                ("lan-jam", members)
             } else { (ROOM, vec![i.me.clone()]) };
             let timing_us = guest.is_none().then(|| (received_us, s.tasks.now_us()));
             let a = Answer { seq: i.seq, timing_us, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
@@ -1073,6 +1086,8 @@ mod tests {
         let nonce = "c".repeat(64);
         assert_eq!(request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&nonce={nonce}"), "").0, 200);
         let member = super::super::member_secret("invite-secret", &nonce);
+        let other_nonce = "d".repeat(64);
+        assert_eq!(request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Other&nonce={other_nonce}"), "").0, 200);
         let polled = || {
             let answer: Answer = serde_json::from_str(&request(port, &member, "GET", "/rest/noriRemote.poll", "").1).unwrap();
             let state = answer.rooms[0].members[0].state.clone().unwrap();
@@ -1080,6 +1095,8 @@ mod tests {
         };
         let (you, ..) = polled();
         door.jam_outside(HashSet::from([you.clone()]));
+        let waiting: Answer = serde_json::from_str(&request(port, &member, "GET", "/rest/noriRemote.poll", "").1).unwrap();
+        assert_eq!(waiting.rooms[0].members.len(), 1, "only the host appears before admission");
         assert_eq!(polled(), (you.clone(), false, 0), "waiting, it sees nothing of the jam");
         let read = serde_json::to_string(&HostRead::Song { id: "s".into() }).unwrap();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 403);

@@ -261,6 +261,20 @@ impl GuestStreams {
     }
 }
 
+/// Keep the host's playback controls and personal library details off the guest connection.
+/// Apply this to a copy so paired controllers still see the host's devices and favorites.
+pub fn for_guest(state: &mut DeviceState) {
+    state.outputs.clear();
+    state.handed_to = None;
+    let pending = state.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
+    for entry in state.entries.iter_mut().chain(pending) {
+        entry.starred = false;
+        if entry.cover_art.as_deref().is_some_and(|id| id.starts_with("file://")) {
+            entry.cover_art = None;
+        }
+    }
+}
+
 /// What a guest waiting to be let in sees of its host's `state`: the host, and who waits; nothing of
 /// the jam's playback, queue, requests or music.
 pub fn seen_waiting(state: &DeviceState) -> DeviceState {
@@ -380,6 +394,17 @@ mod tests {
         for (declared, same_network, plugin_runs, source) in table {
             assert_eq!(declared.source(same_network, plugin_runs), source, "{declared:?}, same network {same_network}, plugin runs {plugin_runs}");
         }
+    }
+
+    #[test]
+    fn guest_playback_keeps_the_queue_without_the_hosts_personal_details() {
+        let row = Entry { starred: true, cover_art: Some("file:///private/folder/art.jpg".into()), title: "Now".into(), ..Default::default() };
+        let host = DeviceState { entries: vec![row], handed_to: Some("phone".into()), ..Default::default() };
+        let mut guest = host.clone();
+        for_guest(&mut guest);
+        assert!(host.entries[0].starred);
+        assert_eq!(guest.entries[0], Entry { title: "Now".into(), ..Default::default() });
+        assert!(guest.handed_to.is_none());
     }
 
     #[test]

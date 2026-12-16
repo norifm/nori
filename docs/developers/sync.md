@@ -541,6 +541,16 @@ and refuses requests. With Ask me first on, a guest waits outside until the host
 decides (`jam::seen_waiting`), not the queue, the members or the requests, and gets no pages or songs.
 A host on the web answers its guests' reads as a native host does.
 
+On a Subsonic profile the guest browses albums, artists, songs and genres, searches, and reads lyrics
+and thumbnails through the host. The server needs no jam endpoints. The host accepts a fixed set of
+catalog reads, strips file paths, ratings and play history, and refuses private Subsonic playlists.
+The guest cannot supply a URL to fetch. The cover loader asks for one thumbnail size and keeps the
+result in memory for the session.
+
+A small reply uses `JamSaid::Page`. Larger replies use consecutive `PagePart` messages, each sealed
+to the requesting guest. Only outstanding reads can receive data. A gap, duplicate offset or room
+change cancels the read. The limits live in [room.rs](../../crates/core/src/remote/room.rs).
+
 **Auto-accept song requests** applies to new requests from admitted guests. Pending requests still
 need a decision and external songs still need permission. In terminal jam settings, use `a` for
 auto-accept and `f` for **Ask me first**.
@@ -573,7 +583,8 @@ The host's songs reach each guest the first way that works:
    guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
    stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
    ranges.
-2. The guest has its own account on the host's server: it streams with it.
+2. The guest tries its own saved profiles on the same server in order. A refused account does not
+   prevent the next one from working. Credentials stay on the guest's device.
 3. A Subsonic host's Navidrome shares the current and next song publicly (`jam-share.md`), or a plugin
    host says the addresses its plugin resolves (`HostAddress`): the guest plays those. The host
    resolves them on a thread of the jam's own, one song after another, never the remote's.
@@ -611,7 +622,7 @@ me first (`knocking`): the host and its admins. Kotlin reaches both through `jam
 The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the
 jam starts; the client sets them on the jam it just opened, before anyone has the invite. Remote songs
 come from octo-fiesta's providers. `Remote::jam_remote_songs_offered` checks the server's root once
-per session. A LAN profile can also reveal provider songs in a guest's browse results. Neither check
+per session. Guest browse results can also reveal provider songs over either transport. Neither check
 requests a stream.
 
 The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
