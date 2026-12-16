@@ -13,6 +13,7 @@ use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gl;
+mod placement;
 mod swipe;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -162,6 +163,7 @@ const PYRAMID_LEVELS: u32 = 6;
 
 /// State shared by the platform, the event loop and [`Compositor`] handles (main thread only).
 struct Shared {
+    window_file: std::path::PathBuf,
     gpu: Rc<Gpu>,
     /// The time animations are drawn for: Slint's and the compositor's own.
     clock: FrameClock,
@@ -580,7 +582,8 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
+        let placement = placement::Placement::load(&self.shared.window_file);
+        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -621,7 +624,7 @@ impl slint::platform::EventLoopProxy for Proxy {
 }
 
 /// Installs the platform. Must run before any Slint window is created.
-pub fn install() -> Result<Compositor, String> {
+pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
     // The GPU opens, and its pipelines compile, before the event loop: on Windows that makes a window at
     // once (winit's hidden one for its own messages), and a thread with a window that does not read its
     // messages stalls Explorer and the taskbar for as long as a slow driver takes.
@@ -630,6 +633,7 @@ pub fn install() -> Result<Compositor, String> {
     gpu.prepare();
     let event_loop = EventLoop::<Wake>::with_user_event().build().map_err(|e| format!("the event loop: {e}"))?;
     let shared = Rc::new(Shared {
+        window_file: data.join("window.json"),
         gpu: Rc::new(gpu),
         clock: FrameClock::new(),
         layers: RefCell::new(Vec::new()),
@@ -1132,6 +1136,7 @@ fn fit_layer(layer: &Layer, size: LogicalSize, scale: f32) {
 }
 
 struct Runner {
+    placement: placement::Placement,
     shared: Rc<Shared>,
     draw: Option<Draw>,
     /// The GPU's step ([`nori_core::recovery`]) from making the window's surface until its first frame
@@ -1486,8 +1491,8 @@ impl ApplicationHandler<Wake> for Contained<'_> {
 
 /// The window made, shown and hidden.
 impl Runner {
-    fn attributes(&self, size: winit::dpi::LogicalSize<f64>) -> WindowAttributes {
-        let attrs = WindowAttributes::default().with_title(TITLE).with_inner_size(size)
+    fn attributes(&self, el: &ActiveEventLoop) -> WindowAttributes {
+        let attrs = WindowAttributes::default().with_title(TITLE)
             .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1));
         #[cfg(target_os = "linux")]
         // X11's class and Wayland's app id use the same name.
@@ -1501,13 +1506,11 @@ impl Runner {
             use winit::platform::macos::WindowAttributesExtMacOS;
             attrs.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
         };
-        attrs
+        self.placement.apply(el, attrs)
     }
 
     fn open_window(&mut self, el: &ActiveEventLoop) {
-        let screen = el.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()));
-        let (width, height) = first_size(screen.map(|s| (s.width, s.height)));
-        let attrs = self.attributes(winit::dpi::LogicalSize::new(width, height))
+        let attrs = self.attributes(el)
             .with_window_icon(crate::icon::rgba().and_then(|px| winit::window::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()));
         #[cfg(all(feature = "test-control", target_os = "linux"))]
         let attrs = if std::env::var_os("NORI_TEST_OFFSCREEN").is_some() {
@@ -1543,6 +1546,7 @@ impl Runner {
         #[cfg(target_os = "macos")]
         {
             self.swipe_monitor = macos_window(&window, &self.shared);
+            self.placement.enter_fullscreen(&window);
         }
         #[cfg(target_os = "windows")]
         if let Some(f) = self.shared.on_window.borrow_mut().take() {
@@ -1561,6 +1565,9 @@ impl Runner {
                 _ => None,
             };
             let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+            if wayland.is_none() {
+                self.placement.enter_fullscreen(&window);
+            }
             self.shared.frames.borrow_mut().interval = frame_interval(wayland.is_some(), refresh);
             *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
             // SAFETY: winit owns the display until the event loop ends. We release it in exiting.
@@ -1571,11 +1578,20 @@ impl Runner {
         wake(&self.shared);
     }
 
-    fn install_window(&self, window: Arc<WinitWindow>) {
+    fn update_window_state(&mut self, window: &WinitWindow) {
+        let maximized = window.is_maximized();
+        self.placement.remember(window, maximized);
+        if self.shared.maximized.replace(maximized) != maximized {
+            let f = self.shared.on_maximized.borrow().clone();
+            if let Some(f) = f { f(maximized); }
+        }
+    }
+
+    fn install_window(&mut self, window: Arc<WinitWindow>) {
         self.shared.clock.set_refresh(window.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         let size = window.inner_size();
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
-        self.shared.maximized.set(window.is_maximized());
+        self.update_window_state(&window);
         *self.shared.window.borrow_mut() = Some(window);
         relayout(&self.shared);
     }
@@ -1583,10 +1599,8 @@ impl Runner {
     /// winit waits for the new surface's initial configure and owns its frame callbacks.
     /// The old window stays alive until EGL has switched drawables.
     #[cfg(target_os = "linux")]
-    fn reopen(&self, el: &ActiveEventLoop) -> Result<(), String> {
-        let size = self.shared.window.borrow().as_ref()
-            .map(|w| w.inner_size().to_logical(w.scale_factor())).ok_or("no window")?;
-        let attrs = self.attributes(size).with_maximized(self.shared.maximized.get());
+    fn reopen(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let attrs = self.attributes(el);
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         self.draw.as_ref().ok_or("no renderer")?.replace_window(window.clone())?;
         self.install_window(window);
@@ -1638,6 +1652,9 @@ impl Runner {
     fn hide_window(&mut self) {
         let window = self.shared.window.borrow().clone();
         let Some(w) = window else { return };
+        if !self.shared.hidden.get() {
+            self.update_window_state(&w);
+        }
         self.shared.hidden.set(true);
         // Nothing is drawn while hidden, and the window's thread is not stuck.
         self.first_frame = None;
@@ -1671,7 +1688,13 @@ impl ApplicationHandler<Wake> for Runner {
         // Gone at once: what is left to do (the queue kept, the audio stopped, the database written) shows
         // no window that stops answering, and an end that hangs is cut short.
         if let Some(window) = self.shared.window.borrow().as_ref() {
+            if !self.shared.hidden.get() {
+                self.placement.remember(window, window.is_maximized());
+            }
             window.set_visible(false);
+            if let Err(e) = self.placement.save(&self.shared.window_file) {
+                nori_core::alog::info(&format!("cannot save window placement: {e}"));
+            }
         }
         nori_host::desktop::watch::ending();
         self.shared.clipboard.borrow_mut().take();
@@ -1729,14 +1752,15 @@ impl ApplicationHandler<Wake> for Runner {
                 set_occluded(&self.shared, o);
                 redraw(&self.shared);
             }
-            E::Resized(size) => {
-                self.shared.size.set(PhysicalSize::new(size.width, size.height));
-                let maximized = self.shared.window.borrow().as_ref().is_some_and(|w| w.is_maximized());
-                if self.shared.maximized.replace(maximized) != maximized {
-                    let f = self.shared.on_maximized.borrow().clone();
-                    if let Some(f) = f { f(maximized); }
+            E::Resized(_) | E::Moved(_) => {
+                let window = self.shared.window.borrow().clone();
+                if let Some(w) = window.filter(|_| !self.shared.hidden.get()) {
+                    self.update_window_state(&w);
                 }
-                redraw(&self.shared);
+                if let E::Resized(size) = event {
+                    self.shared.size.set(PhysicalSize::new(size.width, size.height));
+                    redraw(&self.shared);
+                }
             }
             // The size that goes with the new scale comes after, in Resized: the next frame lays the layers out.
             E::ScaleFactorChanged { .. } => redraw(&self.shared),
