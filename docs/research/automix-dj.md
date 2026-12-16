@@ -75,11 +75,18 @@ room and the last line has finished.
 
 If either recording might drop out, the mixer can feed both decks to
 one high-passed reverb. It measures each deck separately so phase
-cancellation cannot open the return. When their combined level falls
-below 70% of the recent RMS, the mixer estimates how much power the
-return can supply. It caps the gain on a dying tail and closes the
-return quickly on a new attack. A planned wash keeps its accent during
-the send. The room never extends playback.
+cancellation cannot open the return. When both phrases have level
+measurements, the quieter one sets the reference. The mixer can carry
+more of a sustained chord through a rest. As the handoff approaches,
+the ceiling on that extra power falls by 6 dB per second toward the
+incoming level. That lets the tail settle before a quiet entrance.
+Without both measurements, the return opens below 70% of the recent
+RMS. In either case it closes quickly on a new attack.
+
+A short reverb accent can die away before the first word if an intro
+starts far below the level of its first bar. Check the first three
+seconds for the rise and allow the decay to cover the pickup. The
+effect stays within the planned overlap.
 
 To check a handoff, render the same pair in both styles at the same
 volume settings. Measure stereo power in one-second windows centered

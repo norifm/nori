@@ -38,6 +38,18 @@ pub(super) fn fades_away(a: &TrackAnalysis, start: i64, end: i64) -> bool {
     tail.db(start, 5).zip(tail.db(end - 1000, 5)).is_some_and(|(x, y)| x - y > 9.0)
 }
 
+/// A beatless opening can land between two widely spaced notes. Start
+/// on the previous note so the room has a chord to carry through the rest.
+pub(super) fn last_note(a: &TrackAnalysis, b: &TrackAnalysis, at: i64, music: i64) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let quiet = tail.db(at, 3)?.max(head.db(music, 3)?);
+    let note = (1..=12).map(|i| at - STEP * i)
+        .find(|&t| tail.db(t, 2).is_some_and(|db| db > quiet + 12.0))?;
+    let start = note - 2 * STEP;
+    (start >= a.silence_start_ms && !sings_after(a, start as f64)).then_some(start)
+}
+
 /// Follow both clocks through loops and tempo changes. Two quiet
 /// blocks in a row leave room for a return. A single offbeat does not.
 fn has_rest(m: &TransitionPlan, tail: &Levels, head: &Levels, db: f32) -> bool {
@@ -181,7 +193,16 @@ pub(super) fn support(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
         // On a sparse intro allow at most 40 dB of decay between the
         // end of the send and the handoff. Busy intros keep a short accent.
         let pickup = if stop || silent || soft_entry { (m.duration_ms - r.send.end_ms) as f32 * 0.0015 } else { 0.0 };
-        r.decay_s = r.decay_s.max((m.in_delay_ms as f32 * 0.002).max(pickup).min(10.0));
+        // A quiet instrumental pickup may lead into a loud first word.
+        // Keep the accent alive until the music rises under it.
+        let mut lead = m.in_delay_ms;
+        if head.db(m.in_start_ms, 4).is_some_and(|x| x < db - 12.0) {
+            let horizon = (m.duration_ms - lead).clamp(0, 3000);
+            let at = (0..horizon).step_by(STEP as usize)
+                .find(|&t| head.db(m.in_start_ms + t, 2).is_some_and(|x| x > db - 6.0));
+            lead += at.unwrap_or(horizon);
+        }
+        r.decay_s = r.decay_s.max((lead as f32 * 0.002).max(pickup).min(10.0));
     } else {
         r.wet_db = 0.0;
         r.decay_s = r.decay_s.max(10.0);
@@ -193,6 +214,49 @@ pub(super) fn support(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
 mod tests {
     use super::*;
     use crate::types::BarProfile;
+
+    #[test]
+    fn start_a_beatless_pickup_on_a_note_but_never_over_a_last_word() {
+        let mut tail = Edge { levels: vec![80; Edge::LEVELS], ..Edge::default() };
+        tail.levels[192..194].fill(32);
+        let mut a = TrackAnalysis { duration_ms: 60_000, tail: Some(tail), ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { head: Some(Edge { levels: vec![80; Edge::LEVELS], ..Edge::default() }), ..TrackAnalysis::default() };
+        let start = last_note(&a, &b, 40_000, 0).unwrap();
+        assert!((38_000..=38_400).contains(&start));
+        a.vocal_end_ms = 39_000;
+        assert_eq!(last_note(&a, &b, 40_000, 0), None);
+        a.vocal_end_ms = 0;
+        b.head.as_mut().unwrap().levels[..3].fill(32);
+        assert_eq!(last_note(&a, &b, 40_000, 0), None);
+    }
+
+    #[test]
+    fn a_quiet_pickup_before_the_first_word_needs_more_decay_than_a_loud_one() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge.clone()), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis {
+            duration_ms: room.in_dur, lufs: -12.0, intro_bars: vec![BarProfile::default()], head: Some(edge),
+            vocal_start_ms: 1500, vocal_end_ms: 5000, ..TrackAnalysis::default()
+        };
+        let mut wash = super::super::blank(TransitionKind::ReverbWash, 57_000, 0, 3000, String::new());
+        wash.in_delay_ms = 500;
+        wash.in_fade_start_ms = 500;
+        wash.in_fade_end_ms = 800;
+        wash.out_fade_start_ms = 500;
+        wash.out_fade_end_ms = 1000;
+        wash.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 1000 }, decay_s: 1.8, wet_db: -10.0, low_cut_hz: 250.0,
+            fill_break: false, phrase_db: None, landing_db: None,
+        });
+        let mut busy = wash.clone();
+        support(&mut busy, &a, &b, room);
+        assert_eq!(busy.reverb.unwrap().decay_s, 1.8);
+        b.head.as_mut().unwrap().levels[..9].fill(80);
+        support(&mut wash, &a, &b, room);
+        assert!(wash.reverb.unwrap().decay_s >= 4.0);
+        assert_eq!((wash.in_delay_ms, wash.in_fade_end_ms, wash.duration_ms), (500, 800, 3000));
+    }
 
     #[test]
     fn ease_a_loud_entry_after_a_solo_but_keep_the_first_word() {
