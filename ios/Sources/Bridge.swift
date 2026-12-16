@@ -376,8 +376,7 @@ final class Core {
     private(set) var jam: Jam?
     /// An invite opened before a session was: joined once one is.
     var inviteWaiting: String?
-    /// The notice Your devices shows this run after the update: 0 none, 1 devices pair by code, 2 that and
-    /// the server's relay can go.
+    /// Upgrade notice. 0 none, 1 legacy devices, 2 an existing sync group.
     private(set) var moved = 0
     private var movedAsked = false
 

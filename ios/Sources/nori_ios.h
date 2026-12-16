@@ -75,8 +75,7 @@ typedef struct NoriReport {
 #define NORI_SYNC_CHANGED 0
 #define NORI_SYNC_PROFILES 1
 #define NORI_SYNC_EVENT 2
-/// Your devices owes the notice after the update that left octo-fiesta's relay: index 1 devices pair by
-/// code, 2 that and the server's relay can go (nori_ios_moved_notice).
+/// Sync upgrade notice. 1 for legacy devices, 2 for an existing sync group.
 #define NORI_SYNC_MOVED 3
 #define NORI_SUPPORT_FAILED 0
 #define NORI_SUPPORT_GIVEN 1

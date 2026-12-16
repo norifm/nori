@@ -369,7 +369,7 @@ impl Runner {
                     self.moved_asked = true;
                     let (client, tx) = (s.account().client().clone(), self.tx.clone());
                     nori_host::spawn("nori-moved", move || {
-                        let notice = block_on(client.moved_notice());
+                        let notice = client.moved_notice();
                         if notice.is_some() {
                             client.moved_notice_seen();
                         }

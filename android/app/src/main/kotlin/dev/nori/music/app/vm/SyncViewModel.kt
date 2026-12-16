@@ -19,6 +19,7 @@ import dev.nori.music.ffi.sync.Syncing
 import dev.nori.music.remote.Remotes
 import dev.nori.music.settings.label
 import dev.nori.music.logged
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -176,18 +177,22 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** Asks the core for the notice after the update; asking counts as showing it, so it shows this once. */
+    private var checkedUpgrade = false
+
     fun askMoved() {
-        viewModelScope.launch {
-            val notice = logged("moved notice") { client().movedNotice() } ?: return@launch
-            _moved.value = notice
-            logged("moved notice seen") { client().movedNoticeSeen() }
+        if (checkedUpgrade) return
+        checkedUpgrade = true
+        viewModelScope.launch(Dispatchers.IO) {
+            _moved.value = logged("sync upgrade notice") { client().movedNotice() }
         }
     }
 
-    /** The notice after the update was closed. */
+    /** Rotation or leaving the page alone must not dismiss the notice. */
     fun movedSeen() {
         _moved.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            logged("sync upgrade notice seen") { client().movedNoticeSeen() }
+        }
     }
 
     /** Install: the plugins synced profiles need, each from its repo (the core's `Kinds::install_needed`). */

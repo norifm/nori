@@ -2980,7 +2980,6 @@
     "Check that the other screen shows the same three words.": "Sprawdź, czy drugi ekran pokazuje te same trzy słowa.",
     "Connected": "Połączono",
     "Connecting": "Łączenie",
-    "Devices now pair by code, once each. Pair your other devices again to sync them.": "Urządzenia parują się teraz kodem, każde raz. Sparuj ponownie pozostałe urządzenia, aby je synchronizować.",
     "Give ‘%@’ your sign-ins for %lld profiles?": "Przekazać „%@” dane logowania do profili (%lld)?",
     "Give ‘%@’ your sign-ins for 1 profile?": "Przekazać „%@” dane logowania do 1 profilu?",
     "Guests can only ask for songs: this library's songs don't play on their devices.": "Goście mogą tylko prosić o utwory: utwory z tej biblioteki nie grają na ich urządzeniach.",
@@ -3085,7 +3084,6 @@
     "Who can join": "Kto może dołączyć",
     "Without the camera, paste the invite link someone sent you.": "Bez aparatu wklej otrzymany link z zaproszeniem.",
     "Your devices": "Twoje urządzenia",
-    "Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.": "Twoje octo-fiesta nadal uruchamia przekaźnik, którego nori już nie używa. Możesz zaktualizować octo-fiesta.",
     "Your other devices can keep it, or remove it too.": "Pozostałe urządzenia mogą go zachować albo też usunąć.",
     "Your other devices keep their data and stop syncing with this one.": "Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.",
     "Your profiles are too large to keep a copy on the sync server.": "Twoje profile są za duże, by trzymać ich kopię na serwerze synchronizacji.",
@@ -3105,6 +3103,9 @@
     "“%@” moved to another server. Choose its certificate again.": "„%@” przeniesiono na inny serwer. Wybierz jego certyfikat ponownie.",
     "↑ ↓ choose · enter pick · c continue · r restore · d pair · q quit": "↑ ↓ wybierz · enter zatwierdź · c dalej · r przywróć · d sparuj · q wyjdź",
     "⏎ let in · d no": "⏎ wpuść · d nie",
-    "f  Ask me first: {value}": "f  Najpierw zapytaj mnie: {value}"
+    "f  Ask me first: {value}": "f  Najpierw zapytaj mnie: {value}",
+    "Jams and device sync have changed": "Zmiany w Jamach i synchronizacji urządzeń",
+    "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.": "Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.",
+    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu."
   }
 }

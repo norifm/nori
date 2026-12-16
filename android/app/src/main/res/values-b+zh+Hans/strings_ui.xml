@@ -1155,8 +1155,9 @@
     <string name="plugins_restart">重新启动</string>
     <string name="sync_this_device">此设备</string>
     <string name="sync_not_paired">本设备尚未与其他设备配对。</string>
-    <string name="sync_moved">现在每台设备只需用配对码配对一次。请重新配对其他设备以进行同步。</string>
-    <string name="sync_moved_relay">你的 octo-fiesta 仍在运行 nori 已停用的中继服务。可以更新 octo-fiesta。</string>
+    <string name="sync_moved">Jam 和设备同步有变化</string>
+    <string name="sync_moved_pair">请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。</string>
+    <string name="sync_moved_group">设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v2 协议的版本。</string>
     <string name="sync_pair">配对设备</string>
     <string name="sync_reset">重置配对</string>
     <string name="sync_reset_title">重置配对？</string>

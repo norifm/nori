@@ -1177,8 +1177,9 @@
     <string name="plugins_restart">Reiniciar</string>
     <string name="sync_this_device">Este dispositivo</string>
     <string name="sync_not_paired">Este dispositivo no está vinculado con otro.</string>
-    <string name="sync_moved">Ahora los dispositivos se vinculan con un código, una vez cada uno. Vuelve a vincular tus otros dispositivos para sincronizarlos.</string>
-    <string name="sync_moved_relay">Tu octo-fiesta aún ejecuta el relé que nori ya no usa. Puedes actualizar octo-fiesta.</string>
+    <string name="sync_moved">Cambios en Jam y la sincronización</string>
+    <string name="sync_moved_pair">Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.</string>
+    <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v2.</string>
     <string name="sync_pair">Vincular un dispositivo</string>
     <string name="sync_reset">Restablecer la vinculación</string>
     <string name="sync_reset_title">¿Restablecer la vinculación?</string>

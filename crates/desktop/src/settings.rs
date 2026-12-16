@@ -2627,11 +2627,11 @@ mod tests {
         assert_eq!(alone[5].2, "nori’s own", "an empty address is nori’s own server");
         let restored = devices_page(&on, SyncFacts { not_restored: true, ..Default::default() });
         assert_eq!(restored[1].1, "Pairing wasn’t restored.");
-        let moved = devices_page(&on, SyncFacts { moved: Some(nori_core::moved::MovedNotice::RelayLeft), ..Default::default() });
+        let moved = devices_page(&on, SyncFacts { moved: Some(nori_core::moved::MovedNotice::PairByCode), ..Default::default() });
         assert_eq!(
             (moved[1].1.as_str(), moved[1].2.as_str(), moved[2].1.as_str()),
-            ("Devices now pair by code, once each. Pair your other devices again to sync them.", "Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.", "This computer isn’t paired with another."),
-            "the notice after the update leads, the relay's line under it"
+            ("Jams and device sync have changed", "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.", "This computer isn’t paired with another."),
+            "the notice after the update leads, with instructions underneath"
         );
         let group = SyncFacts {
             paired: true,

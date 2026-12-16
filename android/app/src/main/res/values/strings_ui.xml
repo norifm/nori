@@ -1238,8 +1238,9 @@
     <!-- Your devices and pairing (Settings > Library > Other devices > Your devices). -->
     <string name="sync_this_device">This device</string>
     <string name="sync_not_paired">This device isn’t paired with another.</string>
-    <string name="sync_moved">Devices now pair by code, once each. Pair your other devices again to sync them.</string>
-    <string name="sync_moved_relay">Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.</string>
+    <string name="sync_moved">Jams and device sync have changed</string>
+    <string name="sync_moved_pair">Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.</string>
+    <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.</string>
     <string name="sync_pair">Pair a device</string>
     <string name="sync_reset">Reset pairing</string>
     <string name="sync_reset_title">Reset pairing?</string>

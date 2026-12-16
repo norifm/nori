@@ -25,8 +25,7 @@ pub const SYNC_PROFILES: i32 = 1;
 /// Something happened in the group, to word: `text` is `{ kind, name?, refused? }`, `kind` the
 /// `SyncEvent` by name.
 pub const SYNC_EVENT: i32 = 2;
-/// The notice Your devices owes after the update that left octo-fiesta's relay: `index` 1 devices pair
-/// by code, 2 that and the server's relay can go (`nori_ios_moved_notice`).
+/// Sync upgrade notice. 1 for legacy devices, 2 for an existing sync group.
 pub const SYNC_MOVED: i32 = 3;
 
 struct Told {
@@ -166,11 +165,11 @@ pub extern "C" fn nori_ios_moved_notice() {
     nori_core::door::door(|| {
         let Some((client, _)) = crate::session::server() else { return };
         nori_host::spawn("nori-ios-moved", move || {
-            let Some(notice) = nori_core::transport::block_on(client.moved_notice()) else { return };
+            let Some(notice) = client.moved_notice() else { return };
             client.moved_notice_seen();
             let code = match notice {
                 nori_core::moved::MovedNotice::PairByCode => 1,
-                nori_core::moved::MovedNotice::RelayLeft => 2,
+                nori_core::moved::MovedNotice::AlreadyPaired => 2,
             };
             report(REPORT_SYNC, SYNC_MOVED, code, "");
         });

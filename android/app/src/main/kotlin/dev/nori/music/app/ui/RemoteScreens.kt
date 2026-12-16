@@ -105,6 +105,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
     val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
     val nav = LocalNav.current
     NoriSheet(open, onDismiss) {
+        if (open && (remote || jams)) SyncUpgradeNotice()
         // Other devices are looked for only with remote control on; a plugin's rows alone need none of it.
         if (remote) LifecycleResumeEffect(Unit) { vm.watch(true); onPauseOrDispose { vm.watch(false) } }
         LifecycleResumeEffect(Unit) { plugins.outputPicker(true); onPauseOrDispose { plugins.outputPicker(false) } }

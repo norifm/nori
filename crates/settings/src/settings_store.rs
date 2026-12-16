@@ -106,25 +106,23 @@ fn migrate_profiles(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The devices paired one by one over the local network before pairing went through a sync server, and
-/// the code this device paired them with: forgotten, as only the sync server's pairing pairs now.
-const LAN_PAIRINGS: [&str; 2] = ["remotePaired", "remoteLanSecret"];
+/// Set once, before retiring the old LAN keys. The remote control switch was on by
+/// default and opening the pairing screen alone could create a LAN secret.
+const MOVED_NOTICE: &str = "syncV2Notice";
 
-fn forget_lan_pairings(c: &Connection) -> rusqlite::Result<()> {
-    for key in LAN_PAIRINGS {
-        c.execute("DELETE FROM app_kv WHERE key=?1", [key])?;
-    }
-    Ok(())
-}
-
-/// Whether Your devices still owes this device its one notice after the update that left octo-fiesta's
-/// relay for pairing by code: `due` on a device that had settings before, `seen` once shown or on a new
-/// install.
-const MOVED_NOTICE: &str = "movedNotice";
-
-fn note_moved(c: &Connection, new_install: bool) -> rusqlite::Result<()> {
-    c.execute("INSERT OR IGNORE INTO app_kv(key, value) VALUES(?1, ?2)", params![MOVED_NOTICE, if new_install { "seen" } else { "due" }])?;
-    Ok(())
+fn migrate_pairings(c: &mut Connection) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO app_kv(key, value)
+         SELECT ?1, CASE WHEN EXISTS (
+             SELECT 1 FROM app_kv WHERE
+               (key IN ('remoteHostedInvites', 'host.beforeJam', 'syncGroup') AND value <> '')
+               OR (key = 'remotePaired' AND value LIKE '[{%')
+         ) THEN 'due' ELSE 'seen' END",
+        [MOVED_NOTICE],
+    )?;
+    tx.execute("DELETE FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'movedNotice')", [])?;
+    tx.commit()
 }
 
 /// Replaces every stored setting in one transaction.
@@ -205,8 +203,7 @@ impl SettingsStore {
         if legacy {
             migrate_profiles(&c)?;
         }
-        forget_lan_pairings(&c)?;
-        note_moved(&c, raw.is_empty())?;
+        migrate_pairings(&mut c)?;
         Ok(SettingsStore { db: Arc::new(Mutex::new(c)), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
@@ -1088,24 +1085,35 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_after_the_update_is_due_once_on_a_device_that_had_settings() {
-        let dir = nori_testdir::TempDir::new("settings-moved-notice");
-        let path = dir.join("nori.db").display().to_string();
-        let due = |s: &Settings| s.moved_notice_due();
-        let fresh = Settings::new();
-        fresh.open(&path).unwrap();
-        assert!(!due(&fresh), "a new install has nothing to be told");
-        fresh.app_db().unwrap().lock().execute("DELETE FROM app_kv WHERE key=?1", [MOVED_NOTICE]).unwrap();
-        drop(fresh);
-        let updated = Settings::new();
-        updated.open(&path).unwrap();
-        assert!(due(&updated), "settings from before the update");
-        updated.moved_notice_seen();
-        updated.writer.flush();
-        drop(updated);
-        let again = Settings::new();
-        again.open(&path).unwrap();
-        assert!(!due(&again), "shown once");
+    fn only_a_previous_jam_or_pairing_gets_the_upgrade_notice_once() {
+        for (key, value, due) in [
+            ("remoteLanSecret", "opened", false),
+            ("remotePaired", "[]", false),
+            ("remotePaired", r#"[{"id":"desk"}]"#, true),
+            ("remoteHostedInvites", "invite", true),
+            ("host.beforeJam", "home", true),
+            ("syncGroup", "paired", true),
+        ] {
+            let dir = nori_testdir::TempDir::new("settings-moved-notice");
+            let path = dir.join("nori.db").display().to_string();
+            let fresh = Settings::new();
+            fresh.open(&path).unwrap();
+            assert!(!fresh.moved_notice_due());
+            let db = fresh.app_db().unwrap();
+            db.lock().execute("DELETE FROM app_kv WHERE key=?1", [MOVED_NOTICE]).unwrap();
+            db.lock().execute("INSERT INTO app_kv(key, value) VALUES(?1, ?2)", [key, value]).unwrap();
+            drop(db);
+            drop(fresh);
+            let updated = Settings::new();
+            updated.open(&path).unwrap();
+            assert_eq!(updated.moved_notice_due(), due, "{key} {value}");
+            updated.moved_notice_seen();
+            updated.writer.flush();
+            drop(updated);
+            let again = Settings::new();
+            again.open(&path).unwrap();
+            assert!(!again.moved_notice_due(), "shown once, even with {key} still present");
+        }
     }
 
     #[test]

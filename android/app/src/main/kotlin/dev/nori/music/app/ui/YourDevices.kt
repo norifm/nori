@@ -53,10 +53,8 @@ fun YourDevices(settings: SettingsViewModel) {
     val nav = LocalNav.current
     val v by vm.view.collectAsStateWithLifecycle()
     LifecycleResumeEffect(vm) { vm.read(); onPauseOrDispose {} }
-    LaunchedEffect(vm) { vm.askMoved() }
     if (!v.read) return
-    val moved by vm.moved.collectAsStateWithLifecycle()
-    moved?.let { MovedNotice(it, vm::movedSeen) }
+    SyncUpgradeNotice(vm)
     if (v.on && !v.paired) {
         Text(say.syncNotPaired, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true)
@@ -88,17 +86,17 @@ fun YourDevices(settings: SettingsViewModel) {
     }
 }
 
-/** Once after the update: devices pair by code now, and an octo-fiesta still running the relay can be updated. */
+/** Show only when the listener opens playback devices or sync settings. */
 @Composable
-private fun MovedNotice(notice: dev.nori.music.ffi.MovedNotice, onClose: () -> Unit) {
-    GroupCard(Modifier.padding(bottom = 8.dp).testTag("moved-notice")) {
-        Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(say.syncMoved, style = MaterialTheme.typography.bodyMedium)
-                if (notice == dev.nori.music.ffi.MovedNotice.RELAY_LEFT) Text(say.syncMovedRelay, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            GlyphButton(Iconoir.Xmark, say.close, onClick = onClose)
-        }
+internal fun SyncUpgradeNotice(vm: SyncViewModel = viewModel()) {
+    LaunchedEffect(vm) { vm.askMoved() }
+    val moved by vm.moved.collectAsStateWithLifecycle()
+    NoriDialog(moved, vm::movedSeen) { notice ->
+        AlertCard(
+            title = { Text(say.syncMoved, Modifier.testTag("moved-notice")) },
+            text = { Text(if (notice == dev.nori.music.ffi.MovedNotice.ALREADY_PAIRED) say.syncMovedGroup else say.syncMovedPair) },
+            confirmButton = { TextAction(say.done, vm::movedSeen) },
+        )
     }
 }
 

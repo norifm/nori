@@ -212,10 +212,10 @@ impl Nori {
     }
 
     /// The notice Your devices owes after the update that left octo-fiesta's relay: "PairByCode",
-    /// "RelayLeft", or null; asking counts as showing it.
-    pub async fn moved_notice(&self) -> Option<String> {
+    /// "AlreadyPaired", or null; asking counts as showing it.
+    pub fn moved_notice(&self) -> Option<String> {
         let client = self.client()?;
-        let notice = client.moved_notice().await?;
+        let notice = client.moved_notice()?;
         client.moved_notice_seen();
         Some(format!("{notice:?}"))
     }

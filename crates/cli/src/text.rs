@@ -2691,14 +2691,13 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
     }
 }
 
-/// The notice Your devices shows once after the update that left octo-fiesta's relay: that devices pair
-/// by code, and whether the server's relay can go.
+/// The upgrade notice for a device that used Jams or paired before sync v2.
 pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static str) {
-    let relay = match n {
-        nori_core::moved::MovedNotice::PairByCode => "",
-        nori_core::moved::MovedNotice::RelayLeft => tr("Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta."),
+    let detail = match n {
+        nori_core::moved::MovedNotice::PairByCode => tr("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices."),
+        nori_core::moved::MovedNotice::AlreadyPaired => tr("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2."),
     };
-    (tr("Devices now pair by code, once each. Pair your other devices again to sync them."), relay)
+    (tr("Jams and device sync have changed"), detail)
 }
 
 // Pairing and profile sync (Settings › Your devices, the Pair a device sheet), in Android's words

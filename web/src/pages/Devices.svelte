@@ -31,7 +31,7 @@
     {#if moved}
       <div class="group moved" id="moved-notice">
         <div class="group-row">
-          <span class="words"><span>{W.syncMoved}</span>{#if moved === "RelayLeft"}<span class="sub">{W.syncMovedRelay}</span>{/if}</span>
+          <span class="words"><span>{W.syncMoved}</span><span class="sub">{moved === "AlreadyPaired" ? W.syncMovedGroup : W.syncMovedPair}</span></span>
           <button class="glyph" aria-label={W.close} title={W.close} onclick={() => (moved = null)}><Icon name="xmark" /></button>
         </div>
       </div>

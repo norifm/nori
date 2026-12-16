@@ -1130,8 +1130,9 @@ enum Say {
     static var jamLetIn: String { L("Let in") }
     static var jamRefuse: String { L("Refuse") }
     static var jamSkippedHere: String { L("Skipped here") }
-    static var syncMoved: String { L("Devices now pair by code, once each. Pair your other devices again to sync them.") }
-    static var syncMovedRelay: String { L("Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta.") }
+    static var syncMoved: String { L("Jams and device sync have changed") }
+    static var syncMovedPair: String { L("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.") }
+    static var syncMovedGroup: String { L("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.") }
 
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {

@@ -370,12 +370,14 @@ requests its deletion.
 Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
 heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
 still there, whose own choice is not newer, was turned off where the server never heard, and the device
-deletes it. Only an explicit request to turn the copy back on can replace the marker.
+requests deletion only if the stored bytes still match the SHA-256 it read. A conflict triggers a new read.
+Only an explicit request to turn the copy back on can replace the marker.
 The relay returns the opt-out marker on a read. A peer’s request against a different marker
 cannot clear it. The device remembers it across restarts and
 shows the switch off. Turning the switch on names that exact marker, or the hash of the off
-choice’s counter and device ID if the relay is unreachable. The choice survives disconnects. A retry cannot replace a later opt-out, even if an earlier
-save succeeded and its reply was lost. The choice syncs like a profile, and the newer choice wins.
+choice’s counter and device ID if the relay is unreachable. During repeated offline toggles, the device
+remembers which earlier opt-outs it explicitly reversed until the relay answers. A retry cannot replace a
+later opt-out, even if an earlier save succeeded and its reply was lost. The choice syncs like a profile, and the newer choice wins.
 A copy larger than the server takes (1 MiB by default, `COPY_BYTES`)
 is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
@@ -740,11 +742,12 @@ The iPod's are in `ios/Sources/Sync.swift` over `nori_ios_sync_*`. Its Settings 
 leads to Your devices, and a swipe on a profile sets Sync this profile. Like a browser, it runs no
 plugins, so its Your devices lists none that profiles need. Its Bonjour lists devices waiting nearby.
 
-Once after the update that left octo-fiesta's relay, Your devices says that devices pair by code
-(`Client::moved_notice`). The settings mark it due when they open over a database from before
-(`movedNotice` in `app_kv`), and a new install never sees it. It also says when the profile's
-octo-fiesta still runs the relay, which nori no longer uses: the relay's own refusal of
-`noriRemote.leave` tells it. Asking counts as showing it (`moved_notice_seen`).
+Your devices shows upgrade guidance once if this installation previously paired, hosted a Jam or
+saved the profile to return to after joining one. Android also shows it when opening the playback
+device picker and remembers dismissal. The migration records `syncV2Notice` before dropping the old
+LAN keys. The old remote control switch was on by default, so it cannot identify actual use.
+Existing sync groups keep their keys. Update all clients and the sync relay together for protocol v2.
+Music servers need no changes.
 
 A paired device uses its group's server. The `syncServer` setting names the server a new code is made
 on: nori's own unless another is named. With `sync` off, nothing connects and pairing answers

@@ -174,7 +174,6 @@
 "Details" = "详情";
 "Detecting beats for %@…" = "正在检测%@的节拍…";
 "Devices" = "设备";
-"Devices now pair by code, once each. Pair your other devices again to sync them." = "现在每台设备只需用配对码配对一次。请重新配对其他设备以进行同步。";
 "Discover" = "发现";
 "Display and sources" = "显示和来源";
 "Done" = "完成";
@@ -271,6 +270,7 @@
 "It’s removed from all your devices, with what nori keeps for it." = "此档案及 nori 为其保存的数据将从你的所有设备上移除。";
 "Jam" = "Jam";
 "Jam · %@ · %@" = "Jam · %@ · %@";
+"Jams and device sync have changed" = "Jam 和设备同步有变化";
 "Jams meet on the sync server. Turn on sync in Settings." = "Jam 需要同步服务器。请在设置中开启同步。";
 "Japanese Yen" = "日元";
 "Join" = "加入";
@@ -664,6 +664,7 @@
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";
 "Up next" = "即将播放";
+"Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。";
 "Use a sync server" = "使用同步服务器";
 "Use the other" = "使用另一个版本";
 "Used when the first one doesn’t respond." = "主地址无响应时使用。";
@@ -700,8 +701,8 @@
 "You left the jam" = "你已离开 Jam";
 "You're offline" = "你已离线";
 "Your devices" = "你的设备";
+"Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2." = "设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v2 协议的版本。";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一种货币";
-"Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta." = "你的 octo-fiesta 仍在运行 nori 已停用的中继服务。可以更新 octo-fiesta。";
 "Your other devices can keep it, or remove it too." = "其他设备可以保留此档案，也可以一起移除。";
 "Your other devices keep their data and stop syncing with this one." = "你的其他设备将保留数据并停止与本设备同步。";
 "Your picture" = "你的图片";

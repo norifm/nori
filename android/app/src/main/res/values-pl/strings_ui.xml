@@ -1221,8 +1221,9 @@
     <string name="plugins_restart">Restartuj</string>
     <string name="sync_this_device">To urządzenie</string>
     <string name="sync_not_paired">To urządzenie nie jest sparowane z innym.</string>
-    <string name="sync_moved">Urządzenia parują się teraz kodem, każde raz. Sparuj ponownie pozostałe urządzenia, aby je synchronizować.</string>
-    <string name="sync_moved_relay">Twoje octo-fiesta nadal uruchamia przekaźnik, którego nori już nie używa. Możesz zaktualizować octo-fiesta.</string>
+    <string name="sync_moved">Zmiany w Jamach i synchronizacji urządzeń</string>
+    <string name="sync_moved_pair">Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.</string>
+    <string name="sync_moved_group">Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu.</string>
     <string name="sync_pair">Sparuj urządzenie</string>
     <string name="sync_reset">Zresetuj parowanie</string>
     <string name="sync_reset_title">Zresetować parowanie?</string>

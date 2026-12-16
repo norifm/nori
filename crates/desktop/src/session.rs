@@ -497,7 +497,7 @@ impl Session {
     pub fn moved_notice(&self) {
         let (client, send) = (self.client.clone(), self.sender());
         nori_host::spawn("nori-moved", move || {
-            let notice = block_on(client.moved_notice());
+            let notice = client.moved_notice();
             if notice.is_some() {
                 client.moved_notice_seen();
             }

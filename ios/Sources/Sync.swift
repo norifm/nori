@@ -113,7 +113,7 @@ final class YourDevicesPage: CardsPage {
         var notice: [UIView] = []
         if Core.shared.moved != 0 {
             let words = label(Fonts.font(15), Theme.secondary, lines: 0)
-            words.text = Core.shared.moved == 2 ? Say.syncMoved + "\n\n" + Say.syncMovedRelay : Say.syncMoved
+            words.text = Say.syncMoved + "\n\n" + (Core.shared.moved == 2 ? Say.syncMovedGroup : Say.syncMovedPair)
             notice.append(inset(words))
         }
         let pair = { [weak self] in

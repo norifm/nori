@@ -174,7 +174,6 @@
 "Details" = "Szczegóły";
 "Detecting beats for %@…" = "Wykrywanie rytmu: %@…";
 "Devices" = "Urządzenia";
-"Devices now pair by code, once each. Pair your other devices again to sync them." = "Urządzenia parują się teraz kodem, każde raz. Sparuj ponownie pozostałe urządzenia, aby je synchronizować.";
 "Discover" = "Odkrywaj";
 "Display and sources" = "Wyświetlanie i źródła";
 "Done" = "Gotowe";
@@ -271,6 +270,7 @@
 "It’s removed from all your devices, with what nori keeps for it." = "Zostanie usunięty ze wszystkich Twoich urządzeń wraz z tym, co nori dla niego przechowuje.";
 "Jam" = "Jam";
 "Jam · %@ · %@" = "Jam · %@ · %@";
+"Jams and device sync have changed" = "Zmiany w Jamach i synchronizacji urządzeń";
 "Jams meet on the sync server. Turn on sync in Settings." = "Wspólne słuchanie odbywa się na serwerze synchronizacji. Włącz synchronizację w Ustawieniach.";
 "Japanese Yen" = "Jen japoński";
 "Join" = "Dołącz";
@@ -664,6 +664,7 @@
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";
 "Up next" = "Następne";
+"Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.";
 "Use a sync server" = "Użyj serwera synchronizacji";
 "Use the other" = "Użyj drugiej";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
@@ -700,8 +701,8 @@
 "You left the jam" = "Opuszczono Jam";
 "You're offline" = "Jesteś offline";
 "Your devices" = "Twoje urządzenia";
+"Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2." = "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu.";
 "Your monthly support is in another currency" = "Twoje wsparcie miesięczne jest w innej walucie";
-"Your octo-fiesta still runs the relay nori no longer uses. You can update octo-fiesta." = "Twoje octo-fiesta nadal uruchamia przekaźnik, którego nori już nie używa. Możesz zaktualizować octo-fiesta.";
 "Your other devices can keep it, or remove it too." = "Pozostałe urządzenia mogą go zachować albo też usunąć.";
 "Your other devices keep their data and stop syncing with this one." = "Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.";
 "Your picture" = "Twoje zdjęcie";
