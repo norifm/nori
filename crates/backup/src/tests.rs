@@ -112,7 +112,7 @@ impl Device {
     fn keep_favorite(&self, profile: &str, id: &str, sealed_ms: i64) {
         let c = nori_db::open(&self._dir.join("nori.db").display().to_string(), profile).unwrap();
         let record = format!(r#"{{"id":"{id}","title":"Song {id}"}}"#);
-        nori_db::favorites::keep(&c, &Favorite { kind: ItemKind::Song, id: id.into(), record, sealed_ms }).unwrap();
+        nori_db::favorites::keep(&c, &Favorite { kind: Starrable::Song, id: id.into(), record, sealed_ms }).unwrap();
     }
 
     fn restore(&self, file: &[u8], password: &str) -> Result<Restored, BackupError> {
@@ -252,15 +252,16 @@ fn a_profile_here_stays_in_use() {
     assert!(r.plugins.iter().all(|p| matches!(p.outcome, PluginReturn::Unavailable { .. })), "its repo lists nothing now");
 }
 
-/// A backup's group, and a playlist and an album pinned from its member, restored where the member's account
-/// is signed in to already under another id: the group holds that profile, and the pins name it.
+/// A backup's group, and a playlist sealed here from its member, restored where the member's account is
+/// signed in to already under another id: the group holds that profile, and the seal is that profile's.
 #[test]
 fn a_restored_group_holds_the_profile_here() {
     let a = Device::new("backup-group");
     let member = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
     let group = SavedServer { id: "g1".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["s1".into()], ..SavedServer::default() };
-    let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
-    a.settings.put(StoredPrefs { servers: vec![member, group], active_server_id: "g1".into(), pinned_playlists: vec![pin("s1")], library_pinned_albums: vec![pin("s1")], ..StoredPrefs::default() });
+    a.settings.put(StoredPrefs { servers: vec![member, group], active_server_id: "g1".into(), ..StoredPrefs::default() });
+    let c = nori_db::open(&a._dir.join("nori.db").display().to_string(), "s1").unwrap();
+    nori_db::favorites::keep(&c, &Favorite { kind: Starrable::Playlist, id: "p1".into(), record: "null".into(), sealed_ms: 5 }).unwrap();
     let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-group-here");
@@ -270,7 +271,28 @@ fn a_restored_group_holds_the_profile_here() {
     let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
     let groups: Vec<(&str, &[String])> = prefs.servers.iter().filter(|s| s.is_group()).map(|s| (s.id.as_str(), s.members.as_slice())).collect();
     assert_eq!(groups, [("g1", &["h1".to_string()][..])]);
-    assert_eq!((prefs.pinned_playlists, prefs.library_pinned_albums), (vec![pin("h1")], vec![pin("h1")]));
+    assert_eq!(b.favorites("h1"), ["p1"]);
+}
+
+/// A backup from before pins were seals: its pinned playlists are sealed here, each under the profile it
+/// is restored as, in their order.
+#[test]
+fn an_older_backups_pins_are_sealed_here() {
+    let a = Device::new("backup-pinned");
+    let member = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
+    a.settings.put(StoredPrefs { servers: vec![member], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    let mut settings = a.settings.backed_up();
+    settings.insert("pinnedPlaylists".into(), serde_json::json!({ "s": "p2\u{1f}s1\np1\u{1f}s1" }));
+    let contents = Contents { settings, sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() };
+    let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-pins");
+    b.serve(&[]);
+    let mine = SavedServer { id: "h1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
+    b.settings.put(StoredPrefs { servers: vec![mine], active_server_id: "h1".into(), ..StoredPrefs::default() });
+    let r = b.restore(&file, "pw").unwrap();
+    assert_eq!(r.warning, None);
+    assert_eq!(b.favorites("h1"), ["p2", "p1"], "the first pinned leads");
 }
 
 /// A profile's client certificate comes back with it: the backup holds its file.

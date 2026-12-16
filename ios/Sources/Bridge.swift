@@ -28,8 +28,6 @@ struct Item {
     let external: Bool
     let disabled: Bool
     let starred: Bool
-    /// Only Library > All rows carry a pin.
-    let pinned: Bool?
     let track: Int
     let disc: Int
     let album: String
@@ -68,7 +66,6 @@ struct Item {
         external = d["x"] as? Bool ?? false
         disabled = d["disabled"] as? Bool ?? false
         starred = d["st"] as? Bool ?? false
-        pinned = d["pinned"] as? Bool
         track = d["n"] as? Int ?? 0
         disc = d["disc"] as? Int ?? 0
         album = d["a"] as? String ?? ""
@@ -390,7 +387,7 @@ final class Core {
         item.ref.withCString { nori_ios_starred(starKind(item), $0, item.starred ? 1 : 0) } != 0
     }
 
-    /// Hearts (or un-hearts) a song, album or artist; the hearts are drawn again once it is marked.
+    /// Hearts (or un-hearts) a song, album, artist or playlist; the hearts are drawn again once it is marked.
     func favorite(_ item: Item, _ on: Bool) {
         item.ref.withCString { nori_ios_star(starKind(item), $0, on ? 1 : 0) }
     }

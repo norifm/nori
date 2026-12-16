@@ -21,6 +21,9 @@ class PageController: TablePage {
     private(set) var look = Theme.page
     /// What stands over the list on a page without a hero (the library's chips and places).
     var top: (() -> UIView)?
+    /// Opens the Library section whose page is the kind given where the page stands among the Library's
+    /// chips, false where none is: Library > All's shelves open their sections there, with their bars.
+    var opensSection: ((Int32) -> Bool)?
 
     enum Layout { case list, shelf, grid }
 
@@ -322,16 +325,16 @@ class PageController: TablePage {
         }
     }
 
-    /// After Play: the record's seal where seals are kept, or a playlist's pin and a mix's Save as
-    /// playlist (the account's).
+    /// After Play: the record's or playlist's seal where it shows one, or a mix's Save as playlist (the
+    /// account's).
     private func ownGlyphs(_ head: [String: Any]) -> [UIView] {
         let kind = head["k"] as? String ?? ""
         let item = Item(head)
         guard !item.external else { return [] }
-        // Someone else's playlist its source can save to the account's library (a plugin's): saved there, not pinned here.
-        let saves = kind == "playlist" && head["saves"] as? Bool == true
-        if kind == "album" || kind == "artist" || saves {
-            guard Core.shared.rules.stars || saves else { return [] }
+        // A playlist's seal: saved to the account's library, or sealed on this iPod where the account can't keep it.
+        let seals = kind == "playlist" && head["seals"] as? Bool == true
+        if kind == "album" || kind == "artist" || seals {
+            guard Core.shared.rules.stars || seals else { return [] }
             let on = Core.shared.isFavorite(item)
             let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
             seal.look = look
@@ -343,20 +346,6 @@ class PageController: TablePage {
             return [seal]
         }
         guard Core.shared.rules.account else { return [] }
-        if kind == "playlist" {
-            // Pinned on this iPod: the server cannot star a playlist. Named by its ref, which says where it is kept.
-            let id = item.ref
-            let on = id.withCString { nori_ios_playlist_pinned($0) } != 0
-            let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
-            seal.look = look
-            seal.lit = on
-            seal.addAction { [weak self] in
-                id.withCString { nori_ios_playlist_pin($0, on ? 0 : 1) }
-                NotificationCenter.default.post(name: .noriFavorites, object: nil)
-                if let a = self?.answer { self?.hero(a) }
-            }
-            return [seal]
-        }
         // A mix's or a genre's songs kept on the account as a playlist, as Android's pages do.
         if kind == "mix" || kind == "genre", (head["count"] as? Int ?? 0) > 0 {
             let save = GlyphButton(Glyph.draw(Iconoir.plusCircle, 24), Say.saveAsPlaylist)
@@ -575,21 +564,29 @@ class PageController: TablePage {
         }
     }
 
-    /// A section's title: none for a page's one list; a shelf's, the row's words, or a source's own.
+    /// A section's title: none for a page's one list; a shelf's, the row's words, or a source's own. Library
+    /// > All's shelves are each titled, even alone: each is the head of another section.
     private func heading(_ section: Int) -> String? {
         let s = rows[section].section
-        if rows.count == 1 && ((headed && !s.grid) || given != nil || (top != nil && s.key != "artistRow")) { return nil }
-        if rows.count == 1 && kind != NORI_PAGE_HOME && kind != NORI_PAGE_DOWNLOADS && kind != NORI_PAGE_ALBUMS && kind != NORI_PAGE_ARTIST { return nil }
+        let one = rows.count == 1 && kind != NORI_PAGE_LIBRARY
+        if one && ((headed && !s.grid) || given != nil || (top != nil && s.key != "artistRow")) { return nil }
+        if one && kind != NORI_PAGE_HOME && kind != NORI_PAGE_DOWNLOADS && kind != NORI_PAGE_ALBUMS && kind != NORI_PAGE_ARTIST { return nil }
         if s.key == "release" { return Say.release(s.raw["kind"] as? Int ?? 0) }
         let words = s.title.isEmpty ? Say.shelf(s.key) : s.title
         return words.isEmpty ? nil : words
     }
 
-    /// What a section's arrow opens: a Home row in full, an artist's shelf as a grid, an artist's albums.
+    /// What a section's arrow opens: a Home row in full, an artist's shelf as a grid, an artist's albums, a
+    /// Library > All shelf's section in its own order.
     func whole(_ section: Int) -> (() -> Void)? {
         let s = rows[section].section
         let words = heading(section) ?? ""
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
+        if kind == NORI_PAGE_LIBRARY, let page = (s.raw["page"] as? Int).map({ Int32($0) }) {
+            return { [weak self] in
+                if self?.opensSection?(page) != true { push(PageController(kind: page, title: words)) }
+            }
+        }
         switch s.key {
         case "artistRow":
             let id = s.raw["artistId"] as? String ?? ""
@@ -679,6 +676,10 @@ class PageController: TablePage {
         if item.kind == "bio" {
             biographyWhole.toggle()
             tableView.reloadRows(at: [indexPath], with: .automatic)
+            return
+        }
+        if item.kind == "more" {
+            whole(indexPath.section)?()
             return
         }
         open(item)
@@ -801,12 +802,6 @@ class PageController: TablePage {
                 sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
                 sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
                 sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
-                if let pinned = item.pinned {
-                    sheet.add(pinned ? Say.unpin : Say.pin, glyph: Glyph.draw(Iconoir.pin, 20)) { [weak self] in
-                        item.ref.withCString { nori_ios_library_pin(kind, $0, pinned ? 0 : 1) }
-                        self?.reload()
-                    }
-                }
                 switch menu {
                 case .success(let actions):
                     if let list = actions["album"] as? UInt64 {

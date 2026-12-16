@@ -96,9 +96,10 @@ private fun tileColours(id: String) =
  * The covers of what is in a mix as a square: four in a mosaic, one alone, or nothing. New covers fade in
  * over the old ones, which stay whole under them: fading both at once let the mix's colour behind them
  * show through half way, a flash of it on every change (a song starred adds itself to Favorites).
+ * Also the mosaic of what has no picture of its own: a genre, a decade, a playlist without a cover.
  */
 @Composable
-private fun MixCovers(urls: List<String>, size: androidx.compose.ui.unit.Dp) {
+internal fun MixCovers(urls: List<String>, size: androidx.compose.ui.unit.Dp) {
     FrameCrossfade(urls, MIX_COVERS_FADE, Modifier.size(size)) { covers ->
         // Cells share the square by weight: halves rounded one by one left a pixel gap that showed at the seam.
         val cell = Modifier.fillMaxSize()

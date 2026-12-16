@@ -48,11 +48,11 @@ const LCG_P: i64 = 2_147_483_647;
 
 /// An `ORDER BY` term that is a seeded permutation of `rowid` (a bijection modulo a prime), and its two parameters.
 /// `a` and `b` are the 1-based numbers of those parameters in the statement.
-pub(crate) fn shuffled_order(rowid: &str, a: usize, b: usize) -> String {
+pub fn shuffled_order(rowid: &str, a: usize, b: usize) -> String {
     format!("(({rowid} % {LCG_P}) * ?{a} + ?{b}) % {LCG_P}")
 }
 
-pub(crate) fn shuffled_params(seed: u64) -> [Value; 2] {
+pub fn shuffled_params(seed: u64) -> [Value; 2] {
     let mut r = Rng::new(seed);
     [Value::Integer(1 + (r.next_u64() % (LCG_P as u64 - 1)) as i64), Value::Integer((r.next_u64() % LCG_P as u64) as i64)]
 }

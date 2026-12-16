@@ -827,15 +827,11 @@
     <string name="search_fallback">伺服器搜尋失敗：%1$s — 顯示離線結果</string>
     <string name="search_all">全部</string>
     <string name="library_all">全部</string>
-    <string name="pin">釘選</string>
-    <string name="unpin">取消釘選</string>
-    <string name="pinned">已釘選</string>
     <string name="top_result">最佳結果</string>
     <string name="top_kind_song">歌曲</string>
     <string name="top_kind_album">專輯</string>
     <string name="top_kind_artist">藝人</string>
     <string name="top_kind_playlist">播放清單</string>
-    <string name="home_row_pinned">收藏的播放清單</string>
     <string name="home_row_recent">最近播放</string>
     <string name="home_row_newest">最近新增</string>
     <string name="home_row_frequent">最常播放的專輯</string>

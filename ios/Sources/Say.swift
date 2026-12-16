@@ -106,7 +106,6 @@ enum Say {
         case "newest": return L("Recently added")
         case "recent": return L("Recently played")
         case "frequent": return L("Most played albums")
-        case "pinned": return L("Favorite playlists")
         case "topSongs": return L("Most played songs")
         case "starred": return L("Favorite albums")
         case "random": return L("Random")
@@ -140,9 +139,10 @@ enum Say {
     }
 
     /// A long list's order, by the name the core keeps it under: album orders by `AlbumSort::name`,
-    /// song orders by `browse::song_sorts` name.
+    /// song orders by `browse::song_sorts` name, Library > All's by `LibrarySort::name`.
     static func sort(_ name: String) -> String {
         switch name {
+        case "favorite": return L("Favorites")
         case "alphabeticalByName": return L("Title")
         case "name": return L("Name")
         case "alphabeticalByArtist", "artistRows", "ARTIST": return L("Artist")
@@ -366,8 +366,6 @@ enum Say {
     // the offline index, the downloads line).
     static var home: String { L("Home") }
     static var library: String { L("Library") }
-    static var pin: String { L("Pin") }
-    static var unpin: String { L("Unpin") }
     static var search: String { L("Search") }
     static var settingsTitle: String { L("Settings") }
     static var playlists: String { L("Playlists") }
@@ -664,7 +662,6 @@ enum Say {
     /// A Home row by the name the core gives it.
     static func homeRow(_ name: String) -> String {
         switch name {
-        case "Pinned": return L("Favorite playlists")
         case "Playlists": return L("Playlists")
         case "Recent": return L("Recently played")
         case "Newest": return L("Recently added")

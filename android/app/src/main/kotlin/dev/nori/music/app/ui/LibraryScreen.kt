@@ -67,8 +67,7 @@ import dev.nori.music.app.vm.emptyLibraryFilter
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.settings.LibrarySection
 import dev.nori.music.ffi.library.LibraryFacets
-import dev.nori.music.ffi.library.LibraryItem
-import dev.nori.music.ffi.library.LibraryKind
+import dev.nori.music.ffi.library.LibraryShelfItems
 import dev.nori.music.ffi.library.LibraryFilter
 import dev.nori.music.ffi.library.SortDirection
 import dev.nori.music.ffi.library.libraryFacetsEmpty
@@ -85,6 +84,7 @@ import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
 import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
@@ -435,6 +435,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
     val shown = picked?.let(LibrarySection::valueOf)?.takeIf { it in chips } ?: chips.firstOrNull()
     // Only the shown section's view model is made, so only it loads anything.
     val albums = if (shown == LibrarySection.ALBUMS) viewModel<AlbumsViewModel>() else null
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     Column {
         LargeTitle(say.library)
         Places(favorites = LibrarySection.FAVOURITES in sections)
@@ -450,7 +451,12 @@ fun LibraryScreen(actions: ActionsViewModel) {
         val startsWithRows = shown == LibrarySection.RADIO
         if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
         when (shown) {
-            LibrarySection.ALL -> All()
+            // A shelf's title chooses its section's chip, the strip brought round to it.
+            LibrarySection.ALL -> All(actions, { s ->
+                picked = s.name
+                val at = chips.indexOf(s).coerceAtLeast(0)
+                scope.launch { if (AppMotion.reduce) strip.scrollToItem(at) else strip.animateScrollToItem(at) }
+            })
             LibrarySection.ALBUMS -> Albums(albums!!) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
@@ -489,52 +495,42 @@ private fun Places(favorites: Boolean) {
 }
 
 /**
- * The Library's All list: the playlists, favorite albums and artists as one list, the pinned on
- * top. A long press opens an item's menu, where it is pinned.
+ * The Library's All page: a shelf for each section the profile offers (the core decides which, and in what
+ * order), the head of that section in the page's one order. A shelf's title opens its section ([onOpen]),
+ * which keeps its own order.
  */
 @Composable
-private fun All(vm: LibraryAllViewModel = viewModel()) {
-    val load by vm.list.collectAsStateWithLifecycle()
+private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm: LibraryAllViewModel = viewModel()) {
+    val load by vm.shelves.collectAsStateWithLifecycle()
     val order by vm.order.collectAsStateWithLifecycle()
     val chosen = order.order.toInt()
-    val names = remember(vm) { vm.sorts.map(say::playlistSort) }
+    val names = remember(vm) { vm.sorts.map(say::librarySort) }
     ListBar(
-        names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSortDirection(vm.sorts[chosen]), order.reversed),
+        names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(vm.sorts[chosen]), order.reversed),
         vm::pick, shuffle = null,
     )
-    val nav = LocalNav.current
-    val cardMenu = LocalCardMenu.current
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) }) { (shownOrder, rows) ->
-        // Reset the anchor when the reordered rows arrive, keeping it across refreshes and pins.
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.HOME) }) { (shownOrder, shelves) ->
+        // Back at the top when the reordered shelves arrive, keeping the place across refreshes and stars.
         val scroll = key(shownOrder) { rememberLazyListState() }
-        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            if (rows.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
-            items(rows, key = { libraryRowKey(it.item) }) { row ->
-                val pin: (@Composable () -> Unit)? = if (row.pinned) ({ Icon(Iconoir.Pin, say.pinned, Modifier.padding(end = 4.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }) else null
-                when (val item = row.item) {
-                    is LibraryItem.Playlist -> item.playlist.let { p ->
-                        NavRow(
-                            p.name, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
-                            subtitle = remember(p.songCount) { say.kindLine(LibraryKind.PLAYLISTS, p.songCount?.let { say.songs(it.toInt()) }) },
-                            leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
-                            subtitleLead = pin,
-                        )
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = Space.gutter + LocalChromeInset.current)) {
+            if (shelves.isEmpty()) item(key = "none") { EmptyNote(Note.NOTHING_KEPT) }
+            shelves.forEachIndexed { i, row ->
+                val section = row.section
+                val title = say.librarySection(section)
+                val key = "shelf-" + section.name
+                val more = { onOpen(section) }
+                when (val items = row.items) {
+                    is LibraryShelfItems.Playlists -> playlistShelf(title, items.v, vm, section.name, key, first = i == 0, more = more, covers = row.covers)
+                    is LibraryShelfItems.Albums -> shelf(title, items.v, vm, section.name, key, first = i == 0, more = more)
+                    is LibraryShelfItems.Artists -> artistShelf(title, items.v, vm, key, i == 0, more)
+                    is LibraryShelfItems.Songs -> songColumns(title, items.v, vm, actions, ALL_SONGS, section.name, key, first = i == 0, more = more)
+                    is LibraryShelfItems.Genres -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.name }) { g, mosaic, modifier ->
+                        val nav = LocalNav.current
+                        GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, modifier, mosaic)
                     }
-                    is LibraryItem.Album -> item.album.let { a ->
-                        NavRow(
-                            a.name, { nav.album(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) },
-                            subtitle = remember(a.artist) { say.kindLine(LibraryKind.ALBUMS, a.artist) },
-                            leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, mark = a.source) },
-                            subtitleLead = pin,
-                        )
-                    }
-                    is LibraryItem.Artist -> item.artist.let { a ->
-                        NavRow(
-                            a.name, { nav.artist(a.id, a) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-                            subtitle = say.kindLine(LibraryKind.ARTISTS, null),
-                            leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source) },
-                            subtitleLead = pin,
-                        )
+                    is LibraryShelfItems.Decades -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.start.toInt() }) { d, mosaic, modifier ->
+                        val nav = LocalNav.current
+                        GenreCard(remember(d.start) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier, mosaic)
                     }
                 }
             }
@@ -542,11 +538,72 @@ private fun All(vm: LibraryAllViewModel = viewModel()) {
     }
 }
 
-/** A row of the All list, the same as it moves. */
-private fun libraryRowKey(item: LibraryItem): String = when (item) {
-    is LibraryItem.Playlist -> "pl-" + item.playlist.rowKey
-    is LibraryItem.Album -> "al-" + item.album.rowKey
-    is LibraryItem.Artist -> "ar-" + item.artist.rowKey
+/** What a queue played from the All page's songs carries: a shelf of its own, not the songs list in its order. */
+private val ALL_SONGS = dev.nori.music.ffi.model.PageOrigin(OriginKind.SHELF, "library-songs")
+
+/** An artist's portrait on a shelf of the All page: Search's size, so the names under them fit. */
+private val ARTIST_PRINT = 96.dp
+
+/** The All page's artists, round as everywhere, each opening its page; a long press opens its menu. */
+private fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
+    title: String, artists: List<Artist>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
+) {
+    item(key = key, contentType = "artist-shelf") {
+        val nav = LocalNav.current
+        val cardMenu = LocalCardMenu.current
+        Column(itemMotion()) {
+            SectionTitle(title, onMore = more, first = first)
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(artists.firstOrNull()?.rowKey), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
+                    ArtistCard(
+                        a.name, remember(a.albumCount) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), ARTIST_PRINT,
+                        onClick = { nav.artist(a.id, a) }, modifier = itemMotion(), remote = a.isExternal,
+                        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The All page's genres and decades: Search's genre tiles, in two rows scrolled sideways as Home's tiles are,
+ * each drawn by [tile] with its mosaic (the core's [covers], in the items' order), empty where its own cover stands.
+ */
+private fun <T> androidx.compose.foundation.lazy.LazyListScope.tileShelf(
+    title: String, items: List<T>, covers: List<List<String>>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
+    id: (T) -> Any, tile: @Composable (item: T, mosaic: List<String>, modifier: Modifier) -> Unit,
+) {
+    item(key = key, contentType = "genre-tiles") {
+        val tiles = remember(items, covers) { items.mapIndexed { i, item -> item to covers.getOrNull(i) } }
+        // One row for a single tile, so the shelf below follows close.
+        val rows = if (items.size < 2) 1 else 2
+        Column(itemMotion()) {
+            SectionTitle(title, onMore = more, first = first)
+            androidx.compose.foundation.lazy.grid.LazyHorizontalGrid(
+                GridCells.Fixed(rows),
+                Modifier.remoteRestores().bleedsToEdges().height(GENRE_TILE * rows + GRID_GAP * (rows - 1)),
+                rememberGridShelfState(items.firstOrNull()?.let(id)),
+                contentPadding = edgePadding(horizontal = Space.gutter),
+                horizontalArrangement = Arrangement.spacedBy(GRID_GAP),
+                verticalArrangement = Arrangement.spacedBy(GRID_GAP),
+            ) {
+                gridItems(tiles, key = { id(it.first) }, contentType = { "genre" }) { (item, ids) -> tile(item, mosaicUrls(ids, vm), itemMotion().width(GRID_MIN)) }
+            }
+        }
+    }
+}
+
+/** [rememberShelfState] for a shelf of tiles in rows: it stays at its start when items come in ahead of its [first]. */
+@Composable
+private fun rememberGridShelfState(first: Any?): androidx.compose.foundation.lazy.grid.LazyGridState {
+    val state = rememberLazyGridState()
+    val shown = remember { arrayOf(first) }
+    if (shown[0] != first) {
+        if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0)
+        shown[0] = first
+    }
+    return state
 }
 
 /** The narrowest a card is on a wide screen, and the gap between cards: the grid of the Albums page and of a home row's full view. */
@@ -578,10 +635,11 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
         Downloads(actions)
         return
     }
+    val nav = LocalNav.current
     Column {
         LargeTitle(say.librarySection(section))
         when (section) {
-            LibrarySection.ALL -> All()
+            LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
@@ -676,7 +734,7 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
                     Modifier.fillMaxWidth().then(
                         if (artist != null) Modifier.combinedClickable(
                             onClick = { nav.artist(artist) },
-                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, first.isExternal))) },
+                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, isExternal = first.isExternal))) },
                         ) else Modifier,
                     )
                         .padding(horizontal = Space.gutter).padding(bottom = 12.dp),
@@ -877,7 +935,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
     val from = rememberOrigin(OriginKind.FOLDER, id, source)
     val find by vm.find.collectAsStateWithLifecycle()
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { (d, folders, rows) ->
-        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, false) }
+        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, isExternal = false) }
         val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(self)) }
         val songs = rememberSealed(d.songs, actions)
         val scroll = rememberLazyListState()

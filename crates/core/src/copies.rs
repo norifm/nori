@@ -805,12 +805,12 @@ mod tests {
         measure("deep page", 7, || page(80_000));
         measure("group count after matching", 7, || assert_eq!(g.core.index_size().unwrap().songs, 90_000));
 
-        // A populated Recent list is measured by browse::tests::large_nonempty_recent.
-        // An empty favorites list can skip all listening history.
+        // Populated Recent lists are measured by browse::tests::large_nonempty_recent.
+        // Empty favorites can skip all listening history.
         g.core.db.lock().execute("INSERT INTO song_stats(server, song_id, plays, last_played_ms)
             SELECT server, id, 1, rowid FROM items WHERE server='nd' AND rowid % 100=0", []).unwrap();
         measure("recent library, empty favorites", 5, || {
-            g.core.library_list(crate::Starred::new(vec![], vec![], vec![]), vec![], crate::browse::LibrarySort::Recent, false).unwrap();
+            g.core.favorite_albums_in_order(Vec::new(), crate::browse::AlbumSort::Recent, false).unwrap();
         });
 
         let extra = indexed("extra", "Bonus", "Bonus.flac", 500);

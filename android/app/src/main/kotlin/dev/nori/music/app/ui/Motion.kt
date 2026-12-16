@@ -82,3 +82,10 @@ fun androidx.compose.foundation.lazy.LazyItemScope.itemMotion(): androidx.compos
     placementSpec = AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
     fadeOutSpec = AppMotion.fadeOut(),
 )
+
+/** A lazy grid's item, as [itemMotion] moves a list's. */
+fun androidx.compose.foundation.lazy.grid.LazyGridItemScope.itemMotion(): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.animateItem(
+    fadeInSpec = AppMotion.fadeIn(),
+    placementSpec = AppMotion.settle(androidx.compose.ui.unit.IntOffset.VisibilityThreshold),
+    fadeOutSpec = AppMotion.fadeOut(),
+)

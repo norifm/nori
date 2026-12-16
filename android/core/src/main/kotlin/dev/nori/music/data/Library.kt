@@ -201,6 +201,8 @@ class Library(
     /** An artist page's top songs, by the core's read for them (`artist_top_songs`). */
     fun topSongs(read: Read): Flow<List<Song>> = cached(read) { (it as Page.Songs).v }
     fun playlists(): Flow<List<Playlist>> = cached(Read.PlaylistList) { (it as Page.Playlists).v }
+    /** Home's playlists shelf of [playlists]: the first [take] in the core's order for it, the sealed first (`Core::home_playlists`). */
+    suspend fun homePlaylists(playlists: List<Playlist>, take: UInt): List<Playlist> = withContext(Dispatchers.IO) { core.homePlaylists(playlists, take) }
     /** The sources' own Homes (`ProfileRules.feed`) as kept, one after another; null when none is. */
     suspend fun homeFeedKept(): List<dev.nori.music.ffi.model.FeedShelf>? = withContext(Dispatchers.IO) { lifted { client.homeFeedKept() } }
 
@@ -229,6 +231,9 @@ class Library(
         if (lifted { c.mixFavouritesRefresh(stored.digest) }) emit(Unit)
     }.flowOn(Dispatchers.IO)
     fun genres(): Flow<List<Genre>> = cached(Read.GenreList) { (it as Page.Genres).v }
+
+    /** Each page of a [read] the core chose and takes back whole, such as the All page's (`library_overview_reads`). */
+    fun pages(read: Read): Flow<Page> = cached(read) { it }
     fun radio(): Flow<List<RadioStation>> = cached(Read.RadioList) { (it as Page.Stations).v }
 
     /**
@@ -368,8 +373,10 @@ class Library(
             override fun moved() = marksMoved()
         }
         withContext(Dispatchers.IO) { lifted { client.starIn(source, kind.target, id, on, shown) } }
-        // Now the server has it, so the lists that come from it can be asked again.
+        // Now the server has it, so the lists that come from it can be asked again; a playlist's seal moves it
+        // in the lists of playlists too (the Favorite order, Home's favorite playlists).
         _starsVersion.update { it + 1 }
+        if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
     }
 
     /** Bumped when a playlist is made, added to or deleted, so the lists of playlists read again (the core has dropped the stale answer). */

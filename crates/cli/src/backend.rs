@@ -240,8 +240,8 @@ pub enum Req {
     Albums { order: nori_core::browse::AlbumOrder, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
     Playlists,
-    /// The Library's All list with pinned items first.
-    Library { sort: nori_core::browse::LibrarySort, reversed: bool },
+    /// The Library's All page: a shelf per section in `sort`'s order, a shuffle by `seed`.
+    Library { sort: nori_core::browse::LibrarySort, reversed: bool, seed: u64 },
     /// The songs in a `browse::song_sorts` order, `starred` only the favorites, narrowed by `filter`.
     Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
@@ -303,7 +303,7 @@ pub enum Data {
     Artists(Vec<nori_core::Artist>),
     /// The profile's playlists, its own apart from those other accounts share.
     Playlists(nori_core::browse::SplitPlaylists),
-    Library(Vec<nori_core::browse::LibraryRow>),
+    Library(Vec<nori_core::overview::LibraryShelf>),
     Songs(Vec<Song>, bool),
     LibraryFacets(nori_core::browse::LibraryFacets),
     History(nori_core::browse::HistoryPage),
@@ -439,7 +439,7 @@ impl Session {
             Req::Albums { order, favorites, filter, offset } => Some(PageAsk::Albums { order, offset, favorites, filter }),
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
-            Req::Library { sort, reversed } => Some(PageAsk::Library { sort, reversed }),
+            Req::Library { sort, reversed, seed } => Some(PageAsk::LibraryShelves { sort, reversed, seed }),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
             Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
             Req::DownloadedArtist { id, name, source } => Some(PageAsk::DownloadedArtist { id, name, source }),
@@ -669,7 +669,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
             let sort = nori_core::browse::playlist_sort_saved(core.session.settings.current().unwrap_or_default().list_prefs);
             Data::Playlists(core.split_playlists(core.playlists_in_order(v, sort, false).unwrap_or_default()))
         }
-        PageGot::Library(v) => Data::Library(v),
+        PageGot::LibraryShelves(v) => Data::Library(v),
         PageGot::Favorites(s) => Data::Favorites(s.songs),
         PageGot::Songs { songs, exhausted } => Data::Songs(songs, exhausted),
         PageGot::LibraryFacets(f) => Data::LibraryFacets(f),

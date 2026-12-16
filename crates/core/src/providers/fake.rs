@@ -376,6 +376,41 @@ mod tests {
         assert!(!c.core.starred(Starrable::Playlist, "f-other-2", false), "refused: the seal stays off");
     }
 
+    /// The account's own playlist, which its source can't save, is sealed on this device: the seal shows
+    /// in its list and on its page at once, with when it was made, holds when the profile opens again,
+    /// and lets go. Nothing of it reaches the account.
+    #[test]
+    fn the_accounts_own_playlist_is_sealed_here() {
+        use crate::providers::harness::Marked;
+        let dir = nori_testdir::TempDir::new("own-playlist-seal");
+        let db = dir.join("f.db").display().to_string();
+        let open = || {
+            let (c, fake) = fake_at(db.clone());
+            block(c.sign_in("let me in".into()));
+            c.core.provider.write().kind = ServerKind::Plugin { id: "fake".into() };
+            c.core.set_rules(crate::browse::ProfileRules { account: true, ..c.core.rules() });
+            (c, fake)
+        };
+        let own = |c: &Client| match block(c.cached_or_fetched(Read::PlaylistList)).unwrap() {
+            Some(Page::Playlists { v }) => v.into_iter().find(|p| p.id == "f-own").map(|p| (p.starred, p.starred_at.is_some())).unwrap(),
+            p => panic!("{p:?}"),
+        };
+        let (c, fake) = open();
+        assert_eq!(own(&c), (Some(false), false), "a seal to press");
+        block(c.star(Starrable::Playlist, "f-own".into(), true, Arc::new(Marked))).unwrap();
+        assert_eq!(own(&c), (Some(true), true));
+        let Some(Page::PlaylistPage { v }) = block(c.cached_or_fetched(Read::PlaylistById { id: "f-own".into() })).unwrap() else { panic!() };
+        assert_eq!(v.playlist.starred, Some(true), "on its page too");
+        assert!(!fake.saved.lock().iter().any(|id| id == "f-own"), "not the account's to keep");
+
+        let (again, _) = open();
+        again.core.load_favorites_here().unwrap();
+        assert_eq!(own(&again), (Some(true), true), "kept on this device");
+        block(again.star(Starrable::Playlist, "f-own".into(), false, Arc::new(Marked))).unwrap();
+        assert_eq!(own(&again), (Some(false), false));
+        assert!(crate::db::favorites::favorites(&again.core.db.lock()).unwrap().is_empty());
+    }
+
     /// Playing an artist whose page lists its top songs plays those at once, reading none of its albums.
     #[test]
     fn an_artist_plays_its_top_songs_without_reading_its_albums() {

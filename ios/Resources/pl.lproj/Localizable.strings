@@ -192,7 +192,6 @@
 "Failed" = "Nieudane";
 "Favorite" = "Ulubione";
 "Favorite albums" = "Ulubione albumy";
-"Favorite playlists" = "Ulubione playlisty";
 "Favorites" = "Ulubione";
 "Filling the offline index…" = "Wypełnianie indeksu offline…";
 "Find missing lyrics online" = "Szukaj brakujących tekstów online";
@@ -381,7 +380,6 @@
 "Pause" = "Pauza";
 "Paused here · Jam still playing" = "Wstrzymane tutaj · Jam gra dalej";
 "Peak" = "Szczyt";
-"Pin" = "Przypnij";
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Bez sieci odtwarzaj pobrane";
 "Play next" = "Odtwórz następny";
@@ -601,7 +599,6 @@
 "US Dollar" = "Dolar amerykański";
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";
-"Unpin" = "Odepnij";
 "Up next" = "Następne";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";

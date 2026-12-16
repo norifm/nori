@@ -113,7 +113,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                     item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }, first = shown.history.isEmpty()) }
                     items(browse.genres.chunked(2), key = { "g-" + it.first().name }) { pair ->
                         Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
-                            pair.forEach { g -> GenreCard(g, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
+                            pair.forEach { g -> GenreCard(g.name, g.songCount, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
                             if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
                         }
                     }
@@ -346,9 +346,12 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
     )
 }
 
-/** The tile a genre is browsed from: its name in Literata on the surface, a cover of its songs running into the paper at the end. */
+/**
+ * The tile a genre (or a decade) is browsed from: its [name] in Literata on the surface, a cover of its songs
+ * running into the paper at the end, or the [mosaic] of its albums' covers, drawn as a mix's.
+ */
 @Composable
-private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, onClick: () -> Unit, modifier: Modifier) {
+internal fun GenreCard(name: String, songCount: UInt, cover: String?, onClick: () -> Unit, modifier: Modifier, mosaic: List<String> = emptyList()) {
     val scheme = MaterialTheme.colorScheme
     androidx.compose.material3.Surface(onClick, modifier.height(GENRE_TILE), shape = TileShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, border = hairlineBorder()) {
         androidx.compose.foundation.layout.Box {
@@ -356,19 +359,19 @@ private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, o
                 Modifier.align(Alignment.CenterEnd).size(GENRE_TILE)
                     .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                     .drawWithContent { drawContent(); drawRect(COVER_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) },
-            ) { Cover(cover, GENRE_TILE, radius = 0.dp) }
+            ) { if (mosaic.isNotEmpty()) MixCovers(mosaic, GENRE_TILE) else Cover(cover, GENRE_TILE, radius = 0.dp) }
             Column(Modifier.align(Alignment.CenterStart).padding(start = 14.dp, end = GENRE_TILE / 2)) {
                 Text(
-                    g.name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                    name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                Text(remember(g.songCount) { say.songs(g.songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                Text(remember(songCount) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }
         }
     }
 }
 
-private val GENRE_TILE = 72.dp
+internal val GENRE_TILE = 72.dp
 private val COVER_FADE = androidx.compose.ui.graphics.Brush.horizontalGradient(0f to androidx.compose.ui.graphics.Color.Transparent, 0.75f to androidx.compose.ui.graphics.Color.Black)
 
 /** A recent search: tapped, it searches again; swiped either way, it is forgotten. */

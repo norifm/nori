@@ -325,6 +325,8 @@ void nori_ios_forget(const char *id);
 #define NORI_PAGE_STATS 21
 #define NORI_PAGE_DOWNLOADED_ARTIST 22
 #define NORI_PAGE_DOWNLOADED_PLAYLIST 23
+/// Library > All: a section per shelf, its head and then a `more` row, the section's page kind as `page`.
+/// `arg`: the shuffle's seed as a decimal number, one per opening of the page.
 #define NORI_PAGE_LIBRARY 24
 #define NORI_PAGE_FOLDERS 25
 #define NORI_PAGE_FOLDER 26
@@ -394,10 +396,6 @@ char *nori_ios_home_rows(void);
 void nori_ios_home_row_set(const char *name, int32_t on);
 void nori_ios_home_row_move(int32_t from, int32_t to);
 
-int32_t nori_ios_playlist_pinned(const char *item);
-void nori_ios_playlist_pin(const char *item, int32_t on);
-/// Pins or unpins an album, artist or playlist in Library > All by its page kind and row ref.
-void nori_ios_library_pin(int32_t kind, const char *item, int32_t on);
 
 /// Whether a song (1), album (2) or artist (3) shows starred (1), its record saying `listed`.
 int32_t nori_ios_starred(int32_t kind, const char *id, int32_t listed);

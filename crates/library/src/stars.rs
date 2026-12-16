@@ -85,9 +85,10 @@ impl Marks {
         Starred::new(artists, self.overlay_albums(starred.albums), songs).with_playlists(playlists)
     }
 
-    /// Saved playlists without those this session unsaved.
+    /// Saved playlists without those this session unsaved. The account's own, which the source lists
+    /// without a seal (one sealed on this device), stay whatever their seal.
     pub fn overlay_playlists(&self, playlists: Vec<Playlist>) -> Vec<Playlist> {
-        playlists.into_iter().filter(|p| self.kept(Starrable::Playlist, &p.id)).collect()
+        playlists.into_iter().filter(|p| p.starred.is_none() || self.kept(Starrable::Playlist, &p.id)).collect()
     }
 
     /// Albums without those this session unstarred (the home page's favourites shelf).

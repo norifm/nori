@@ -794,15 +794,18 @@ private object SwipeActs {
 /**
  * [fill] is for a grid, where the cell decides the width and the artwork has to take all of it: given a
  * fixed width inside a wider cell the card hugs the left edge of it and the grid looks ragged.
+ * [mosaic]: covers drawn as a mix's in place of [coverUrl], for what has no picture of its own.
  */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
     fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true,
+    mosaic: List<String> = emptyList(),
 ) {
     Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
-        if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
+        if (mosaic.isNotEmpty()) CardMosaic(mosaic, if (fill) Modifier.fillMaxWidth().aspectRatio(1f) else Modifier.size(size), mark)
+        else if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
         else Cover(coverUrl, size, radius = Radius.card, mark = mark)
         RemoteLine(
             title, remote && subtitle.isBlank(), color = Color.Unspecified,
@@ -811,6 +814,17 @@ fun CoverCard(
         )
         // A line high even when empty, so a shelf keeps its height while cards scroll in.
         RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp))
+    }
+}
+
+/** A card's [urls] as a mix's covers ([MixCovers]) in the card's corners, with its source's [mark] as a cover's. */
+@Composable
+private fun CardMosaic(urls: List<String>, modifier: Modifier, mark: String?) {
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.card)).background(MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        MixCovers(urls, maxWidth)
+        mark?.let { LocalSourceMarks.current[it] }?.let { SourceCorner(it, Radius.card, round = false) }
     }
 }
 

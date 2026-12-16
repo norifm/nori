@@ -432,7 +432,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | Adding a profile, signing in | `providers::flow`: `AddFlow`, `SignInFlow` | `Account::signed_in` |
 | The first run | `providers::flow::WelcomeFlow`, then `setup::setup_steps`, `setup_answers`, `setup_settings` and `setup_covers` | The client |
 | Change a favorite | `Client::star_in` | `Handle::star`, `Handle::star_song` |
-| **Library › All** | `Core::library_list` sorts by last play or name and keeps `Core::pin_to_library` items first. | `PageAsk::Library { sort, reversed }` |
+| **Library › All** | `Core::library_overview` makes a shelf per section from the pages `Core::library_overview_reads` names. Pass one seed per opening so Random keeps its shuffle across refreshes. | `PageAsk::LibraryShelves { sort, reversed, seed }` |
 | Keep a playlist downloaded | `Core::download_playlist`, `Client::kept_playlists_sync` | `Handle::download_playlist` |
 
 ### Refresh pages and search results

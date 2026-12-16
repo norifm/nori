@@ -63,7 +63,7 @@ impl Core {
         }
     }
 
-    fn indexed_album_rows(&self) -> String {
+    pub(crate) fn indexed_album_rows(&self) -> String {
         if !self.is_group() {
             return "i.server=sid()".into();
         }
@@ -464,7 +464,7 @@ fn quoted(id: &str) -> String {
 
 /// Last-listened timestamp (epoch ms) of indexed song row `i`, combining this device's plays,
 /// synced server plays, and the song's `played` timestamp.
-const SONG_LAST_PLAYED: &str = "max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=i.server AND sp.song_id=i.id), 0), iso_ms(i.played))";
+pub(crate) const SONG_LAST_PLAYED: &str = "max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=i.server AND sp.song_id=i.id), 0), iso_ms(i.played))";
 
 /// Last-listened timestamp (epoch ms) of indexed album row `i`: the latest across its indexed songs.
 const ALBUM_LAST_PLAYED: &str = "coalesce((SELECT max(max(coalesce((SELECT st.last_played_ms FROM song_stats st WHERE st.server=s.server AND st.song_id=s.id), 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=s.server AND sp.song_id=s.id), 0), iso_ms(s.played))) FROM items s WHERE s.server=i.server AND s.kind=2 AND s.album_id=i.id), 0)";
@@ -695,7 +695,7 @@ fn sort_release_types(types: &mut [String]) {
 /// [`Core::genre_tiles`]' query, limit ?1. The song kind written out, so the partial genre index (db.rs
 /// `items_genre`) serves the grouping.
 /// Which of a genre's songs' covers stands for it: one rule for its tile and its page.
-const GENRE_COVER: &str = "max(cover_art)";
+pub(crate) const GENRE_COVER: &str = "max(cover_art)";
 
 fn genres_sql(rows: &str) -> String {
     format!(
@@ -724,58 +724,6 @@ fn decades_sql(rows: &str) -> String {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Whether playlist `id`, kept where `at` says, is pinned on this device: the server cannot star a
-    /// playlist.
-    pub fn playlist_pinned(&self, id: String, at: crate::sources::PlaylistAt) -> bool {
-        self.session.settings.prefs(|p| nori_library::browse::playlist_pinned(&p.pinned_playlists, &kept_playlist(id, at), &self.id))
-    }
-
-    /// Pins playlist `id`, kept where `at` says, on this device, or lets it go; Home's shelf of pinned
-    /// playlists follows.
-    pub fn pin_playlist(&self, id: String, at: crate::sources::PlaylistAt, on: bool) {
-        let settings = &self.session.settings;
-        if let Some(mut prefs) = settings.current() {
-            prefs.pinned_playlists = pins_toggled(prefs.pinned_playlists, nori_library::browse::playlist_pin(&kept_playlist(id, at), &self.id), on);
-            settings.put(prefs);
-        }
-    }
-
-    /// The pinned playlists of `playlists`, as this profile lists them, in their order.
-    pub fn pinned_of(&self, playlists: Vec<crate::Playlist>) -> Vec<crate::Playlist> {
-        self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
-    }
-
-    /// The Library's All list of `starred` and `playlists` ([`library_list`]): in the chosen order,
-    /// with pinned items first.
-    pub fn library_list(&self, starred: crate::Starred, playlists: Vec<crate::Playlist>, sort: LibrarySort, reversed: bool) -> Result<Vec<LibraryRow>> {
-        let recent = sort == LibrarySort::Recent;
-        let history = if recent && (!starred.albums.is_empty() || !starred.artists.is_empty()) {
-            Some(self.recent(!starred.artists.is_empty())?)
-        } else {
-            None
-        };
-        let lists = if recent && !playlists.is_empty() { self.playlists_played()? } else { Played::new() };
-        let played = |item: &LibraryItem| match item {
-            LibraryItem::Playlist { playlist } => lists.get(&(playlist.source.clone(), playlist.id.clone())).copied().unwrap_or(0),
-            LibraryItem::Album { album } => history.as_ref().and_then(|h| h.albums.get(&(album.source.clone(), album.id.clone()))).copied().unwrap_or(0),
-            LibraryItem::Artist { artist } => history.as_ref().map_or(0, |h| h.artists.of(artist).0),
-        };
-        Ok(self.session.settings.prefs(|p| nori_library::browse::library_list(starred, playlists, sort, reversed, p, &self.id, played)))
-    }
-
-    /// Whether `item` is pinned to the top of the Library's All list.
-    pub fn library_pinned(&self, item: LibraryItem) -> bool {
-        self.session.settings.prefs(|p| nori_library::browse::library_pinned(p, &item, &self.id))
-    }
-
-    /// Pins `item` to the top of the Library's All list on this device, or lets it go.
-    pub fn pin_to_library(&self, item: LibraryItem, on: bool) {
-        let settings = &self.session.settings;
-        if let Some(prefs) = settings.current() {
-            settings.put(nori_library::browse::library_pin_toggled(prefs, &item, &self.id, on));
-        }
-    }
-
     /// Whether `playlist` belongs to another account on the source it came from.
     pub fn playlist_is_shared(&self, playlist: &crate::Playlist) -> bool {
         nori_library::browse::playlist_is_shared(playlist, self.user_of(&playlist.source))
@@ -821,12 +769,22 @@ impl Core {
         }
         let history = self.recent(true)?;
         let plays = &history.artists;
+        if sort == ArtistSort::Favorite {
+            let dates = self.artists_starred.lock().clone();
+            return Ok(crate::overview::ranked(artists, LibrarySort::Favorite, reversed, 0, |a| crate::overview::Rank {
+                name: std::borrow::Cow::Borrowed(&a.name),
+                starred: self.starred(crate::client::Starrable::Artist, &a.id, a.starred),
+                starred_at: a.starred_at.or_else(|| dates.get(&a.id).copied()),
+                played: plays.of(a).0,
+                ..Default::default()
+            }));
+        }
         let metric = |a: &crate::Artist| {
             let (ts, plays) = plays.of(a);
             match sort {
                 ArtistSort::Recent => ts as u64,
                 ArtistSort::Frequent => plays,
-                ArtistSort::ByName => 0,
+                ArtistSort::ByName | ArtistSort::Favorite => 0,
             }
         };
         artists.sort_by(|a, b| {
@@ -837,6 +795,19 @@ impl Core {
                 .then_with(|| db::natural_cmp(&a.name, &b.name))
         });
         Ok(artists)
+    }
+
+    /// Home's playlists shelf of `playlists`: the first `take` in the Favorite order, the sealed first,
+    /// the newest seal first, then the last played. Where the plays can't be read, by seal alone.
+    pub fn home_playlists(&self, playlists: Vec<crate::Playlist>, take: u32) -> Vec<crate::Playlist> {
+        let played = self.playlists_played().unwrap_or_else(|e| {
+            crate::alog::info(&format!("home playlists: plays not read: {e}"));
+            Default::default()
+        });
+        let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
+        let mut v = crate::overview::playlists_favorite_first(playlists, false, at);
+        v.truncate(take as usize);
+        v
     }
 
     /// Orders `playlists` by `sort` and `reversed`, reading last-listened timestamps for
@@ -850,6 +821,10 @@ impl Core {
             return Ok(playlists);
         }
         let played = self.playlists_played()?;
+        if sort == PlaylistSort::Favorite {
+            let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
+            return Ok(crate::overview::playlists_favorite_first(playlists, reversed, at));
+        }
         playlists.sort_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
@@ -860,27 +835,27 @@ impl Core {
 }
 
 /// When each item was last heard, keyed by its source (`None` the profile's own) and id; epoch ms.
-type Played = std::collections::HashMap<(Option<String>, String), i64>;
+pub(crate) type Played = std::collections::HashMap<(Option<String>, String), i64>;
 
 /// One snapshot per profile. Album-only reads can skip decoding all the artist credits.
 pub(crate) struct Recent {
     revision: (u64, i64),
     selection: String,
-    albums: Played,
-    artists: ArtistsPlayed,
+    pub(crate) albums: Played,
+    pub(crate) artists: ArtistsPlayed,
     with_artists: bool,
 }
 
 /// The artists' latest play and play count, by id and by lowercase name.
 #[derive(Default)]
-struct ArtistsPlayed {
+pub(crate) struct ArtistsPlayed {
     by_id: std::collections::HashMap<(Option<String>, String), (i64, u64)>,
     by_name: std::collections::HashMap<(Option<String>, String), (i64, u64)>,
 }
 
 impl ArtistsPlayed {
     /// `artist`'s latest play (epoch ms) and play count: by its id, or by its name where songs name it alone.
-    fn of(&self, artist: &crate::Artist) -> (i64, u64) {
+    pub(crate) fn of(&self, artist: &crate::Artist) -> (i64, u64) {
         self.by_id
             .get(&(artist.source.clone(), artist.id.clone()))
             .or_else(|| self.by_name.get(&(artist.source.clone(), artist.name.to_lowercase())))
@@ -904,7 +879,7 @@ impl Core {
     /// Reuse history across library tabs and changes of sort order. The connection's own
     /// writes and other profiles' commits both invalidate it. The selected members can
     /// change without a database write.
-    fn recent(&self, with_artists: bool) -> Result<Arc<Recent>> {
+    pub(crate) fn recent(&self, with_artists: bool) -> Result<Arc<Recent>> {
         let selection = self.indexed_song_rows();
         let c = self.db.lock();
         let revision = crate::db_revision(&c)?;
@@ -994,7 +969,7 @@ impl Core {
     }
 
     /// Each playlist's last listen here.
-    fn playlists_played(&self) -> Result<Played> {
+    pub(crate) fn playlists_played(&self) -> Result<Played> {
         let mut played = Played::new();
         {
             let c = self.db.lock();
@@ -1009,36 +984,11 @@ impl Core {
     }
 }
 
-/// Playlist `id` as one kept where `at` says.
-fn kept_playlist(id: String, at: crate::sources::PlaylistAt) -> crate::Playlist {
-    match at {
-        crate::sources::PlaylistAt::Source { source } => crate::Playlist { id, source, ..Default::default() },
-        crate::sources::PlaylistAt::Device => crate::Playlist { id, mixed: true, ..Default::default() },
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::history::tests::song;
     use crate::Song;
-
-    #[test]
-    fn a_pin_lasts_until_let_go_and_is_of_the_source_that_keeps_it() {
-        let session: std::sync::Arc<nori_queue::Session> = Default::default();
-        session.settings.open("").unwrap();
-        let core = Core::new(String::new(), "a".into(), session).unwrap();
-        let p = |id: &str, source: Option<&str>| crate::Playlist { id: id.into(), source: source.map(String::from), ..Default::default() };
-        let at = |source: Option<&str>| crate::sources::PlaylistAt::Source { source: source.map(String::from) };
-        core.pin_playlist("p".into(), at(None), true);
-        core.pin_playlist("q".into(), at(Some("b")), true);
-        core.pin_playlist("p".into(), at(None), false);
-        assert!(!core.playlist_pinned("p".into(), at(None)));
-        assert!(core.playlist_pinned("q".into(), at(Some("b"))));
-        assert!(!core.playlist_pinned("q".into(), at(None)), "the profile's own playlist of the same id");
-        assert!(!core.playlist_pinned("q".into(), crate::sources::PlaylistAt::Device), "nori's own of the same id");
-        assert_eq!(core.pinned_of(vec![p("q", None), p("q", Some("b"))]), [p("q", Some("b"))]);
-    }
 
     #[test]
     fn shelf_reads() {
@@ -1429,6 +1379,42 @@ pub(crate) mod tests {
         assert_eq!(albums, ["al-a"]);
     }
 
+    /// Artists and playlists in their Favorite order: the favorites first, the newest starred leading,
+    /// then the last listened, then the rest by name.
+    #[test]
+    fn artists_and_playlists_put_the_favorites_first() {
+        let session: std::sync::Arc<nori_queue::Session> = Default::default();
+        session.settings.open("").unwrap();
+        let core = Core::new(String::new(), "t".into(), session).unwrap();
+        let artist = |id: &str, name: &str, starred: bool| crate::Artist { id: id.into(), name: name.into(), starred, ..Default::default() };
+        let artists = vec![artist("a", "Air", false), artist("b", "Bjork", true), artist("c", "Cocteau Twins", true), artist("d", "Daft Punk", false)];
+        // The favorites' read dated them; the artists list says only that they are starred.
+        *core.artists_starred.lock() = [("b".to_string(), 100), ("c".to_string(), 200)].into();
+        let ids = |v: Vec<crate::Artist>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.artists_in_order(artists.clone(), ArtistSort::Favorite, false).unwrap()), ["c", "b", "a", "d"]);
+        assert_eq!(ids(core.artists_in_order(artists, ArtistSort::Favorite, true).unwrap()), ["b", "c", "a", "d"], "the oldest favorite first");
+
+        let playlist = |id: &str, name: &str| crate::Playlist { id: id.into(), name: name.into(), ..Default::default() };
+        let sealed = |at: i64, p: crate::Playlist| crate::Playlist { starred: Some(true), starred_at: Some(at), ..p };
+        let playlists = vec![playlist("p1", "Alpha"), playlist("p2", "Beta"), sealed(100, playlist("p3", "Gamma")), sealed(200, playlist("p4", "Delta"))];
+        core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'p2', 2000)", []).unwrap();
+        let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.playlists_in_order(playlists, PlaylistSort::Favorite, false).unwrap()), ["p4", "p3", "p2", "p1"]);
+    }
+
+    /// Home's playlists shelf: the sealed first, then the last listened, cut to the shelf.
+    #[test]
+    fn homes_playlists_lead_with_the_sealed() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let playlist = |id: &str| crate::Playlist { id: id.into(), name: id.into(), ..Default::default() };
+        let sealed = crate::Playlist { starred: Some(true), starred_at: Some(5), ..playlist("sealed") };
+        core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'played', 2000)", []).unwrap();
+        let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let playlists = vec![playlist("newest"), playlist("played"), sealed];
+        assert_eq!(ids(core.home_playlists(playlists.clone(), 20)), ["sealed", "played", "newest"]);
+        assert_eq!(ids(core.home_playlists(playlists, 2)), ["sealed", "played"]);
+    }
+
     #[test]
     fn recent_updates_after_a_listen_here_or_on_another_connection() {
         let dir = nori_testdir::TempDir::new("recent-changes");
@@ -1472,12 +1458,12 @@ pub(crate) mod tests {
         for n in 0..11 {
             core.db.lock().execute("UPDATE song_stats SET last_played_ms=?1 WHERE server=sid() AND song_id='s0'", [100_000 + n]).unwrap();
             for times in [&mut cold, &mut warm] {
-                let input = crate::Starred::new(artists.clone(), albums.clone(), vec![]);
                 let start = std::time::Instant::now();
-                let rows = core.library_list(input, vec![], LibrarySort::Recent, false).unwrap();
+                let favorites = core.favorite_albums_in_order(albums.clone(), AlbumSort::Recent, false).unwrap();
+                let by_listen = core.artists_in_order(artists.clone(), ArtistSort::Recent, false).unwrap();
                 times.push(start.elapsed());
-                assert_eq!(rows.len(), 200);
-                assert!(matches!(&rows[0].item, LibraryItem::Album { album } if album.id == "al0"));
+                assert_eq!(favorites.len() + by_listen.len(), 200);
+                assert_eq!(favorites[0].id, "al0");
             }
         }
         cold.sort();
@@ -1557,19 +1543,6 @@ pub(crate) mod tests {
         assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p2", "p1", "p3"]);
         assert_eq!(pl_ids(PlaylistSort::Recent, true), ["p1", "p2", "p3"]);
         assert_eq!(pl_ids(PlaylistSort::ByName, true), ["p3", "p2", "p1"]);
-
-        // The All list: the albums, artists and playlists by their last listens, the never heard last.
-        let starred = crate::Starred::new(vec![artists[2].clone()], vec![albums[0].clone(), albums[1].clone()], Vec::new());
-        let all = core.library_list(starred, playlists[..2].to_vec(), LibrarySort::Recent, false).unwrap();
-        let ids: Vec<&str> = all
-            .iter()
-            .map(|r| match &r.item {
-                LibraryItem::Album { album } => album.id.as_str(),
-                LibraryItem::Artist { artist } => artist.id.as_str(),
-                LibraryItem::Playlist { playlist } => playlist.id.as_str(),
-            })
-            .collect();
-        assert_eq!(ids, ["al2", "al1", "p2", "p1", "ar3"]);
 
         core.history_clear().unwrap();
         assert_eq!(pl_ids(PlaylistSort::Recent, false), ["p1", "p2", "p3"], "cleared history falls back to name order");

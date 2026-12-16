@@ -144,6 +144,33 @@ struct Found {
     song: Vec<Song>,
 }
 
+/// A `getStarred2` answer: each favorite with when it was starred.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StarredWire {
+    artist: Vec<Dated<Artist>>,
+    album: Vec<Dated<Album>>,
+    song: Vec<Dated<Song>>,
+}
+
+/// An item and its `starred` date, which the record itself keeps only as a flag. Only the favorites are
+/// read this way: the flattened record is buffered first, too slow for a library walk.
+#[derive(Deserialize)]
+struct Dated<T> {
+    #[serde(flatten)]
+    item: T,
+    #[serde(default)]
+    starred: Option<String>,
+}
+
+impl<T> Dated<T> {
+    /// The item, and when it was starred in milliseconds since the epoch (None for a date the server
+    /// leaves out or nori cannot read).
+    fn split(self) -> (T, Option<i64>) {
+        (self.item, self.starred.as_deref().map(crate::db::iso_ms).filter(|&ms| ms > 0))
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct AlbumWire {
@@ -281,7 +308,7 @@ pub(crate) struct Response {
     open_subsonic: bool,
     error: Option<ApiError>,
     search_result3: Option<Found>,
-    starred2: Option<Found>,
+    starred2: Option<StarredWire>,
     album: Option<AlbumWire>,
     artist: Option<ArtistWire>,
     playlist: Option<PlaylistWire>,
@@ -390,9 +417,12 @@ impl From<Found> for SearchResult {
     }
 }
 
-impl From<Found> for Starred {
-    fn from(f: Found) -> Self {
-        Starred::new(f.artist, f.album, f.song)
+impl From<StarredWire> for Starred {
+    fn from(f: StarredWire) -> Self {
+        let artists = f.artist.into_iter().map(Dated::split).map(|(a, at)| Artist { starred: true, starred_at: at, ..a }).collect();
+        let albums = f.album.into_iter().map(Dated::split).map(|(a, at)| Album { starred: true, starred_at: at, ..a }).collect();
+        let songs = f.song.into_iter().map(Dated::split).map(|(s, at)| Song { starred: true, starred_at: at, ..s }).collect();
+        Starred::new(artists, albums, songs)
     }
 }
 
@@ -527,7 +557,20 @@ mod tests {
         assert_eq!(r.album.as_ref().unwrap().album.name, "Forget and Remember");
         assert_eq!(r.album.as_ref().unwrap().song.len(), 1);
         assert_eq!(r.artist.as_ref().unwrap().album[0].name, "Forget and Remember");
-        assert_eq!(r.starred2.as_ref().unwrap().album[0].name, "Forget and Remember");
+        assert_eq!(r.starred2.as_ref().unwrap().album[0].item.name, "Forget and Remember");
+    }
+
+    #[test]
+    fn favorites_keep_when_they_were_starred() {
+        let body = r#"{"subsonic-response":{"status":"ok","starred2":{
+            "artist":[{"id":"ar1","name":"Bjork","starred":"2026-12-01T10:00:00Z"}],
+            "album":[{"id":"al1","name":"Debut","starred":"2026-12-02T10:00:00.5Z"},{"id":"al2","name":"Post"}],
+            "song":[{"id":"s1","title":"Human Behaviour","starred":"not a date"}]}}}"#;
+        let Ok(Page::StarredPage { v }) = page(Parser::Starred, parse(body.as_bytes()).unwrap()) else { panic!("a favorites page") };
+        assert_eq!(v.artists[0].starred_at, Some(1_796_119_200_000));
+        assert_eq!(v.albums.iter().map(|a| (a.starred, a.starred_at)).collect::<Vec<_>>(), [(true, Some(1_796_205_600_500)), (true, None)], "a favorite without a date is starred still");
+        assert_eq!((v.songs[0].starred, v.songs[0].starred_at), (true, None));
+        assert_eq!(v.songs[0].title, "Human Behaviour");
     }
 }
 

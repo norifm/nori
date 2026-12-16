@@ -104,12 +104,15 @@ pub enum Ask {
     /// What this browser played, newest first, a page from `after` (none: the newest).
     History { after: Option<HistoryPlace> },
     Starred,
-    /// The Library's All list (`Core::library_list`).
+    /// The Library's All page (`Client::library_overview`): a shelf per section, in order `sort` (a
+    /// `LibrarySort` name), turned around when `reversed`, shuffled by `seed` (one per opening of the page).
     Library {
         #[serde(default)]
         sort: Option<String>,
         #[serde(default)]
         reversed: bool,
+        #[serde(default)]
+        seed: u64,
     },
 }
 
@@ -327,7 +330,16 @@ pub async fn album_page(client: &std::sync::Arc<Client>, sort: String, reversed:
 
 /// The decades with indexed songs, newest first: `[{ start, songCount }]`.
 fn decades(core: &nori_core::Core) -> Result<Vec<Value>, JsValue> {
-    Ok(core.browse_decades().map_err(|e| net_error(e.into()))?.iter().map(|d| json!({ "start": d.start, "songCount": d.song_count })).collect())
+    Ok(decade_values(&core.browse_decades().map_err(|e| net_error(e.into()))?))
+}
+
+fn decade_values(v: &[nori_core::browse::Decade]) -> Vec<Value> {
+    v.iter().map(|d| json!({ "start": d.start, "songCount": d.song_count })).collect()
+}
+
+/// Genre tiles as the page draws them: `[{ name, songCount, cover }]`.
+fn genre_tiles(core: &Core, v: &[nori_core::browse::GenreTile]) -> Vec<Value> {
+    v.iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect()
 }
 
 /// Page `offset` of a Home row's full view (`browse::home_row_page`: the first the shelf's own read, then
@@ -338,7 +350,7 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
     let Some(shelf) = home_row_page(row, offset) else { return Ok(Value::Null) };
     let read = match &shelf {
         HomeShelf::Albums { sort, size, follows_stars } => shelf_albums_read(*sort, *size, *follows_stars, offset),
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => Read::PlaylistList,
+        HomeShelf::Playlists { .. } => Read::PlaylistList,
         HomeShelf::Songs { sort, descending, limit } => {
             let core = client.core();
             let v = core.browse_songs(sort.clone(), *descending, false, 0, 0, offset, *limit).map_err(|e| net_error(e.into()))?;
@@ -348,11 +360,9 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
     };
     let mut last = None;
     client.read_each(read, |p| last = Some(p)).await.map_err(net_error)?;
-    let core = client.core();
     let (count, got) = match (last, &shelf) {
         (Some(Page::Albums { v }), _) => (v.len(), Page::Albums { v }),
-        (Some(Page::Playlists { v }), HomeShelf::Playlists { take }) => (0, Page::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (Some(Page::Playlists { v }), _) => (0, Page::Playlists { v: core.pinned_of(v) }),
+        (Some(Page::Playlists { v }), HomeShelf::Playlists { take }) => (0, Page::Playlists { v: client.core().home_playlists(v, *take) }),
         _ => return Ok(Value::Null),
     };
     let mut v = page(client, got);
@@ -396,8 +406,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
         }
         Ask::Browse => {
             let tiles = core.genre_tiles(nori_core::browse::search_genres_shown()).map_err(|e| net_error(e.into()))?;
-            let tiles: Vec<Value> = tiles.iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
-            return Ok(json!({ "genres": tiles, "decades": decades(core)? }));
+            return Ok(json!({ "genres": genre_tiles(core, &tiles), "decades": decades(core)? }));
         }
         Ask::Decades => return Ok(json!({ "decades": decades(core)? })),
         Ask::Decade { start } => {
@@ -426,8 +435,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let Some(Page::Genres { v }) = last else { return Ok(Value::Null) };
             let sort = sort.as_deref().and_then(nori_core::browse::GenreSort::of_name).unwrap_or(nori_core::browse::GenreSort::Songs);
             let ordered = nori_core::browse::sort_genre_tiles(core.genres_listed(v), sort, reversed);
-            let tiles: Vec<Value> = ordered.iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
-            return Ok(json!({ "genres": tiles }));
+            return Ok(json!({ "genres": genre_tiles(core, &ordered) }));
         }
         Ask::Artists { sort, reversed } => {
             let mut last = None;
@@ -461,7 +469,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::Playlist { id, source, mixed } => return playlist_page(client, id, source, mixed, |_| {}).await,
-        Ask::Library { sort, reversed } => return library_page(client, sort, reversed).await,
+        Ask::Library { sort, reversed, seed } => return library_page(client, sort, reversed, seed).await,
         _ => {}
     }
     let mut last = None;
@@ -591,7 +599,6 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
         }
         m.insert("editable".into(), Value::Bool(client.playlist_editable_in(p, &core.user_of(&p.source).unwrap_or_default())));
         m.insert("shared".into(), Value::Bool(core.playlist_is_shared(p)));
-        m.insert("pinned".into(), Value::Bool(core.playlist_pinned(p.id.clone(), nori_core::sources::playlist_at(p))));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
     }
     v
@@ -622,13 +629,7 @@ fn page(client: &Client, p: Page) -> Value {
             "releaseSongs": v.release_songs,
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
-        Page::Playlists { v } => {
-            let pinned = core.pinned_of(v.clone());
-            json!({
-                "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>(),
-                "pinned": pinned.iter().map(|p| playlist(client, p)).collect::<Value>(),
-            })
-        }
+        Page::Playlists { v } => json!({ "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>() }),
         Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),
@@ -648,41 +649,46 @@ fn page(client: &Client, p: Page) -> Value {
     }
 }
 
-/// The All list: the profile's favorites and playlists as one list, each read as its page reads it (one
-/// that fails counts as none, unless both do): `[{ item: "playlist" | "album" | "artist", playlist | album |
-/// artist, pinned }]`.
-async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, reversed: bool) -> Result<Value, JsValue> {
-    use nori_core::browse::{LibraryItem, LibrarySort};
-    use nori_core::settings::LibrarySection;
+/// The All page: a shelf per Library section the profile offers, each the head of that section in `sort`'s
+/// order (`Core::library_overview`), of the source's pages it takes (`Core::library_overview_reads`), each
+/// read as its own page reads it, and the offline index (`Client::library_overview`, which gives playlists
+/// the mosaics of the songs this browser keeps): `[{ section, kind, items, covers }]`, `section` the
+/// `LibrarySection` its title opens, `items` as that section's page sends them, `covers` each item's mosaic
+/// in the items' order as a mix's covers' addresses (empty where its own picture stands). A read that fails
+/// counts as none, unless no shelf is left.
+async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, reversed: bool, seed: u64) -> Result<Value, JsValue> {
+    use nori_core::browse::LibrarySort;
+    use nori_core::overview::LibraryShelfItems;
     let core = client.core();
-    let sections = core.rules().sections;
-    let (mut starred, mut playlists, mut failed) = (None, None, None);
-    if sections.contains(&LibrarySection::Favourites) {
-        match client.read_each(Read::StarredItems, |p| if let Page::StarredPage { v } = p { starred = Some(v) }).await {
-            Ok(()) => {}
-            Err(e) => failed = Some(e),
+    let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Favorite);
+    let (mut pages, mut failed) = (Vec::new(), None);
+    for read in core.library_overview_reads(sort) {
+        let mut last = None;
+        if let Err(e) = client.read_each(read, |p| last = Some(p)).await {
+            failed = Some(e);
         }
+        pages.extend(last);
     }
-    if sections.contains(&LibrarySection::Playlists) {
-        match client.read_each(Read::PlaylistList, |p| if let Page::Playlists { v } = p { playlists = Some(v) }).await {
-            Ok(()) => {}
-            Err(e) => failed = Some(e),
-        }
-    }
-    if let (None, None, Some(e)) = (&starred, &playlists, failed) {
+    let shelves = client.clone().library_overview(pages, sort, reversed, seed).map_err(|e| error(e.to_string()))?;
+    if let (true, Some(e)) = (shelves.is_empty(), failed) {
         return Err(net_error(e));
     }
-    let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Recent);
-    let list = core.library_list(starred.unwrap_or_default(), playlists.unwrap_or_default(), sort, reversed).map_err(|e| error(e.to_string()))?;
-    let rows: Vec<Value> = list
+    let shelves: Vec<Value> = shelves
         .iter()
-        .map(|r| match &r.item {
-            LibraryItem::Playlist { playlist: p } => json!({ "item": "playlist", "playlist": playlist(client, p), "pinned": r.pinned }),
-            LibraryItem::Album { album: a } => json!({ "item": "album", "album": album(core, a), "pinned": r.pinned }),
-            LibraryItem::Artist { artist: a } => json!({ "item": "artist", "artist": artist(core, a), "pinned": r.pinned }),
+        .map(|s| {
+            let (kind, items) = match &s.items {
+                LibraryShelfItems::Playlists { v } => ("playlists", v.iter().map(|p| playlist(client, p)).collect()),
+                LibraryShelfItems::Albums { v } => ("albums", albums(core, v)),
+                LibraryShelfItems::Artists { v } => ("artists", artists(core, v)),
+                LibraryShelfItems::Songs { v } => ("songs", songs(core, v)),
+                LibraryShelfItems::Genres { v } => ("genres", Value::from(genre_tiles(core, v))),
+                LibraryShelfItems::Decades { v } => ("decades", Value::from(decade_values(v))),
+            };
+            let covers: Vec<Vec<String>> = s.covers.iter().map(|m| m.iter().map(|c| cover(core, c, 300)).collect()).collect();
+            json!({ "section": format!("{:?}", s.section), "kind": kind, "items": items, "covers": covers })
         })
         .collect();
-    Ok(Value::from(rows))
+    Ok(Value::from(shelves))
 }
 
 /// A name the page knows each listening stats choice by.

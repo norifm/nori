@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumOrder, HomeShelf, LibraryFacets, LibraryFilter, LibraryRow, LibrarySection, LibrarySort};
+use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumOrder, HomeShelf, LibraryFacets, LibraryFilter, LibrarySort};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -13,6 +13,7 @@ use nori_core::mixes::board::{MixLookup, MixSheet, MixTile};
 use nori_core::settings::HomeRow;
 use nori_core::sketch::Reading;
 use nori_core::transport::{block_on, NetError};
+use nori_core::overview::LibraryShelf;
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, Directory, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
 
 use crate::session::{read_pages_in, Handle};
@@ -31,9 +32,9 @@ pub enum PageAsk {
     Playlists,
     /// What the account has starred.
     Favorites,
-    /// The Library's All list: the playlists and favorites as one list in the chosen order, the pinned on top
-    /// (`Core::library_list`).
-    Library { sort: LibrarySort, reversed: bool },
+    /// The Library's All page: a shelf per section in the chosen order, shuffled by `seed` (one per
+    /// opening) for Random (`Core::library_overview`).
+    LibraryShelves { sort: LibrarySort, reversed: bool, seed: u64 },
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
     /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
     Songs { sort: String, reversed: bool, favorites: bool, offset: u32, filter: LibraryFilter },
@@ -121,7 +122,7 @@ pub enum PageGot {
     Artists(Vec<Artist>),
     Playlists(Vec<Playlist>),
     Favorites(Box<Starred>),
-    Library(Vec<LibraryRow>),
+    LibraryShelves(Vec<LibraryShelf>),
     Songs { songs: Vec<Song>, exhausted: bool },
     LibraryFacets(LibraryFacets),
     Genres(Vec<GenreTile>),
@@ -220,60 +221,60 @@ impl Handle {
         }
     }
 
-    /// The All list of the favorites and the playlists, both read at once, each as kept and then from the
-    /// server: the first answer waits until both came (or could not be read), so the list never shows one
-    /// without the other, and every answer lists both as they last came. Only where neither could be read is
-    /// there no list.
-    fn library_page(&self, sort: LibrarySort, reversed: bool, each: &dyn Fn(Result<PageGot, PageFailed>)) {
-        let sections = self.core.rules().sections;
-        let wants = [sections.contains(&LibrarySection::Favourites), sections.contains(&LibrarySection::Playlists)];
-        let (mut starred, mut playlists) = (Starred::default(), Vec::new());
-        // Each read is settled once its first page came or it ended; the list waits for both.
-        let mut settled = wants.map(|w| !w);
-        let (mut any, mut sent, mut failed) = (false, false, None);
+    /// The All page's shelves of the pages they take (`Core::library_overview_reads`), all read at once,
+    /// each as kept and then from the server: the first answer waits until every read came (or could not
+    /// be read), so a shelf never shows without the others, and every answer holds each page as it last
+    /// came. Only where none could be read and the index fills no shelf is there no page.
+    fn library_shelves(&self, sort: LibrarySort, reversed: bool, seed: u64, each: &dyn Fn(Result<PageGot, PageFailed>)) {
+        let reads = self.core.library_overview_reads(sort);
+        let mut pages: Vec<Option<Page>> = vec![None; reads.len()];
+        let mut settled = vec![false; reads.len()];
+        let (mut sent, mut failed) = (false, None);
+        let shelves = |pages: &[Option<Page>]| self.client.clone().library_overview(pages.iter().flatten().cloned().collect(), sort, reversed, seed);
+        // A page a read brought, or its end (with why it failed): the read is settled by either.
+        enum Came {
+            Page(usize, Box<Page>),
+            Ended(usize, Option<NetError>),
+        }
         std::thread::scope(|scope| {
             let (tx, rx) = std::sync::mpsc::channel::<Came>();
-            for (at, read) in [(0, Read::StarredItems), (1, Read::PlaylistList)] {
-                if !wants[at] {
-                    continue;
-                }
+            for (at, read) in reads.into_iter().enumerate() {
                 let tx = tx.clone();
                 let client = &self.client;
                 scope.spawn(move || {
-                    let r = read_pages_in(client, None, read, |p| match p {
-                        Page::StarredPage { v } => _ = tx.send(Came::Starred(v)),
-                        Page::Playlists { v } => _ = tx.send(Came::Playlists(v)),
-                        _ => {}
-                    });
+                    let r = read_pages_in(client, None, read, |p| _ = tx.send(Came::Page(at, Box::new(p))));
                     _ = tx.send(Came::Ended(at, r.err()));
                 });
             }
             drop(tx);
             for came in rx {
                 match came {
-                    Came::Starred(v) => (starred, settled[0], any) = (v, true, true),
-                    Came::Playlists(v) => (playlists, settled[1], any) = (v, true, true),
+                    // A read's page again as it was (the server's answer, the same as the one kept) changes
+                    // no shelf: the shelves, a second's work over a big index, are not made again.
+                    Came::Page(at, page) if pages[at].as_ref().is_some_and(|was| same_page(was, &page)) => {
+                        settled[at] = true;
+                        continue;
+                    }
+                    Came::Page(at, page) => (pages[at], settled[at]) = (Some(*page), true),
                     Came::Ended(at, err) => {
                         failed = err.or(failed.take());
-                        if settled[at] {
-                            continue;
-                        }
-                        settled[at] = true;
-                        if !any {
+                        if std::mem::replace(&mut settled[at], true) {
                             continue;
                         }
                     }
                 }
-                if settled == [true, true] {
+                if settled.iter().all(|s| *s) && pages.iter().any(Option::is_some) {
                     sent = true;
-                    each(self.core.library_list(starred.clone(), playlists.clone(), sort, reversed).map(PageGot::Library).map_err(PageFailed::Stored));
+                    each(shelves(&pages).map(PageGot::LibraryShelves).map_err(PageFailed::Stored));
                 }
             }
         });
-        match failed {
-            Some(e) if !any => each(Err(PageFailed::Net(e))),
-            _ if !sent => each(self.core.library_list(starred, playlists, sort, reversed).map(PageGot::Library).map_err(PageFailed::Stored)),
-            _ => {}
+        if sent {
+            return;
+        }
+        match (shelves(&pages), failed) {
+            (Ok(v), Some(e)) if v.is_empty() => each(Err(PageFailed::Net(e))),
+            (got, _) => each(got.map(PageGot::LibraryShelves).map_err(PageFailed::Stored)),
         }
     }
 
@@ -309,7 +310,7 @@ impl Handle {
             PageAsk::Artists => pages(Read::ArtistIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Artists(v)) } else { None }),
             PageAsk::Favorites => pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Favorites(Box::new(v))) } else { None }),
             PageAsk::Playlists => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v)) } else { None }),
-            PageAsk::Library { sort, reversed } => self.library_page(sort, reversed, each),
+            PageAsk::LibraryShelves { sort, reversed, seed } => self.library_shelves(sort, reversed, seed, each),
             PageAsk::Album(id, source) => pages_in(source, Read::AlbumById { id }, &|p| if let Page::AlbumPage { v } = p { Some(PageGot::Album(Box::new(v))) } else { None }),
             // One artist across the profile's sources.
             PageAsk::Artist(id, source) => reading(
@@ -386,8 +387,7 @@ impl Handle {
                     Ok(songs) => Ok(PageGot::Songs { exhausted: !home_row_more(shelf, songs.len() as u32), songs }),
                     Err(e) => Err(PageFailed::Stored(e)),
                 }),
-                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v.into_iter().take(take as usize).collect())) } else { None }),
-                Some((_, HomeShelf::Pinned)) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.pinned_of(v))) } else { None }),
+                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.home_playlists(v, take))) } else { None }),
             },
             PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
                 Ok(_) => match self.core.mix_page(id) {
@@ -524,17 +524,30 @@ fn download_progress(sections: DownloadSections, finished: usize, stored: impl F
     Ok(PageGot::Downloads(Box::new(Downloads { stored: stored()?, sections })))
 }
 
-/// What one of the All list's two reads brought: a page of it, or its end (0 the favorites, 1 the playlists)
-/// and why it failed, if it did.
-enum Came {
-    Starred(Starred),
-    Playlists(Vec<Playlist>),
-    Ended(usize, Option<NetError>),
+/// Whether `a` and `b` list the same, for the pages the All page takes (any other is taken as changed).
+fn same_page(a: &Page, b: &Page) -> bool {
+    match (a, b) {
+        (Page::StarredPage { v: a }, Page::StarredPage { v: b }) => a == b,
+        (Page::Playlists { v: a }, Page::Playlists { v: b }) => a == b,
+        (Page::Albums { v: a }, Page::Albums { v: b }) => a == b,
+        (Page::Artists { v: a }, Page::Artists { v: b }) => a == b,
+        (Page::Genres { v: a }, Page::Genres { v: b }) => a == b,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The All page is made again only for a page that lists something else.
+    #[test]
+    fn an_all_page_read_again_as_it_was_changes_no_shelf() {
+        let starred = |name: &str| Page::StarredPage { v: Starred::new(vec![Artist { id: "ar1".into(), name: name.into(), ..Default::default() }], Vec::new(), Vec::new()) };
+        assert!(same_page(&starred("Air"), &starred("Air")));
+        assert!(!same_page(&starred("Air"), &starred("Bjork")));
+        assert!(!same_page(&starred("Air"), &Page::Playlists { v: Vec::new() }), "another read's page");
+    }
 
     #[test]
     fn a_provider_choice_replaces_only_its_home() {

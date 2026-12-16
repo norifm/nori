@@ -177,6 +177,8 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         bit_depth: number(r, at + 17)?,
         user_rating: number(r, at + 18)? as u8,
         starred: flag(r, at + 19)?,
+        // The index keeps the flag alone: the favorites' own read dates them.
+        starred_at: None,
         is_external: flag(r, at + 20)?,
         replay_gain: match r.get_ref(at + 21)? {
             ValueRef::Null => None,
@@ -226,6 +228,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         year: number(r, g(7))?,
         genre: r.get(g(8))?,
         starred: flag(r, g(9))?,
+        starred_at: None,
         is_external: flag(r, g(10))?,
         release_types: r.get_ref(g(11))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         is_compilation: flag(r, g(12))?,
@@ -256,6 +259,7 @@ pub fn artist(r: &Row, at: usize) -> rusqlite::Result<Artist> {
         artist_image_url: r.get(g(3))?,
         album_count: r.get::<_, Option<i64>>(g(4))?.map(|n| n as u32),
         starred: flag(r, g(5))?,
+        starred_at: None,
         is_external: flag(r, g(6))?,
         source: None,
         folder_song_count: None,

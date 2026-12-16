@@ -503,6 +503,7 @@ impl Client {
         let mut page = match (read, page) {
             (_, Page::StarredPage { v }) => {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
+                *self.core.artists_starred.lock() = v.artists.iter().filter_map(|a| Some((a.id.clone(), a.starred_at?))).collect();
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
             }
             (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },
@@ -513,9 +514,14 @@ impl Client {
             (Read::PlaylistList, Page::Playlists { v }) if self.lists_hold_favorites(Starrable::Playlist) => Page::Playlists { v: self.marked_playlists(v) },
             (_, page) => page,
         };
-        // A playlist shows a seal only where it can be saved (`starred` says whether it is).
+        // A playlist someone else's account keeps shows a seal where the account can save it (`starred` says
+        // whether it does); the account's own, and nori's, are sealed on this device (favorites.rs).
+        let account = self.core.rules().account;
         for p in playlists_in(&mut page) {
-            p.starred = p.starred.map(|listed| self.core.starred(Starrable::Playlist, &p.id, listed));
+            let Some(listed) = p.starred.or(account.then_some(false)) else { continue };
+            let starred = self.core.starred(Starrable::Playlist, &p.id, listed);
+            p.starred = Some(starred);
+            p.starred_at = if starred { p.starred_at.or_else(|| self.core.playlist_sealed_here(&p.id)) } else { None };
         }
         let (songs, albums, artists) = records(&mut page);
         for s in songs {
@@ -566,7 +572,7 @@ impl Client {
     }
 
     /// Playlist `id` as a page kept this session shows it.
-    fn known_playlist(&self, id: &str) -> Option<Playlist> {
+    pub(crate) fn known_playlist(&self, id: &str) -> Option<Playlist> {
         let mut kept = self.core.kept.lock();
         kept.values_mut().find_map(|k| playlists_in(&mut k.page).into_iter().find(|p| p.id == id).map(|p| p.clone()))
     }

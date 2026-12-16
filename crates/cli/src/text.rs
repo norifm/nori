@@ -957,7 +957,6 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
         HomeRow::Starred => tr("Favorite albums"),
         HomeRow::Random => tr("Random"),
         HomeRow::Playlists => tr("Playlists"),
-        HomeRow::Pinned => tr("Favorite playlists"),
         HomeRow::TopSongs => tr("Most played songs"),
     }
 }
@@ -1577,6 +1576,11 @@ pub fn search_title(t: crate::app::SearchTitle) -> &'static str {
 }
 
 /// A decade by its first year: "1990s".
+/// The decades, as a heading.
+pub fn decades() -> &'static str {
+    tr("Decades")
+}
+
 pub fn decade(start: u32) -> String {
     format!("{start}s")
 }
@@ -1863,7 +1867,6 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::Edit(nori_core::menus::PlaylistEdit::Remove) => tr("Remove from playlist").into(),
         MenuAct::EditPlaylist => edit_playlist().into(),
         MenuAct::DeletePlaylist => tr("Delete playlist").into(),
-        MenuAct::LibraryPin(on) => if *on { pin() } else { unpin() }.into(),
         MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
         MenuAct::Plugin(e, _) => e.label.clone(),
     }
@@ -2060,6 +2063,7 @@ pub fn artist_sort(sort: nori_core::browse::ArtistSort) -> &'static str {
         ArtistSort::ByName => tr("Name"),
         ArtistSort::Recent => tr("Played"),
         ArtistSort::Frequent => tr("Most played"),
+        ArtistSort::Favorite => tr("Favorites"),
     }
 }
 
@@ -2069,6 +2073,19 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     match sort {
         PlaylistSort::ByName => tr("Name"),
         PlaylistSort::Recent => tr("Played"),
+        PlaylistSort::Favorite => tr("Favorites"),
+    }
+}
+
+/// The Library's All page's order, as its sort menu names it.
+pub fn library_sort(sort: nori_core::browse::LibrarySort) -> &'static str {
+    use nori_core::browse::LibrarySort;
+    match sort {
+        LibrarySort::Favorite => tr("Favorites"),
+        LibrarySort::Recent => tr("Played"),
+        LibrarySort::Frequent => tr("Most played"),
+        LibrarySort::ByName => tr("Name"),
+        LibrarySort::Random => tr("Random"),
     }
 }
 
@@ -2701,26 +2718,6 @@ pub fn on() -> &'static str {
 }
 pub fn off() -> &'static str {
     tr("Off")
-}
-
-/// What an item on the All list is, beside its name.
-pub fn library_item_kind(kind: nori_core::browse::LibraryKind) -> &'static str {
-    use nori_core::browse::LibraryKind;
-    match kind {
-        LibraryKind::Playlists => tr("Playlist"),
-        LibraryKind::Albums => tr("Album"),
-        LibraryKind::Artists => tr("Artist"),
-    }
-}
-
-pub fn pinned() -> &'static str {
-    tr("Pinned")
-}
-pub fn pin() -> &'static str {
-    tr("Pin")
-}
-pub fn unpin() -> &'static str {
-    tr("Unpin")
 }
 
 #[cfg(test)]

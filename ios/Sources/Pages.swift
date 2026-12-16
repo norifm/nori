@@ -135,7 +135,7 @@ final class ItemCell: UITableViewCell {
             line = item.count > 0 ? Say.songs(item.count) : item.subtitle
         case "genre":
             line = Say.songs(item.count)
-        case "smart":
+        case "smart", "more":
             line = ""
         default:
             line = item.subtitle
@@ -144,14 +144,15 @@ final class ItemCell: UITableViewCell {
         let name: String = {
             if item.kind == "smart", item.title.isEmpty { return Say.smart(item.count) }
             if item.kind == "link" { return Say.link(item.title) }
+            if item.kind == "more" { return Say.more }
             return item.title.isEmpty ? item.id : item.title
         }()
         title.attributedText = remoteText(name, remote: item.external && line.isEmpty, font: title.font,
-                                          colour: current ? look.accent : look.ink)
+                                          colour: current ? look.accent : item.kind == "more" ? look.quiet : look.ink)
         detail.attributedText = remoteText(line, remote: item.external && !line.isEmpty, font: detail.font, colour: look.quiet)
         number.textColor = current ? look.accent : look.quiet
         self.line.backgroundColor = look.hairline
-        self.line.isHidden = featured || item.kind == "song"
+        self.line.isHidden = featured || item.kind == "song" || item.kind == "more"
         asked.textColor = look.quiet
         asked.isHidden = !Core.shared.isAsked(item)
         let song = item.kind == "song"
@@ -166,7 +167,7 @@ final class ItemCell: UITableViewCell {
         bar.isHidden = (item.progress?.percent ?? -1) < 0
         bar.progress = Float(max(0, item.progress?.percent ?? 0)) / 100
         detail.isHidden = line.isEmpty
-        let bare = numbered || item.kind == "genre" || item.kind == "recent" || item.kind == "link"
+        let bare = numbered || item.kind == "genre" || item.kind == "recent" || item.kind == "link" || item.kind == "more"
         cover.isHidden = bare
         number.isHidden = !numbered
         number.text = item.track > 0 ? "\(item.track)" : ""

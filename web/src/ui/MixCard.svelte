@@ -7,10 +7,10 @@
   import { href } from "../state/route.svelte";
   import type { MixTile } from "../state/types";
   import { W } from "../words";
+  import Mosaic from "./Mosaic.svelte";
 
   let { mix }: { mix: MixTile } = $props();
   const title = $derived(W.mixNames[mix.name] ?? mix.name);
-  const covers = $derived(mix.covers.length >= 4 ? mix.covers.slice(0, 4) : mix.covers.slice(0, 1));
 </script>
 
 <a
@@ -20,9 +20,7 @@
   style:--card-ink={mix.ink}
   {...itemMark("mix", mix.id, { title, cover: mix.covers[0] }, { source: null })}
 >
-  <span class="art" class:mosaic={covers.length === 4}>
-    {#each covers as c (c)}<img src={c} alt="" loading="lazy" decoding="async" />{/each}
-  </span>
+  <span class="art"><Mosaic covers={mix.covers} /></span>
   <span class="words">
     <span class="title">{title}</span>
   </span>
@@ -45,18 +43,9 @@
   }
   .art {
     position: relative;
-    display: grid;
+    display: block;
     aspect-ratio: 1;
     background: color-mix(in srgb, var(--card-ink) 10%, var(--card));
-  }
-  .art.mosaic {
-    grid-template-columns: 1fr 1fr;
-  }
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
   }
   /* The covers rubbed out into the card's paper from under halfway down. */
   .art::after {

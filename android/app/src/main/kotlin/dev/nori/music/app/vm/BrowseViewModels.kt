@@ -7,7 +7,11 @@ import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.GenreSort
 import dev.nori.music.ffi.library.LibraryFacets
 import dev.nori.music.ffi.library.LibraryFilter
-import dev.nori.music.ffi.library.LibraryRow
+import dev.nori.music.ffi.library.LibraryShelf
+import dev.nori.music.ffi.library.librarySortDirection
+import dev.nori.music.ffi.Page
+import dev.nori.music.ffi.Read
+import kotlinx.coroutines.flow.Flow
 import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.library.albumSortKept
 import dev.nori.music.ffi.library.albumSortSaved
@@ -85,7 +89,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.library.HomeShelf
 import dev.nori.music.ffi.library.browsePaging
-import dev.nori.music.ffi.library.homePinned
 import dev.nori.music.ffi.library.homeRefreshDrops
 import dev.nori.music.ffi.library.homeShelves
 import dev.nori.music.ffi.library.homeRowsShown
@@ -121,7 +124,6 @@ sealed interface Shelf {
  */
 data class HomeUi(
     val rows: List<Shelf> = emptyList(),
-    val pinned: List<Playlist> = emptyList(),
     val feed: List<dev.nori.music.ffi.model.FeedShelf> = emptyList(),
     val places: List<dev.nori.music.ffi.HomePlace> = emptyList(),
     val reading: Boolean = false,
@@ -132,17 +134,16 @@ data class HomeUi(
     val filterError: String? = null,
 )
 
-/** What [shelf] holds, as the core weighs Home's shelves ([pinned] for the favourite playlists' row). */
-private fun itemsOf(shelf: Shelf, pinned: List<Playlist>): dev.nori.music.ffi.ShelfItems = when (shelf) {
+/** What [shelf] holds, as the core weighs Home's shelves. */
+private fun itemsOf(shelf: Shelf): dev.nori.music.ffi.ShelfItems = when (shelf) {
     is Shelf.Albums -> dev.nori.music.ffi.ShelfItems.Albums(shelf.albums)
-    is Shelf.Playlists -> dev.nori.music.ffi.ShelfItems.Playlists(if (shelf.row == HomeRow.PINNED) pinned else shelf.playlists)
+    is Shelf.Playlists -> dev.nori.music.ffi.ShelfItems.Playlists(shelf.playlists)
     is Shelf.Songs -> dev.nori.music.ffi.ShelfItems.Songs(shelf.songs)
 }
 
-/** What Home is built from: the rows kept and the playlists pinned, of [profile] as [core] opened it, under [rules]. */
+/** What Home is built from: the rows kept, of [profile] as [core] opened it, under [rules]. */
 private data class HomeKey(
     val rows: List<HomeRow>,
-    val pins: List<dev.nori.music.ffi.model.ItemKey>,
     val profile: String,
     val core: dev.nori.music.ffi.Core,
     val rules: dev.nori.music.ffi.library.ProfileRules,
@@ -234,25 +235,25 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             else refreshes.flatMapLatest { nori.library.shelfAlbums(shelf) }.map<List<Album>, Shelf> { Shelf.Albums(r, it) }
                 .catch { failed(it); emit(Shelf.Albums(r, emptyList())) }.onStart { emit(kept) }
         }
+        // In the core's order for Home: the sealed first, then the last played.
         is HomeShelf.Playlists -> combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
-            .map<List<Playlist>, Shelf> { Shelf.Playlists(r, it.take(shelf.take.toInt())) }
+            .map<List<Playlist>, Shelf> { Shelf.Playlists(r, nori.library.homePlaylists(it, shelf.take)) }
             .catch { emit(Shelf.Playlists(r, emptyList())) }.onStart { emit(kept) }
         // Worth reading again after a refresh, which is the one thing that changes what the index holds.
         is HomeShelf.Songs -> refreshes.flatMapLatest {
             flow<Shelf> { emit(Shelf.Songs(r, runCatching { nori.library.browseSongs(shelf.sort, shelf.descending, false, null, 0, shelf.limit.toInt()) }.onFailure(::failed).getOrDefault(emptyList()))) }
         }.onStart { emit(kept) }
-        HomeShelf.Pinned -> flowOf(Shelf.Playlists(r, emptyList()))
     }
 
     /** Row [r]'s shelf ([shelf]) holding [items], what the core keeps for it; empty for none kept yet. */
     private fun shelfOf(r: HomeRow, shelf: HomeShelf, items: dev.nori.music.ffi.ShelfItems?): Shelf = when (items) {
         is dev.nori.music.ffi.ShelfItems.Albums -> Shelf.Albums(r, items.v)
-        is dev.nori.music.ffi.ShelfItems.Playlists -> Shelf.Playlists(r, if (shelf == HomeShelf.Pinned) emptyList() else items.v)
+        is dev.nori.music.ffi.ShelfItems.Playlists -> Shelf.Playlists(r, items.v)
         is dev.nori.music.ffi.ShelfItems.Songs -> Shelf.Songs(r, items.v)
         null -> when (shelf) {
             is HomeShelf.Albums -> Shelf.Albums(r, emptyList())
             is HomeShelf.Songs -> Shelf.Songs(r, emptyList())
-            is HomeShelf.Playlists, HomeShelf.Pinned -> Shelf.Playlists(r, emptyList())
+            is HomeShelf.Playlists -> Shelf.Playlists(r, emptyList())
         }
     }
 
@@ -292,11 +293,11 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules, nori.plugins.homeVersion) { p, (key, core), _, feedVersion ->
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
         // member is added or removed (the group opens again with another core).
-        HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
+        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
     }.filterNotNull().distinctUntilChanged().flatMapLatest { key ->
         if (key != homeKey) select(null)
         homeKey = key
-        val (rows, pins, profile, _, rules) = key
+        val (rows, _, _, rules) = key
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         val shapes = dev.nori.music.ffi.library.homeShapes(shown)
@@ -322,23 +323,20 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
                 })
             }
             val keptShelves = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
-            val keptPinned = kept?.shelves?.getOrNull(shelves.indexOf(HomeShelf.Pinned))?.let { (it as? dev.nori.music.ffi.ShelfItems.Playlists)?.v }.orEmpty()
             // The first screen's covers decoded from the device before the page is handed out, so it draws
             // them in its first frame rather than fading them in after.
-            if (kept != null) dev.nori.music.data.CoverLoader.get(getApplication()).keepFromDevice(firstCovers(tiles, keptShelves, keptPinned, kept.offer), dev.nori.music.data.Covers.rules.card.toInt())
-            val pinned = if (HomeShelf.Pinned in shelves && pins.isNotEmpty()) combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
-                .map { all -> withContext(Dispatchers.Default) { homePinned(all, pins, profile) } }.catch { emit(emptyList()) }.onStart { emit(keptPinned) } else flowOf(emptyList())
+            if (kept != null) dev.nori.music.data.CoverLoader.get(getApplication()).keepFromDevice(firstCovers(tiles, keptShelves, kept.offer), dev.nori.music.data.Covers.rules.card.toInt())
             // Each shelf with whether it is known: kept on the device with something in it, or answered since (its
-            // first value is the kept one). The pinned shelf is not read here ([pinned] is).
-            val known = keptShelves.mapIndexed { i, k -> !k.isEmpty || shelves[i] == HomeShelf.Pinned }
+            // first value is the kept one).
+            val known = keptShelves.map { !it.isEmpty }
             val live = combine(shown.zip(shelves).mapIndexed { i, (r, shelf) -> source(r, shelf, keptShelves[i]).withIndex().map { (n, s) -> s to (n > 0 || known[i]) } }) { it.toList() }
                 .onStart { emit(keptShelves.zip(known)) }
-            emitAll(combine(live, pinned, feed) { s, p, f -> Triple(s, p, f) }.map { (s, p, fed) ->
+            emitAll(combine(live, feed) { s, fed -> s to fed }.map { (s, fed) ->
                 val (f, answered, filters) = fed
                 val rows = s.map { it.first }
                 HomeUi(
-                    rows, p, f,
-                    withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(rows.map { itemsOf(it, p) }, f) },
+                    rows, f,
+                    withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(rows.map(::itemsOf), f) },
                     reading = s.all { it.first.isEmpty } && f.isEmpty() && (!answered || !s.all { it.second }),
                     shapes = shapes, filters = filters,
                 )
@@ -366,11 +364,11 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      * The covers the page's first screen draws, at the addresses its views ask for: the first mixes' tiles,
      * the first shelves' first prints and the queue offered.
      */
-    private fun firstCovers(tiles: List<MixCard>, shelves: List<Shelf>, pinned: List<Playlist>, offer: dev.nori.music.ffi.library.QueueOffer?): List<String> {
-        val prints = shelves.filterNot { it.isEmpty && it.row != HomeRow.PINNED }.take(FIRST_SHELVES).flatMap { s ->
+    private fun firstCovers(tiles: List<MixCard>, shelves: List<Shelf>, offer: dev.nori.music.ffi.library.QueueOffer?): List<String> {
+        val prints = shelves.filterNot { it.isEmpty }.take(FIRST_SHELVES).flatMap { s ->
             when (s) {
                 is Shelf.Albums -> s.albums.take(FIRST_PRINTS).map { it.coverArt }
-                is Shelf.Playlists -> (if (s.row == HomeRow.PINNED) pinned else s.playlists).take(FIRST_PRINTS).map { it.coverArt }
+                is Shelf.Playlists -> s.playlists.take(FIRST_PRINTS).map { it.coverArt }
                 is Shelf.Songs -> s.songs.take(FIRST_PRINTS).map { it.coverArt }
             }
         }
@@ -503,11 +501,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                 }
                 // Read whole: the stored list, then the server's when that one is stale (a playlist made since).
                 is HomeShelf.Playlists -> {
-                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(it.take(shelf.take.toInt()))) }
-                    false
-                }
-                HomeShelf.Pinned -> {
-                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(nori.settings.value.let { p -> homePinned(it, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(p.activeServerId)) })) }
+                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(nori.library.homePlaylists(it, shelf.take))) }
                     false
                 }
             }
@@ -728,36 +722,69 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
 }
 
 /**
- * The Library's All list: the account's playlists and favorites as one list (the core's
- * `library_list`), the pinned on top. Read again on every star, playlist change and pin.
+ * The Library's All page: a shelf for each section the profile offers, the head of that section in the
+ * page's one order (the client's `library_overview`). The core says which pages the shelves take
+ * (`library_overview_reads`); each is read stored first, then from the server, and the shelves are made
+ * again as each arrives.
  */
 class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
     val sorts = librarySorts()
     private val picked = MutableStateFlow(nori.settings.value.listPrefs.let { prefs ->
-        SortPick(sorts.indexOf(librarySortSaved(prefs)).toUInt(), sortReversedSaved(prefs, SortedList.LIBRARY))
+        val sort = librarySortSaved(prefs)
+        // A shuffle has no way to turn around, whatever was kept from the order before.
+        SortPick(sorts.indexOf(sort).coerceAtLeast(0).toUInt(), sortReversedSaved(prefs, SortedList.LIBRARY) && librarySortDirection(sort) != SortDirection.SHUFFLED)
     })
     val order: StateFlow<SortPick> = picked
 
+    /**
+     * Random's shuffle: one per opening of the page (this view model lives as long as the Library tab does),
+     * so a star, a refresh or a page arriving leaves the shelves in place.
+     */
+    private val seed = kotlin.random.Random.nextLong().toULong()
+
     fun pick(index: Int) {
-        val next = sortPicked(picked.value, index.toUInt(), true)
+        val sort = sorts[index]
+        val next = sortPicked(picked.value, index.toUInt(), librarySortDirection(sort) != SortDirection.SHUFFLED)
         picked.value = next
-        val kept = librarySortKept(sorts[index])
+        val kept = librarySortKept(sort)
         val turned = sortReversedKept(SortedList.LIBRARY, next.reversed)
         nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value) + (turned.key to turned.value)) }
     }
 
-    data class Rows(val order: SortPick, val items: List<LibraryRow>)
+    data class Shelves(val order: SortPick, val shelves: List<LibraryShelf>)
+
+    /**
+     * [read]'s pages, read again when what it lists changes: the favorites on a star, the playlists when one
+     * is made or changed. Null where it cannot be read, so the other shelves still show.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun pagesOf(read: Read): Flow<Page?> = when (read) {
+        Read.StarredItems -> nori.library.starsVersion
+        Read.PlaylistList -> nori.library.playlistsVersion
+        else -> flowOf(0)
+    }.flatMapLatest {
+        nori.library.pages(read).catch<Page?> {
+            dev.nori.music.NoriLog.w("all page: $read not read", it)
+            emit(null)
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val list: StateFlow<Load<Rows>> = combine(
-        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.catch { emit(Starred(emptyList(), emptyList(), emptyList(), 0u, emptyList())) },
-        combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }.flatMapLatest { nori.library.playlists() }.catch { emit(emptyList()) },
-        nori.settings.prefs.map { listOf(it.libraryPinnedPlaylists, it.libraryPinnedAlbums, it.libraryPinnedArtists) }.distinctUntilChanged(),
-        order,
-    ) { starred, playlists, _, choice ->
-        // Ordered by the core off the main thread: asking it there would open the profile on it.
-        Rows(choice, nori.core.libraryList(starred, playlists, sorts[choice.order.toInt()], choice.reversed))
-    }.flowOn(Dispatchers.IO).asLoad()
+    val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules, choice) }
+        // Anew as the profile opens and as its rules change (which sections it offers, whether it keeps an index).
+        .distinctUntilChanged()
+        .flatMapLatest { (core, _, choice) ->
+            val sort = sorts[choice.order.toInt()]
+            // Which pages, of the profile as it is now: the albums read follows the order.
+            val reads = core.libraryOverviewReads(sort)
+            val pages = if (reads.isEmpty()) flowOf(emptyList<Page>()) else combine(reads.map { pagesOf(it) }) { it.filterNotNull() }
+            // The client's, not the core's: it fills the playlists' mosaics from the songs the device keeps.
+            val client = nori.client
+            // The shelves the index fills are made again as a sync changes it.
+            combine(pages, nori.library.indexVersion) { read, _ -> Shelves(choice, client.libraryOverview(read, sort, choice.reversed, seed)) }
+        }
+        // Made by the core off the main thread: asking it there would open the profile on it.
+        .flowOn(Dispatchers.IO).asLoad()
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {

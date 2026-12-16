@@ -685,30 +685,32 @@ fn the_library_has_its_places_and_orders() {
     assert!(draw(&mut a, 120, 30).contains("Sort by  Played"));
 }
 
-/// The All list shows mixed rows with their pin actions.
+/// The All page lists a shelf per section under its heading, which opens the section.
 #[test]
-fn the_all_list_pins() {
-    use crate::menu::{MenuAct, MenuLine};
-    use nori_core::browse::{LibraryItem, LibraryRow};
+fn the_all_page_shows_a_shelf_per_section() {
+    use nori_core::overview::{LibraryShelf, LibraryShelfItems};
+    use nori_core::settings::LibrarySection;
     let mut a = app();
     a.go(View::All);
-    let recent = Req::Library { sort: nori_core::browse::LibrarySort::Recent, reversed: false };
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(recent.clone())));
+    let asked = Req::Library { sort: nori_core::browse::LibrarySort::Favorite, reversed: false, seed: a.library.all_seed };
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(asked.clone())));
     let mix = nori_core::Playlist { id: "pl-1".into(), name: "Road trip".into(), ..Default::default() };
-    let rows = vec![LibraryRow { item: LibraryItem::Playlist { playlist: mix.clone() }, pinned: true }, LibraryRow { item: LibraryItem::Album { album: album("a1", "Kind") }, pinned: false }];
-    a.handle(Msg::Data(recent, Ok(Data::Library(rows))));
+    let shelves = vec![
+        LibraryShelf { section: LibrarySection::Playlists, items: LibraryShelfItems::Playlists { v: vec![mix] }, covers: Vec::new() },
+        LibraryShelf { section: LibrarySection::Albums, items: LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] }, covers: Vec::new() },
+        LibraryShelf { section: LibrarySection::Decades, items: LibraryShelfItems::Decades { v: vec![nori_core::browse::Decade { start: 1990, song_count: 4 }] }, covers: Vec::new() },
+    ];
+    a.handle(Msg::Data(asked, Ok(Data::Library(shelves))));
     let shown = draw(&mut a, 120, 30);
     dump("all", &shown);
-    assert!(shown.contains("Pinned · Playlist") && shown.contains("Album · Someone") && shown.contains("Sort by  Played ↓") && shown.contains("2 items"), "{shown}");
-    a.cmds.clear();
-    key(&mut a, KeyCode::Char('T'));
-    assert!(a.cmds.is_empty(), "{:?}", a.cmds);
-    // The pinned playlist's menu lets it go.
-    key(&mut a, KeyCode::Char('m'));
-    let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu: {}", draw(&mut a, 120, 30)) };
-    sel.at = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::LibraryPin(false))).expect("Unpin offered");
+    assert!(shown.contains("Road trip") && shown.contains("Kind") && shown.contains("Decades") && shown.contains("Sort by  Favorites ↓"), "{shown}");
+    let lines = a.library_lines();
+    assert_eq!(lines[..4], [crate::app::LibLine::Section(0), crate::app::LibLine::Entry(0), crate::app::LibLine::Gap, crate::app::LibLine::Section(1)]);
+    assert_eq!(a.library.all_sel.at, 1, "the first entry, past its heading");
+    // A heading opens its section; an entry what it is.
+    a.library.all_sel.at = 3;
     key(&mut a, KeyCode::Enter);
-    assert!(a.cmds.contains(&Cmd::LibraryPin(LibraryItem::Playlist { playlist: mix }, false)), "{:?}", a.cmds);
+    assert_eq!(a.view, View::Albums);
 }
 
 #[test]
@@ -719,9 +721,13 @@ fn the_all_list_keeps_order_and_direction() {
     a.cmds.clear();
     let name = library_sort_kept(LibrarySort::ByName);
     let reverse = sort_reversed_kept(SortedList::Library, true);
-    let ascending = Req::Library { sort: LibrarySort::ByName, reversed: false };
-    let descending = Req::Library { sort: LibrarySort::ByName, reversed: true };
-    key(&mut a, KeyCode::Char('S'));
+    let seed = a.library.all_seed;
+    let ascending = Req::Library { sort: LibrarySort::ByName, reversed: false, seed };
+    let descending = Req::Library { sort: LibrarySort::ByName, reversed: true, seed };
+    for _ in 0..3 {
+        a.cmds.clear();
+        key(&mut a, KeyCode::Char('S'));
+    }
     assert_eq!(a.cmds, [Cmd::Keep(name.clone()), Cmd::Load(ascending.clone())]);
     assert!(draw(&mut a, 120, 30).contains("Sort by  Name ↑"));
     a.cmds.clear();
@@ -735,6 +741,7 @@ fn the_all_list_keeps_order_and_direction() {
     }
     let mut reopened = app_over(prefs);
     reopened.go(View::All);
+    let descending = Req::Library { sort: LibrarySort::ByName, reversed: true, seed: reopened.library.all_seed };
     assert_eq!(reopened.cmds.last(), Some(&Cmd::Load(descending.clone())));
     assert!(draw(&mut reopened, 120, 30).contains("Sort by  Name ↓"));
     reopened.cmds.clear();
@@ -743,10 +750,18 @@ fn the_all_list_keeps_order_and_direction() {
     reopened.cmds.clear();
     key(&mut reopened, KeyCode::Char('S'));
     assert_eq!(reopened.cmds, [
-        Cmd::Keep(library_sort_kept(LibrarySort::Recent)),
+        Cmd::Keep(library_sort_kept(LibrarySort::Random)),
         Cmd::Keep(sort_reversed_kept(SortedList::Library, false)),
-        Cmd::Load(Req::Library { sort: LibrarySort::Recent, reversed: false }),
+        Cmd::Load(Req::Library { sort: LibrarySort::Random, reversed: false, seed: reopened.library.all_seed }),
     ]);
+    // A shuffle is not turned around, and is drawn anew each time the page opens.
+    reopened.cmds.clear();
+    key(&mut reopened, KeyCode::Char('V'));
+    assert!(reopened.cmds.is_empty(), "{:?}", reopened.cmds);
+    let seed = reopened.library.all_seed;
+    reopened.go(View::Albums);
+    reopened.go(View::All);
+    assert_ne!(reopened.library.all_seed, seed);
 }
 
 /// The library's head: its places, a blank line, the sections' chips (All first), a blank line, then the
@@ -756,12 +771,12 @@ fn the_library_head_keeps_one_gap() {
     let mut a = app();
     let playlists = nori_core::browse::SplitPlaylists { mine: vec![nori_core::Playlist { id: "p1".into(), name: "Mine".into(), ..Default::default() }], shared: Vec::new() };
     let genres = vec![nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 3, cover_art: None }];
-    let rows = vec![nori_core::browse::LibraryRow { item: nori_core::browse::LibraryItem::Album { album: album("a1", "Kind") }, pinned: false }];
+    let rows = vec![nori_core::overview::LibraryShelf { section: nori_core::settings::LibrarySection::Albums, items: nori_core::overview::LibraryShelfItems::Albums { v: vec![album("a1", "Kind")] }, covers: Vec::new() }];
     let views = [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres];
     for view in views {
         a.go(view);
         match view {
-            View::All => a.handle(Msg::Data(Req::Library { sort: nori_core::browse::LibrarySort::Recent, reversed: false }, Ok(Data::Library(rows.clone())))),
+            View::All => a.handle(Msg::Data(Req::Library { sort: nori_core::browse::LibrarySort::Favorite, reversed: false, seed: a.library.all_seed }, Ok(Data::Library(rows.clone())))),
             View::Albums => a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("a1", "Kind")])))),
             View::Artists => a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![nori_core::Artist { id: "ar1".into(), name: "Ann".into(), ..Default::default() }])))),
             View::Songs => a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![song("s1", "Only Song", 100)], true)))),
@@ -1709,21 +1724,23 @@ fn a_row_shows_the_seal_its_source_lists() {
     assert!(!line("One").contains('好') && line("Two").contains('好'), "{s}");
 }
 
+/// A playlist's seal is a favorite as any other: the core keeps it where it can (on this device for the
+/// account's own, which a Subsonic server can't star), and the seal fills as it marks it. Another source's playlist of the same id keeps its own.
 #[test]
-fn a_playlists_seal_pins_it() {
+fn a_playlists_seal_is_a_favorite() {
     let mut a = app();
-    a.open_playlist(&nori_core::Playlist { id: "pl-1".into(), ..Default::default() });
-    let pl = nori_core::PlaylistDetail::new(nori_core::Playlist { id: "pl-1".into(), ..Default::default() }, vec![song("1", "One", 200)]);
+    let own = nori_core::Playlist { id: "pl-1".into(), starred: Some(false), ..Default::default() };
+    a.open_playlist(&own);
+    let pl = nori_core::PlaylistDetail::new(own.clone(), vec![song("1", "One", 200)]);
     a.handle(Msg::Data(Req::Playlist("pl-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(pl), false))));
     draw(&mut a, 170, 40);
     let star = hit_rect(&a, Hit::Button(crate::app::Button::Star));
     click(&mut a, star.x + 1, star.y);
-    let own = nori_core::sources::PlaylistAt::Source { source: None };
-    assert_eq!(a.cmds.last(), Some(&Cmd::Pin("pl-1".into(), own, true)));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Star(nori_core::client::Starrable::Playlist, nori_core::Keyed::key(&own), true)));
+    star_asked(&mut a);
     draw(&mut a, 170, 40);
     assert!(seal_filled(&a, crate::app::Button::Star), "shown at once");
-    // Another source's playlist of the same id is not pinned with it.
-    let other = nori_core::Playlist { id: "pl-1".into(), source: Some("b".into()), ..Default::default() };
+    let other = nori_core::Playlist { id: "pl-1".into(), source: Some("b".into()), starred: Some(false), ..Default::default() };
     a.open_playlist(&other);
     let at = nori_core::sources::PlaylistAt::Source { source: Some("b".into()) };
     a.handle(Msg::Data(Req::Playlist("pl-1".into(), at), Ok(Data::Playlist(Box::new(nori_core::PlaylistDetail::new(other, vec![song("1", "One", 200)])), false))));

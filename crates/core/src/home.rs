@@ -117,8 +117,7 @@ pub fn home_places(rows: Vec<Option<ShelfItems>>, feed: Vec<FeedShelf>) -> Vec<H
 pub fn shelf_items(shelf: &HomeShelf, page: Page, core: &crate::Core) -> Option<ShelfItems> {
     match (shelf, page) {
         (HomeShelf::Albums { .. }, Page::Albums { v }) => Some(ShelfItems::Albums { v }),
-        (HomeShelf::Playlists { take }, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (HomeShelf::Pinned, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: core.pinned_of(v) }),
+        (HomeShelf::Playlists { take }, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: core.home_playlists(v, *take) }),
         _ => None,
     }
 }
@@ -127,7 +126,7 @@ pub fn shelf_items(shelf: &HomeShelf, page: Page, core: &crate::Core) -> Option<
 pub fn shelf_read(shelf: &HomeShelf) -> Option<Read> {
     match shelf {
         HomeShelf::Albums { sort, size, follows_stars } => Some(shelf_albums_read(*sort, *size, *follows_stars, 0)),
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => Some(Read::PlaylistList),
+        HomeShelf::Playlists { .. } => Some(Read::PlaylistList),
         HomeShelf::Songs { .. } => None,
     }
 }

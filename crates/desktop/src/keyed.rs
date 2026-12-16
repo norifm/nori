@@ -240,6 +240,8 @@ enum SongAt {
     Listed { list: i32, index: i32, id: SharedString },
     /// Row `at` of Home's shelf `shelf`.
     Home { shelf: i32, at: i32 },
+    /// Row `at` of the All page's shelf `shelf`.
+    Library { shelf: i32, at: i32 },
 }
 
 /// What X shuffles from one of its songs.
@@ -256,6 +258,8 @@ enum Rows {
     Songs { list: i32, rows: ModelRc<crate::SongRow>, own_index: bool, whole: Option<Whole> },
     /// One of Home's shelves; `songs`: a shelf of songs.
     HomeShelf { shelf: i32, cards: ModelRc<Card>, songs: bool },
+    /// One of the All page's shelves; `songs`: its songs' shelf.
+    LibraryShelf { shelf: i32, cards: ModelRc<Card>, songs: bool },
     /// Home's mixes.
     Picks(ModelRc<crate::Pick>),
     Cards(ModelRc<Card>),
@@ -272,7 +276,7 @@ impl Rows {
     fn len(&self) -> usize {
         match self {
             Rows::Songs { rows, .. } => rows.row_count(),
-            Rows::HomeShelf { cards, .. } | Rows::Cards(cards) | Rows::Artists(cards) | Rows::Subfolders(cards) => cards.row_count(),
+            Rows::HomeShelf { cards, .. } | Rows::LibraryShelf { cards, .. } | Rows::Cards(cards) | Rows::Artists(cards) | Rows::Subfolders(cards) => cards.row_count(),
             Rows::Picks(picks) => picks.row_count(),
             Rows::Tree(nodes) => nodes.row_count(),
             Rows::Decades(decades) => decades.row_count(),
@@ -293,6 +297,15 @@ impl Rows {
                     Item::Song { at: SongAt::Home { shelf: *shelf, at: at as i32 }, whole: None }
                 } else {
                     Item::Card(card)
+                }
+            }
+            Rows::LibraryShelf { shelf, cards, songs } => {
+                let card = cards.row_data(at)?;
+                match card.kind {
+                    _ if *songs => Item::Song { at: SongAt::Library { shelf: *shelf, at: at as i32 }, whole: None },
+                    // A decade's card stands for its first year.
+                    8 => Item::Decade(card.year),
+                    _ => Item::Card(card),
                 }
             }
             Rows::Picks(picks) => {
@@ -351,7 +364,20 @@ impl Keyed {
             View::Downloads if m.get_downloads_picked() < 0 || m.get_downloads_picked() == 2 => Self::stacked(vec![songs(1, m.get_songs(), false, None)]),
             View::Page => Self::stacked(vec![songs(0, m.get_page_songs(), true, Some(Whole::Page))]),
             View::Search if m.get_search_picked() == 0 => Self::stacked(vec![songs(2, m.get_search_songs(), false, None)]),
-            View::All => Self::stacked(vec![grid(m.get_library_cards())]),
+            // A shelf per section, each moved along as Home's.
+            View::All => {
+                let shelves = m.get_library_shelves();
+                let shelves = shelves.iter().enumerate().map(|(i, row)| {
+                    let songs = row.shape == crate::ShelfShape::Songs;
+                    let rows = match row.shape {
+                        crate::ShelfShape::Songs => 3,
+                        crate::ShelfShape::Tiles => 2,
+                        crate::ShelfShape::Cards => 1,
+                    };
+                    region(Shelf(rows), Rows::LibraryShelf { shelf: i as i32, cards: row.cards, songs })
+                });
+                Self::stacked(shelves.collect())
+            }
             View::Shelf => Self::stacked(vec![grid(m.get_shelf_cards())]),
             View::Albums if !m.get_albums_in_rows() => Self::stacked(vec![grid(m.get_albums())]),
             // The artists beside the one chosen's releases, a grid of each kind.
@@ -497,6 +523,7 @@ fn act(m: &AppWindow, item: Item, action: Action) -> bool {
             match at {
                 SongAt::Listed { list, index, id } => m.invoke_song(list, index, id, how),
                 SongAt::Home { shelf, at } => m.invoke_home_song(shelf, at, how),
+                SongAt::Library { shelf, at } => m.invoke_library_song(shelf, at, how),
             }
         }
         (Item::Card(card), Open) => open_card(m, card),

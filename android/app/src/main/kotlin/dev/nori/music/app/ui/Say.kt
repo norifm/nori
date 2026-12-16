@@ -29,6 +29,7 @@ import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.ArtistSort
 import dev.nori.music.ffi.library.DownloadAct
 import dev.nori.music.ffi.library.GenreSort
+import dev.nori.music.ffi.library.LibrarySort
 import dev.nori.music.ffi.library.PlaylistSort
 import dev.nori.music.ffi.settings.LibrarySection
 import dev.nori.music.ffi.library.MixName
@@ -1243,12 +1244,23 @@ class Say(private val r: Resources) {
         ArtistSort.BY_NAME -> name
         ArtistSort.RECENT -> r.getString(R.string.sort_played)
         ArtistSort.FREQUENT -> r.getString(R.string.sort_most_played)
+        ArtistSort.FAVORITE -> starredFavourites
     }
 
     /** One of the playlists list's orders (`browse::playlist_sorts`). */
     fun playlistSort(s: PlaylistSort): String = when (s) {
         PlaylistSort.BY_NAME -> name
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
+        PlaylistSort.FAVORITE -> starredFavourites
+    }
+
+    /** One of the All page's orders (`browse::library_sorts`). */
+    fun librarySort(s: LibrarySort): String = when (s) {
+        LibrarySort.FAVORITE -> starredFavourites
+        LibrarySort.RECENT -> r.getString(R.string.sort_played)
+        LibrarySort.FREQUENT -> r.getString(R.string.sort_most_played)
+        LibrarySort.BY_NAME -> name
+        LibrarySort.RANDOM -> r.getString(R.string.sort_random)
     }
 
     /** One of the genres list's orders (`browse::genre_sorts`). */
@@ -1256,22 +1268,6 @@ class Say(private val r: Resources) {
         GenreSort.SONGS -> songs
         GenreSort.BY_NAME -> name
     }
-
-    /** An All list row's line: what it is, then [detail] (its songs, its artist). */
-    fun kindLine(k: dev.nori.music.ffi.library.LibraryKind, detail: String?): String {
-        val kind = r.getString(
-            when (k) {
-                dev.nori.music.ffi.library.LibraryKind.PLAYLISTS -> R.string.top_kind_playlist
-                dev.nori.music.ffi.library.LibraryKind.ALBUMS -> R.string.top_kind_album
-                dev.nori.music.ffi.library.LibraryKind.ARTISTS -> R.string.top_kind_artist
-            },
-        )
-        return listOfNotNull(kind, detail?.ifEmpty { null }).joinToString(" · ")
-    }
-
-    val pin: String = r.getString(R.string.pin)
-    val unpin: String = r.getString(R.string.unpin)
-    val pinned: String = r.getString(R.string.pinned)
 
     /** A pill of the library. */
     fun librarySection(s: LibrarySection): String = when (s) {
@@ -1324,7 +1320,6 @@ class Say(private val r: Resources) {
 
     private val homeRows: Array<String> = HomeRow.entries.map { row ->
         when (row) {
-            HomeRow.PINNED -> r.getString(R.string.home_row_pinned)
             HomeRow.PLAYLISTS -> playlists
             HomeRow.RECENT -> r.getString(R.string.home_row_recent)
             HomeRow.NEWEST -> r.getString(R.string.home_row_newest)

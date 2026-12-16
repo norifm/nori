@@ -38,8 +38,6 @@ pub enum MenuAct {
     Edit(PlaylistEdit),
     EditPlaylist,
     DeletePlaylist,
-    /// The item pinned to the top of the Library's All list (true), or let go.
-    LibraryPin(bool),
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
     Plugin(nori_plugins::MenuEntry, u8),
 }
@@ -94,9 +92,8 @@ impl App {
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
                 let playlist = (matches!(item, Item::Album(_)) && self.rules.playlists).then_some(MenuLine::Act(MenuAct::AddAlbumToPlaylist));
-                let pin = self.library_row().map(|r| MenuLine::Act(MenuAct::LibraryPin(!r.pinned)));
                 let editable = matches!(&item, Item::Playlist(p) if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())));
-                let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(playlist).chain(pin).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
+                let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(playlist).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
                 if editable {
                     lines.extend(playlist_actions());
                 }
@@ -196,12 +193,6 @@ impl App {
             (MenuAct::Page(a), _) => self.page_act(a),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),
             (MenuAct::Edit(_), None) => {}
-            (MenuAct::LibraryPin(on), _) => {
-                if let Some(row) = self.library_row().cloned() {
-                    self.cmds.push(Cmd::LibraryPin(row.item, on));
-                    self.reload_list();
-                }
-            }
             (a @ (MenuAct::EditPlaylist | MenuAct::DeletePlaylist), _) => {
                 let playlist = match item {
                     Item::Playlist(p) => Some(p),

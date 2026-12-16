@@ -188,8 +188,8 @@ impl Client {
         marked();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
-        // A saved playlist is the account's, never kept on this device.
-        let here = kind != Starrable::Playlist && (self.core.rules().stars_here || nowhere());
+        // A playlist the account can save to its library is the account's; its own, and nori's, are sealed here.
+        let here = if kind == Starrable::Playlist { self.seals_playlist_here(&id) } else { self.core.rules().stars_here || nowhere() };
         let sent = if here {
             self.star_here(kind, &id, on).await
         } else if !on && self.core.here.lock().has(kind, &id) {

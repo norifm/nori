@@ -1,7 +1,7 @@
 //! The browsing screens' rules: home shelves, list paging and orders, library sections, the stats page.
 
-use nori_model::{Album, Artist, Genre, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
-use nori_settings::settings::{HomeRow, StoredPrefs};
+use nori_model::{Album, Genre, HistoryEntry, ListeningStats, Playlist, Song};
+use nori_settings::settings::HomeRow;
 pub use nori_settings::settings::{home_rows_hidden, home_rows_moved, home_rows_toggled};
 pub use nori_settings::settings::LibrarySection;
 
@@ -32,12 +32,11 @@ pub enum HomeShelf {
     /// `getAlbumList2` of type `sort`, `size` albums; `follows_stars`: asked again on every star, with
     /// this session's marks laid over (the favourites shelf).
     Albums { sort: AlbumSort, size: u32, follows_stars: bool },
-    /// The first `take` playlists, newest first.
+    /// The first `take` playlists in the Favorite order: the sealed first, then the last played (the
+    /// core's `home_playlists`).
     Playlists { take: u32 },
     /// A page of the offline index's songs.
     Songs { sort: String, descending: bool, limit: u32 },
-    /// The pinned playlists ([`home_pinned`]).
-    Pinned,
 }
 
 fn shelf(row: HomeRow) -> HomeShelf {
@@ -50,7 +49,6 @@ fn shelf(row: HomeRow) -> HomeShelf {
         HomeRow::Starred => albums(AlbumSort::Starred, true),
         HomeRow::Playlists => HomeShelf::Playlists { take: SHELF },
         HomeRow::TopSongs => HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: SHELF },
-        HomeRow::Pinned => HomeShelf::Pinned,
     }
 }
 
@@ -96,7 +94,7 @@ pub fn home_shapes(rows: Vec<HomeRow>) -> Vec<HomeShape> {
 /// shelf's own read, so the full view opens on what Home shows, in its order; the pages after it continue
 /// from where it ended. A favourites page past the first is read from the starred list at `offset` (the
 /// first, from the shelf's read, carries this session's marks). None once the row has nothing past
-/// `offset`: whole lists (playlists, pinned) are one page, and a random draw is the shelf's alone (kept
+/// `offset`: a whole list (playlists) is one page, and a random draw is the shelf's alone (kept
 /// until a refresh).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
@@ -107,7 +105,6 @@ pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
         HomeShelf::Albums { sort, follows_stars, .. } => Some(HomeShelf::Albums { sort, size: FULL_VIEW_PAGE, follows_stars }),
         HomeShelf::Songs { sort, descending, .. } => Some(HomeShelf::Songs { sort, descending, limit: FULL_VIEW_PAGE }),
         HomeShelf::Playlists { .. } => first.then_some(HomeShelf::Playlists { take: WHOLE }),
-        HomeShelf::Pinned => first.then_some(HomeShelf::Pinned),
     }
 }
 
@@ -117,7 +114,7 @@ pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
 pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
     match shelf {
         HomeShelf::Albums { size: page, .. } | HomeShelf::Songs { limit: page, .. } => got >= page,
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => false,
+        HomeShelf::Playlists { .. } => false,
     }
 }
 
@@ -126,26 +123,6 @@ pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_rows_shown(rows: Vec<HomeRow>, account: bool) -> Vec<HomeRow> {
     rows.into_iter().filter(|r| account || matches!(shelf(*r), HomeShelf::Albums { follows_stars: false, .. })).collect()
-}
-
-/// What `playlist`, listed in profile `profile` (the one open), is pinned by: the profile that keeps it
-/// and its id there. The profile's own playlists and nori's own are kept in `profile`.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_pin(playlist: &Playlist, profile: &str) -> ItemKey {
-    let kept = playlist.source.as_deref().filter(|_| !playlist.mixed).unwrap_or(profile);
-    ItemKey { source: Some(kept.to_string()), id: playlist.id.clone() }
-}
-
-/// Whether `playlist`, listed in profile `profile`, is one of `pins`.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_pinned(pins: &[ItemKey], playlist: &Playlist, profile: &str) -> bool {
-    pins.contains(&playlist_pin(playlist, profile))
-}
-
-/// The pinned playlists of those profile `profile` lists, in its order.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_pinned(playlists: Vec<Playlist>, pins: Vec<ItemKey>, profile: &str) -> Vec<Playlist> {
-    playlists.into_iter().filter(|p| playlist_pinned(&pins, p, profile)).collect()
 }
 
 /// Playlists separated into the signed-in account's own and those shared by other accounts.
@@ -185,27 +162,12 @@ pub fn split_playlists(playlists: Vec<Playlist>, shared: impl Fn(&Playlist) -> b
     out
 }
 
-fn toggled<T: PartialEq>(mut rows: Vec<T>, row: T, on: bool) -> Vec<T> {
-    rows.retain(|r| *r != row);
-    if on {
-        rows.push(row);
-    }
-    rows
-}
-
 /// The Library page's sections: All where the profile keeps favorites or playlists, then every one it
 /// lists, in its order, that the profile `offered`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sections_shown(offered: Vec<LibrarySection>) -> Vec<LibrarySection> {
     let all = offered.iter().any(|s| matches!(s, LibrarySection::Favourites | LibrarySection::Playlists));
     all.then_some(LibrarySection::All).into_iter().chain(LibrarySection::LISTED.into_iter().filter(|s| offered.contains(s))).collect()
-}
-
-/// The pinned playlists (kept on the device: the server cannot star one) with `pin` ([`playlist_pin`])
-/// pinned or not.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn pins_toggled(pins: Vec<ItemKey>, pin: ItemKey, on: bool) -> Vec<ItemKey> {
-    toggled(pins, pin, on)
 }
 
 /// The cached answers a manual refresh drops, so it reaches the server.
@@ -314,23 +276,26 @@ pub fn album_sorts() -> Vec<AlbumSort> {
     ]
 }
 
-/// The artists list's orders: alphabetical, last listened, or most played.
+/// The artists list's orders: alphabetical, last listened, most played, or the favorites first (the
+/// newest starred first, then the last listened, as the All page's Favorite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ArtistSort {
     ByName,
     Recent,
     Frequent,
+    Favorite,
 }
 
 impl ArtistSort {
-    const ALL: [ArtistSort; 3] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent];
+    const ALL: [ArtistSort; 4] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent, ArtistSort::Favorite];
 
     pub fn name(self) -> &'static str {
         match self {
             ArtistSort::ByName => "name",
             ArtistSort::Recent => "recent",
             ArtistSort::Frequent => "frequent",
+            ArtistSort::Favorite => "favorite",
         }
     }
 
@@ -350,25 +315,28 @@ pub fn artist_sorts() -> Vec<ArtistSort> {
 pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
     match sort {
         ArtistSort::ByName => SortDirection::Ascending,
-        ArtistSort::Recent | ArtistSort::Frequent => SortDirection::Descending,
+        ArtistSort::Recent | ArtistSort::Frequent | ArtistSort::Favorite => SortDirection::Descending,
     }
 }
 
-/// The playlists list's orders: alphabetical, or last listened.
+/// The playlists list's orders: alphabetical, last listened, or the favorites first (the sealed, the
+/// newest seal first, then the last listened, as the All page's Favorite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PlaylistSort {
     ByName,
     Recent,
+    Favorite,
 }
 
 impl PlaylistSort {
-    const ALL: [PlaylistSort; 2] = [PlaylistSort::ByName, PlaylistSort::Recent];
+    const ALL: [PlaylistSort; 3] = [PlaylistSort::ByName, PlaylistSort::Recent, PlaylistSort::Favorite];
 
     pub fn name(self) -> &'static str {
         match self {
             PlaylistSort::ByName => "name",
             PlaylistSort::Recent => "recent",
+            PlaylistSort::Favorite => "favorite",
         }
     }
 
@@ -388,7 +356,7 @@ pub fn playlist_sorts() -> Vec<PlaylistSort> {
 pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
     match sort {
         PlaylistSort::ByName => SortDirection::Ascending,
-        PlaylistSort::Recent => SortDirection::Descending,
+        PlaylistSort::Recent | PlaylistSort::Favorite => SortDirection::Descending,
     }
 }
 
@@ -600,18 +568,60 @@ pub fn genre_sort_kept(sort: GenreSort) -> ListPref {
     ListPref { key: GENRES_SORT_KEY.into(), value: sort.name().into() }
 }
 
-/// All and Playlists share their orders, with separate defaults and saved choices.
-pub use PlaylistSort as LibrarySort;
-pub use playlist_sort_direction as library_sort_direction;
-
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_sorts() -> Vec<LibrarySort> {
-    vec![LibrarySort::Recent, LibrarySort::ByName]
+/// The orders of the Library's All page, each shelf taking it its own way
+/// ([`crate::overview::library_overview`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibrarySort {
+    /// The favorites, the newest starred first, then what was played last: what the account cares about
+    /// whether it stars things or not. Genres and decades, which nobody stars, by plays.
+    Favorite,
+    Recent,
+    Frequent,
+    ByName,
+    /// Shuffled once per opening of the page, so a star or a refresh leaves it in place.
+    Random,
 }
 
+impl LibrarySort {
+    const ALL: [LibrarySort; 5] = [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName, LibrarySort::Random];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LibrarySort::Favorite => "favorite",
+            LibrarySort::Recent => "recent",
+            LibrarySort::Frequent => "frequent",
+            LibrarySort::ByName => "name",
+            LibrarySort::Random => "random",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<LibrarySort> {
+        LibrarySort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The All page's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sorts() -> Vec<LibrarySort> {
+    LibrarySort::ALL.to_vec()
+}
+
+/// The way the All page runs in `sort`: names from A, the rest from the most.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sort_direction(sort: LibrarySort) -> SortDirection {
+    match sort {
+        LibrarySort::ByName => SortDirection::Ascending,
+        LibrarySort::Favorite | LibrarySort::Recent | LibrarySort::Frequent => SortDirection::Descending,
+        LibrarySort::Random => SortDirection::Shuffled,
+    }
+}
+
+/// The All page's order as it was left (Favorite the first time). Played and A–Z, kept from when it was
+/// one list, stay as they were.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sort_saved(prefs: std::collections::HashMap<String, String>) -> LibrarySort {
-    prefs.get(LIBRARY_SORT_KEY).and_then(|n| LibrarySort::of_name(n)).unwrap_or(LibrarySort::Recent)
+    prefs.get(LIBRARY_SORT_KEY).and_then(|n| LibrarySort::of_name(n)).unwrap_or(LibrarySort::Favorite)
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -1146,110 +1156,9 @@ impl StatsPage {
     }
 }
 
-// ---- the Library's All list -------------------------------------------------------
-
-/// One thing the account keeps, a row of the Library's All list.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum LibraryItem {
-    Playlist { playlist: Playlist },
-    Album { album: Album },
-    Artist { artist: Artist },
-}
-
-/// A row of the All list, and whether it is pinned to the top.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct LibraryRow {
-    pub item: LibraryItem,
-    pub pinned: bool,
-}
-
-/// The kinds of the All list's items, each pinned apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum LibraryKind {
-    Playlists,
-    Albums,
-    Artists,
-}
-
-impl LibraryItem {
-    fn name(&self) -> &str {
-        match self {
-            LibraryItem::Playlist { playlist } => &playlist.name,
-            LibraryItem::Album { album } => &album.name,
-            LibraryItem::Artist { artist } => &artist.name,
-        }
-    }
-}
-
-/// What `item`, listed in profile `profile`, is pinned by in its kind's pins: the profile that keeps it and its
-/// id there (a playlist's as [`playlist_pin`]).
-fn library_pin(item: &LibraryItem, profile: &str) -> (LibraryKind, ItemKey) {
-    let kept = |source: &Option<String>, id: &str| ItemKey { source: Some(source.clone().unwrap_or_else(|| profile.to_string())), id: id.to_string() };
-    match item {
-        LibraryItem::Playlist { playlist } => (LibraryKind::Playlists, playlist_pin(playlist, profile)),
-        LibraryItem::Album { album } => (LibraryKind::Albums, kept(&album.source, &album.id)),
-        LibraryItem::Artist { artist } => (LibraryKind::Artists, kept(&artist.source, &artist.id)),
-    }
-}
-
-fn library_pins(prefs: &StoredPrefs, kind: LibraryKind) -> &Vec<ItemKey> {
-    match kind {
-        LibraryKind::Playlists => &prefs.library_pinned_playlists,
-        LibraryKind::Albums => &prefs.library_pinned_albums,
-        LibraryKind::Artists => &prefs.library_pinned_artists,
-    }
-}
-
-/// Whether `item`, listed in profile `profile`, is pinned to the top of the All list.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_pinned(prefs: &StoredPrefs, item: &LibraryItem, profile: &str) -> bool {
-    let (kind, pin) = library_pin(item, profile);
-    library_pins(prefs, kind).contains(&pin)
-}
-
-/// `prefs` with `item`, listed in profile `profile`, pinned to the top of the All list or let go.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_pin_toggled(mut prefs: StoredPrefs, item: &LibraryItem, profile: &str, on: bool) -> StoredPrefs {
-    let (kind, pin) = library_pin(item, profile);
-    let pins = match kind {
-        LibraryKind::Playlists => &mut prefs.library_pinned_playlists,
-        LibraryKind::Albums => &mut prefs.library_pinned_albums,
-        LibraryKind::Artists => &mut prefs.library_pinned_artists,
-    };
-    *pins = toggled(std::mem::take(pins), pin, on);
-    prefs
-}
-
 /// Last play in epoch milliseconds, zero for never played. Ties always run A to Z.
 pub fn by_last_listen((a, name_a): (i64, &str), (b, name_b): (i64, &str), reversed: bool) -> std::cmp::Ordering {
     (a == 0).cmp(&(b == 0)).then_with(|| if reversed { a.cmp(&b) } else { b.cmp(&a) }).then_with(|| nori_db::natural_cmp(name_a, name_b))
-}
-
-/// The All list of profile `profile`: the playlists, favorite albums and favorite artists, the pinned first,
-/// each part in the chosen order. Unplayed items come last by name in either direction of Played.
-pub fn library_list(starred: crate::pages::Starred, playlists: Vec<Playlist>, sort: LibrarySort, reversed: bool, prefs: &StoredPrefs, profile: &str, played: impl Fn(&LibraryItem) -> i64) -> Vec<LibraryRow> {
-    let items = playlists
-        .into_iter()
-        .map(|playlist| LibraryItem::Playlist { playlist })
-        .chain(starred.albums.into_iter().map(|album| LibraryItem::Album { album }))
-        .chain(starred.artists.into_iter().map(|artist| LibraryItem::Artist { artist }));
-    let mut rows: Vec<(LibraryRow, i64)> = items
-        .map(|item| {
-            let at = if sort == LibrarySort::Recent { played(&item) } else { 0 };
-            (LibraryRow { pinned: library_pinned(prefs, &item, profile), item }, at)
-        })
-        .collect();
-    rows.sort_by(|(a, ta), (b, tb)| {
-        b.pinned.cmp(&a.pinned).then_with(|| match sort {
-            LibrarySort::Recent => by_last_listen((*ta, a.item.name()), (*tb, b.item.name()), reversed),
-            LibrarySort::ByName if reversed => nori_db::natural_cmp(b.item.name(), a.item.name()),
-            LibrarySort::ByName => nori_db::natural_cmp(a.item.name(), b.item.name()),
-        })
-    });
-    rows.into_iter().map(|(r, _)| r).collect()
 }
 
 /// A genre with songs in the index: its name as tagged, how many songs, and one of their covers.
@@ -1272,60 +1181,6 @@ pub struct Decade {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn kept() -> (crate::pages::Starred, Vec<Playlist>) {
-        let album = |id: &str, name: &str| Album { id: id.into(), name: name.into(), ..Default::default() };
-        let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
-        let playlist = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Default::default() };
-        let song = Song { id: "s".into(), ..Default::default() };
-        let starred = crate::pages::Starred::new(vec![artist("ar1", "Bjork")], vec![album("al1", "Debut"), album("al2", "Asleep")], vec![song]);
-        (starred, vec![playlist("p1", "Gym"), playlist("p2", "Calm")])
-    }
-
-    fn names(rows: &[LibraryRow]) -> Vec<String> {
-        rows.iter()
-            .map(|r| match &r.item {
-                LibraryItem::Playlist { playlist } => playlist.name.clone(),
-                LibraryItem::Album { album } => album.name.clone(),
-                LibraryItem::Artist { artist } => artist.name.clone(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_all_list_runs_by_last_listen_then_name() {
-        let (starred, playlists) = kept();
-        let played = |i: &LibraryItem| match i {
-            LibraryItem::Album { album } if album.id == "al1" => 300,
-            LibraryItem::Playlist { playlist } if playlist.id == "p2" => 200,
-            LibraryItem::Artist { .. } => 100,
-            _ => 0,
-        };
-        let prefs = StoredPrefs::default();
-        for (sort, reversed, want) in [
-            (LibrarySort::Recent, false, ["Debut", "Calm", "Bjork", "Asleep", "Gym"]),
-            (LibrarySort::Recent, true, ["Bjork", "Calm", "Debut", "Asleep", "Gym"]),
-            (LibrarySort::ByName, false, ["Asleep", "Bjork", "Calm", "Debut", "Gym"]),
-            (LibrarySort::ByName, true, ["Gym", "Debut", "Calm", "Bjork", "Asleep"]),
-        ] {
-            let list = library_list(starred.clone(), playlists.clone(), sort, reversed, &prefs, "a", played);
-            assert_eq!(names(&list), want);
-        }
-    }
-
-    #[test]
-    fn a_pinned_item_leads_the_all_list_in_its_profile_alone() {
-        let (starred, playlists) = kept();
-        let gym = LibraryItem::Playlist { playlist: playlists[0].clone() };
-        let asleep = LibraryItem::Album { album: starred.albums[1].clone() };
-        let prefs = library_pin_toggled(library_pin_toggled(StoredPrefs::default(), &gym, "a", true), &asleep, "a", true);
-        let list = library_list(starred, playlists, LibrarySort::ByName, true, &prefs, "a", |_| panic!("name sort read history"));
-        assert_eq!(names(&list), ["Gym", "Asleep", "Debut", "Calm", "Bjork"]);
-        assert_eq!(list.iter().filter(|r| r.pinned).count(), 2);
-        assert!(!library_pinned(&prefs, &gym, "b"), "another profile's playlist of the same id");
-        let let_go = library_pin_toggled(prefs, &gym, "a", false);
-        assert!(!library_pinned(&let_go, &gym, "a") && library_pinned(&let_go, &asleep, "a"));
-    }
 
     #[test]
     fn picking_the_order_again_turns_it_around() {
@@ -1453,8 +1308,6 @@ mod tests {
             (HomeRow::TopSongs, 20, songs),
             (HomeRow::Playlists, 0, whole),
             (HomeRow::Playlists, 60, None),
-            (HomeRow::Pinned, 0, Some(HomeShelf::Pinned)),
-            (HomeRow::Pinned, 1, None),
         ];
         for (row, offset, want) in cases {
             assert_eq!(home_row_page(row, offset), want, "{row:?} at {offset}");
@@ -1466,26 +1319,9 @@ mod tests {
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 60, true),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 3, false),
             (Some(HomeShelf::Playlists { take: 20 }), 20, false),
-            (Some(HomeShelf::Pinned), 4, false),
         ] {
             assert_eq!(home_row_more(shelf.clone().unwrap(), got), more, "{shelf:?} after {got}");
         }
-    }
-
-    #[test]
-    fn a_pin_is_the_playlist_of_the_profile_that_keeps_it() {
-        let own = Playlist { id: "1".into(), ..Default::default() };
-        let other = Playlist { id: "1".into(), source: Some("b".into()), ..Default::default() };
-        let mixed = Playlist { id: "1".into(), mixed: true, ..Default::default() };
-        let pins = pins_toggled(Vec::new(), playlist_pin(&other, "a"), true);
-        assert!(playlist_pinned(&pins, &other, "a"));
-        assert!(!playlist_pinned(&pins, &own, "a"), "the profile's own playlist of the same id");
-        assert!(playlist_pinned(&pins, &own, "b"), "the same playlist, its profile open alone");
-        assert_eq!(home_pinned(vec![own.clone(), other.clone()], pins.clone(), "a"), vec![other.clone()]);
-        let pins = pins_toggled(pins, playlist_pin(&own, "a"), true);
-        assert!(!playlist_pinned(&pins, &own, "c"), "another profile's playlist of the same id");
-        assert!(playlist_pinned(&pins, &mixed, "a"), "nori's own is kept in the profile open");
-        assert!(!playlist_pinned(&pins_toggled(pins, playlist_pin(&own, "a"), false), &own, "a"));
     }
 
     /// A group offers what any member offers, in the usual order, its seals its members'; before they
@@ -1504,16 +1340,11 @@ mod tests {
 
     #[test]
     fn shelves_and_rows() {
-        let s = home_shelves(vec![HomeRow::Pinned, HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
-        assert_eq!(s[0], HomeShelf::Pinned);
-        assert_eq!(s[1], HomeShelf::Albums { sort: AlbumSort::Starred, size: 20, follows_stars: true });
-        assert_eq!(s[2], HomeShelf::Albums { sort: AlbumSort::Recent, size: 20, follows_stars: false });
-        assert_eq!(s[3], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
-        assert_eq!(s[4], HomeShelf::Playlists { take: 20 });
-        let p = |id: &str| Playlist { id: id.into(), ..Default::default() };
-        let pin = |id: &str| ItemKey { source: Some("me".into()), id: id.into() };
-        let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec![pin("c"), pin("a"), pin("z")], "me");
-        assert_eq!(pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        let s = home_shelves(vec![HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
+        assert_eq!(s[0], HomeShelf::Albums { sort: AlbumSort::Starred, size: 20, follows_stars: true });
+        assert_eq!(s[1], HomeShelf::Albums { sort: AlbumSort::Recent, size: 20, follows_stars: false });
+        assert_eq!(s[2], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
+        assert_eq!(s[3], HomeShelf::Playlists { take: 20 });
 
         // Songs are rows and the albums played lately tiles, but two dense shelves never stand together.
         use HomeRow::{Newest as O, Recent as R, TopSongs as S};
@@ -1530,9 +1361,6 @@ mod tests {
         }
         assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Tiles, Cards, Songs, Cards, Cards, Cards, Cards], "a new install's Home");
 
-        // Pins edit.
-        assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);
-        assert_eq!(pins_toggled(vec![pin("p"), pin("q")], pin("p"), false), [pin("q")]);
     }
 
     #[test]
