@@ -847,9 +847,6 @@
     <string name="search_fallback">Falló la búsqueda en el servidor: %1$s — resultados sin conexión</string>
     <string name="search_all">Todo</string>
     <string name="library_all">Todo</string>
-    <string name="pin">Fijar</string>
-    <string name="unpin">Desfijar</string>
-    <string name="pinned">Fijado</string>
     <string name="top_result">Mejor resultado</string>
     <string name="top_kind_song">Canción</string>
     <string name="top_kind_album">Álbum</string>

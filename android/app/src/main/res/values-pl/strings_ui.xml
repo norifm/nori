@@ -887,9 +887,6 @@
     <string name="search_fallback">Wyszukiwanie na serwerze nie powiodło się: %1$s — wyniki offline</string>
     <string name="search_all">Wszystko</string>
     <string name="library_all">Wszystko</string>
-    <string name="pin">Przypnij</string>
-    <string name="unpin">Odepnij</string>
-    <string name="pinned">Przypięte</string>
     <string name="top_result">Najlepszy wynik</string>
     <string name="top_kind_song">Utwór</string>
     <string name="top_kind_album">Album</string>
