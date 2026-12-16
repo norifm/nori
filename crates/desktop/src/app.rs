@@ -1281,7 +1281,7 @@ pub struct App {
     /// Follows what the downloads are doing, each second while they do something.
     work: Timer,
     /// Follows the library's sync, each second while it runs.
-    sync: Timer,
+    library_timer: Timer,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -1971,7 +1971,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note: Timer::default(),
             note_asks: Default::default(),
             work: Timer::default(),
-            sync: Timer::default(),
+            library_timer: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
             nearby_jams: Vec::new(),
@@ -3556,7 +3556,7 @@ impl App {
         if view == View::Login {
             ui.set_can_cancel_login(self.session.is_some());
             ui.set_view(View::Login);
-            self.sync.stop();
+            self.library_timer.stop();
             return;
         }
         if is_library_section(view) {
@@ -3564,7 +3564,7 @@ impl App {
         }
         ui.set_view(view);
         if view != View::Settings {
-            self.sync.stop();
+            self.library_timer.stop();
         }
         nori_host::page_shown(&format!("{view:?}"));
         // The search page's field is the top pill's: it takes the keys, but on a search Back returns to with
@@ -3936,7 +3936,7 @@ impl App {
         }
         self.follow_sound_page(View::Page);
         ui.set_view(View::Page);
-        self.sync.stop();
+        self.library_timer.stop();
         ui.set_failed("".into());
         self.mirror();
         let about = match &ask {
@@ -7948,10 +7948,10 @@ impl App {
         let on_settings = self.ui().get_view() == View::Settings;
         let (syncing, sync) = self.session.as_ref().map_or((false, None), |s| (s.syncing(), s.sync_progress()));
         let me = self.me.clone();
-        progress_timer(&self.sync, !self.hidden && on_settings, syncing, move || me.with(App::follow_sync));
-        let changed = (self.facts.syncing, self.facts.sync) != (syncing, sync);
+        progress_timer(&self.library_timer, !self.hidden && on_settings, syncing, move || me.with(App::follow_sync));
+        let changed = (self.facts.syncing, self.facts.library_progress) != (syncing, sync);
         if changed {
-            (self.facts.syncing, self.facts.sync) = (syncing, sync);
+            (self.facts.syncing, self.facts.library_progress) = (syncing, sync);
         }
         changed
     }
@@ -8338,7 +8338,7 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 // The folders shut, and the sync, are followed here.
-                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..*f };
+                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f };
                 self.settings_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
@@ -14862,7 +14862,7 @@ pub(crate) mod tests {
             let mut order: Vec<i32> = (0..6).collect();
             let n = order.remove(from as usize);
             order.insert(to as usize, n);
-            settle(&model, order.into_iter().enumerate().map(|(i, n)| row(if shuffle { n } else { i as i32 }, n)).collect());
+            super::settle(&model, order.into_iter().enumerate().map(|(i, n)| row(if shuffle { n } else { i as i32 }, n)).collect());
         });
         ui.show().unwrap();
         let advance = |ms: u64| {

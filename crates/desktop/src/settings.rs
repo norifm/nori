@@ -119,7 +119,7 @@ pub struct Facts {
     pub device: String,
     /// A sync of the library runs, and how far it is where it can say: followed by the app.
     pub syncing: bool,
-    pub sync: Option<nori_core::providers::local::SyncProgress>,
+    pub library_progress: Option<nori_core::providers::local::SyncProgress>,
     /// Changes waiting for the server, and dropped unsent.
     pub unsent: (u32, u32),
     /// What the open profile offers: a jam guest's settings are this computer's own.
@@ -714,7 +714,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
                     // While a scan reads files, how far it is, in the counts' place.
-                    let detail = f.sync.filter(|_| f.syncing).map_or(counts, words::sync_line);
+                    let detail = f.library_progress.filter(|_| f.syncing).map_or(counts, words::sync_line);
                     action(tr("Offline search"), detail, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => {
@@ -2493,7 +2493,7 @@ mod tests {
         let p = StoredPrefs::default();
         let today = Today { month: 10, day: 19, southern: false };
         let row = |syncing, sync| {
-            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, sync, ..Default::default() };
+            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, library_progress: sync, ..Default::default() };
             let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::SyncLibrary)).expect("offline search");
             (r.detail.to_string(), r.button.to_string())
         };
@@ -2675,7 +2675,7 @@ mod tests {
     fn the_devices_section_opens_your_devices() {
         let f = |paired: bool| Facts { rules: nori_core::browse::profile_rules(false), sync: SyncFacts { paired, devices: vec![seen("Pixel 8", 0, true)], ..Default::default() }, ..Default::default() };
         let link = |f: &Facts| {
-            (0..8).flat_map(|tab| groups(&Default::default(), &StoredPrefs::default(), f, &Kinds::builtin(), &Plugged::default(), tab_page(f, tab), OCTOBER)).flat_map(|(_, rows)| rows).find(|r| r.name == YOUR_DEVICES).map(|r| (r.kind, r.title, r.detail)).unwrap()
+            (0..8).flat_map(|tab| groups(&StoredPrefs::default(), f, &Kinds::builtin(), &Plugged::default(), tab_page(f, tab), OCTOBER)).flat_map(|(_, rows)| rows).find(|r| r.name == YOUR_DEVICES).map(|r| (r.kind, r.title, r.detail)).unwrap()
         };
         assert_eq!(link(&f(false)), (LINK, "Your devices".into(), "Not paired".into()));
         assert_eq!(link(&f(true)).2, "2 devices");
@@ -2695,7 +2695,7 @@ mod tests {
             ..Default::default()
         };
         let f = Facts { rules: nori_core::browse::profile_rules(false), sync: SyncFacts { offers: vec![nori_core::sync::MergeOffer { a: "a".into(), b: "b".into() }], ..Default::default() }, ..Default::default() };
-        let rows: Vec<Row> = groups(&Default::default(), &p, &f, &Kinds::builtin(), &Plugged::default(), SettingsPage::Servers, OCTOBER).into_iter().flat_map(|(_, r)| r).collect();
+        let rows: Vec<Row> = groups(&p, &f, &Kinds::builtin(), &Plugged::default(), SettingsPage::Servers, OCTOBER).into_iter().flat_map(|(_, r)| r).collect();
         let merge = rows.iter().find(|r| r.name.starts_with("merge:")).expect("the offer");
         assert_eq!((merge.title.as_str(), merge.detail.as_str(), merge.button.as_str()), ("The same account?", "Home · Away", "Merge"));
         assert_eq!(Act::of(&merge.name), Some(Act::Merge("a".into(), "b".into())));

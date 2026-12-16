@@ -567,7 +567,7 @@ impl Session {
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
-                sync: None,
+                library_progress: None,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
                 folded: Vec::new(),
