@@ -142,8 +142,10 @@
         {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
         {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
       {/snippet}
-      {#snippet actions()}
+      {#snippet favorite()}
         {#if remote.jam?.guest}{:else if saves}<Seal what="playlist" id={pl.id} source={at.source} saves on={playlistSeal(pl)} />{:else}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
+      {/snippet}
+      {#snippet actions()}
         {#if data}<PageTools tools={data.tools} {songs} onsync={() => void sync()} share={{ kind: "Playlist", id: data.playlist.id, source: data.playlist.source ?? undefined, title: data.playlist.name, line: data.playlist.owner ?? "", cover: data.playlist.cover ?? "" }} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}

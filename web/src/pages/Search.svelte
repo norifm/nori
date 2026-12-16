@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { feather } from "../state/coverLook";
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found). All shows the top result with the best
@@ -112,16 +113,22 @@
       <div class="genres">
         {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}
           <a class="genre" href={href("genre", g.name)}>
-            <span class="art"><Cover src={g.cover} radius="0" /></span>
-            <span class="words"><span class="name clip">{g.name}</span><span class="sub clip">{W.songCount(g.songCount)}</span></span>
+            {#if g.cover}<span class="art" use:feather><Cover src={g.cover} radius="0" /></span>{/if}
+            <span class="words"><span class="name">{g.name}</span><span class="sub clip">{W.songCount(g.songCount)}</span></span>
           </a>
         {/each}
       </div>
     {/if}
     {#if browse?.decades.length}
       <SectionTitle title={W.librarySections.Decades} href={href("decades")} />
-      <div class="chips decades">
-        {#each browse.decades as d (d.start)}<a class="chip on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
+      {@const largest = Math.max(1, ...browse.decades.map((d) => d.songCount))}
+      <div class="decades">
+        {#each browse.decades as d (d.start)}
+          <a href={href("decade", String(d.start))}>
+            <span>{W.decade(d.start)}</span><small>{d.songCount}</small>
+            <span class="scale"><span style:width={100 * d.songCount / largest + "%"}></span></span>
+          </a>
+        {/each}
       </div>
     {/if}
   {:else if v?.state === "failed" && !v.kinds.length}
@@ -131,8 +138,8 @@
     {@const c = t && top(v, t)}
     {#if v.kinds.length}
       <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
-        <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
-        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}</button>{/each}
+        <button role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
+        {#each v.kinds as k (k)}<button role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <span>{v[k].length}</span></button>{/each}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
@@ -149,18 +156,19 @@
                   <section class="top-col">
                     <SectionTitle title={W.topResult} />
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-                    <div class="top" {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
-                      <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
+                    <div class="top" class:short={songs.length < 4} {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
+                      <div class="art" use:feather><Cover src={c.cover} radius="0px" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>
                         <span class="title">{#if c.remote && !c.line}<Icon name="cloud-download" inline />{/if}{c.name}</span>
                         <span class="line clip">{#if c.remote && c.line}<Icon name="cloud-download" inline />{/if}{c.line}</span>
                         <button
                           class="play"
+                          aria-label={W.play}
                           onclick={(e) => {
                             e.stopPropagation();
                             playTop(v, t);
-                          }}><Icon name="play-solid" />{W.play}</button
+                          }}><Icon name="play-solid" /><span>{W.play}</span></button
                         >
                       </div>
                     </div>
@@ -239,12 +247,34 @@
   .chips button {
     cursor: pointer;
   }
-  .chips .chip:not(.on):hover {
-    color: var(--ink);
-  }
   #search-kinds {
     margin: 0;
     padding-inline: 0;
+    gap: 24px;
+  }
+  #search-kinds button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    height: 36px;
+    color: var(--ink2);
+    font-size: 14px;
+    font-weight: 500;
+    border-bottom: 2px solid transparent;
+    transition: color var(--feedback), border-color var(--feedback);
+    outline-offset: -2px;
+  }
+  #search-kinds button:hover, #search-kinds [aria-selected="true"] {
+    color: var(--ink);
+  }
+  #search-kinds [aria-selected="true"] {
+    border-color: var(--accent);
+  }
+  #search-kinds span {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink2);
   }
   .results {
     display: grid;
@@ -283,28 +313,34 @@
   .top-col {
     max-width: 520px;
   }
-  /* As Home's Continue card: raised paper, the cover running into it, what it is, its name and Play. */
   .top {
     display: flex;
-    height: 224px;
+    --art-width: min(46%, 224px);
+    --inset: 18px;
+    position: relative;
+    min-height: 224px;
     border-radius: var(--r-tile);
     overflow: hidden;
     background: var(--surface);
-    border: var(--hairline) solid var(--hair);
     cursor: pointer;
+  }
+  .top.short {
+    --art-width: min(46%, 196px);
+    --inset: 14px;
+    min-height: 196px;
   }
   .top .art {
     position: relative;
-    width: 224px;
+    width: var(--art-width);
     flex: none;
+    mask-image: var(--art-fade);
   }
-  .top .art::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(to right, transparent 55%, var(--surface));
+  .top .art :global(.source) {
+    inset: auto auto 12px 12px;
   }
   .top .art :global(.cover) {
+    position: absolute;
+    inset: 0;
     height: 100%;
   }
   .top .words {
@@ -312,7 +348,8 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 18px 18px 16px 6px;
+    padding: var(--inset);
+    padding-inline-start: 8px;
   }
   .label {
     font-size: 11.5px;
@@ -325,6 +362,7 @@
     margin-top: 4px;
     font: 600 26px/30px var(--display);
     letter-spacing: -0.3px;
+    overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -350,20 +388,49 @@
     font-size: 14px;
     font-weight: 600;
   }
+  .play:hover {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
   .play :global(.icon) {
     width: 18px;
     height: 18px;
   }
   @media (max-width: 719px) {
-    .top {
-      height: 178px;
+    .top, .top.short {
+      --art-width: min(34%, 116px);
+      --inset: 12px;
+      min-height: 110px;
     }
-    .top .art {
-      width: 178px;
+    .top .words {
+      justify-content: center;
+      padding-inline-end: 52px;
     }
     .top .title {
-      font-size: 21px;
-      line-height: 24px;
+      font-size: 20px;
+      line-height: 23px;
+    }
+    .play {
+      position: absolute;
+      inset-inline-end: 4px;
+      top: calc(50% - 24px);
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      justify-content: center;
+      background: transparent;
+      color: var(--ink);
+    }
+    .play:hover {
+      background: transparent;
+      color: var(--accent);
+    }
+    .play :global(.icon) {
+      width: 28px;
+      height: 28px;
+    }
+    .play span {
+      display: none;
     }
     .songs-col {
       margin-top: 8px;
@@ -435,12 +502,18 @@
     font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
-  /* A genre as Android's tile: its name in Literata on the surface, a cover of its songs at the end running
-     into the paper; as many columns as the page holds. */
   .genres {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 12px;
+  }
+  @media (max-width: 719px) {
+    .genres {
+      grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+    }
+    .genre .art {
+      max-width: 38%;
+    }
   }
   .genre {
     position: relative;
@@ -450,19 +523,16 @@
     border-radius: var(--r-tile);
     overflow: hidden;
     background: var(--surface);
-    border: var(--hairline) solid var(--hair);
+    padding-right: 12px;
   }
   .genre:hover {
     background: color-mix(in srgb, var(--ink) 5%, var(--surface));
   }
   .genre .art {
-    position: absolute;
-    top: 0;
-    right: 0;
+    flex: none;
     width: 72px;
     height: 72px;
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 75%);
-    mask-image: linear-gradient(to right, transparent, #000 75%);
+    mask-image: var(--art-fade);
   }
   .genre .art :global(.cover) {
     height: 100%;
@@ -472,13 +542,51 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 0 36px 0 14px;
+    padding-left: 14px;
+  }
+  .art + .words {
+    padding-left: 4px;
   }
   .genre .name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
     font: 600 17px/22px var(--display);
   }
   .decades {
-    flex-wrap: wrap;
+    display: grid;
+    gap: 12px 24px;
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  }
+  .decades a {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+    gap: 8px;
+    font: 600 18px/1.3 var(--display);
+    padding-block: 8px;
+  }
+  .decades small {
+    color: var(--ink2);
+    font: 500 13px system-ui;
+  }
+  .scale {
+    grid-column: 1 / -1;
+    height: 4px;
+    background: var(--line);
+    border-radius: 2px;
+  }
+  .scale span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+  }
+  .decades a:hover {
+    color: var(--accent);
   }
   .recent-head {
     display: flex;

@@ -97,6 +97,7 @@
     font-weight: 500;
   }
   .now .title {
+    font-weight: 600;
     color: var(--accent);
   }
   .sub {

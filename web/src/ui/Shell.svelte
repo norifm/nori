@@ -122,7 +122,10 @@
 <div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
   <main id="main" bind:this={main}>
     {#if pages[route.top]}
-      {#await pages[route.top]() then m}<m.default {...props} />{/await}
+      <!-- Retire the outgoing page before it can read the incoming page's props while its module loads. -->
+      {#key route.top}
+        {#await pages[route.top]() then m}<m.default {...props} />{/await}
+      {/key}
     {:else}<Home />{/if}
   </main>
   {#if ui.wide}

@@ -2,7 +2,7 @@
   // Songs as rows on the page's paper, under their columns' heads as the desktop's: a click plays them from
   // there, as the page's list (`kind`, `id`); each has its menu (`extra`: the page's own entries).
   // `numbered` shows track numbers instead of covers (an album's); `rows` the positions shown (a disc's);
-  // `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
+  // `lines` the core's second lines in that disc's order; `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
   // place (a playlist's); `one`, a click plays that song alone (a search's results). Each seal is the core's,
   // asked again once the marks move elsewhere (`sealed`).
   import { library, sealed } from "../state/library.svelte";
@@ -24,12 +24,13 @@
     id = "",
     numbered = false,
     rows,
+    lines,
     shown,
     moved,
     one = false,
     libraryOnly = false,
     extra = () => [],
-  }: { songs: Song[]; kind?: string; id?: string; numbered?: boolean; rows?: number[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
+  }: { songs: Song[]; kind?: string; id?: string; numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
@@ -61,10 +62,11 @@
   </div>
 {/if}
 <ol class="songs" class:numbered use:sortable={{ moved: (from, to) => moved?.(from, to) }}>
-  {#each drawn as i (`${i}:${songs[i].id}`)}
+  {#each drawn as i, position (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
+    {@const artist = lines?.[position] ?? s.artist}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} use:keyed={keysOf(s, i)}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} aria-current={s.key === playingKey ? "true" : undefined} data-row={moved ? "" : undefined} data-at={i} use:keyed={keysOf(s, i)}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
@@ -72,7 +74,7 @@
           <span class="art"><Cover src={s.cover} radius="var(--row-art)" mark={sources.mark(s)} /></span>
         {/if}
         <span class="title clip">{#if one && s.isExternal && !s.artist}<Icon name="cloud-download" inline />{/if}{s.title}</span>
-        <span class="artist clip">{#if one && s.isExternal && s.artist}<Icon name="cloud-download" inline />{/if}{s.artist}</span>
+        {#if !numbered || artist}<span class="artist clip">{#if one && s.isExternal && artist}<Icon name="cloud-download" inline />{/if}{artist}</span>{/if}
         {#if !numbered}<span class="album clip">{s.album}</span>{/if}
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
@@ -149,11 +151,13 @@
     width: 44px;
   }
   .title {
+    font-weight: 500;
     font-size: 16px;
     line-height: 21px;
   }
   .now .title {
     color: var(--accent);
+    font-weight: 600;
   }
   .artist,
   .album {
@@ -204,7 +208,7 @@
       opacity: 0;
     }
     li:hover .more,
-    .more:focus-visible {
+    li:focus-within .more {
       opacity: 1;
     }
   }
@@ -262,8 +266,8 @@
       justify-content: flex-end;
     }
     .title {
-      font-size: 13px;
-      line-height: 17px;
+      font-size: 14px;
+      line-height: 18px;
     }
     .seal {
       width: 15px;
@@ -287,7 +291,15 @@
       padding-left: 8px;
     }
     .numbered .play {
-      grid-template-columns: 30px 1fr;
+      grid-template-columns: 26px minmax(0, 1fr);
+      min-height: 54px;
+      column-gap: var(--gap-row);
+    }
+    .numbered .play:not(:has(.artist)) .title {
+      grid-row: span 2;
+    }
+    .seal:empty {
+      display: none;
     }
     .art,
     .n {

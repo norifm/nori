@@ -27,6 +27,18 @@
   /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
   const headBelow = $derived(!!section && !ui.wide);
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
+  let strip = $state<HTMLDivElement>();
+  $effect(() => {
+    if (!strip || !section || !chips.length) return;
+    // Keep a restored selection visible without scrolling the page underneath the header.
+    const active = strip.querySelector('[aria-selected="true"]');
+    if (!active) return;
+    const box = active.getBoundingClientRect();
+    const row = strip.getBoundingClientRect();
+    const gutter = parseFloat(getComputedStyle(strip).paddingInlineStart);
+    if (box.left < row.left + gutter) strip.scrollLeft += box.left - row.left - gutter;
+    else if (box.right > row.right - gutter) strip.scrollLeft += box.right - row.right + gutter;
+  });
 </script>
 
 <div class="page" class:narrow>
@@ -61,7 +73,7 @@
           {#each places as p (p)}<a class="chip edged place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
         </div>
       {/if}
-      <div class="chips library-chips" role="tablist" aria-label={W.library}>
+      <div bind:this={strip} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
       </div>
     </div>
@@ -76,6 +88,21 @@
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {
     padding: var(--top-h) var(--gutter) calc(var(--bar-h) + var(--gap-section));
+  }
+  .page:has(:global(.illustrated), :global(.banner)) .back,
+  .page:has(:global(.illustrated), :global(.banner)) .navi-btn {
+    background: var(--glass);
+    border: var(--hairline) solid var(--outline);
+    backdrop-filter: var(--frost);
+    width: 38px;
+    height: 38px;
+  }
+  .page:has(:global(.illustrated), :global(.banner)) .back {
+    margin-bottom: 12px;
+  }
+  .back, .mobile-bar {
+    position: relative;
+    z-index: 1;
   }
   .back {
     margin: 0 0 2px -12px;
@@ -110,6 +137,19 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .head-end:empty {
+    display: none;
+  }
+  .head-end:has(:global(#continue)) {
+    order: 2;
+    width: 100%;
+    min-width: 0;
+  }
+  @media (min-width: 860px) {
+    .head-end:has(:global(#continue)) {
+      width: min(54%, 540px);
+    }
   }
   h1 {
     font-size: 34px;

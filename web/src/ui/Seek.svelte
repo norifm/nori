@@ -90,6 +90,7 @@
       step="1000"
       value={shownMs}
       aria-label={W.seek}
+      aria-valuetext={W.time(shownMs)}
       oninput={(e) => {
         dragging = true;
         dragMs = Number(e.currentTarget.value);
@@ -162,6 +163,12 @@
     background: var(--accent);
     transition: transform 120ms;
   }
+  .bar:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 7px;
+    border-radius: var(--r-cover);
+  }
+  .bar:has(:focus-visible) .run::after,
   .bar:hover .run::after,
   .bar:active .run::after {
     transform: scale(1.4);

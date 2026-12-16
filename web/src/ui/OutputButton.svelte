@@ -19,7 +19,8 @@
 <button
   class="output"
   class:named
-  class:lit={!!there}
+  class:lit={!!there || (named && ui.pane === "devices")}
+  aria-pressed={named ? ui.pane === "devices" : undefined}
   aria-label={W.playingOn(name)}
   title={W.playingOn(name)}
   data-pane="devices"
@@ -46,6 +47,9 @@
   }
   .output.lit {
     color: var(--ink);
+  }
+  .named[aria-pressed="true"] {
+    color: var(--accent);
   }
   .output :global(.icon) {
     width: 22px;

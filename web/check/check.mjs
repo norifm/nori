@@ -1127,6 +1127,15 @@ if (!only || only.includes("back")) {
   await page.goBack();
   await page.waitForFunction(() => location.hash.startsWith("#/albums"), { timeout: 5000 }).catch(() => {});
   const second = await page.evaluate(() => location.hash);
+  // The playing album is already under the player. Its link should close just the player.
+  await hash(`#/album/${id}`, "album");
+  await page.click(".song button.art");
+  await page.waitForSelector("#full .album a");
+  await page.click("#full .album a");
+  await page.waitForSelector("#full", { hidden: true, timeout: 5000 });
+  expect(await page.evaluate(() => !history.state?.full) && (await page.evaluate(() => location.hash)) === `#/album/${id}`, "the current album link returns to the album under the player");
+  await page.goBack();
+  await page.waitForFunction(() => location.hash.startsWith("#/albums"), { timeout: 5000 });
   report.back = { opened, first, second };
   expect(opened && !first.full && first.hash === `#/album/${id}`, "Back from Now Playing closes it and stays on the page under it");
   expect(second.startsWith("#/albums"), "the next Back returns to the page before");

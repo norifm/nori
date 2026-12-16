@@ -1,7 +1,7 @@
 <script lang="ts">
   // Shuffle, previous, play or pause, next and repeat (the host's cycle: off, all, one); a jam guest's
   // shuffle and repeat are the host's. The transport's glyphs are solid, the ends lit in the accent while
-  // on; a press shows a ripple.
+  // on.
   import { player } from "../state/player.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
@@ -83,8 +83,8 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    border: 2px solid var(--hair);
-    border-top-color: var(--ink);
+    border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-top-color: currentColor;
     animation: spin 800ms linear infinite;
   }
   @keyframes spin {
@@ -94,7 +94,7 @@
   }
   /* The full player's, as the desktop's: the ends 36 with 19 px glyphs, skips 50 with 34, play 76 with 52. */
   .big {
-    gap: 20px;
+    gap: clamp(2px, calc((100% - 248px) / 4), 20px);
     height: auto;
   }
   .big .side {
@@ -116,6 +116,10 @@
   .big .main {
     width: 76px;
     height: 76px;
+    transition: scale var(--feedback);
+  }
+  :global(html:not(.still)) .big .main:active {
+    scale: 0.93;
   }
   .big .main :global(.icon) {
     width: 52px;

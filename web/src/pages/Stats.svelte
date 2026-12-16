@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { feather } from "../state/coverLook";
   // The listening stats, as Android's (from History): whose plays and how far back, the plays in large type
   // with what else they count on plates, the listening day as 24 bars and when it peaks, then the top lists.
   // A wide window sets the plates beside the plays and the top lists two across (the core's `stats_page`).
@@ -83,11 +84,15 @@
   {/if}
   {#if page.data}
     {@const d = page.data}
+    {@const cover = d.songs.find((entry) => entry.cover)?.cover}
     <section class="hero">
       <div class="headline">
-        <p class="plays">{d.plays}</p>
-        <p class="what">{W.statsHeadline(fromServer, d.listenedMs)}</p>
-        {#if fromServer}<p class="note">{W.statsServerNote(server)}</p>{/if}
+        {#if cover}<div class="art" use:feather><Cover src={cover} radius="var(--r-cover)" /></div>{/if}
+        <div>
+          <p class="plays">{d.plays}</p>
+          <p class="what">{W.statsHeadline(fromServer, d.listenedMs)}</p>
+          {#if fromServer}<p class="note">{W.statsServerNote(server)}</p>{/if}
+        </div>
       </div>
       <ul class="tiles" class:five={d.tiles.length === 5}>
         {#each d.tiles as t (t.kind)}<li><b>{t.value}</b><span>{W.statKinds[t.kind]}</span></li>{/each}
@@ -150,9 +155,20 @@
     gap: 20px;
     margin-bottom: 40px;
   }
+  .headline {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .art {
+    flex: none;
+    width: min(42%, 168px);
+    mask-image: var(--art-fade);
+  }
   .plays {
     margin: 0;
-    font-size: 64px;
+    font-family: var(--display);
+    font-size: clamp(32px, 4vw, 48px);
     line-height: 1;
     font-weight: 700;
     letter-spacing: -1.5px;
@@ -184,10 +200,8 @@
     flex-direction: column;
     justify-content: center;
     gap: 2px;
-    min-height: 84px;
-    padding: 0 16px;
-    border-radius: var(--r-tile);
-    background: var(--veil);
+    min-height: 64px;
+    border-top: 1px solid var(--hair);
     min-width: 0;
   }
   /* Without skips, the second row's two share it. */
@@ -296,7 +310,7 @@
   }
   @media (min-width: 960px) {
     .hero {
-      grid-template-columns: minmax(240px, 1fr) 2fr;
+      grid-template-columns: minmax(310px, 1fr) 1.4fr;
       gap: 48px;
       align-items: start;
       margin-bottom: 44px;
@@ -309,8 +323,26 @@
       column-gap: 48px;
     }
   }
-  /* The periods' span holds no box of its own: they stand in the bar as before. */
   .periods {
-    display: contents;
+    display: flex;
+    gap: 18px;
+    overflow-x: auto;
+  }
+  .periods .chip {
+    flex: none;
+    color: var(--ink2);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding-inline: 0;
+  }
+  .periods .chip.on {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+  @media (max-width: 640px) {
+    .rule { display: none; }
+    .periods { width: 100%; }
   }
 </style>

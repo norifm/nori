@@ -52,8 +52,10 @@
   {#if a}
     <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id)}>
       {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
-      {#snippet actions()}
+      {#snippet favorite()}
         {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
+      {/snippet}
+      {#snippet actions()}
         {#if data}
           <PageTools tools={data.tools} {songs} share={{ kind: "Album", id: data.album.id, source: data.album.source ?? undefined, title: data.album.name, line: data.album.artist, cover: data.album.cover ?? "" }} />
           <button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>
@@ -63,7 +65,7 @@
     <Reads ready={!!data || !!page.error} reading="Album" known />
     {#each data?.discs ?? [] as disc (disc.disc)}
       {#if disc.headed}<h2 class="section">{disc.title ? W.discTitled(disc.disc, disc.title) : W.disc(disc.disc)}</h2>{/if}
-      <SongList {songs} kind="Album" id={a.id} numbered rows={disc.songs} />
+      <SongList {songs} kind="Album" id={a.id} numbered rows={disc.songs} lines={disc.lines} />
     {/each}
   {/if}
 </Page>

@@ -90,19 +90,19 @@
 <header class="top chrome" id="nav">
   <button class="glyph back" aria-label={W.back} title={W.back} disabled={route.top === "home"} onclick={() => history.state?.back ? history.back() : go("home")}><Icon name="arrow-left" /></button>
   <nav class="tabs" aria-label={W.library}>
-    <a class="tab" class:on={on("home", "row", "mix")} href={href("home")} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
+    <a class="tab" class:on={on("home", "row", "mix")} aria-current={on("home", "row", "mix") ? "page" : undefined} href={href("home")} aria-label={W.home} data-top="home"><Icon name="home-simple" /><span class="name" data-name={W.home}>{W.home}</span></a>
     {#if hasLibrary}
-      <a class="tab" class:on={onLibrary} href={href("library")} data-top="library"><Icon name="album-list" /><span class="name" data-name={W.library}>{W.library}</span></a>
+      <a class="tab" class:on={onLibrary} aria-current={onLibrary ? "page" : undefined} href={href("library")} aria-label={W.library} data-top="library"><Icon name="album-list" /><span class="name" data-name={W.library}>{W.library}</span></a>
     {/if}
     {#if hasFavorites}
-      <a class="tab fav" class:on={on("favorites")} href={href("favorites")} data-top="favorites"><Icon name={on("favorites") ? "sealed" : "seal"} /><span class="name" data-name={W.favorites}>{W.favorites}</span></a>
+      <a class="tab fav" class:on={on("favorites")} aria-current={on("favorites") ? "page" : undefined} href={href("favorites")} aria-label={W.favorites} data-top="favorites"><Icon name={on("favorites") ? "sealed" : "seal"} /><span class="name" data-name={W.favorites}>{W.favorites}</span></a>
     {/if}
   </nav>
   <SearchBox />
   {#if hostConfig.navidromeUi}
     <a class="glyph quiet gear" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
   {/if}
-  <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
+  <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-current={on("settings", "equalizer", "home-rows") ? "page" : undefined} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
   {#if inUse}
     <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}

@@ -1067,6 +1067,11 @@ impl Nori {
         self.client().map_or_else(String::new, |c| pages::cover(c.core(), &id, px))
     }
 
+    /// The shell samples only the few sleeves that blend into a title.
+    pub fn sleeve_softness(&self, rgba: Vec<u8>) -> f32 {
+        nori_look::artwork::softness(&rgba, 9, 9)
+    }
+
     /// The colors the page wears on a date in the browser's zone, from the season and appearance
     /// settings: `{ season (the calendar's now),
     /// dark, page, surface, ink, ink2, idle, hair, outline, accent, on, onAccent, still, tiles }`, the colors each a
@@ -1102,7 +1107,7 @@ impl Nori {
     /// backdrop. Each backdrop is a square of RGBA pixels with side `washSide`. All three are null
     /// when the appearance disables cover colors. The date, zone and `system_dark` are as for [`Nori::theme`].
     #[allow(clippy::too_many_arguments)]
-    pub fn cover_look(&self, rgba: Vec<u8>, w: u32, h: u32, month: u32, day: u32, zone: String, system_dark: bool) -> js_sys::Array {
+    pub fn cover_look(&self, rgba: Vec<u8>, w: u32, h: u32, month: u32, day: u32, zone: String, system_dark: bool, portrait: Option<Vec<u8>>, photo_width: u32) -> js_sys::Array {
         use nori_look::dress;
         let prefs = self.app.settings.current().unwrap_or_default();
         if !prefs.theme.covers_tint_pages() {
@@ -1114,7 +1119,19 @@ impl Nori {
         let paper = |dark| nori_core::settings::season_palette(prefs.season, prefs.theme, dark, month, day, south);
         let page = dress::page(c.edge, c.background, c.on, c.accent, c.wash_edge);
         let dye = nori_look::theme::Dye::new(page[dress::EDGE], paper(false), paper(true), prefs.theme.is_dark(system_dark));
-        let t = dress::dyed(&page, &dye);
+        // The small square still supplies the accent. Wide artist pages
+        // use the actual portrait for both the paper and the panorama.
+        let width = photo_width as usize;
+        let banner = portrait.filter(|_| width > 0 && width <= 800).and_then(|pixels| {
+            nori_look::artwork::artist_banner(&pixels, width, pixels.len() / (4 * width))
+        });
+        let edge = banner.as_ref().and_then(|(px, h)| nori_look::artwork::artist_edge(px, 2 * width, *h));
+        let t = if let Some(edge) = edge {
+            let (paper, ink, accent) = nori_look::cover::artist_paper(edge, c.accent);
+            dress::page(edge, paper, ink, accent, paper)
+        } else {
+            dress::dyed(&page, &dye)
+        };
         let hex = |argb: u32| format!("#{:06x}{:02x}", argb & 0xFF_FFFF, argb >> 24);
         let side = c.wash.as_ref().map_or(0, |w| (w.len() as f64).sqrt() as u32);
         let colors = json!({
@@ -1133,7 +1150,12 @@ impl Nori {
                 js_sys::Uint8ClampedArray::from(bytes.as_slice()).into()
             })
         };
-        js_sys::Array::of3(&JsValue::from_str(&colors.to_string()), &rgba(true), &rgba(false))
+        if let Some((pixels, _)) = banner {
+            let image = js_sys::Uint8ClampedArray::from(pixels.as_ref());
+            js_sys::Array::of4(&JsValue::from_str(&colors.to_string()), &JsValue::NULL, &JsValue::NULL, &image)
+        } else {
+            js_sys::Array::of3(&JsValue::from_str(&colors.to_string()), &rgba(true), &rgba(false))
+        }
     }
 
     /// The cover a page wears the colors of, after `kept_cover` worn for `kept_item`, now that it shows `cover`

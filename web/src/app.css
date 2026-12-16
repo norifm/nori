@@ -62,19 +62,9 @@
   inherits: true;
   initial-value: transparent;
 }
-/* A mix card's paper and ink (MixCard), so its words, its fade and its paper change together. */
-@property --card {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
-@property --card-ink {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: transparent;
-}
 
 :root {
+  --art-fade: linear-gradient(to right, #000 48%, rgb(0 0 0 / 82%) 64%, rgb(0 0 0 / 14%) 88%, transparent);
   /* The system's until the core's palette arrives (theme.ts sets these on the element itself). */
   --page: Canvas;
   --surface: Canvas;
@@ -103,6 +93,7 @@
   --gap-tight: 8px;
   --gap-row: 10px;
   --gap-section: 20px;
+  --feedback: 160ms cubic-bezier(0.2, 0, 0, 1);
   /* Cards: a shelf's print, the narrowest a grid's card is, and the gap between them. */
   --print: 136px;
   --grid-min: 170px;
@@ -128,7 +119,7 @@
   /* A loading page's placeholders and the band of their shimmer (the core's dress SKETCH, SKETCH_SHEEN). */
   --sketch: color-mix(in srgb, var(--ink) 8%, var(--page));
   --sheen: color-mix(in srgb, var(--ink) 13%, var(--page));
-  --glass: color-mix(in srgb, var(--page) 55%, transparent);
+  --glass: color-mix(in srgb, var(--page) 52%, transparent);
   --chrome: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 
@@ -205,7 +196,11 @@ button:disabled {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 6px;
+}
+
+/* Inset the ring where the parent clips its contents. */
+:is(.group-row, .chip, .popover-item, .songs .play, .card):focus-visible {
+  outline-offset: -2px;
 }
 
 /* An item the keys bring into view (shortcuts.svelte.ts) stops clear of the top bar and the player's. */
@@ -264,6 +259,11 @@ button.section-title {
   width: 20px;
   height: 20px;
   color: var(--ink2);
+  transition: color var(--feedback);
+}
+
+.section-title:is(:hover, :focus-visible) .icon {
+  color: var(--ink);
 }
 
 /* The small capitals over a grouped card: "PLAYBACK". */
@@ -372,6 +372,7 @@ button.group-row:active:enabled {
 
 /* A choice: the one chosen raised on the surface with a hairline edge and in ink, the others quiet words. */
 .chip {
+  transition: scale var(--feedback);
   display: inline-flex;
   align-items: center;
   height: 34px;
@@ -389,6 +390,34 @@ button.group-row:active:enabled {
   background: var(--surface);
   border-color: var(--hair);
   color: var(--ink);
+}
+
+/* Only choices invert. Sort, filter and decade links also use .on for raised paper. */
+.chip.on:is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"]) {
+  color: var(--page);
+  background: var(--ink);
+  border-color: transparent;
+}
+
+.chip.on:focus-visible {
+  outline-offset: -4px;
+}
+
+@media (hover: hover) {
+  .chip:not(.on):hover:enabled {
+    background-color: var(--hover);
+  }
+  .glyph:hover:enabled::before {
+    opacity: 0.065;
+  }
+}
+
+.pill, .text-action, .group-row, .popover-item, .tab {
+  transition: background-color var(--feedback), scale var(--feedback);
+}
+html:not(.still) :is(.pill, .chip, .text-action):active:enabled {
+  scale: 0.96;
+  transition-duration: 70ms;
 }
 
 /* A chip that does something once (a preset), not one of a choice: edged while not on too. */
@@ -566,7 +595,7 @@ dialog.card .end {
 }
 
 /* A bare glyph that does something: a 48 px target, the glyph in ink, the accent while it is lit;
-   pressed, a round ripple in the ink grows from half size. */
+   pressed, a wash of the glyph’s color. */
 .glyph {
   position: relative;
   display: inline-grid;
@@ -583,20 +612,14 @@ dialog.card .end {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: var(--ink);
+  background: currentColor;
   opacity: 0;
-  transform: scale(0.5);
-  transition:
-    opacity 380ms ease-out,
-    transform 380ms ease-out;
+  transition: opacity var(--feedback);
 }
 
 .glyph:active:not(:disabled)::before {
   opacity: 0.12;
-  transform: scale(1);
-  transition:
-    opacity 0ms,
-    transform 90ms ease-out;
+  transition-duration: 0ms;
 }
 
 .glyph.quiet {
@@ -758,11 +781,19 @@ dialog.card .end {
 
 /* The one outline: the page blurred inside it, a hairline round it, no shadow. Without a blur the page
    is thicker, not absent. */
+/* Keep the color of moving covers while limiting how far they pull the paper from its ink. */
+:root {
+  --frost: blur(24px) contrast(0.74) brightness(1.19) saturate(1.2);
+}
+:root.dark {
+  --frost: blur(24px) brightness(0.68) saturate(1.2);
+}
 .chrome {
+  --idle: var(--ink2);
   background: var(--glass);
   border: var(--hairline) solid var(--chrome);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -877,9 +908,9 @@ input[type="range"].range::-moz-range-thumb {
   .tinted {
     --hover: color-mix(in srgb, var(--ink) 6%, transparent);
   }
-  /* 52 px under the shelf before it, which ends 6 px under its cards. */
+  /* Shelves end 6 px under the cards. */
   .section-title {
-    padding: 46px 0 14px;
+    padding: 32px 0 14px;
     font-size: 21px;
     line-height: 32px;
   }

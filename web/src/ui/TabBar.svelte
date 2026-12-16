@@ -31,7 +31,7 @@
     display: grid;
     place-items: center;
     color: var(--idle);
-    transition: color 220ms;
+    transition: color var(--feedback);
   }
   a :global(.icon) {
     width: 21px;

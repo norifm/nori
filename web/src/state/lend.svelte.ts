@@ -8,34 +8,35 @@ import { ui } from "./ui.svelte";
 /** Lends the colors of the cover at `cover()` while the calling component lives; its look, once read. The
  * page of one record (`item()`, its id) keeps the colors of the first cover it had, as the core picks them
  * (`page_tint`). */
-export function lendCover(cover: () => string | undefined, item: () => string | undefined = () => undefined): { readonly look: CoverLook | null } {
+export function lendCover(cover: () => string | undefined, item: () => string | undefined = () => undefined, portrait?: () => string | undefined): { readonly look: CoverLook | null } {
   const me = {};
   let look = $state.raw<CoverLook | null>(null);
   // The tint kept, and the cover and appearance whose look is worn. Asked in turn, so each answer builds on the last.
   let tint: { item: string | null; cover: string | null } = { item: null, cover: null };
-  let worn: { cover: string; rev: number } | null = null;
+  let worn: { cover: string; rev: number; photo?: string } | null = null;
   let asked: Promise<unknown> = Promise.resolve();
   $effect(() => {
     const rev = looks.rev;
-    const offered = cover() ?? null;
+    const photo = portrait?.();
+    const offered = cover() ?? photo ?? null;
     const of = item() ?? null;
     let gone = false;
     asked = asked
       .then(() => ask<string | null>("page_tint", tint.item, tint.cover, of, offered))
       .then((src) => {
         tint = { item: of, cover: src };
-        if (gone || (src && worn?.cover === src && worn.rev === rev)) return;
+        if (gone || (src && worn?.cover === src && worn.rev === rev && worn.photo === photo)) return;
         if (!src) {
           ui.tint = null;
           look = null;
           worn = null;
           return;
         }
-        void coverLook(src).then((l) => {
+        void coverLook(src, photo).then((l) => {
           if (gone) return;
           ui.tint = l ? { by: me, vars: l.vars } : null;
           look = l;
-          worn = { cover: src, rev };
+          worn = { cover: src, rev, photo };
         });
       })
       .catch(() => {});

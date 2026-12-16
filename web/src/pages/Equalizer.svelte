@@ -219,12 +219,12 @@
     {#if eq.bypass}<p class="bypass">{W.eq.bypass[eq.bypass] ?? ""}</p>{/if}
     <div class="group plate">
       <div class="chips-line">
-        <button class="chip" class:on={eq.graphic} onclick={() => !eq!.graphic && void set("eqMode", "GRAPHIC")}>{W.eq.graphic}</button>
-        <button class="chip" class:on={!eq.graphic} onclick={() => eq!.graphic && void set("eqMode", "PARAMETRIC")}>{W.eq.parametric}</button>
+        <button class="chip" aria-pressed={eq.graphic} class:on={eq.graphic} onclick={() => !eq!.graphic && void set("eqMode", "GRAPHIC")}>{W.eq.graphic}</button>
+        <button class="chip" aria-pressed={!eq.graphic} class:on={!eq.graphic} onclick={() => eq!.graphic && void set("eqMode", "PARAMETRIC")}>{W.eq.parametric}</button>
         {#if eq.graphic}
           <span class="gap"></span>
           {#each eq.layouts as n (n)}
-            <button class="chip" class:on={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
+            <button class="chip" aria-pressed={eq.count === n} class:on={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
           {/each}
         {/if}
       </div>
@@ -276,7 +276,7 @@
             <button class="chip on" onclick={chooseKind}>{W.eq.kinds[band.kind]}<Icon name="nav-arrow-down" /></button>
             <span class="gap"></span>
             {#each W.eq.channels as c, ci (ci)}
-              <button class="chip" class:on={band.channel === ci} onclick={() => place(chosen, band.x, band.gain, band.q, band.kind, ci)}>{c}</button>
+              <button class="chip" aria-pressed={band.channel === ci} class:on={band.channel === ci} onclick={() => place(chosen, band.x, band.gain, band.q, band.kind, ci)}>{c}</button>
             {/each}
             <span class="fill"></span>
             <button class="glyph quiet" aria-label={W.eq.remove} title={W.eq.remove} onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>

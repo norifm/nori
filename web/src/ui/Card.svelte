@@ -15,7 +15,7 @@
 
 <a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable, pinned)}>
   <Cover src={cover} {round} radius="var(--r-card)" {fallback} {mark} />
-  <span class="title" class:clip={!round}>{#if icon && !sub}<Icon name={icon} inline />{/if}{title}</span>
+  <span {title} class="title" class:clip={!round}>{#if icon && !sub}<Icon name={icon} inline />{/if}{title}</span>
   {#if sub}<span class="sub clip">{#if icon}<Icon name={icon} inline />{/if}{sub}</span>{/if}
 </a>
 
@@ -29,16 +29,28 @@
     margin-top: 8px;
     font-size: 14px;
     line-height: 19px;
-    font-weight: 500;
+    font-weight: 600;
   }
   .sub {
+    min-height: 16px;
     font-size: 12.5px;
     line-height: 16px;
   }
   .round {
     text-align: center;
   }
-  /* Pressed, its cover takes a wash of ink, as Android's ripple. */
+  .card :global(.cover) {
+    transition: transform var(--move-ms) var(--move-ease);
+  }
+  @media (hover: hover) {
+    :global(html:not(.still)) .card:hover :global(.cover) {
+      transform: translateY(-3px);
+    }
+  }
+  :global(html:not(.still)) .card:active :global(.cover) {
+    transform: scale(0.97);
+    transition-duration: 80ms;
+  }
   .card:active :global(.cover)::after {
     content: "";
     position: absolute;
@@ -48,7 +60,6 @@
   /* Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end. */
   .round .title {
     margin-top: 7px;
-    font-weight: 400;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -65,7 +76,6 @@
     }
     .round .title {
       margin-top: 8px;
-      font-weight: 500;
     }
   }
 </style>

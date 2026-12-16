@@ -155,6 +155,7 @@
         transition:slide={{ duration: still() ? 0 : 180 }}
         oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
         class:current={q && at === current}
+        aria-current={q && at === current ? "true" : undefined}
         class:past={q && at < current}
         data-row={q && n?.reorderable && at > current ? "" : undefined}
         data-at={q ? at : undefined}
@@ -218,7 +219,7 @@
     margin-right: -3px;
   }
   .clear + .keep {
-    margin-left: -7px;
+    margin-left: 0;
   }
   .from {
     flex: 1;
@@ -229,7 +230,8 @@
   }
   .clear {
     min-height: 32px;
-    padding: 0 12px;
+    width: 64px;
+    padding: 0;
     border-radius: 999px;
     color: var(--ink2);
     font-size: 13px;
@@ -251,12 +253,13 @@
   .keep:hover {
     background: var(--hover);
   }
-  /* The pills: a setting's stretch, shuffle's and repeat's are as wide as Android's; lit in ink while on. */
+  /* Keep the mode controls on one line, with a point under each active choice. */
   /* On the rows' edges, as the line above: from where a row's cover starts to where its buttons end. */
   .modes {
+    container-type: inline-size;
     display: flex;
     gap: 8px;
-    padding: 2px 4px 10px 8px;
+    padding: 2px 0 10px 8px;
   }
   .mode {
     display: inline-flex;
@@ -264,24 +267,43 @@
     justify-content: center;
     gap: 6px;
     flex: none;
-    width: 52px;
+    width: 64px;
     height: 36px;
     padding: 0 10px;
     border-radius: var(--r-card);
-    background: var(--line);
-    color: var(--ink);
+    position: relative;
+    color: var(--ink2);
     font-size: 13px;
     font-weight: 600;
-    transition: background 160ms;
+    transition: background-color var(--feedback), color var(--feedback);
+  }
+  .mode:last-child:not(.wide) {
+    width: 32px;
+    padding: 0;
+    margin-right: -3px;
+    margin-left: -8px;
   }
   .mode.wide {
+    justify-content: flex-start;
+    padding: 0;
     flex: 1;
     width: auto;
     min-width: 0;
   }
+  .mode.wide.on::after {
+    left: 7px;
+  }
   .mode.on {
-    background: var(--ink);
-    color: var(--page);
+    color: var(--accent);
+  }
+  .mode.on::after {
+    content: "";
+    position: absolute;
+    bottom: 1px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
   }
   .mode :global(.icon) {
     flex: none;
@@ -289,18 +311,9 @@
     height: 19px;
   }
   .mode:hover {
-    background: color-mix(in srgb, var(--ink) 16%, transparent);
+    background: var(--hover);
   }
-  .mode.on:hover {
-    background: color-mix(in srgb, var(--ink) 88%, transparent);
-  }
-  .mode:active {
-    background: color-mix(in srgb, var(--ink) 24%, transparent);
-    transition: none;
-  }
-  .mode.on:active {
-    background: color-mix(in srgb, var(--ink) 70%, transparent);
-  }
+  .mode:active,
   .clear:active,
   .keep:active {
     background: var(--press);
@@ -496,20 +509,25 @@
       margin-right: 0;
     }
     .clear + .keep {
-      margin-left: -4px;
+      margin-left: 0;
     }
     .modes {
       gap: 6px;
-      padding: 2px 4px 8px 7px;
+      padding: 2px 0 8px 7px;
+    }
+    .mode:last-child:not(.wide) {
+      width: 26px;
+      margin-right: 0;
+      margin-left: -6px;
     }
     .mode.wide {
-      max-width: 128px;
+      max-width: 108px;
     }
     .mode:not(.wide):nth-last-child(2) {
       margin-left: auto;
     }
     .mode {
-      width: 42px;
+      width: 64px;
       height: 30px;
       border-radius: 9px;
       font-size: 12px;
@@ -554,6 +572,24 @@
     .tool :global(.icon) {
       width: 13px;
       height: 13px;
+    }
+  }
+  @container (max-width: 326px) {
+    .mode {
+      width: 40px;
+      padding-inline: 5px;
+      font-size: 12px;
+    }
+    .mode.wide :global(.icon) {
+      display: none;
+    }
+  }
+  @container (max-width: 240px) {
+    .mode.wide :global(.icon) {
+      display: block;
+    }
+    .mode.wide span {
+      display: none;
     }
   }
 </style>

@@ -128,7 +128,9 @@ export const itemKey = (id: string, kept: Kept) => `${id}\x1f${kept.mixed ? "~" 
 /** Opens address `to`; from the full player it takes the player's step in the history, so Back from it comes
  * to where the player was opened. */
 function open(to: string) {
-  if (ui.leaving()) location.replace(to);
+  // Replacing a hash with itself can restore the full player's history state.
+  if (ui.full && location.hash === to) ui.full = false;
+  else if (ui.leaving()) location.replace(to);
   else location.hash = to;
 }
 

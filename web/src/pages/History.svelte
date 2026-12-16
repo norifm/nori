@@ -7,6 +7,7 @@
   import { ui } from "../state/ui.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
+  import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
@@ -65,7 +66,11 @@
   {#snippet head()}
     <span class="actions">
       <a class="text-action" href={href("stats")}>{W.listeningStats}</a>
-      {#if songs.length}<button class="text-action" onclick={() => void clear()}>{W.clearHistory}</button>{/if}
+      {#if songs.length}
+        <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => ui.drop(e, [{ label: W.clearHistory, icon: "trash", run: clear }])}>
+          <Icon name="more-horiz" />
+        </button>
+      {/if}
     </span>
   {/snippet}
   {#if songs.length}<SongList {songs} />{:else}<p class="empty">{W.nothingPlayed}</p>{/if}
