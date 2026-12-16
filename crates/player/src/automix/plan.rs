@@ -20,6 +20,7 @@
 //! `DOUBLE_DROP_MAX_SKIP_MS` of the outgoing one. The outgoing song may be left early at a closing breakdown or
 //! before a hidden track (`Ending`) within that cap.
 
+mod bridge;
 mod moves;
 mod warp;
 
@@ -918,8 +919,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
                     let cut = sung_cut_s(&p, a);
                     let overlap = moves::lead_overlap(&p, a, b);
                     if cut <= 0.0 && overlap <= 0.0 && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
-                        moves::clear_lead(&mut p, a, b, s);
-                        moves::carry_break(&mut p, a, b, s);
+                        finish_mix(&mut p, a, b, room, s);
                         return p;
                     }
                     why_not = format!("beat match loses {cut:.1} s of singing, overlaps {overlap:.1} s of lead vocals");
@@ -984,10 +984,17 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
         }
     }
     if let Some((a, b)) = a.zip(b) {
-        moves::clear_lead(&mut p, a, b, s);
-        moves::carry_break(&mut p, a, b, s);
+        finish_mix(&mut p, a, b, room, s);
     }
     p
+}
+
+fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
+    moves::clear_lead(p, a, b, s);
+    moves::carry_break(p, a, b, s);
+    if s.filter_effects {
+        bridge::support(p, a, b, room);
+    }
 }
 
 /// A beat-matched mix's worth against the moves: over all of them, unless it lets more of the outgoing song's singing
@@ -1873,7 +1880,9 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
     let song = bars * k.bar;
     let glide = song * 2.0 / (1.0 + to_a);
     let start = p.out_start_ms as f64 - song;
-    if start < a.silence_start_ms as f64 {
+    // A glide holds the entire run-up. Leave sound to play while it
+    // buffers, and do not stretch a fade into several bars of dead air.
+    if start < (a.silence_start_ms + MIN_FADE_MS) as f64 || bridge::fades_away(a, start as i64, p.out_start_ms) {
         return false;
     }
     let at = |ms: &mut i64| *ms = (glide + *ms as f64 / to_a).round() as i64;
@@ -2673,7 +2682,7 @@ mod tests {
     /// Only a measured seam at the same level and with the same spectrum identifies a continuous recording.
     #[test]
     fn album_seams_run_on_only_where_the_sound_carries_on() {
-        let edge = |db: f32, tilt: f32| Some(Edge { db, bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
+        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
         let with = |tail, head| (TrackAnalysis { tail, ..track(120.0) }, TrackAnalysis { head, ..track(120.0) });
         let cases = [
             (edge(-24.0, 2.0), edge(-21.0, 2.5), true),
@@ -2754,6 +2763,22 @@ mod tests {
             lands_on_swap(&p, &a, p.in_start_ms + (p.in_song_ms(swap_at(&p) as f64)).round() as i64);
             check_skip(&p, &a, &b, 240_000);
         }
+    }
+
+    #[test]
+    fn a_solo_glide_needs_music_through_the_entry() {
+        let b = track(110.0);
+        let mut a = track(128.0);
+        let make = |a: &TrackAnalysis| plan(Some(a), Some(&b), 240_000, 240_000, &dj());
+        let p = make(&a);
+        assert!(p.out_glide.is_some());
+        let mut tail = Edge { levels: vec![30; Edge::LEVELS], ..Edge::default() };
+        let landing = p.out_start_ms + p.out_song_ms(p.in_delay_ms as f64) as i64;
+        let from = ((landing - 180_000 - 1500) / Edge::LEVEL_MS) as usize;
+        tail.levels[from..].fill(72);
+        a.tail = Some(tail);
+        let replanned = make(&a);
+        assert!(replanned.out_glide.is_none() || replanned.out_start_ms != p.out_start_ms);
     }
 
     #[test]

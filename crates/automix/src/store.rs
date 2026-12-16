@@ -127,22 +127,33 @@ fn decode_beats(b: &[u8]) -> Vec<Beat> {
 /// Each edge holds its level, eight frequency bands and twelve pitch classes.
 const EDGE_FLOATS: usize = 1 + 8 + 12;
 
-/// Both edges as little-endian f32s, head then tail; empty when either was not measured.
+/// Both fingerprints as little-endian f32s, head then tail. Version 34
+/// appends two equally long level curves with their shared sample count.
+/// Keep the original prefix readable when the curves are missing or damaged.
 fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
     let (Some(h), Some(t)) = (&a.head, &a.tail) else { return Vec::new() };
     if [h, t].iter().any(|e| e.bands.len() != 8 || e.chroma.len() != 12) {
         return Vec::new();
     }
-    [h, t].into_iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().chain(&e.chroma).copied())).flat_map(f32::to_le_bytes).collect()
+    let mut bytes: Vec<u8> = [h, t].into_iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().chain(&e.chroma).copied())).flat_map(f32::to_le_bytes).collect();
+    let n = h.levels.len();
+    if (1..=Edge::LEVELS).contains(&n) && n == t.levels.len() {
+        bytes.extend((n as u16).to_le_bytes());
+        bytes.extend_from_slice(&h.levels);
+        bytes.extend_from_slice(&t.levels);
+    }
+    bytes
 }
 
 fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
-    if b.len() != 2 * EDGE_FLOATS * 4 {
-        return (None, None);
-    }
-    let v: Vec<f32> = b.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
-    let edge = |e: &[f32]| Some(Edge { db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec() });
-    (edge(&v[..EDGE_FLOATS]), edge(&v[EDGE_FLOATS..]))
+    let Some((fingerprints, curves)) = b.split_at_checked(2 * EDGE_FLOATS * 4) else { return (None, None) };
+    let (head, tail) = match curves {
+        &[lo, hi, ref data @ ..] if data.len() <= 2 * Edge::LEVELS && data.len() == 2 * u16::from_le_bytes([lo, hi]) as usize => data.split_at(data.len() / 2),
+        _ => (&[][..], &[][..]),
+    };
+    let v: Vec<f32> = fingerprints.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
+    let edge = |e: &[f32], levels: &[u8]| Some(Edge { db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec(), levels: levels.to_vec() });
+    (edge(&v[..EDGE_FLOATS], head), edge(&v[EDGE_FLOATS..], tail))
 }
 
 /// Stores a fresh classical analysis, keeping the Beat This! grids and "model has looked" marks of the stored row
@@ -307,7 +318,7 @@ mod tests {
             repeat8: (i == 1).then_some(0.5),
         };
         let beat = |i: i64| Beat { at_ms: 500 * i - 250, downbeat: i % 4 == 0, sure: i % 3 != 0 };
-        let edge = |db: f32| Edge { db, bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
+        let edge = |db: f32| Edge { db, levels: vec![(-db * 2.0) as u8; 300], bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
         let a = TrackAnalysis {
             song_id: "a".into(),
             analysis_version: crate::ANALYSIS_VERSION,
@@ -327,6 +338,15 @@ mod tests {
         assert_eq!((&got.head, &got.tail), (&a.head, &a.tail), "edges come back as measured");
         put(&c, &TrackAnalysis { song_id: "b".into(), head: None, ..a.clone() }).unwrap();
         assert_eq!(get(&c, "b").unwrap().map(|b| (b.head, b.tail)), Some((None, None)), "half measured is not measured");
+        let bytes = encode_edges(&a);
+        for prefix in [2 * EDGE_FLOATS * 4, bytes.len() - 1] {
+            let (h, t) = decode_edges(&bytes[..prefix]);
+            for (edge, original) in [(h, &a.head), (t, &a.tail)] {
+                let mut expected = original.clone().unwrap();
+                expected.levels.clear();
+                assert_eq!(edge, Some(expected), "old and truncated rows retain the fingerprint");
+            }
+        }
         // A row measured before bars kept their repeats: 24 bytes a bar, read as such.
         put(&c, &TrackAnalysis { analysis_version: REPEATS_FROM_VERSION - 1, ..a.clone() }).unwrap();
         let stored: Vec<u8> = c.query_row("SELECT intro_bars FROM track_analysis WHERE song_id = 'a'", [], |r| r.get(0)).unwrap();

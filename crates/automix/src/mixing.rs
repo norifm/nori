@@ -229,7 +229,7 @@ mod tests {
             in_high_pass: Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 }),
             in_low_pass: Some(Sweep { start_ms: 2_000, end_ms: 8_000, from_hz: 300.0, to_hz: 18_000.0 }),
             mid_dip: Some(MidDip { window: w(2_000, 6_000), db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }),
-            reverb: Some(Reverb { send: w(4_000, 8_000), decay_s: 3.0, wet_db: -6.0, fill_break: false, low_cut_hz: 250.0 }),
+            reverb: Some(Reverb { send: w(4_000, 8_000), decay_s: 3.0, wet_db: -6.0, phrase_db: None, fill_break: false, low_cut_hz: 250.0 }),
             ..nori()
         };
         let half = adopt(&fx, proposal(Proposed::EchoOut, 180_000, 4_000, 2_000, 1.0), 200_000, 200_000, 6.0).unwrap();

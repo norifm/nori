@@ -1184,6 +1184,9 @@ pub struct Edge {
     pub db: f32,
     pub bands: Vec<f32>,
     pub chroma: Vec<f32>,
+    /// Up to a minute from this end in playback order, half dB below
+    /// full scale per 200 ms. Empty on rows measured before version 34.
+    pub levels: Vec<u8>,
 }
 
 #[cfg(feature = "ffi")]

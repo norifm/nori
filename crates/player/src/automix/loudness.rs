@@ -3,6 +3,8 @@
 
 /// Block length for every level measurement.
 pub(crate) const BLOCK_MS: i64 = 100;
+/// Keep only the first and last minute of unweighted stereo level.
+const END_BLOCKS: usize = crate::types::Edge::LEVELS * (crate::types::Edge::LEVEL_MS / BLOCK_MS) as usize;
 /// Silence trim threshold, dBFS RMS.
 pub(crate) const SILENCE_DB: f64 = -55.0;
 /// MixRamp threshold relative to integrated loudness, dB.
@@ -81,6 +83,8 @@ pub struct Meter {
     n: usize,
     acc_k: f64,
     acc_raw: f64,
+    acc_side: f64,
+    stereo: Vec<f32>,
     /// Mean square per block, K-weighted.
     pub blocks_k: Vec<f32>,
     /// Mean square per block, unweighted.
@@ -96,15 +100,29 @@ impl Meter {
             n: 0,
             acc_k: 0.0,
             acc_raw: 0.0,
+            acc_side: 0.0,
+            stereo: Vec::with_capacity(2 * END_BLOCKS),
             blocks_k: Vec::with_capacity(expected_blocks),
             blocks_raw: Vec::with_capacity(expected_blocks),
         }
     }
 
     /// Mono samples in [-1, 1]; non-finite samples count as silence.
-    pub fn feed(&mut self, mut x: &[f32]) {
+    pub fn feed(&mut self, x: &[f32]) {
+        self.feed_stereo(x, &[]);
+    }
+
+    pub(super) fn feed_stereo(&mut self, mut x: &[f32], mut side: &[f32]) {
         while !x.is_empty() {
             let (part, rest) = x.split_at((self.block - self.n).min(x.len()));
+            if !side.is_empty() {
+                let (s, tail) = side.split_at(part.len());
+                let energy = sum_of_squares(s);
+                if energy.is_finite() {
+                    self.acc_side += energy;
+                }
+                side = tail;
+            }
             // Non-finite samples make the sum non-finite; only then are they cleaned one by one.
             let raw = sum_of_squares(part);
             if raw.is_finite() {
@@ -137,8 +155,16 @@ impl Meter {
             return;
         }
         self.blocks_k.push((self.acc_k / self.n as f64) as f32);
+        // Mean power of the two channels is mid power plus side power.
+        // Leave the mono measurements used for song cues and LUFS alone.
+        let power = ((self.acc_raw + self.acc_side) / self.n as f64) as f32;
+        if self.stereo.len() < 2 * END_BLOCKS {
+            self.stereo.push(power);
+        } else {
+            self.stereo[END_BLOCKS + self.blocks_raw.len() % END_BLOCKS] = power;
+        }
         self.blocks_raw.push((self.acc_raw / self.n as f64) as f32);
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
     }
 
     /// Closes a partial last block when at least a quarter full (a shorter one would read as a fade).
@@ -146,15 +172,25 @@ impl Meter {
         if self.n * 4 >= self.block {
             self.flush_block();
         }
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
+    }
+
+    /// Unwrap the final minute once, before taking the mono blocks.
+    pub(super) fn stereo_ends(&mut self) -> (&[f32], &[f32]) {
+        if self.blocks_raw.len() > 2 * END_BLOCKS {
+            self.stereo[END_BLOCKS..].rotate_left(self.blocks_raw.len() % END_BLOCKS);
+        }
+        let n = self.stereo.len().min(END_BLOCKS);
+        (&self.stereo[..n], &self.stereo[self.stereo.len() - n..])
     }
 
     /// Ready for the next song, keeping allocations.
     pub fn reset(&mut self) {
         self.k.state = [0.0; 5];
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
         self.blocks_k.clear();
         self.blocks_raw.clear();
+        self.stereo.clear();
     }
 }
 
@@ -304,6 +340,21 @@ pub fn mixramp(blocks_k: &[f32], lufs: f64) -> Option<(i64, i64)> {
 mod tests {
     use super::*;
     use ebur128::{EbuR128, Mode};
+
+    #[test]
+    fn the_last_minute_wraps_in_playback_order() {
+        let mut m = Meter::new(1000.0, 0);
+        for i in 0..(2 * END_BLOCKS + 17) {
+            m.feed(&[i as f32 / 2000.0; 100]);
+        }
+        m.finish();
+        let (head, tail) = m.stereo_ends();
+        assert_eq!((head.len(), tail.len()), (END_BLOCKS, END_BLOCKS));
+        for (i, &v) in head.iter().chain(tail).enumerate() {
+            let step = if i < END_BLOCKS { i } else { i + 17 };
+            assert!((v.sqrt() - step as f32 / 2000.0).abs() < 1e-6);
+        }
+    }
 
     fn meter(x: &[f32], rate: f64) -> Meter {
         let mut m = Meter::new(rate, 0);

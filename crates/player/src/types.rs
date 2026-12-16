@@ -98,6 +98,14 @@ pub struct Edge {
     pub db: f32,
     pub bands: Vec<f32>,
     pub chroma: Vec<f32>,
+    /// Up to a minute from this end in playback order, half dB below
+    /// full scale per 200 ms. Empty on rows measured before version 34.
+    pub levels: Vec<u8>,
+}
+
+impl Edge {
+    pub const LEVEL_MS: i64 = 200;
+    pub const LEVELS: usize = (60_000 / Self::LEVEL_MS) as usize;
 }
 
 /// A lead vocal in song time, with an exclusive end.
@@ -443,6 +451,9 @@ pub struct Reverb {
     /// A reverb wash keeps its planned accent over the send window.
     #[cfg_attr(feature = "serde", serde(default))]
     pub fill_break: bool,
+    /// Quieter of the two neighboring phrases in dBFS, when measured.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub phrase_db: Option<f32>,
 }
 
 /// Relative. The outgoing track's tempo, alone of the two: its speed goes from 1 to `to` linearly over `window`
