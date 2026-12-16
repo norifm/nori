@@ -2089,6 +2089,8 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let x = &d.list[k];
             Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
+        DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::PAIR_A_DEVICE, false)]),
+        DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::YOUR_DEVICES, false)]),
         DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&crate::text::jam_strip(listeners), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),

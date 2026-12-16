@@ -27,7 +27,11 @@ final class OutputPicker {
 final class DevicesSheet: Sheet {
     private let outputs = OutputPicker()
 
-    init() { super.init(Say.playOn) }
+    private let openPage: (UIViewController) -> Void
+    init(openPage: @escaping (UIViewController) -> Void) {
+        self.openPage = openPage
+        super.init(Say.playOn)
+    }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
@@ -62,6 +66,11 @@ final class DevicesSheet: Sheet {
                     checked: device["active"] as? Bool == true) { id.withCString { nori_ios_remote_pick($0) } }
             }
             add(Say.output, glyph: Glyph.output(OutputLook.now().glyph, 20), more: true, stays: true) { [weak self] in self?.outputs.show() }
+            let open = openPage
+            if SyncView.read().on {
+                add(Say.syncPair, glyph: Glyph.draw(Iconoir.plus, 20), more: true) { open(PairPage()) }
+            }
+            add(Say.yourDevices, glyph: Glyph.device(1, 20), more: true) { open(YourDevicesPage()) }
             add(Say.joinJam, glyph: Glyph.jam, more: true, stays: true) { [weak self] in
                 if let self { JamJoin.ask(from: self) }
             }

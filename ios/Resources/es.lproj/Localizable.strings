@@ -472,9 +472,6 @@
 "Replace certificate" = "Sustituir certificado";
 "Replaces user and password. OpenSubsonic servers only." = "Sustituye usuario y contraseña. Solo servidores OpenSubsonic.";
 "ReplayGain" = "ReplayGain";
-"Reset" = "Restablecer";
-"Reset pairing" = "Restablecer la vinculación";
-"Reset pairing?" = "¿Restablecer la vinculación?";
 "Restore" = "Restaurar";
 "Resume" = "Reanudar";
 "Rewind" = "Rebobinar";
@@ -663,6 +660,9 @@
 "US Dollar" = "Dólar estadounidense";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar favorito";
+"Unpair" = "Desvincular";
+"Unpair this device" = "Desvincular este dispositivo";
+"Unpair this device?" = "¿Desvincular este dispositivo?";
 "Up next" = "A continuación";
 "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.";
 "Use a sync server" = "Usar un servidor de sincronización";

@@ -877,7 +877,7 @@ export const W = localized({
   jamPeople: "People",
   jamEnd: "End Jam",
   jamLeave: "Leave Jam",
-  jamUnavailable: "Songs from this library don’t play on other devices, so it can’t host a jam.",
+  jamUnavailable: "This library can’t share audio with Jam guests.",
   jamWhoJoins: "Who can join",
   jamAnyone: "Anyone with the link",
   jamAskFirst: "Ask me first",
@@ -981,10 +981,10 @@ export const W = localized({
   syncMovedPair: "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.",
   syncMovedGroup: "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.",
   syncPair: "Pair a device",
-  syncReset: "Reset pairing",
-  syncResetTitle: "Reset pairing?",
+  syncReset: "Unpair this device",
+  syncResetTitle: "Unpair this device?",
   syncResetText: (lost: string[]) => t("Your other devices keep their data and stop syncing with this one.") + (lost.length ? "\n\n" + tf("A lost device keeps the sign-ins it had. Change the passwords of %1$s.", lost.join(", ")) : ""),
-  syncResetConfirm: "Reset",
+  syncResetConfirm: "Unpair",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);

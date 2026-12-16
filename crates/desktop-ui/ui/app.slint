@@ -8538,6 +8538,7 @@ component SettingLine inherits VerticalLayout {
 // music there; this player then shows and controls it. Under them the jam.
 component DevicesView inherits Rectangle {
     in property <[DeviceRow]> devices;
+    in property <bool> can-pair;
     // The devices plugins control (Android's card: the headphones, their noise modes, the way on to their
     // settings, which open in a dialog), which head the panel.
     in property <[SettingRow]> controls;
@@ -8594,6 +8595,17 @@ component DevicesView inherits Rectangle {
                             wrap: word-wrap;
                         }
                     }
+                }
+                PanelRule {}
+                if root.can-pair: PanelRow {
+                    icon: Icons.plus;
+                    title: L10n.t("Pair a device");
+                    clicked => { root.control-action("sync-pair"); }
+                }
+                PanelRow {
+                    icon: Icons.settings;
+                    title: L10n.t("Your devices");
+                    clicked => { root.control-action("your-devices"); }
                 }
                 // The jam: starting one, or the one on (its row opens it in the queue panel) and ending it.
                 if Jam.on || Jam.hosting || Jam.note != "": PanelRule {}
@@ -11880,6 +11892,7 @@ export component AppWindow inherits Window {
     // switch and address under it.
     in property <bool> setup-pair;
     in property <[SettingRow]> setup-pair-rows;
+    in property <bool> can-pair;
     in property <bool> setup-sync-on;
     callback setup-pair-device();
     // The online lookups' page: nothing to pick, so Continue is always on.
@@ -16080,8 +16093,12 @@ export component AppWindow inherits Window {
                     foot: sheet.foot;
                     devices: root.devices;
                     controls: root.device-controls;
+                    can-pair: root.can-pair;
                     control-chosen(name, i) => { root.setting-chosen(name, i); }
-                    control-action(name) => { root.setting-action(name); }
+                    control-action(name) => {
+                        if name == "your-devices" { root.inspector = Panel.none; }
+                        root.setting-action(name);
+                    }
                     pick(id) => { root.pick-device(id); }
                     open-jam => { root.inspector = Panel.queue; }
                     join-jam => { root.join-open = true; }
@@ -16881,8 +16898,12 @@ export component AppWindow inherits Window {
                 height: root.height - 64px - 40px;
                 devices: root.devices;
                 controls: root.device-controls;
+                can-pair: root.can-pair;
                 control-chosen(name, i) => { root.setting-chosen(name, i); }
-                control-action(name) => { root.setting-action(name); }
+                control-action(name) => {
+                    if name == "your-devices" { root.full-player = false; }
+                    root.setting-action(name);
+                }
                 pick(id) => { root.pick-device(id); }
                 open-jam => { root.full-panel = Panel.queue; }
                 join-jam => { root.join-open = true; }

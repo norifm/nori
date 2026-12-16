@@ -964,8 +964,8 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
         devices.push(info(if s.not_restored { words::PAIRING_NOT_RESTORED } else { words::NOT_PAIRED }, String::new()));
     }
     devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::PAIR_A_DEVICE.into(), enabled: p.sync, ..Default::default() });
-    if s.paired {
-        devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::RESET_PAIRING.into(), button: words::RESET.into(), enabled: true, ..Default::default() });
+    if s.paired && !s.devices.is_empty() {
+        devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::RESET_PAIRING.into(), button: words::UNPAIR.into(), enabled: true, ..Default::default() });
     }
     let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::INSTALLED_FROM_FILE.into() } else { String::new() })).collect();
     if s.needed.iter().any(|(_, from_file)| !from_file) {
@@ -2646,7 +2646,7 @@ mod tests {
         let paired = devices_page(&mine, group.clone());
         let lines: Vec<(String, String)> = paired.iter().map(|r| (r.1.clone(), r.2.clone())).collect();
         assert_eq!(lines[1..4], [("Desk".into(), "This computer · Connected".into()), ("Pixel 8".into(), "Online".into()), ("iPod".into(), "Seen 3 hours ago".into())]);
-        assert_eq!(titles(&paired)[4..], ["Pair a device", "Reset pairing", "SYNC SERVER", "Use a sync server", "Sync server address", "Keep an encrypted copy"]);
+        assert_eq!(titles(&paired)[4..], ["Pair a device", "Unpair this device", "SYNC SERVER", "Use a sync server", "Sync server address", "Keep an encrypted copy"]);
         assert_eq!(paired[8].2, "https://sync.example");
         assert!(paired[9].3, "the kept copy's switch says whether the group keeps one");
         let off = devices_page(&StoredPrefs { sync: false, ..Default::default() }, SyncFacts { state: nori_core::sync::SyncState::Idle, ..group });

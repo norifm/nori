@@ -6325,11 +6325,11 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
         for words in ["Your devices", "This computer isn't paired with another.", "Pair a device", "[ Pair ]", "SYNC SERVER", "Use a sync server", "Sync server address", "nori's own"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
-        assert!(!s.contains("Reset pairing") && !s.contains("Keep an encrypted copy"), "nothing of a group:\n{s}");
+        assert!(!s.contains("Unpair this device") && !s.contains("Keep an encrypted copy"), "nothing of a group:\n{s}");
         a.sync_shown(grouped());
         let s = draw(&mut a, 100, 40);
         dump(&format!("your-devices-{name}"), &s);
-        for words in ["Desk", "This computer · Connected", "Pixel 8", "Online", "iPod", "Seen 3 hours ago", "Reset pairing", "Keep an encrypted copy", "Only your devices can read it."] {
+        for words in ["Desk", "This computer · Connected", "Pixel 8", "Online", "iPod", "Seen 3 hours ago", "Unpair this device", "Keep an encrypted copy", "Only your devices can read it."] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
     }

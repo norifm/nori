@@ -9388,6 +9388,7 @@ impl App {
         self.title_bar();
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        ui.set_can_pair(prefs.sync);
         self.queue_settings_shown();
         self.devices_shown();
         self.profiles_shown();
@@ -11449,6 +11450,31 @@ pub(crate) mod tests {
         chord(&ui, &[Key::Shift], "C");
         chord(&ui, &[Key::Shift], "C");
         assert_eq!(ui.get_inspector(), Panel::None, "again closes it");
+    }
+
+    #[test]
+    fn device_picker_opens_pairing_and_management() {
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_view(View::Home);
+        ui.set_devices_on(true);
+        ui.set_can_pair(true);
+        ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let heard = actions.clone();
+        ui.on_setting_action(move |name| heard.borrow_mut().push(name.to_string()));
+        ui.show().unwrap();
+        ui.set_inspector(Panel::Devices);
+        settled(&ui);
+        shot(&ui, "player-devices");
+        click_last(&ui, "Pair a device");
+        click_last(&ui, "Your devices");
+        assert_eq!(ui.get_inspector(), Panel::None);
+        ui.set_inspector(Panel::Devices);
+        settled(&ui);
+        assert!(shown(&ui, "Your devices"));
+        ui.set_can_pair(false);
+        assert!(!shown(&ui, "Pair a device"));
+        assert_eq!(*actions.borrow(), ["sync-pair", "your-devices"]);
     }
 
     /// F1 opens the shortcuts sheet, its groups as the table has them, over the page; F1 or Escape closes it,

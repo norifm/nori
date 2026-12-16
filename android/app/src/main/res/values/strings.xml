@@ -449,7 +449,7 @@
     <string name="settings_hint_cast_original">No equalizer or AutoMix. The device must reach your server</string>
     <string name="settings_hint_remote_control">Remote control, play on another device, Jam, group session, listen together</string>
     <string name="settings_your_devices">Your devices</string>
-    <string name="settings_hint_your_devices">Pair a device, profile sync, reset pairing</string>
+    <string name="settings_hint_your_devices">Pair or unpair a device, sync profiles</string>
     <string name="settings_sync">Use a sync server</string>
     <string name="settings_hint_sync">Pairing, profile sync between your devices</string>
     <string name="settings_sync_server">Sync server address</string>

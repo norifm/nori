@@ -392,7 +392,7 @@
     <string name="settings_hint_cast_original">Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor</string>
     <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo, Jam, sesión en grupo, escuchar juntos</string>
     <string name="settings_your_devices">Tus dispositivos</string>
-    <string name="settings_hint_your_devices">Vincular un dispositivo, sincronizar perfiles, restablecer la vinculación</string>
+    <string name="settings_hint_your_devices">Vincular o desvincular un dispositivo, sincronizar perfiles</string>
     <string name="settings_sync">Usar un servidor de sincronización</string>
     <string name="settings_hint_sync">Vinculación y sincronización de perfiles entre tus dispositivos</string>
     <string name="settings_sync_server">Dirección del servidor de sincronización</string>

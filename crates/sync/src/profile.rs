@@ -29,7 +29,7 @@ pub enum Plays {
 
 impl Plays {
     pub fn plays(self, kind: &ServerKind) -> bool {
-        matches!((self, kind), (_, ServerKind::Subsonic) | (Plays::ServersAndPlugins, ServerKind::Plugin { .. } | ServerKind::Group))
+        matches!((self, kind), (_, ServerKind::Subsonic) | (Plays::ServersAndPlugins, ServerKind::Plugin { .. } | ServerKind::Group | ServerKind::Local))
     }
 }
 

@@ -67,13 +67,13 @@ enum Say {
     static var yourDevices: String { L("Your devices") }
     static var syncNotPaired: String { L("This iPod isn’t paired with another.") }
     static var syncPair: String { L("Pair a device") }
-    static var syncReset: String { L("Reset pairing") }
-    static var syncResetTitle: String { L("Reset pairing?") }
+    static var syncReset: String { L("Unpair this device") }
+    static var syncResetTitle: String { L("Unpair this device?") }
     static func syncResetText(_ lost: [String]) -> String {
         L("Your other devices keep their data and stop syncing with this one.")
             + (lost.isEmpty ? "" : "\n\n" + LF("A lost device keeps the sign-ins it had. Change the passwords of %@.", lost.joined(separator: ", ")))
     }
-    static var syncResetConfirm: String { L("Reset") }
+    static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
     static var syncSectionServer: String { L("Sync server") }
     static var syncOn: String { L("Use a sync server") }

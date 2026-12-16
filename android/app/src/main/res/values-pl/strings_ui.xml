@@ -1074,7 +1074,7 @@
     <string name="jam_asked">Poproszono gospodarza o „%1$s”</string>
     <string name="jam_asked_mark">Poproszono</string>
     <string name="jam_too_many">Masz tyle oczekujących utworów, ile pozwala Jam</string>
-    <string name="jam_unsupported">Utwory z tej biblioteki nie grają na innych urządzeniach, więc nie można tu zorganizować wspólnego słuchania.</string>
+    <string name="jam_unsupported">Ta biblioteka nie może udostępniać dźwięku gościom jamu.</string>
     <string name="jam_who_joins">Kto może dołączyć</string>
     <string name="jam_anyone">Każdy z linkiem</string>
     <string name="jam_ask_first">Najpierw zapytaj mnie</string>
@@ -1225,11 +1225,11 @@
     <string name="sync_moved_pair">Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.</string>
     <string name="sync_moved_group">Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu.</string>
     <string name="sync_pair">Sparuj urządzenie</string>
-    <string name="sync_reset">Zresetuj parowanie</string>
-    <string name="sync_reset_title">Zresetować parowanie?</string>
+    <string name="sync_reset">Odłącz to urządzenie</string>
+    <string name="sync_reset_title">Odłączyć to urządzenie?</string>
     <string name="sync_reset_text">Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.</string>
     <string name="sync_reset_lost">Zgubione urządzenie zachowuje swoje dane logowania. Zmień hasła do: %1$s.</string>
-    <string name="sync_reset_confirm">Resetuj</string>
+    <string name="sync_reset_confirm">Odłącz</string>
     <string name="sync_online">Online</string>
     <string name="sync_seen">Widziano %1$s</string>
     <string name="sync_section_devices">Urządzenia</string>

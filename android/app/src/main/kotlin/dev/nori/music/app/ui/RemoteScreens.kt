@@ -231,6 +231,20 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
                     hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
                 }
+                if (open) {
+                    val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
+                    val account by sync.view.collectAsStateWithLifecycle()
+                    GroupCard {
+                        if (account.read && account.on) SheetRow(say.syncPair, Iconoir.Plus, divider = true) {
+                            onDismiss()
+                            nav.go("pair-device")
+                        }
+                        SheetRow(words(R.string.settings_your_devices), Iconoir.Settings, divider = false) {
+                            onDismiss()
+                            nav.settingsGroup(dev.nori.music.app.vm.DEVICES)
+                        }
+                    }
+                }
                 // Plugins' rows for this phone's devices, after nori's own.
                 PluginDeviceSections(viewModel(), sound)
             }

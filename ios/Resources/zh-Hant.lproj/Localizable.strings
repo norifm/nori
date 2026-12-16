@@ -472,9 +472,6 @@
 "Replace certificate" = "更換憑證";
 "Replaces user and password. OpenSubsonic servers only." = "取代使用者名稱和密碼。僅限 OpenSubsonic 伺服器。";
 "ReplayGain" = "ReplayGain";
-"Reset" = "重設";
-"Reset pairing" = "重置配對";
-"Reset pairing?" = "重置配對？";
 "Restore" = "還原";
 "Resume" = "繼續";
 "Rewind" = "回顧";
@@ -663,6 +660,9 @@
 "US Dollar" = "美元";
 "Undo" = "復原";
 "Unfavorite" = "取消收藏";
+"Unpair" = "取消配對";
+"Unpair this device" = "取消配對此裝置";
+"Unpair this device?" = "取消配對此裝置？";
 "Up next" = "即將播放";
 "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "請更新每台裝置上的 nori。加入 Jam 請使用新連結。若要控制其他裝置上的播放，請在「你的裝置」中用配對碼配對。";
 "Use a sync server" = "使用同步伺服器";

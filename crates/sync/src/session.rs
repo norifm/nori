@@ -79,7 +79,12 @@ enum Said {
     /// Remote control's, for the devices with synced profile `profile` open; sync passes it on unread.
     Remote { profile: String, message: Value },
     /// The profile the device has open for remote control now, if any.
-    Opened { open: Option<Open> },
+    Opened {
+        open: Option<Open>,
+        /// Only a live change of profile can invite idle peers to follow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
+    },
     /// Open synced profile `profile` here: a device of the group picked this one for it.
     Switch { profile: String },
 }
@@ -177,6 +182,8 @@ pub enum RemoteHeard {
     Left { device: String },
     /// A device opened another profile for remote control, or none.
     Opened,
+    /// The sender moved from our shared profile to another one we can open here.
+    Follow { previous: String, local: String },
 }
 
 /// What a call did, for the client to carry out.
@@ -203,6 +210,8 @@ pub struct Session {
     new: bool,
     /// The profile open here for remote control, as the others are told.
     open: Option<Open>,
+    /// Remember the profile across the gap between detaching one remote and opening the next.
+    last_profile: Option<String>,
     on_server: OnServer,
     /// The kept copy was last too large to save.
     too_large: bool,
@@ -250,7 +259,7 @@ impl Session {
     }
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
-        Session { kept, store, connection: random(), sequence: Cell::new(0), peers: BTreeMap::new(), members: BTreeMap::new(), new, open: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
+        Session { kept, store, connection: random(), sequence: Cell::new(0), peers: BTreeMap::new(), members: BTreeMap::new(), new, open: None, last_profile: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
     }
 
     /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
@@ -365,15 +374,29 @@ impl Session {
         Card { device: self.group().device.clone(), name: self.group().name.clone(), plays: here.plays, version: VERSION, open: self.open.clone() }
     }
 
+    /// A switch requested by a peer must not invite the rest of the group to follow again.
+    pub(crate) fn following(&mut self) {
+        self.last_profile = None;
+    }
+
     /// `open` is the profile open here for remote control now: the others in the room hear of a change,
     /// those who come later from the hello.
-    pub(crate) fn opened(&mut self, relay: &dyn Relay, open: Option<Open>, in_room: bool) {
-        if self.open == open {
+    pub(crate) fn opened(&mut self, relay: &dyn Relay, open: Option<Open>, in_room: bool, attached: bool) {
+        if self.open == open && !attached {
             return;
         }
+        let previous = if let Some(o) = &open {
+            self.last_profile.replace(o.profile.clone()).filter(|id| id != &o.profile && attached)
+        } else {
+            if attached || !in_room {
+                self.last_profile = None;
+            }
+            None
+        };
+        if self.open == open { return }
         self.open = open;
         if in_room {
-            self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone() });
+            self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), previous });
         }
     }
 
@@ -734,8 +757,15 @@ impl Session {
                     out.remote.push(RemoteHeard::Said { device: card.device.clone(), profile, message });
                 }
             }
-            Said::Opened { open } => {
+            Said::Opened { open, previous } => {
                 if let Some(card) = self.members.get_mut(&from) {
+                    if let (Some(previous), Some(next)) = (previous, &open) {
+                        if let Some(local) = self.kept.book.local_of(&next.profile) {
+                            if previous != next.profile && servers.iter().any(|s| s.id == local && !s.sync_off && here.plays.plays(&s.kind)) {
+                                out.remote.push(RemoteHeard::Follow { previous, local: local.to_string() });
+                            }
+                        }
+                    }
                     card.open = open;
                     out.remote.push(RemoteHeard::Opened);
                 }

@@ -5,6 +5,9 @@
   // sync server: a browser cannot reach devices on its network itself). Under them the jam, as in
   // Android's devices sheet.
   import { remote } from "../state/remote.svelte";
+  import { sync } from "../state/sync.svelte";
+  import { ui } from "../state/ui.svelte";
+  import { go } from "../state/route.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import JamHost from "./JamHost.svelte";
@@ -13,6 +16,11 @@
 
   const d = $derived(remote.devices);
   $effect(() => void remote.read());
+  $effect(() => void sync.read());
+  function manage() {
+    ui.side = ui.pane = null;
+    go("devices");
+  }
 </script>
 
 <div class="devices" id="devices">
@@ -32,9 +40,21 @@
     {#if !d.list.length}<p class="sub">{W.devicesNone}</p>{/if}
     <JamHost />
   {/if}
+  {#if !remote.jam?.guest}
+    <div class="rows manage">
+      {#if sync.view?.on}
+        <PanelRow icon="plus" title={W.syncPair} onclick={() => (sync.pairing = true)} />
+      {/if}
+      <PanelRow icon="settings" title={W.yourDevices} onclick={manage} />
+    </div>
+  {/if}
 </div>
 
 <style>
+  .manage {
+    border-top: var(--hairline) solid var(--hair);
+    padding-top: 4px;
+  }
   .devices {
     display: flex;
     flex-direction: column;

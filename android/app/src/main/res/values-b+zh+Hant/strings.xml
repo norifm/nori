@@ -383,7 +383,7 @@
     <string name="settings_hint_cast_original">不使用等化器和 AutoMix。裝置必須能連到你的伺服器</string>
     <string name="settings_hint_remote_control">遙控、在其他裝置播放、Jam、群組工作階段、一起聽</string>
     <string name="settings_your_devices">你的裝置</string>
-    <string name="settings_hint_your_devices">配對裝置、同步設定檔、重置配對</string>
+    <string name="settings_hint_your_devices">配對或取消配對裝置、同步設定檔</string>
     <string name="settings_sync">使用同步伺服器</string>
     <string name="settings_hint_sync">裝置配對和設定檔同步</string>
     <string name="settings_sync_server">同步伺服器地址</string>

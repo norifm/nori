@@ -383,7 +383,7 @@
     <string name="settings_hint_cast_original">不使用均衡器和 AutoMix。设备必须能访问你的服务器</string>
     <string name="settings_hint_remote_control">遥控、在其他设备播放、Jam、群组会话、一起听</string>
     <string name="settings_your_devices">你的设备</string>
-    <string name="settings_hint_your_devices">配对设备、同步档案、重置配对</string>
+    <string name="settings_hint_your_devices">配对或取消配对设备、同步档案</string>
     <string name="settings_sync">使用同步服务器</string>
     <string name="settings_hint_sync">设备配对和档案同步</string>
     <string name="settings_sync_server">同步服务器地址</string>

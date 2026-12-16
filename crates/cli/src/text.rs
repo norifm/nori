@@ -2476,7 +2476,7 @@ pub fn jams_off() -> &'static str {
     tr("Jams are off: switch them on in Settings, under Other devices")
 }
 pub fn jam_unsupported() -> &'static str {
-    tr("Songs from this library don't play on other devices, so it can't host a jam.")
+    tr("This library can’t share audio with Jam guests.")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
@@ -2705,8 +2705,8 @@ pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static
 pub const YOUR_DEVICES: &str = "Your devices";
 pub const PAIR_A_DEVICE: &str = "Pair a device";
 pub const PAIR: &str = "Pair";
-pub const RESET_PAIRING: &str = "Reset pairing";
-pub const RESET: &str = "Reset";
+pub const RESET_PAIRING: &str = "Unpair this device";
+pub const UNPAIR: &str = "Unpair";
 pub const DEVICES: &str = "Devices";
 pub const SYNC_SERVER: &str = "Sync server";
 pub const USE_SYNC_SERVER: &str = "Use a sync server";
@@ -2898,7 +2898,7 @@ pub fn reset_pairing(signed_in: &[String]) -> (&'static str, Vec<String>) {
     if !signed_in.is_empty() {
         lines.push(format!("A lost device keeps the sign-ins it had. Change the passwords of {}.", signed_in.join(", ")));
     }
-    ("Reset pairing?", lines)
+    ("Unpair this device?", lines)
 }
 
 /// Asks before Sync this profile goes off on a profile that syncs.

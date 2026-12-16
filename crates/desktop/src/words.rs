@@ -1757,7 +1757,7 @@ pub fn nearby_jam(host: &str) -> String {
     tr("{host}'s jam").replace("{host}", host)
 }
 pub fn jam_unsupported() -> &'static str {
-    tr("Songs from this library don't play on other devices, so it can't host a jam.")
+    tr("This library can’t share audio with Jam guests.")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
@@ -2331,8 +2331,8 @@ pub fn support_every_month() -> &'static str {
 // (strings_ui.xml's sync_*), "this device" said as "this computer".
 pub const YOUR_DEVICES: &str = "Your devices";
 pub const PAIR_A_DEVICE: &str = "Pair a device";
-pub const RESET_PAIRING: &str = "Reset pairing";
-pub const RESET: &str = "Reset";
+pub const RESET_PAIRING: &str = "Unpair this device";
+pub const UNPAIR: &str = "Unpair";
 pub const DEVICES: &str = "Devices";
 pub const SYNC_SERVER: &str = "Sync server";
 pub const USE_SYNC_SERVER: &str = "Use a sync server";
@@ -2518,7 +2518,7 @@ pub fn reset_pairing(signed_in: &[String]) -> (&'static str, String) {
     if !signed_in.is_empty() {
         note.push_str(&format!("\n\nA lost device keeps the sign-ins it had. Change the passwords of {}.", signed_in.join(", ")));
     }
-    ("Reset pairing?", note)
+    ("Unpair this device?", note)
 }
 
 /// Asks before Sync this profile goes off on a profile that syncs.
@@ -2710,7 +2710,7 @@ mod tests {
         assert_eq!(leaves_group("Pixel 8", 2), "Pixel 8 will stop syncing with its 2 other devices.");
         assert_eq!(sync_event(&nori_core::sync::SyncEvent::NewDevice { name: "Pixel 8".into() }), "New device paired: Pixel 8");
         let (title, note) = reset_pairing(&["Home".into(), "Work".into(), "Tube".into()]);
-        assert_eq!(title, "Reset pairing?");
+        assert_eq!(title, "Unpair this device?");
         assert_eq!(note, "Your other devices keep their data and stop syncing with this one.\n\nA lost device keeps the sign-ins it had. Change the passwords of Home, Work, Tube.");
         assert_eq!(reset_pairing(&[]).1, "Your other devices keep their data and stop syncing with this one.", "no sign-in to change");
         assert_eq!(other_account(Some("Ann")), "This profile syncs with Ann. Sign in to that account.");

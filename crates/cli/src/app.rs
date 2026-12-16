@@ -1924,6 +1924,8 @@ pub enum DeviceRow {
     Jam,
     /// Joins someone's jam.
     Join,
+    Pair,
+    Manage,
     /// The way on to a controlled device's settings: its plugin's page.
     Settings(usize),
     /// A device a plugin controls, with its battery: index into [`Devices::controlled`].
@@ -1966,6 +1968,7 @@ impl Devices {
         if self.on {
             rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
             rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
+            rows.extend([DeviceRow::Pair, DeviceRow::Manage]);
             if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
                 rows.push(DeviceRow::Jam);
             }
@@ -7140,6 +7143,8 @@ impl App {
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
             Some(DeviceRow::Join) => self.join(),
+            Some(DeviceRow::Pair) if self.prefs.sync => self.pair_open(),
+            Some(DeviceRow::Pair | DeviceRow::Manage) => self.open_over_player(crate::settings_view::PluginPage::YourDevices),
             Some(DeviceRow::Plugin(c, r)) => match self.devices.plugin_row(c, r).and_then(|row| crate::settings_view::open_row(row, self.devices.sel.across())) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),

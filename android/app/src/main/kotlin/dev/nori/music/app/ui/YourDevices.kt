@@ -55,26 +55,23 @@ fun YourDevices(settings: SettingsViewModel) {
     LifecycleResumeEffect(vm) { vm.read(); onPauseOrDispose {} }
     if (!v.read) return
     SyncUpgradeNotice(vm)
-    if (v.on && !v.paired) {
+    if (!v.paired) {
         Text(say.syncNotPaired, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true)
+        PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
     } else {
         GroupLabel(say.syncSectionDevices)
         GroupCard(Modifier.testTag("your-devices")) {
             GroupRow(vm.name, subtitle = say.syncThisDevice, icon = Iconoir.SmartphoneDevice)
             val now = remember(v.devices) { System.currentTimeMillis() }
-            v.devices.forEach { d -> GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = Iconoir.Computer) }
-            GroupRow(say.syncPair, { nav.go("pair-device") }, Modifier.testTag("pair-device"), icon = Iconoir.Plus, divider = false)
+            v.devices.forEachIndexed { index, d -> GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = Iconoir.Computer, divider = v.on || index < v.devices.lastIndex) }
+            if (v.on) GroupRow(say.syncPair, { nav.go("pair-device") }, Modifier.testTag("pair-device"), icon = Iconoir.Plus, divider = false)
         }
     }
-    NeededPlugins(vm, v)
-    GroupLabel(say.syncSectionServer)
-    SyncServerCard(vm, v)
-    if (v.paired) {
+    if (v.paired && v.devices.isNotEmpty()) {
         val scope = rememberCoroutineScope()
         var resetting by remember { mutableStateOf<String?>(null) }
         GroupCard(Modifier.padding(top = 8.dp)) {
-            GroupRow(say.syncReset, { scope.launch { resetting = vm.resetNotice()?.let { (_, names) -> say.syncResetText(names) } } }, Modifier.testTag("reset-pairing"), divider = false)
+            GroupRow(say.syncReset, { scope.launch { resetting = vm.resetNotice()?.let { (_, names) -> say.syncResetText(names) } } }, Modifier.testTag("reset-pairing"), icon = Iconoir.LogOut, divider = false)
         }
         NoriDialog(resetting, { resetting = null }) { text ->
             AlertCard(
@@ -84,6 +81,9 @@ fun YourDevices(settings: SettingsViewModel) {
             )
         }
     }
+    NeededPlugins(vm, v)
+    GroupLabel(say.syncSectionServer)
+    SyncServerCard(vm, v)
 }
 
 /** Show only when the listener opens playback devices or sync settings. */

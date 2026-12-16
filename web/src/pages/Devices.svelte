@@ -43,19 +43,19 @@
       <div class="group-label">{W.syncSectionDevices}</div>
       <div class="group" id="your-devices">
         <div class="group-row"><Icon name="computer" /><span class="words"><span>{W.syncThisDevice}</span><span class="sub">{W.syncState(v.state, v.refused, v.retryMs)}</span></span></div>
-        {#each v.devices as d (d.name + d.lastMs)}
+        {#each v.devices as d}
           <div class="group-row"><Icon name="smartphone-device" /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span></div>
         {/each}
         <button class="group-row" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" /><span class="words">{W.syncPair}</span></button>
       </div>
     {/if}
-    <div class="group-label">{W.syncSectionServer}</div>
-    <SyncServer />
-    {#if v.paired}
+    {#if v.paired && v.devices.length}
       <div class="group reset">
-        <button class="group-row" id="reset-pairing" onclick={() => void askReset()}><span class="words">{W.syncReset}</span></button>
+        <button class="group-row" id="reset-pairing" onclick={() => void askReset()}><Icon name="log-out" /><span class="words">{W.syncReset}</span></button>
       </div>
     {/if}
+    <div class="group-label">{W.syncSectionServer}</div>
+    <SyncServer />
   {/if}
 </Page>
 

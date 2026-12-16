@@ -982,12 +982,23 @@ fn picking_a_playing_device_follows_its_profile_without_interrupting_it() {
         StoredPrefs { servers: p.servers.iter().cloned().chain([group]).collect(), ..p.clone() }
     });
     phone.group.as_ref().unwrap().0.settings_changed();
+    let host = Device::account(&relay, DeviceKind::Desktop, "Host");
+    host.queued(&["paused"]);
+    let _invite = opened(&host);
+    let hosting = &host.core.session.settings;
+    let original = hosting.with_prefs(|p| p.active_server_id.clone()).unwrap();
+    let idle = Device::account(&relay, DeviceKind::Desktop, "Idle");
+    let other = &idle.core.session.settings;
+    let destination = idle.until("group on idle device", |_| other.with_prefs(|p| p.servers.iter().find(|s| s.is_group()).map(|s| s.id.clone())).flatten());
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
-    desk.queued(&["parked"]);
+    desk.playing(&["parked"], 0);
     let settings = &desk.core.session.settings;
     let group = desk.until("synced group", |_| settings.with_prefs(|p| p.servers.iter().find(|s| s.is_group()).map(|s| s.id.clone())).flatten());
     phone.reopen(&relay, DeviceKind::Phone, "Phone", nori_core::settings::ServerKind::Group);
+    idle.until("idle device follows before playback", |_| other.with_prefs(|p| p.active_server_id == destination).filter(|yes| *yes));
     phone.playing(&["music"], 0);
+    host.until("host sees the phone elsewhere", |_| host.group.as_ref().unwrap().0.remote_elsewhere(&original).iter().any(|e| e.playing).then_some(()));
+    assert_eq!(hosting.with_prefs(|p| p.active_server_id.clone()).unwrap(), original);
     let sync = &desk.group.as_ref().unwrap().0;
     let here = settings.with_prefs(|p| p.active_server_id.clone()).unwrap();
     desk.until("playing elsewhere", |_| sync.remote_elsewhere(&here).iter().any(|e| e.playing).then_some(()));

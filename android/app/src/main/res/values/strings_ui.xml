@@ -1091,7 +1091,7 @@
     <string name="jam_asked">Asked the host for “%1$s”</string>
     <string name="jam_asked_mark">Asked</string>
     <string name="jam_too_many">You have as many songs waiting as a Jam allows</string>
-    <string name="jam_unsupported">Songs from this library don’t play on other devices, so it can’t host a jam.</string>
+    <string name="jam_unsupported">This library can’t share audio with Jam guests.</string>
     <string name="jam_who_joins">Who can join</string>
     <string name="jam_anyone">Anyone with the link</string>
     <string name="jam_ask_first">Ask me first</string>
@@ -1242,11 +1242,11 @@
     <string name="sync_moved_pair">Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.</string>
     <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.</string>
     <string name="sync_pair">Pair a device</string>
-    <string name="sync_reset">Reset pairing</string>
-    <string name="sync_reset_title">Reset pairing?</string>
+    <string name="sync_reset">Unpair this device</string>
+    <string name="sync_reset_title">Unpair this device?</string>
     <string name="sync_reset_text">Your other devices keep their data and stop syncing with this one.</string>
     <string name="sync_reset_lost">A lost device keeps the sign-ins it had. Change the passwords of %1$s.</string>
-    <string name="sync_reset_confirm">Reset</string>
+    <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
     <string name="sync_seen">Seen %1$s</string>
     <string name="sync_section_devices">Devices</string>

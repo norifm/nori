@@ -3009,7 +3009,6 @@
     "Offline": "Offline",
     "Only guests on your network can listen: these songs play through this device. Others can still ask for songs.": "Słuchać mogą tylko goście w twojej sieci: te utwory grają przez to urządzenie. Pozostali nadal mogą prosić o utwory.",
     "Only your devices can read it.": "Mogą ją odczytać tylko Twoje urządzenia.",
-    "Pair a device, profile sync, reset pairing": "Parowanie urządzenia, synchronizacja profili, resetowanie parowania",
     "Paired": "Sparowano",
     "Pairing link": "Link parowania",
     "Pairing wasn’t restored.": "Parowanie nie zostało przywrócone.",
@@ -3026,8 +3025,6 @@
     "Point the camera at the code on your other device.": "Skieruj aparat na kod na drugim urządzeniu.",
     "Reaching the sync server…": "Łączenie z serwerem synchronizacji…",
     "Remove there": "Usuń tam",
-    "Reset pairing": "Zresetuj parowanie",
-    "Reset pairing?": "Zresetować parowanie?",
     "Scan a code": "Zeskanuj kod",
     "Seen %1$s": "Widziano %1$s",
     "Seen %lld days ago": "Widziano %lld dni temu",
@@ -3042,8 +3039,6 @@
     "Show this iPod’s code": "Pokaż kod tego iPoda",
     "Show to people nearby": "Pokaż osobom w pobliżu",
     "Skipped here": "Pominięty tutaj",
-    "Songs from this library don't play on other devices, so it can't host a jam.": "Utwory z tej biblioteki nie grają na innych urządzeniach, więc nie można tu zorganizować wspólnego słuchania.",
-    "Songs from this library don’t play on other devices, so it can’t host a jam.": "Utwory z tej biblioteki nie grają na innych urządzeniach, więc nie można tu zorganizować wspólnego słuchania.",
     "Stop syncing %1$s?": "Przestać synchronizować %1$s?",
     "Stop syncing %@?": "Przestać synchronizować %@?",
     "Sync just kept one device's change: take the other, or restore the profile removed": "Synchronizacja zachowała zmianę jednego urządzenia: weź drugą albo przywróć usunięty profil",
@@ -3107,6 +3102,11 @@
     "f  Ask me first: {value}": "f  Najpierw zapytaj mnie: {value}",
     "Jams and device sync have changed": "Zmiany w Jamach i synchronizacji urządzeń",
     "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.": "Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.",
-    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu."
+    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu.",
+    "Pair or unpair a device, sync profiles": "Parowanie i odłączanie urządzeń, synchronizacja profili",
+    "Unpair this device": "Odłącz to urządzenie",
+    "Unpair this device?": "Odłączyć to urządzenie?",
+    "This library can’t share audio with Jam guests.": "Ta biblioteka nie może udostępniać dźwięku gościom jamu.",
+    "Unpair": "Odłącz"
   }
 }

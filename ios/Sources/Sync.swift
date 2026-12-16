@@ -137,10 +137,10 @@ final class YourDevicesPage: CardsPage {
             alone.text = Say.syncNotPaired
             views += [inset(alone), GroupCard([pairRow])]
         }
-        views += [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
-        if v.paired {
+        if v.paired && !v.devices.isEmpty {
             views.append(GroupCard([GroupRow(Say.syncReset) { [weak self] in self?.reset() }]))
         }
+        views += [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
         set(views)
     }
 

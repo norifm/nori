@@ -410,7 +410,7 @@
     <string name="settings_hint_cast_original">Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera</string>
     <string name="settings_hint_remote_control">Pilot, graj na innym urządzeniu, Jam, wspólna sesja, słuchajcie razem</string>
     <string name="settings_your_devices">Twoje urządzenia</string>
-    <string name="settings_hint_your_devices">Parowanie urządzenia, synchronizacja profili, resetowanie parowania</string>
+    <string name="settings_hint_your_devices">Parowanie i odłączanie urządzeń, synchronizacja profili</string>
     <string name="settings_sync">Użyj serwera synchronizacji</string>
     <string name="settings_hint_sync">Parowanie, synchronizacja profili między Twoimi urządzeniami</string>
     <string name="settings_sync_server">Adres serwera synchronizacji</string>

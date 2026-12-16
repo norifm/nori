@@ -788,7 +788,7 @@ impl Runner {
                 let servers = settings.current().map(|p| p.servers).unwrap_or_default();
                 let names: Vec<String> = notice.signed_in.iter().filter_map(|id| servers.iter().find(|p| p.id == *id)).map(|p| nori_core::settings::label(&p.name, &p.url)).collect();
                 let (title, lines) = crate::text::reset_pairing(&names);
-                app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::RESET.into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
+                app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::UNPAIR.into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
                 return;
             }
             C::Reset => s.reset(),

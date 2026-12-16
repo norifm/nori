@@ -991,8 +991,8 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
         devices.push(info(if s.not_restored { text::PAIRING_NOT_RESTORED } else { text::NOT_PAIRED }, String::new()));
     }
     devices.push(Row::Action { title: text::PAIR_A_DEVICE.into(), detail: String::new(), button: text::PAIR.into(), enabled: p.sync, action: Act::PairDevice });
-    if s.paired {
-        devices.push(Row::Action { title: text::RESET_PAIRING.into(), detail: String::new(), button: text::RESET.into(), enabled: true, action: Act::ResetPairing });
+    if s.paired && !s.devices.is_empty() {
+        devices.push(Row::Action { title: text::RESET_PAIRING.into(), detail: String::new(), button: text::UNPAIR.into(), enabled: true, action: Act::ResetPairing });
     }
     let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { text::INSTALLED_FROM_FILE.into() } else { String::new() })).collect();
     match (s.installing, s.needed.iter().any(|(_, from_file)| !from_file)) {

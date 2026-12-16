@@ -253,7 +253,7 @@ are. The server passes a sender's frames in order, so a device takes a member's 
 drops the message when one is missing; a later message comes whole again. A message taken in parts is
 at most 4 MiB, what the server passes from one device in a minute.
 
-`Session::reset` is Reset pairing: the device says goodbye, makes a new key and starts a group of its
+`Session::reset` is Unpair this device: the device says goodbye, makes a new key and starts a group of its
 own. Its profiles and their sync stay. `reset_notice` gives the confirmation its data: how many devices
 stop syncing with this one, and which profiles' sign-ins they hold.
 
@@ -412,22 +412,36 @@ heard there is gone. Keyed, the LAN door admits and announces by the new key.
 `Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may
 be heard before its predecessor's last word, and the older word then counts for nothing.
 
-So a profile that does not sync is offered no device, and neither are local files profiles, which never
-sync. A device that cannot play a profile never opens it. A profile that synced without its sign-in plays
-there without an account, and its remote control works all the same.
+Only synced profiles have a shared identity. In a group, queue entries and cover requests name the
+member by that identity. The receiver maps it to its own profile ID before looking up the item. Two
+servers can give unrelated songs the same ID. A transfer with an unknown source must fail before
+the sender pauses.
 
-### A device with another profile open
+### Following a profile change
 
-Each device tells the group room which synced profile its remote control has open, with the remote's own
-card (`Said::Opened`, also in its proof). A message goes only when that changes, so switching profiles
-costs one. `Syncing::remote_elsewhere` lists the devices in the room that play the profile but have
-another one open. `Remote::devices` lists them after the others, with `RemoteDevice::elsewhere`.
+A live profile change carries the previous sync identity in `Said::Opened`. Idle devices on the
+same profile follow it automatically if they can open the destination. A device that is playing,
+controlling active playback, transferring music or hosting a Jam stays where it is. Opening a profile
+in response does not broadcast another invitation. Reconnecting and joining only exchange the
+current profile, so a returning device cannot change the others' selection.
 
-Picking such a device (`Remote::pick`), or handing it the music (`Remote::hand_over`), first asks it to
-open the profile (`Syncing::remote_switch`, `Said::Switch`). There, sync makes it the profile in use and
-tells the client as `ActiveProfile::Switched`, which opens it as for any change sync makes. When the
-device's remote says it is there, the pick or the hand-over goes on. A device that takes more than 20
-seconds is handed nothing (`SWITCH_WAIT_US`).
+A device on a different profile advertises when playback starts and stops. Selecting a playing
+device opens its profile here. Selecting an idle device or handing off to it asks it to open our
+profile first (`Said::Switch`). In both directions `ActiveProfile::Switched` tells the client to
+reopen the profile. The handoff waits up to 20 seconds for its remote to appear (`SWITCH_WAIT_US`).
+
+### Local files on another device
+
+On Android and desktop, keep the owning app open on the same local files profile or synced group,
+with remote control enabled on both devices. Imported local profiles browse the owner's index
+over the local network. Folder paths stay on the owner. Requests identify indexed items and the
+owner checks the active profile and pairing. A key derived from the group key authenticates and
+encrypts the requests and responses. Playback reads seekable 256 KiB blocks directly from the owner.
+The relay never carries those audio blocks.
+
+Local artwork uses opaque IDs. A paired device fetches a thumbnail over the same connection.
+A Jam guest can request it through the encrypted room. The host encodes at most 24 KiB per
+thumbnail and never accepts a path from the guest.
 
 ### The quiet rule
 
@@ -685,7 +699,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | Stopping a pairing | `pair_cancel` |
 | The device list | `devices` |
 | The kept copy switch | `keeps_copy`, `keep_copy` |
-| Reset pairing | `reset_notice`, then `reset` |
+| Unpair this device | `reset_notice`, then `reset` |
 | Merge offers | `offers`, `merge`, `keep_apart` |
 | Sync this profile | `synced`, `sync_off` |
 | A sign-in to a profile | `Client::synced_sign_in` |

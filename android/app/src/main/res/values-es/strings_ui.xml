@@ -1032,7 +1032,7 @@
     <string name="jam_asked">Se pidió «%1$s» al anfitrión</string>
     <string name="jam_asked_mark">Pedida</string>
     <string name="jam_too_many">Tienes tantas canciones pendientes como permite una Jam</string>
-    <string name="jam_unsupported">Las canciones de esta biblioteca no se reproducen en otros dispositivos, así que no puede organizar un Jam.</string>
+    <string name="jam_unsupported">Esta biblioteca no puede compartir audio con los invitados de la Jam.</string>
     <string name="jam_who_joins">Quién puede unirse</string>
     <string name="jam_anyone">Cualquiera con el enlace</string>
     <string name="jam_ask_first">Preguntarme antes</string>
@@ -1181,11 +1181,11 @@
     <string name="sync_moved_pair">Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.</string>
     <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v2.</string>
     <string name="sync_pair">Vincular un dispositivo</string>
-    <string name="sync_reset">Restablecer la vinculación</string>
-    <string name="sync_reset_title">¿Restablecer la vinculación?</string>
+    <string name="sync_reset">Desvincular este dispositivo</string>
+    <string name="sync_reset_title">¿Desvincular este dispositivo?</string>
     <string name="sync_reset_text">Tus otros dispositivos conservan sus datos y dejan de sincronizarse con este.</string>
     <string name="sync_reset_lost">Un dispositivo perdido conserva sus inicios de sesión. Cambia las contraseñas de %1$s.</string>
-    <string name="sync_reset_confirm">Restablecer</string>
+    <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
     <string name="sync_seen">Visto %1$s</string>
     <string name="sync_section_devices">Dispositivos</string>

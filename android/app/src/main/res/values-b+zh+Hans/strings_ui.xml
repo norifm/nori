@@ -1011,7 +1011,7 @@
     <string name="jam_asked">已向主持人点播“%1$s”</string>
     <string name="jam_asked_mark">已点播</string>
     <string name="jam_too_many">你的待播点歌已达 Jam 上限</string>
-    <string name="jam_unsupported">其他设备无法播放此音乐库的歌曲，因此无法发起 Jam。</string>
+    <string name="jam_unsupported">此音乐库无法与 Jam 访客共享音频。</string>
     <string name="jam_who_joins">谁能加入</string>
     <string name="jam_anyone">任何有链接的人</string>
     <string name="jam_ask_first">先征得我同意</string>
@@ -1159,11 +1159,11 @@
     <string name="sync_moved_pair">请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。</string>
     <string name="sync_moved_group">设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v2 协议的版本。</string>
     <string name="sync_pair">配对设备</string>
-    <string name="sync_reset">重置配对</string>
-    <string name="sync_reset_title">重置配对？</string>
+    <string name="sync_reset">取消配对此设备</string>
+    <string name="sync_reset_title">取消配对此设备？</string>
     <string name="sync_reset_text">你的其他设备将保留数据并停止与本设备同步。</string>
     <string name="sync_reset_lost">丢失的设备仍保留登录信息。请更改 %1$s 的密码。</string>
-    <string name="sync_reset_confirm">重置</string>
+    <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
     <string name="sync_seen">上次在线：%1$s</string>
     <string name="sync_section_devices">设备</string>
