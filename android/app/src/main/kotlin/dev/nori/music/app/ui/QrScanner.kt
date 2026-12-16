@@ -1,5 +1,10 @@
 package dev.nori.music.app.ui
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.PersistableBundle
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +30,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.nori.music.remote.QrCamera
+
+/** Keep pairing codes and jam keys out of clipboard labels and system previews. */
+internal fun Context.copyPrivateLink(link: String, copied: String) {
+    val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+    val clip = ClipData.newPlainText(null, link)
+    clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+    clipboard.setPrimaryClip(clip)
+    // Android 13 and later show the copy themselves.
+    if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(this, copied, android.widget.Toast.LENGTH_SHORT).show()
+}
 
 /**
  * The back camera's picture, upright, each frame read for a QR code: [onFound] hears every text read. The

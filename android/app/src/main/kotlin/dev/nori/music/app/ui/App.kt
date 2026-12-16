@@ -339,7 +339,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             label = "session",
         ) { (loggedIn, _, guest, kind, unopened) ->
         if (!loggedIn) {
-            WelcomePages(settings)
+            WelcomePages(settings, launchRoute)
             return@Crossfade
         }
         unopened?.let {

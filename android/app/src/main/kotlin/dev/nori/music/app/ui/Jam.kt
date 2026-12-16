@@ -323,10 +323,7 @@ internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
         )
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(10.dp)) {
             PillButton(words(R.string.jam_copy_link), Iconoir.Copy, {
-                val clip = context.getSystemService(android.content.ClipboardManager::class.java)
-                clip?.setPrimaryClip(android.content.ClipData.newPlainText(link, link))
-                // Android 13 and later show the copy themselves.
-                if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, copied, android.widget.Toast.LENGTH_SHORT).show()
+                context.copyPrivateLink(link, copied)
             }, Modifier.weight(1f), prominent = true)
             PillButton(words(R.string.jam_share), Iconoir.ShareIos, {
                 val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, link)

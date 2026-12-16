@@ -13,7 +13,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | File | What it holds |
 |---|---|
 | `room.rs` | The server as the crate sees it: the `Relay` trait, what the server says (`Heard`), refusals |
-| `wire.rs` | The protocol's frames, close codes and room addresses, version 1 |
+| `wire.rs` | The protocol's frames, close codes and room addresses, version 2 |
 | `link.rs` | A `Relay` to a real server over the platform's WebSockets (`Link`, `Sockets`) |
 | `syncing.rs` | A device's life with its server, the API every client calls (`Syncing`, `SyncClient`) |
 | `presence.rs` | When a device holds its connection, and how its keep-alives go |
@@ -222,8 +222,9 @@ Android NsdManager (`sync/NsdNearby.kt`), and the iPod Bonjour (`Devices.swift`,
 `app_kv` table under `syncGroup`, beside the saved profiles and their sign-ins. It has the same
 protection as they do: the app's own storage on each platform.
 
-A backup never holds it. `nori-backup` notes only whether the device was paired. A restore on a device
-that is not paired answers `pairing_not_restored`, and the client offers **Pair a device**.
+Nori's backup includes only the pairing status. After restoring to an unpaired device, the client
+offers **Pair a device**. Android excludes the database and its SQLite sidecars from automatic
+backups and device transfers. Use Nori's backup to move settings to a new phone.
 
 The group holds the key, the server, this device's id and name, and the kept copy's choice. It also
 lists the devices it saw, with when each was last seen. A device names itself, so the list informs and does not prove.
@@ -237,7 +238,7 @@ commands. Directed messages name their recipient and every message carries an in
 number. A duplicate, an older sequence or a message from a previous connection is ignored.
 
 This is version 2 of the encrypted group messages. Both devices need it for live sync. The relay
-protocol and kept copy remain compatible with version 1. Direct LAN profile exchanges accept
+protocol also requires version 2. Upgrade the sync relay and clients together. Direct LAN profile exchanges accept
 only greetings and profile changes. They use the profile merge rules to handle duplicates.
 
 The group key proves membership. Any paired device can speak for another and read the group's
@@ -329,8 +330,11 @@ syncs without its sign-in, and each device keeps its own. After a sign-in, the c
 | `OtherAccount { name }` | Another account than the profile's, which is `name` |
 | `Unchecked` | The provider names no account, such as a plugin built before `account` |
 
-`synced_sign_in` signs another account out again at once. An unchecked sign-in stays, and the profile's
-account stays unknown.
+`synced_sign_in` signs another account out again at once. If two offline devices first sign in with
+different accounts, the losing profile stays on that device with sync off, preserving its downloads
+and plugin session. This also protects a local plugin session that predates pairing when its
+provider has yet to confirm which account it holds. The synced account gets a fresh local profile ID and requires its own sign-in.
+An unchecked sign-in stays when the provider gives no account ID.
 
 ### Plugins a profile needs
 
@@ -348,9 +352,8 @@ which play servers only (`Plays::Servers`). They list a plugin's profile, which 
 `ProfileWait::NoPlugins`. A sign-in that is not copied stays on its device, and the account check above
 holds everywhere.
 
-A client certificate is a file on its device. When another device moves a profile to another server,
-this device drops its certificate for the profile, which was made for the server before, and tells its
-user to choose one again (`SyncEvent::CertificateDropped`).
+A client certificate is a file on its device. When another device changes the primary or secondary
+server address, this device drops the profile's certificate and asks the user to choose one again (`SyncEvent::CertificateDropped`).
 
 ### The kept copy
 
@@ -367,8 +370,13 @@ requests its deletion.
 Turning the choice off deletes the copy and leaves the server's off marker, so a device that has not
 heard yet cannot save one back. A device reads the copy when it joins with the choice off too: a copy
 still there, whose own choice is not newer, was turned off where the server never heard, and the device
-deletes it. Turning it on again saves over the marker. The choice syncs like a
-profile, and the newer choice wins. A copy larger than the server takes (1 MiB by default, `COPY_BYTES`)
+deletes it. Only an explicit request to turn the copy back on can replace the marker.
+The relay returns the opt-out marker on a read. A peer’s request against a different marker
+cannot clear it. The device remembers it across restarts and
+shows the switch off. Turning the switch on names that exact marker, or the hash of the off
+choice’s counter and device ID if the relay is unreachable. The choice survives disconnects. A retry cannot replace a later opt-out, even if an earlier
+save succeeded and its reply was lost. The choice syncs like a profile, and the newer choice wins.
+A copy larger than the server takes (1 MiB by default, `COPY_BYTES`)
 is not saved, and the device tells its user once (`SyncEvent::CopyTooLarge`).
 
 ## Remote control

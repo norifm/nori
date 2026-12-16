@@ -36,6 +36,7 @@ data class SyncView(
     val on: Boolean = true,
     /** The `syncServer` setting; empty for nori's own. */
     val server: String = "",
+    val groupOrigin: String? = null,
     val state: SyncState = SyncState.Idle,
     val pairing: PairingView = PairingView.Idle,
     /** The group's other devices, in the core's order: those in the room first, then the most recently seen. */
@@ -143,7 +144,6 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     private var shown: PairingView.Code? = null
     private val _step = MutableStateFlow<PairStep>(PairStep.Idle)
     val step: StateFlow<PairStep> = _step.asStateFlow()
-    private var opened = false
 
     private val _moved = MutableStateFlow<dev.nori.music.ffi.MovedNotice?>(null)
     /** The notice Your devices shows once after the update that left octo-fiesta's relay. */
@@ -165,7 +165,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             val p = nori.settings.value
             val next = sync.call { s ->
                 SyncView(
-                    read = true, on = p.sync, server = p.syncServer.orEmpty(), state = s.state(), pairing = s.pairing(), devices = s.devices(),
+                    read = true, on = p.sync, server = p.syncServer.orEmpty(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = s.devices(),
                     keepsCopy = s.keepsCopy(), offers = s.offers(), synced = p.servers.map { it.id }.filter(s::synced).toSet(),
                     needed = s.neededPlugins(), installing = _view.value.installing,
                 )
@@ -206,20 +206,25 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
      * The pairing screen opened: it takes up a pairing under way or a code opened from outside the app,
      * or a device in no group shows its code at once, once the core has said where it stands.
      */
-    fun opened() {
-        if (opened) return
-        opened = true
-        viewModelScope.launch {
-            val v = view.first { it.read }
-            sync.offered.value?.let { link ->
-                sync.offered.value = null
-                take(link, Came.LINK)
-                return@launch
+    suspend fun opened() {
+        val v = view.first { it.read }
+        var first = true
+        sync.offered.collect { link ->
+            if (link != null) {
+                if (sync.offered.compareAndSet(link, null)) take(link, Came.LINK)
+            } else if (first && _role.value == null) {
+                _role.value = pairRole(v.pairing)
+                if (_role.value == null && showsCodeAtOnce(v)) showCode() else read()
             }
-            if (_role.value != null) return@launch
-            _role.value = pairRole(v.pairing)
-            if (_role.value == null && showsCodeAtOnce(v)) showCode() else read()
+            first = false
         }
+    }
+
+    fun closePairing() {
+        _role.value = null
+        shown = null
+        _step.value = PairStep.Idle
+        sync.post { it.pairCancel() }
     }
 
     /** The `sync` setting: off, nothing connects; on, sync starts again if this device is paired. */
@@ -257,7 +262,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     fun look(on: Boolean) = sync.look(on)
 
     /** Yes to the confirmation; [keepCopy] answers the first pairing's question. */
-    fun confirm(keepCopy: Boolean) = act { it.pairConfirm(keepCopy) }
+    fun confirm(displayed: Confirmation, keepCopy: Boolean) = act { it.pairConfirmDisplayed(displayed, keepCopy) }
 
     /** Yes to joining the group whose device took this one's code. */
     fun join() = act { it.pairJoin() }

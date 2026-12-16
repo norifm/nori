@@ -109,7 +109,8 @@ private fun MovedNotice(notice: dev.nori.music.ffi.MovedNotice, onClose: () -> U
 @Composable
 fun SyncServerCard(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) {
     GroupCard {
-        Toggle(say.syncOn, say.syncState(v.state), v.on, key = settingKey(say.syncOn)) { vm.setOn(it) }
+        val status = listOfNotNull(say.syncState(v.state), v.groupOrigin).joinToString(" · ")
+        Toggle(say.syncOn, status, v.on, key = settingKey(say.syncOn)) { vm.setOn(it) }
         var address by remember(v.server) { mutableStateOf(v.server) }
         val typed by androidx.compose.runtime.rememberUpdatedState(address)
         androidx.compose.runtime.DisposableEffect(vm) { onDispose { vm.setServer(typed) } }
@@ -182,7 +183,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             else -> {}
         }
     }
-    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm::confirm, vm::cancelPairing) }
+    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
     (step as? PairStep.Join)?.let { j -> JoinQuestion(j, vm::join, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
@@ -211,8 +212,10 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
                     GroupRow(say.syncPaste, { taking = Came.LINK }, Modifier.testTag("paste-link"), icon = Iconoir.Copy, divider = false)
                 }
             }
-            if (step == PairStep.Starting && role == PairRole.TAKES) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            (step as? PairStep.Waiting)?.takeIf { role == PairRole.TAKES }?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (role == PairRole.TAKES) {
+            if (step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            (step as? PairStep.Waiting)?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         refused?.let { r ->
             Text(say.pairingRefused(r), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-refused"), color = MaterialTheme.colorScheme.error)
@@ -271,9 +274,7 @@ private fun JoinQuestion(j: PairStep.Join, onJoin: () -> Unit, onCancel: () -> U
 private fun CopyLink(link: String, modifier: Modifier) {
     val context = LocalContext.current
     PillButton(say.syncCopyLink, Iconoir.Copy, {
-        context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText(say.syncLink, link))
-        // Android 13 and later show the copy themselves.
-        if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, say.syncCopyLink, android.widget.Toast.LENGTH_SHORT).show()
+        context.copyPrivateLink(link, say.syncCopyLink)
     }, modifier.fillMaxWidth().testTag("copy-link"), prominent = true)
 }
 
@@ -342,11 +343,11 @@ internal fun Paste(w: ScanWords, prefill: String = "", takes: (String) -> Boolea
  */
 @Composable
 private fun PairConfirmation(c: Confirmation, onPair: (Boolean) -> Unit, onCancel: () -> Unit) {
-    var keep by remember(c) { mutableStateOf(true) }
+    var keep by rememberSaveable(c.words) { mutableStateOf(true) }
     val scheme = MaterialTheme.colorScheme
     NoriDialog(c, onCancel) {
         AlertCard(
-            title = { Text(say.syncConfirmTitle(c.name, c.profiles.toInt()), Modifier.testTag("pair-confirm-title")) },
+            title = { Text(if (c.profiles == 0u) "${say.syncPair} · ${c.name}" else say.syncConfirmTitle(c.name, c.profiles.toInt()), Modifier.testTag("pair-confirm-title")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Words(c.words, Modifier.fillMaxWidth())
