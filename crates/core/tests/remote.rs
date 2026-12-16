@@ -684,6 +684,113 @@ impl Device {
     }
 }
 
+impl Device {
+    fn reopen(&mut self, relay: &Arc<Relay>, kind: DeviceKind, name: &str, profile: nori_core::settings::ServerKind) -> Vec<String> {
+        stop(self);
+        let settings = &self.core.session.settings;
+        let servers = settings.with_prefs(|p| p.servers.clone()).unwrap();
+        let group = servers.iter().find(|s| s.kind == profile).unwrap();
+        settings.change(|p| StoredPrefs { active_server_id: group.id.clone(), ..p.clone() });
+        let core = Core::new(String::new(), group.id.clone(), queue(settings.clone())).unwrap();
+        let kinds = nori_core::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        core.use_kinds(kinds);
+        core.configure_profile(group.clone()).unwrap();
+        for id in &group.members {
+            let member = servers.iter().find(|s| &s.id == id).unwrap();
+            core.open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
+        }
+        self.client = Client::new(core.clone(), relay.clone(), Default::default());
+        self.core = core;
+        let (tx, rx) = channel();
+        self.ops = rx;
+        let me = RemoteMe { name: name.into(), kind };
+        self.remote = Remote::with_tasks(self.client.clone(), me, Arc::new(Player(Mutex::new(tx))), Arc::new(Shown(self.ended.clone())), None, Some(self.group.as_ref().unwrap().0.clone()), relay.sim.clone());
+        relay.devices.lock().push(Arc::downgrade(&self.remote));
+        self.remote.clone().serve(true);
+        group.members.clone()
+    }
+}
+
+#[test]
+fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::settings::ServerKind;
+    use std::io::{Seek, SeekFrom};
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-local");
+    let mut bytes = nori_local::testing::flac(440., &["TITLE=On the computer", "ALBUM=Home", "ARTIST=Test"], None);
+    bytes.resize(600_000, 42);
+    std::fs::write(dir.join("music.flac"), &bytes).unwrap();
+    image::RgbImage::from_fn(700, 700, |x, y| image::Rgb([x as u8, y as u8, 150])).save(dir.join("cover.png")).unwrap();
+    let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.core.session.settings.change(|p| {
+        let local = SavedServer { id: "local".into(), name: "Desktop music".into(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() };
+        let group = SavedServer { id: "group".into(), kind: ServerKind::Group, members: vec![p.active_server_id.clone(), local.id.clone()], ..Default::default() };
+        StoredPrefs { servers: p.servers.iter().cloned().chain([local, group]).collect(), ..p.clone() }
+    });
+    desk.group.as_ref().unwrap().0.settings_changed();
+    let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let profile = phone.until("desktop library", |_| phone.core.session.settings.with_prefs(|p| p.servers.iter().find(|s| s.kind == ServerKind::Local).cloned()).flatten());
+    assert!(profile.folders.is_empty(), "host folder names never leave the computer");
+    desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Local);
+    assert_eq!(desk.sim.run("scan", desk.client.sync_library()).unwrap().songs, 1);
+    phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    assert!(!phone.core.rules().rescans, "an imported profile never scans this phone");
+    phone.until("the computer's door", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    let read = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
+    let Page::Found { v } = phone.sim.run("search", phone.client.read_now(read.clone())).unwrap() else { panic!("no catalog") };
+    let song = &v.songs[0];
+    assert_eq!(song.title, "On the computer");
+    assert!(song.path.is_none());
+    let art = song.cover_art.clone().unwrap();
+    assert!(!art.contains('/') && !art.contains("cover.png"));
+    let url = phone.core.cover_address(art, 320).unwrap();
+    let thumbnail = phone.sim.run("paired cover", phone.client.jam_cover(&url)).unwrap();
+    assert!(thumbnail.len() <= 24 * 1024);
+    assert_eq!(image::load_from_memory(&thumbnail).unwrap().width(), 240);
+    phone.core.session.register(v.songs.clone());
+    let file = phone.client.file_of(&ItemKey::own(&song.id)).unwrap();
+    let mut source = file.open().unwrap();
+    assert_eq!(source.byte_len(), Some(bytes.len() as u64));
+    let mut buf = [0; 24];
+    for at in [0, 262140, 540000, 64] {
+        source.seek(SeekFrom::Start(at as u64)).unwrap();
+        source.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf[..], &bytes[at..at + 24]);
+    }
+    assert!(phone.client.file_of(&ItemKey::own(dir.join("music.flac").to_string_lossy())).unwrap().open().is_err());
+    desk.remote.clone().serve(false);
+    assert!(file.open().is_err(), "stopping sharing closes the file route");
+
+    // A guest has no library credentials. It can still see the compressed picture through
+    // the encrypted Jam even when it cannot connect to the LAN door.
+    let guest = Device::guest(&relay, opened(&desk), "Guest");
+    guest.until("admission", |r| r.jam_view()?.queue);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let Page::Found { v } = guest.sim.run("remote catalog", guest.client.read_now(read)).unwrap() else { panic!("no guest catalog") };
+    let address = guest.core.cover_address(v.songs[0].cover_art.clone().unwrap(), 320).unwrap();
+    assert_eq!(guest.sim.run("remote cover", guest.client.jam_cover(&address)).unwrap(), thumbnail);
+    *relay.doors_refuse.lock() = None;
+    desk.remote.clone().jam_close();
+    stop(&guest);
+
+    let members = desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Group);
+    let local = desk.client.in_source(&Some(members[1].clone())).unwrap();
+    assert_eq!(desk.sim.run("scan member", local.sync_library()).unwrap().songs, 1);
+    let there = phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Group);
+    let member = Some(there[1].clone());
+    let read = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
+    let Page::Found { v } = phone.sim.run("group search", phone.client.clone().read_now_in(member.clone(), read)).unwrap() else { panic!("no catalog") };
+    let song = &v.songs[0];
+    assert_eq!(song.source, member);
+    let url = phone.core.cover_address(song.cover_art.clone().unwrap(), 320).unwrap();
+    assert_eq!(phone.sim.run("group cover", phone.client.jam_cover(&url)).unwrap(), thumbnail);
+    let file = phone.client.file_of(&ItemKey { source: member, id: song.id.clone() }).unwrap();
+    assert_eq!(file.open().unwrap().byte_len(), Some(bytes.len() as u64));
+    relay.close();
+}
+
 /// Pairing creates different local ids, even though both devices open the same two servers.
 #[test]
 fn paired_groups_route_art_and_transfers_to_the_right_member() {
@@ -702,30 +809,8 @@ fn paired_groups_route_art_and_transfers_to_the_right_member() {
     phone.group.as_ref().unwrap().0.settings_changed();
     let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     desk.until("the group and both members", |_| desk.core.session.settings.with_prefs(|p| p.servers.iter().any(|s| s.is_group() && s.members.len() == 2)).unwrap().then_some(()));
-    let open = |device: &mut Device, kind, name: &str| {
-        stop(device);
-        let settings = &device.core.session.settings;
-        let servers = settings.with_prefs(|p| p.servers.clone()).unwrap();
-        let group = servers.iter().find(|s| s.is_group()).unwrap();
-        settings.change(|p| StoredPrefs { active_server_id: group.id.clone(), ..p.clone() });
-        let core = Core::new(String::new(), group.id.clone(), queue(settings.clone())).unwrap();
-        core.configure_profile(group.clone()).unwrap();
-        for id in &group.members {
-            let member = servers.iter().find(|s| &s.id == id).unwrap();
-            core.open_source(String::new(), member.clone(), relay.clone(), Default::default()).unwrap();
-        }
-        device.client = Client::new(core.clone(), relay.clone(), Default::default());
-        device.core = core;
-        let (tx, rx) = channel();
-        device.ops = rx;
-        let me = RemoteMe { name: name.into(), kind };
-        device.remote = Remote::with_tasks(device.client.clone(), me, Arc::new(Player(Mutex::new(tx))), Arc::new(Shown(device.ended.clone())), None, Some(device.group.as_ref().unwrap().0.clone()), relay.sim.clone());
-        relay.devices.lock().push(Arc::downgrade(&device.remote));
-        device.remote.clone().serve(true);
-        group.members.clone()
-    };
-    let here = open(&mut phone, DeviceKind::Phone, "Phone");
-    let there = open(&mut desk, DeviceKind::Desktop, "Desk");
+    let here = phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Group);
+    let there = desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Group);
     desk.remote.clone().serve(false);
     assert_ne!(here[1], there[1]);
     let songs: Vec<_> = here.iter().map(|member| {
@@ -886,6 +971,32 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
         }
         relay.close();
     }
+}
+
+#[test]
+fn picking_a_playing_device_follows_its_profile_without_interrupting_it() {
+    let relay = Relay::new();
+    let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.core.session.settings.change(|p| {
+        let group = SavedServer { id: "group".into(), kind: nori_core::settings::ServerKind::Group, members: vec![p.active_server_id.clone()], ..Default::default() };
+        StoredPrefs { servers: p.servers.iter().cloned().chain([group]).collect(), ..p.clone() }
+    });
+    phone.group.as_ref().unwrap().0.settings_changed();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.queued(&["parked"]);
+    let settings = &desk.core.session.settings;
+    let group = desk.until("synced group", |_| settings.with_prefs(|p| p.servers.iter().find(|s| s.is_group()).map(|s| s.id.clone())).flatten());
+    phone.reopen(&relay, DeviceKind::Phone, "Phone", nori_core::settings::ServerKind::Group);
+    phone.playing(&["music"], 0);
+    let sync = &desk.group.as_ref().unwrap().0;
+    let here = settings.with_prefs(|p| p.active_server_id.clone()).unwrap();
+    desk.until("playing elsewhere", |_| sync.remote_elsewhere(&here).iter().any(|e| e.playing).then_some(()));
+    assert_ne!(here, group);
+    assert_eq!(settings.with_prefs(|p| p.active_server_id.clone()).unwrap(), here);
+    desk.remote.clone().pick(Some(phone.remote.id()));
+    assert_eq!(settings.with_prefs(|p| p.active_server_id.clone()).unwrap(), group);
+    assert!(phone.ops.try_recv().is_err());
+    relay.close();
 }
 
 #[test]

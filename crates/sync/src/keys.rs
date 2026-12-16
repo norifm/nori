@@ -94,6 +94,8 @@ pub(crate) enum Sealed {
     Copy,
     /// One part of a message too large for the server to pass whole.
     Part,
+    LibraryRequest,
+    LibraryReply,
 }
 
 impl GroupKey {
@@ -160,7 +162,35 @@ impl Sealed {
             Sealed::Message => b"nori sync message",
             Sealed::Copy => b"nori sync copy",
             Sealed::Part => b"nori sync part",
+            Sealed::LibraryRequest => b"nori library request",
+            Sealed::LibraryReply => b"nori library reply",
         }
+    }
+}
+
+/// Only a paired device with this profile open can read library traffic. Even two requests
+/// for the same range have different nonces, so an earlier answer cannot stand in for a new one.
+pub struct LibraryKey(GroupKey);
+
+impl LibraryKey {
+    pub(crate) fn new(group: &GroupKey, profile: &str) -> Self {
+        Self(GroupKey(group.derive(format!("nori library {profile}").as_bytes())))
+    }
+
+    pub fn request(&self, plain: &[u8]) -> Vec<u8> {
+        self.0.seal(Sealed::LibraryRequest, plain)
+    }
+
+    pub fn answer(&self, request: &[u8], read: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let plain = self.0.open(Sealed::LibraryRequest, request)?;
+        let mut reply = request[..24].to_vec();
+        reply.extend(read(&plain)?);
+        Some(self.0.seal(Sealed::LibraryReply, &reply))
+    }
+
+    pub fn reply(&self, request: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let plain = self.0.open(Sealed::LibraryReply, sealed)?;
+        Some(plain.strip_prefix(request.get(..24)?)?.to_vec())
     }
 }
 
@@ -260,6 +290,22 @@ mod tests {
         assert_eq!(key.open(Sealed::Message, &tampered), None, "tampered");
         assert_eq!(key.open(Sealed::Message, &sealed[..20]), None, "cut short");
         assert_ne!(key.seal(Sealed::Message, b"hello"), sealed, "a new nonce each time");
+    }
+
+    #[test]
+    fn library_replies_belong_to_one_profile_and_one_read() {
+        let group = GroupKey::new();
+        let library = LibraryKey::new(&group, "desktop");
+        let read = library.request(b"song");
+        let reply = library.answer(&read, |request| (request == b"song").then(|| b"audio".to_vec())).unwrap();
+        assert_eq!(library.reply(&read, &reply).unwrap(), b"audio");
+        assert!(library.reply(&library.request(b"song"), &reply).is_none());
+        assert!(library.reply(&read, &read).is_none());
+        assert!(LibraryKey::new(&group, "other").answer(&read, |_| panic!()).is_none());
+        assert!(LibraryKey::new(&GroupKey::new(), "desktop").reply(&read, &reply).is_none());
+        let mut tampered = read;
+        tampered[24] ^= 1;
+        assert!(library.answer(&tampered, |_| panic!()).is_none());
     }
 
     #[test]

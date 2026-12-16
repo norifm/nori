@@ -515,6 +515,10 @@ impl Book {
         self.records.iter().find(|r| r.local == local && !r.off)
     }
 
+    pub(crate) fn imported(&self, local: &str) -> bool {
+        self.records.iter().any(|r| r.local == local && r.from_sync)
+    }
+
     /// Whether profile `local` syncs: removing it or turning its sync off reaches the other devices.
     pub(crate) fn synced(&self, local: &str) -> bool {
         self.record(local).is_some()

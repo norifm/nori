@@ -45,6 +45,8 @@ struct Card {
 /// The synced profile a device has open for remote control, and who its remote control says it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Open {
+    #[serde(default)]
+    pub playing: bool,
     /// Its sync identity.
     pub profile: String,
     /// Remote control's own card, passed on unread.
@@ -54,6 +56,7 @@ pub(crate) struct Open {
 /// A device of the group with another profile open for remote control than the one asked about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Elsewhere {
+    pub playing: bool,
     /// Its id in the group.
     pub device: String,
     /// Who its remote control says it is.
@@ -377,8 +380,13 @@ impl Session {
     /// The devices in the room with another profile than `profile` (a sync identity) open for remote
     /// control, that play a profile of `kind`.
     pub(crate) fn elsewhere(&self, profile: &str, kind: &nori_settings::settings::ServerKind) -> Vec<Elsewhere> {
-        let open = |c: &Card| c.open.as_ref().filter(|o| o.profile != profile && c.plays.plays(kind)).map(|o| Elsewhere { device: c.device.clone(), remote: o.remote.clone() });
+        let open = |c: &Card| c.open.as_ref().filter(|o| o.profile != profile && (c.plays.plays(kind) || o.playing && self.kept.book.local_of(&o.profile).is_some())).map(|o| Elsewhere { playing: o.playing, device: c.device.clone(), remote: o.remote.clone() });
         self.members.values().filter_map(open).collect()
+    }
+
+    pub(crate) fn playing_profile(&self, device: &str) -> Option<String> {
+        let open = self.members.values().filter(|c| c.device == device).filter_map(|c| c.open.as_ref()).find(|o| o.playing)?;
+        self.kept.book.local_of(&open.profile).map(str::to_string)
     }
 
     /// Asks device `device` (its group id) to open synced profile `profile`; false when it is not in the

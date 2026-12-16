@@ -30,6 +30,7 @@ const SOURCE_TIMEOUT_MS: u32 = 15_000;
 pub(crate) struct HostedProvider {
     pub(crate) kind: ServerKind,
     pub(crate) cover_scope: String,
+    pub(crate) files: bool,
 }
 
 #[async_trait::async_trait]
@@ -50,14 +51,19 @@ impl Provider for HostedProvider {
     /// Subsonic guests browse the host's catalog without indexing or syncing it.
     fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
         let mut rules = crate::browse::profile_rules(true);
-        if self.kind != ServerKind::Subsonic {
+        if self.files {
+            rules.asks = false;
+        }
+        if !matches!(self.kind, ServerKind::Subsonic | ServerKind::Local) {
             rules.sections.clear();
         }
         rules
     }
 
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
-        core.serves(&format!("jam:{}", profile.url))?;
+        if !self.files {
+            core.serves(&format!("jam:{}", profile.url))?;
+        }
         *core.server.write() = crate::api::Server::default();
         core.set_rules(self.rules(profile, true));
         *core.account.write() = None;
@@ -84,12 +90,17 @@ impl Provider for HostedProvider {
     }
 
     fn cover_address(&self, _: &Core, cover: &str, size: u32) -> String {
-        if self.kind == ServerKind::Subsonic {
+        if matches!(self.kind, ServerKind::Subsonic | ServerKind::Local) {
             // One thumbnail across all views. A reopened guest profile has a new cache namespace.
             format!("nori-jam://{}/{}", self.cover_scope, URL_SAFE_NO_PAD.encode(cover))
         } else {
             sized(cover, size)
         }
+    }
+
+    fn file(&self, client: &Client, id: &str) -> Option<super::local::SongFile> {
+        if !self.files { return None }
+        client.core.remote.lock().upgrade()?.paired_song(client, id)
     }
 
     fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
@@ -98,6 +109,10 @@ impl Provider for HostedProvider {
 }
 
 async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
+    if client.core.paired_files() {
+        let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("paired library"))?;
+        return remote.paired_page(client, asked).await;
+    }
     if client.core.lan_jam.read().is_none() {
         let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("jam host"))?;
         return remote.jam_read(asked).await;
@@ -114,10 +129,13 @@ impl Client {
     pub async fn jam_cover(&self, address: &str) -> Option<Vec<u8>> {
         let (_, encoded) = address.strip_prefix("nori-jam://")?.split_once('/')?;
         let id = String::from_utf8(URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()?;
-        if id.contains("://") || !self.core.rules().asks || self.core.cover_address(id.clone(), 320)? != address {
-            return None;
-        }
-        let HostPage::Cover { data } = guest_page(self, HostRead::Cover { id }).await.ok()? else { return None };
+        if id.contains("://") { return None }
+        let matches = |c: &Client| (c.core.rules().asks || c.core.paired_files())
+            && c.core.cover_address(id.clone(), 320).as_deref() == Some(address);
+        let member = self.core.others().into_iter().map(|(_, c)| c).find(|c| matches(c));
+        let client = member.as_deref().unwrap_or(self);
+        if !matches(client) { return None }
+        let HostPage::Cover { data } = guest_page(client, HostRead::Cover { id }).await.ok()? else { return None };
         let bytes = STANDARD.decode(data).ok()?;
         thumbnail(&bytes).then_some(bytes)
     }
@@ -324,6 +342,52 @@ fn public_order(kind: AlbumSort) -> bool {
     matches!(kind, AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::Newest | AlbumSort::Random | AlbumSort::ByGenre | AlbumSort::ByYear)
 }
 
+/// A local cover is the indexed item's picture. Only the host knows where the file lives.
+pub(crate) fn remote_art(core: &Core, source: &Option<String>, kind: crate::db::ItemKind, id: &str, art: &mut Option<String>) {
+    if art.is_none() { return }
+    let local = |c: &Core| c.kind() == ServerKind::Local && !c.provider.read().hosted;
+    if source.as_deref().map_or_else(|| local(core), |s| core.source(s).is_some_and(|c| local(&c.core))) {
+        *art = Some(guest_id(format!("picture-{}-{id}", kind as u8), source));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
+
+    let (kind, id) = id.strip_prefix("picture-")?.split_once('-')?;
+    let kind = kind.parse::<u8>().ok().filter(|n| *n <= 2)?;
+    let path: String = core.db.lock().query_row(
+        "SELECT cover_art FROM items WHERE server=sid() AND kind=?1 AND id=?2",
+        rusqlite::params![kind, id], |r| r.get(0),
+    ).ok()?;
+    // Neither paths nor original files travel. Bound input, decoded pixels and encoded output.
+    const MAX_INPUT: u64 = 12 << 20;
+    let bytes = if nori_local::kind_of(&path) == Some(nori_local::FileKind::Picture) {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).ok()?.take(MAX_INPUT + 1).read_to_end(&mut bytes).ok()?;
+        bytes
+    } else {
+        nori_local::cover_bytes(&path).ok()?
+    };
+    if bytes.len() as u64 > MAX_INPUT { return None }
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(6144);
+    limits.max_image_height = Some(6144);
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    for (size, quality) in [(240, 76), (144, 62)] {
+        let small = image.thumbnail(size, size).into_rgb8();
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, quality).encode_image(&small).ok()?;
+        if out.len() <= 24 * 1024 { return Some(out) }
+    }
+    None
+}
+
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
 pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
@@ -336,10 +400,17 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
     let (source, read) = match read {
         HostRead::Cover { id } => {
             // The guest supplies an opaque id, never a URL, a local path, a size or an endpoint.
-            if id.is_empty() || id.len() > 1024 || id.contains("://") || id.contains(ItemKey::SOURCE_MARK) {
+            if id.is_empty() || id.len() > 1024 || id.contains("://") {
                 return Err(nowhere("jam cover"));
             }
-            let bytes = client.fetch("getCoverArt", vec![("id".into(), id), ("size".into(), "320".into())]).await?;
+            let key = ItemKey::from_text(&id);
+            let owner = client.in_source(&key.source)?;
+            let bytes = match owner.core.kind() {
+                #[cfg(not(target_arch = "wasm32"))]
+                ServerKind::Local if !owner.core.provider.read().hosted => local_thumbnail(&owner.core, &key.id).ok_or_else(|| nowhere("local artwork"))?,
+                ServerKind::Subsonic => owner.fetch("getCoverArt", vec![("id".into(), key.id), ("size".into(), "320".into())]).await?,
+                _ => return Err(nowhere("cover source")),
+            };
             if !thumbnail(&bytes) {
                 return Err(nowhere("jam thumbnail"));
             }
@@ -378,7 +449,7 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
         Some(_) => client.in_source(&source)?.core.kind() == ServerKind::Subsonic,
         None => client.core.kind() == ServerKind::Subsonic,
     };
-    let page = match (&read, &source) {
+    let mut page = match (&read, &source) {
         // A group's search is its members'.
         (Read::Search { .. }, _) => client.read_now(read).await?,
         (_, None) => client.cached_or_fetched(read).await?.ok_or_else(|| NetError::Parse { reason: "no guest page".into() })?,
@@ -387,6 +458,18 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
             crate::sources::stamped(page, member)
         }
     };
+    if matches!(client.core.kind(), ServerKind::Local | ServerKind::Group) {
+        use crate::db::ItemKind;
+        let (songs, albums, artists) = crate::cache_policy::records(&mut page);
+        for song in songs { remote_art(&client.core, &song.source, ItemKind::Song, &song.id, &mut song.cover_art); }
+        for album in albums { remote_art(&client.core, &album.source, ItemKind::Album, &album.id, &mut album.cover_art); }
+        for artist in artists { remote_art(&client.core, &artist.source, ItemKind::Artist, &artist.id, &mut artist.cover_art); }
+        match &mut page {
+            Page::PlaylistPage { v } => v.playlist.cover_art = v.songs.iter().find_map(|s| s.cover_art.clone()),
+            Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.cover_art = None),
+            _ => {}
+        }
+    }
     use crate::{Album, Artist, Playlist};
     // The host's favorites are its own: a guest sees none of them.
     let songs = |v: Vec<Song>| v.into_iter().map(guest_song).collect::<Vec<_>>();

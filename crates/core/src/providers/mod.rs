@@ -1172,6 +1172,11 @@ impl Core {
         *self.provider.write() = Installed { kind, provider, hosted: false };
     }
 
+    pub(crate) fn paired_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && provider.hosted && !self.rules().asks
+    }
+
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
     /// resolved) lasts as long as the profile. A jam host's answering for `kind` is not it.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
@@ -1192,9 +1197,10 @@ impl Core {
     pub fn configure_profile(&self, profile: SavedServer) -> nori_model::Result<()> {
         let lan = nori_remote::lan::guest_secret(&profile.api_key).map(str::to_string);
         let room = nori_remote::is_guest_key(&profile.api_key) && matches!(nori_remote::parse_invite(&profile.url), Some(nori_remote::Invite::Sync { .. }));
-        let provider = if lan.is_some() || room {
+        let files = profile.kind == ServerKind::Local && nori_sync::imported_files(&self.session.settings, &profile.id);
+        let provider = if lan.is_some() || room || files {
             *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
-            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), cover_scope: nori_remote::new_id() });
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), files, cover_scope: nori_remote::new_id() });
             *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
             provider
         } else {

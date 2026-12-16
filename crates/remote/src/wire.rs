@@ -413,6 +413,9 @@ pub struct DeviceState {
     /// Only paired devices receive the mapping. Pages and commands use the shared names directly.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ProfileSource>,
+    /// Native local library readers, reachable directly by paired devices on this network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library: Vec<String>,
     /// The speakers and such a plugin here can cast to; picked elsewhere, the music goes through here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<CastOutput>,

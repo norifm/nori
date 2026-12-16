@@ -81,7 +81,7 @@ const BASES: usize = 32;
 
 /// What stays on each device: its own id for the profile, its client certificate (a file there), and
 /// Sync this profile.
-const LOCAL: [&str; 4] = ["id", "clientCert", "clientCertPassword", "syncOff"];
+const LOCAL: [&str; 5] = ["id", "clientCert", "clientCertPassword", "syncOff", "folders"];
 /// The sign-in, sent only where it may go: without it, the account's name stays behind too, so a device
 /// that has not signed in shows none.
 const SIGN_IN: [&str; 3] = ["user", "password", "apiKey"];

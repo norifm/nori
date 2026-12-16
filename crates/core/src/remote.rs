@@ -35,6 +35,7 @@ use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Entry, GroupSaid, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, RemoteRoom, Syncing};
 
+mod files;
 mod jam_note;
 mod providers;
 mod room;
@@ -1316,6 +1317,7 @@ struct Inner {
     refused: HashMap<String, Refusal>,
     #[cfg(not(target_arch = "wasm32"))]
     door: Option<Door>,
+    library: Vec<String>,
     /// What shows the mirrored device here ([`Remote::sight`]).
     sight: Sight,
     /// [`Remote::stop`] ran: nothing starts again.
@@ -1748,6 +1750,7 @@ pub struct Remote {
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
     retry: Notify,
+    library_ready: Notify,
     /// Wakes the time keeper and the foresights' end when what they wait for may have changed.
     timing: Notify,
     /// Wakes the requests waiting for an answer to check they are still wanted.
@@ -1987,7 +1990,7 @@ impl Remote {
     }
 
     fn report_playback(self: Arc<Self>, sampled_at: Option<i64>, read: impl FnOnce() -> Playing) {
-        let (publish, started, shown, cancelled, playing, stopped) = {
+        let (publish, started, shown, cancelled, playing, stopped, changed) = {
             let mut i = self.inner.lock();
             // The engine projects its position when read, after any wait for this lock.
             let now = sampled_at.unwrap_or_else(|| self.now());
@@ -2007,8 +2010,9 @@ impl Remote {
             let cancelled = moved_here && i.active.cancel_taking();
             i.playing = playing;
             i.playing_at = Some(now);
-            (i.serving || i.hosted().is_some(), started && i.active.mirror().is_some(), shown, cancelled, playing.playing, stopped)
+            (i.serving || i.hosted().is_some(), started && i.active.mirror().is_some(), shown, cancelled, playing.playing, stopped, started || stopped)
         };
+        if changed { self.tell_playing(); }
         if playing {
             self.clone().set_discovering(false);
         } else if stopped {
@@ -2070,6 +2074,7 @@ impl Remote {
             d.announce(announce);
             if let Some(on) = browse { d.browse(on); }
         }
+        self.tell_playing();
         if on {
             self.publish();
         } else {
@@ -2269,7 +2274,7 @@ impl Remote {
             let heard = m.state.as_ref().and_then(|st| Some(st.at_us? - i.player_offset(id, st, clock, now)?));
             out.push(seen(m, heard.or(received).map_or(0, |at| (now - at).max(0) / 1000), i.peers.iter().any(|p| p.member.id == id)));
         }
-        for (_, m) in elsewhere {
+        for (_, m, _) in elsewhere {
             if !i.routes.contains_key(&m.id) && !out.iter().any(|d| d.id == m.id) {
                 out.push(RemoteDevice { id: m.id, name: m.name, kind: m.kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: true });
             }
@@ -2668,6 +2673,7 @@ impl Remote {
         if let (Some(group), Some(room)) = (&self.group, self.room.lock().take()) {
             group.remote_close(&room);
         }
+        self.library_ready.notify();
         self.retry.notify();
         self.timing.notify();
         self.cancel.notify();
@@ -3208,11 +3214,20 @@ impl Remote {
         let _ = self.transfer(&Via::Group, &me, to, None, false, &[]);
     }
 
+    fn tell_playing(&self) {
+        let (Some(group), Some(room)) = (&self.group, self.room.lock().clone()) else { return };
+        let playing = {
+            let i = self.inner.lock();
+            i.serving && i.playing.playing && !i.stopped
+        };
+        group.remote_playing(&room, playing);
+    }
+
     /// The group's devices with this profile but another open, by group id, as their remotes say they
     /// are.
-    fn elsewhere(&self) -> Vec<(String, Member)> {
+    fn elsewhere(&self) -> Vec<(String, Member, bool)> {
         let Some(group) = &self.group else { return Vec::new() };
-        group.remote_elsewhere(&self.profile).into_iter().filter_map(|e| Some((e.device, serde_json::from_value::<Member>(e.remote).ok()?))).filter(|(_, m)| m.id != self.id).collect()
+        group.remote_elsewhere(&self.profile).into_iter().filter_map(|e| Some((e.device, serde_json::from_value::<Member>(e.remote).ok()?, e.playing))).filter(|(_, m, _)| m.id != self.id).collect()
     }
 
     /// Device `id`, if it has another profile open, is asked to open this one: `then` waits for it to
@@ -3221,7 +3236,14 @@ impl Remote {
         if self.inner.lock().routes.contains_key(id) {
             return false;
         }
-        let Some((device, _)) = self.elsewhere().into_iter().find(|(_, m)| m.id == id) else { return false };
+        let Some((device, _, playing)) = self.elsewhere().into_iter().find(|(_, m, _)| m.id == id) else { return false };
+        if playing && matches!(then, AfterSwitch::Pick { cast: false }) {
+            // Following the device already playing must not replace its music with our parked queue.
+            if let Some(group) = &self.group {
+                if !self.inner.lock().jams() { group.remote_follow(&self.profile, &device); }
+            }
+            return true;
+        }
         if !self.group.as_ref().is_some_and(|g| g.remote_switch(&self.profile, &device)) {
             return false;
         }
@@ -3243,13 +3265,18 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone() };
         remote.tasks.spawn(Box::pin(send_all(sends, to)));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
-        if remote.client.core.rules().asks {
+        let mut files = remote.client.core.paired_files();
+        for (_, member) in remote.client.core.others().into_iter().filter(|(_, c)| c.core.paired_files()) {
+            *member.core.remote.lock() = Arc::downgrade(&remote);
+            files = true;
+        }
+        if remote.client.core.rules().asks || files {
             *remote.client.covers.guest.lock() = Arc::downgrade(&remote.client);
         }
         if remote.client.core.lan_jam.read().is_some() {
@@ -3612,6 +3639,11 @@ impl Remote {
             i.door = None;
             if serving { i.door = self.open_door(); }
         }
+        i.library.clear();
+        if let Some(door) = i.door.as_ref().filter(|_| serving && self.owns_files()) {
+            self.share_files(door);
+            i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
+        }
         i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()))
     }
 
@@ -3967,6 +3999,7 @@ impl Remote {
                 commands.extend(a.events.into_iter().filter_map(|e| heard(&mut i, &from, e.body, received)));
                 (from, base, first)
             };
+            self.library_ready.notify();
             if first {
                 self.sync_through(base.clone());
             }
@@ -4715,6 +4748,7 @@ impl Remote {
         // Hearts as this device shows them: pressed here or by another device since the song was read,
         // listed by the song's source or kept here.
         for e in &mut entries {
+            crate::providers::hosted::remote_art(&self.client.core, &e.source, crate::db::ItemKind::Song, &e.id, &mut e.cover_art);
             e.starred = self.client.core.starred_in(e.source.clone(), crate::client::Starrable::Song, &e.id, e.starred);
         }
         QueueRead { entries, index, rev, len, shuffle, repeat }
@@ -4753,6 +4787,7 @@ impl Remote {
             rate: Some(p.rate),
             source: Some(speaker(&self.client).core.kind().id().to_string()),
             sources: Vec::new(),
+            library: i.library.clone(),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
         };
@@ -4832,7 +4867,7 @@ impl Remote {
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
         let i = self.inner.lock();
-        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(s.clone()));
+        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
         self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance }) });
     }
 
@@ -4847,7 +4882,8 @@ impl Remote {
             let announce = self.reopen_door(&mut i, serving);
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
-                door.publish(self.published_state(state.clone()));
+                let state = DeviceState { library: i.library.clone(), ..state.clone() };
+                door.publish(self.published_state(state));
             }
             announce
         };
@@ -4943,6 +4979,7 @@ impl Remote {
                 }
             }
         }
+        self.library_ready.notify();
         if answer {
             self.say_here(Some(device), false);
         }
@@ -5240,7 +5277,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, outputs, lyrics } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, outputs, lyrics } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -5265,6 +5302,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *repeat == now.repeat
         && *handed_to == now.handed_to
         && *obeyed == now.obeyed
+        && *library == now.library
         && *sources == now.sources
         && *source == now.source
         && *outputs == now.outputs

@@ -86,6 +86,7 @@ const TIME_ASKS: usize = 3;
 
 /// The remote attached, the profile it is for, and what it was last told.
 struct Attached {
+    playing: bool,
     /// The profile's id on this device.
     local: String,
     room: Arc<dyn RemoteRoom>,
@@ -728,7 +729,7 @@ impl Syncing {
     /// sync identity or no longer, and the LAN key. Entering, it learns the server's clock.
     fn tell_remote(inner: &mut Inner, tells: &mut Vec<Tell>) {
         if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-            let open = inner.remote.as_ref().and_then(|a| Some(Open { profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
+            let open = inner.remote.as_ref().and_then(|a| Some(Open { playing: a.playing, profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
             let in_room = !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open);
             p.session.opened(&p.link, open, in_room);
         }
@@ -1488,7 +1489,30 @@ impl Syncing {
     /// profile open say, and what it says reaches them. The group's devices with another profile open
     /// list it with `card`. Replaces the one attached before.
     pub fn remote_open(&self, local: String, room: Arc<dyn RemoteRoom>, card: serde_json::Value) {
-        self.with(|_, inner, _| inner.remote = Some(Attached { local, room, card, in_room: None, left_as: None, lan_secret: None }));
+        self.with(|_, inner, _| inner.remote = Some(Attached { playing: false, local, room, card, in_room: None, left_as: None, lan_secret: None }));
+    }
+
+    /// One bit on the paired device card, only changed at play and pause. The queue stays
+    /// scoped to the open profile.
+    pub fn remote_playing(&self, room: &Arc<dyn RemoteRoom>, playing: bool) {
+        self.with(|_, inner, _| {
+            if let Some(a) = inner.remote.as_mut().filter(|a| Arc::ptr_eq(&a.room, room)) {
+                a.playing = playing;
+            }
+        });
+    }
+
+    /// The listener explicitly picked a playing device. Recheck that it still plays and has a
+    /// matching profile here before asking this client to reopen that profile.
+    pub fn remote_follow(&self, local: &str, device: &str) {
+        let mut tells = Vec::new();
+        self.with(|s, inner, _| {
+            if inner.remote.as_ref().is_none_or(|a| a.local != local) { return }
+            if let Some(profile) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).and_then(|p| p.session.playing_profile(device)) {
+                s.open(profile, &mut tells);
+            }
+        });
+        self.tell(tells);
     }
 
     /// Detaches the remote attached, if it is `room`.
@@ -1556,6 +1580,14 @@ impl Syncing {
     pub fn lan_secret(&self, local: &str) -> Option<String> {
         let inner = self.inner();
         inner.remote.as_ref().filter(|a| a.local == local)?.lan_secret.clone()
+    }
+
+    /// A library request never uses the LAN signing key to encrypt its content.
+    pub fn library_key(&self, local: &str) -> Option<crate::LibraryKey> {
+        let inner = self.inner();
+        inner.remote.as_ref().filter(|a| a.local == local)?;
+        let session = &inner.running.as_ref()?.paired.as_ref()?.session;
+        Some(crate::LibraryKey::new(session.key(), session.sync_id(local)?))
     }
 
     /// What this device says first to a device of its group it reaches on the network, through that

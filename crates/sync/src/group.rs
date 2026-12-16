@@ -110,6 +110,12 @@ impl Kept {
     }
 }
 
+/// A synced local profile belongs to its original device. Even when temporarily disconnected
+/// it must never fall back to scanning this device's own music.
+pub fn imported_files(settings: &Settings, local: &str) -> bool {
+    Kept::load(settings).is_some_and(|k| k.book.imported(local))
+}
+
 /// Whether this device belongs to a group.
 pub fn paired(settings: &Settings) -> bool {
     settings.app_value(KEPT).is_some()

@@ -94,6 +94,10 @@ pub struct SongFile {
 }
 
 impl SongFile {
+    pub(crate) fn paired(path: String, files: Arc<dyn Files>) -> Self {
+        Self { path, files }
+    }
+
     pub fn open(&self) -> io::Result<Box<dyn MediaSource>> {
         self.files.open(&self.path)
     }

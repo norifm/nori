@@ -77,6 +77,8 @@ url = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # This device's networks: its door is named at each, and another's tried on a shared one first.
 if-addrs = "0.15"
+# Re-encode indexed artwork before it leaves the device, stripping metadata.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
 # A queue whose undo is timed by the test.
