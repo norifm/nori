@@ -643,8 +643,9 @@ export global Chrome {
     // The top pill's and the player pill's places in the window (app.rs fills them from the compositor).
     in property <length> top-x;
     in property <length> top-w;
-    in property <length> wide-top: self.top-w;
-    in property <length> narrow-top: self.top-w;
+    // The player pill's width with the sidebar shut and open: the column of a page narrower than the window.
+    in property <length> wide-column: self.top-w;
+    in property <length> narrow-column: self.top-w;
     // The top pill's search field: how far its right edge is from the pill's, and its width (app.rs fills them
     // from the top pill).
     in property <length> search-end;
@@ -702,14 +703,14 @@ export global Frame {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
     // A page narrower than the window (Settings, the equalizer, an album, the decades, the search's browse)
-    // stands in one column centered in it: the top pill's and the player pill's, edge to edge with them,
-    // while the pills are wide enough for it; between the gutters otherwise.
+    // stands in one column centered in it: the player pill's, edge to edge with it and with the top pill's open
+    // side, while the pills are wide enough for it; between the gutters otherwise.
     pure function span(width: length, pill: length) -> length {
         return pill >= 600px ? pill : width - 2 * root.gutter(width);
     }
     // Resolve breakpoints at the two ends of the slide, then follow the page on every frame.
-    out property <length> wide: root.span(Chrome.window-width, Chrome.wide-top);
-    out property <length> narrow: root.span(Chrome.window-width - Theme.panel-w, Chrome.narrow-top);
+    out property <length> wide: root.span(Chrome.window-width, Chrome.wide-column);
+    out property <length> narrow: root.span(Chrome.window-width - Theme.panel-w, Chrome.narrow-column);
     public pure function column-w(width: length) -> length {
         let amount = clamp((Chrome.window-width - width) / Theme.panel-w, 0, 1);
         return root.wide + (root.narrow - root.wide) * amount;

@@ -8408,8 +8408,8 @@ impl App {
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
         let crate::compositor::PillLayout { top, player, wide, narrow } = self.compositor.pills(ui.global::<crate::Theme>().get_panel_w());
-        chrome.set_wide_top(wide);
-        chrome.set_narrow_top(narrow);
+        chrome.set_wide_column(wide);
+        chrome.set_narrow_column(narrow);
         chrome.set_top_x(top.0);
         chrome.set_top_w(top.1);
         chrome.set_player_x(player.0);
@@ -16526,8 +16526,8 @@ pub(crate) mod tests {
         ])));
         ui.set_view(View::Settings);
         let chrome = ui.global::<crate::Chrome>();
-        chrome.set_wide_top(1040.0);
-        chrome.set_narrow_top(744.0);
+        chrome.set_wide_column(1040.0);
+        chrome.set_narrow_column(744.0);
         chrome.set_top_x(120.0);
         chrome.set_top_w(1040.0);
         ui.show().unwrap();
