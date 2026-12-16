@@ -367,6 +367,60 @@ fn a_copy_reenabled_offline_is_saved_on_reconnect() {
 }
 
 #[test]
+fn offline_toggles_keep_the_last_confirmed_opt_out_until_the_relay_answers() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, _mac) = two(&hub);
+    let room = pixel.session().room();
+    let dir = nori_testdir::TempDir::new("offline-toggles");
+    pixel.store.open(dir.path().join("nori.db").to_str().unwrap()).unwrap();
+    pixel.act(|s, l| s.keep_copy(l, false));
+    pixel.link.get_copy(&room);
+    settle(&mut [&mut pixel], NOW);
+    for _ in 0..2 {
+        pixel.link.drop_connection();
+        for on in [true, false, true] {
+            pixel.act(|s, l| s.keep_copy(l, on));
+        }
+        pixel.store.writer.flush();
+        pixel.session = Some(Session::open(pixel.store.clone()).unwrap());
+        pixel.act(|s, l| s.connect(l));
+        settle(&mut [&mut pixel], NOW + 1);
+        assert!(pixel.session().keeps_copy() && hub.copy(&room).is_some());
+        // The next opt-out reaches the relay, but its reply never reaches this device.
+        pixel.act(|s, l| s.keep_copy(l, false));
+        pixel.link.heard();
+    }
+    // A reply to an earlier opt-out can arrive in the middle of another toggle.
+    pixel.act(|s, l| s.keep_copy(l, true));
+    pixel.act(|s, l| s.keep_copy(l, false));
+    let first = pixel.link.heard().pop().unwrap();
+    pixel.act(|s, l| s.keep_copy(l, true));
+    pixel.act(|s, l| s.keep_copy(l, false));
+    let servers = pixel.servers.clone();
+    pixel.act(|s, l| s.heard(l, first, &servers, &phone(), NOW + 2));
+    pixel.act(|s, l| s.keep_copy(l, true));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert!(pixel.session().keeps_copy() && hub.copy(&room).is_some());
+}
+
+#[test]
+fn a_delayed_read_cannot_delete_a_newer_reenabled_copy() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    let old = hub.copy(&room).unwrap();
+    pixel.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    mac.act(|s, l| s.keep_copy(l, true));
+    let fresh = hub.copy(&room).unwrap();
+    let servers = pixel.servers.clone();
+    pixel.act(|s, l| s.copy(l, Some(old), &servers, &phone(), NOW + 1));
+    assert_eq!(hub.copy(&room).as_ref(), Some(&fresh));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert!(pixel.session().keeps_copy());
+}
+
+#[test]
 fn a_peer_reenables_the_marker_the_relay_has_before_its_upload_arrives() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
@@ -375,9 +429,20 @@ fn a_peer_reenables_the_marker_the_relay_has_before_its_upload_arrives() {
     settle(&mut [&mut pixel, &mut mac], NOW);
     pixel.act(|s, l| l.get_copy(&s.room()));
     settle(&mut [&mut pixel], NOW);
+    // Matching the cache alone is insufficient if the reply is lost.
+    let mut pending = mac.session().group().keep.clone();
+    pending.stamp.n += 1;
+    pending.on = true;
+    pending.replaces = pixel.session().kept.observed_off;
+    let servers = pixel.servers.clone();
+    pixel.act(|s, l| s.take(Changes::default(), pending, &servers, &phone(), NOW, l));
+    assert!(!pixel.session().keeps_copy(), "a peer cannot clear the cached marker");
+    pixel.link.drop_connection();
+    pixel.link.heard(); // Lose the read response with the connection.
+    pixel.act(|s, l| s.connect(l));
     // The Mac changed the preference twice while this device still remembered the first opt-out.
     let marker = [5; 32];
-    mac.act(|s, l| l.copy_off(&s.room(), s.group().key.copy_secret(), marker));
+    mac.act(|s, l| l.copy_off(&s.room(), s.group().key.copy_secret(), marker, None));
     let mut enabled = mac.session().group().keep.clone();
     enabled.stamp.n += 3;
     enabled.on = true;

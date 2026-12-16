@@ -474,8 +474,8 @@ impl Relay for Link {
         self.queue(room, Queued::Frame(Up::KeptGet.encode()));
     }
 
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
-        self.queue(room, Queued::Frame(Up::KeptOff(&secret, marker).encode()));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32], expected: Option<[u8; 32]>) {
+        self.queue(room, Queued::Frame(Up::KeptOff(&secret, marker, expected).encode()));
     }
 }
 

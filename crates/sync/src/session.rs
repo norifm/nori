@@ -522,9 +522,7 @@ impl Session {
                 self.on_server = OnServer::Unknown;
                 relay.get_copy(&self.room());
             }
-            if !keep.on || self.kept.observed_off == keep.replaces {
-                self.kept.observed_off = None;
-            }
+            self.kept.prior_off.clear();
             self.kept.group.keep = keep;
         }
         self.save();
@@ -563,18 +561,22 @@ impl Session {
             Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
-                // A lost reply can only retry the opt-out the user already replaced.
-                // Any other marker stays off until a new explicit choice.
-                if self.group().keep.on && self.group().keep.replaces == Some(marker) {
-                    // The peer's approval and the relay agree, even if we cached an older marker.
-                    if self.kept.observed_off.take().is_some() {
-                        self.save();
-                    }
+                // Replies to earlier opt-outs may arrive after more toggles. They cannot
+                // replace a newer local opt-out or retire approvals made after them.
+                let prior = self.kept.prior_off.iter().position(|&approved| approved == marker);
+                if prior.is_some() && !self.group().keep.on {
+                    return Outcome::default();
+                }
+                if self.group().keep.on && (self.group().keep.replaces == Some(marker) || prior.is_some()) {
+                    self.kept.prior_off.drain(..prior.unwrap_or(self.kept.prior_off.len()));
+                    self.kept.observed_off = None;
+                    self.save();
                     self.on_server = OnServer::Known(Replaces::Off(marker));
                     return Outcome { events: self.put_copy(relay).into_iter().collect(), ..Outcome::default() };
                 }
                 self.on_server = OnServer::Unknown;
-                if self.kept.observed_off != Some(marker) {
+                if self.kept.observed_off != Some(marker) || !self.kept.prior_off.is_empty() {
+                    self.kept.prior_off.clear();
                     self.kept.observed_off = Some(marker);
                     self.save();
                 }
@@ -738,12 +740,14 @@ impl Session {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
         self.kept.observed_off = None;
-        self.on_server = OnServer::Known(Replaces::Copy(sha256(&blob)));
+        self.kept.prior_off.clear();
+        let hash = sha256(&blob);
+        self.on_server = OnServer::Known(Replaces::Copy(hash));
         let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if !self.keeps_copy() {
             self.on_server = OnServer::Unknown;
-            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker());
+            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), Some(hash));
         } else if behind {
             out.events.extend(self.put_copy(relay));
         }
@@ -763,6 +767,9 @@ impl Session {
         }
         let stamp = self.kept.book.next(&self.group().device.clone());
         let replaces = on.then(|| self.kept.observed_off.unwrap_or_else(|| self.off_marker()));
+        if !on && self.group().keep.stamp.by == self.group().device {
+            self.kept.prior_off.extend(self.kept.group.keep.replaces);
+        }
         self.kept.observed_off = None;
         self.kept.group.keep = KeepCopy { on, stamp, replaces };
         self.say(relay, To::Everyone, &Said::Profiles { changes: Changes::default(), keep: self.group().keep.clone(), whole: false });
@@ -772,7 +779,11 @@ impl Session {
             events.extend(self.put_copy(relay));
         } else {
             self.on_server = OnServer::Unknown;
-            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker());
+            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), None);
+            // Once the relay has this marker, retire earlier approvals.
+            if !self.kept.prior_off.is_empty() {
+                relay.get_copy(&self.room());
+            }
         }
         self.save();
         events
@@ -839,6 +850,7 @@ impl Session {
         relay.leave(&self.room());
         self.kept.group.keep.on = self.keeps_copy();
         self.kept.group.keep.replaces = None;
+        self.kept.prior_off.clear();
         self.kept.observed_off = None;
         self.kept.group.key = GroupKey::new();
         self.kept.group.seen.clear();

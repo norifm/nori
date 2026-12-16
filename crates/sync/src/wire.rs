@@ -21,7 +21,7 @@ pub enum Up<'a> {
     /// Stores the blob only in place of what the member last saw.
     KeptSwap(&'a [u8; 32], Replaces, &'a [u8]),
     /// Deletes the copy and leaves the off marker.
-    KeptOff(&'a [u8; 32], [u8; 32]),
+    KeptOff(&'a [u8; 32], [u8; 32], Option<[u8; 32]>),
 }
 
 impl Up<'_> {
@@ -62,9 +62,12 @@ impl Up<'_> {
                 }
                 out.extend_from_slice(blob);
             }
-            Up::KeptOff(secret, marker) => {
+            Up::KeptOff(secret, marker, expected) => {
                 out.extend_from_slice(&secret[..]);
                 out.extend_from_slice(marker);
+                if let Some(hash) = expected {
+                    out.extend_from_slice(hash);
+                }
             }
         }
         out
@@ -370,7 +373,7 @@ pub(crate) fn read_up(frame: &[u8]) -> Up<'_> {
                 _ => Up::KeptSwap(secret, Replaces::Off(body[33..65].try_into().expect("a marker")), &body[65..]),
             }
         }
-        0x08 => Up::KeptOff(body[..32].try_into().expect("a secret"), body[32..].try_into().expect("a marker")),
+        0x08 => Up::KeptOff(body[..32].try_into().expect("a secret"), body[32..64].try_into().expect("a marker"), body[64..].try_into().ok()),
         _ => panic!("no such frame"),
     }
 }
@@ -383,7 +386,7 @@ mod tests {
     fn what_a_member_sends_is_these_bytes() {
         let secret = [7; 32];
         let hash = [9; 32];
-        let cases: [(Up, Vec<u8>); 8] = [
+        let cases: [(Up, Vec<u8>); 9] = [
             (Up::SendAll(b"hi"), vec![0x01, b'h', b'i']),
             (Up::SendTo(0x0102, b"x"), vec![0x02, 0x01, 0x02, b'x']),
             (Up::Time(-2), vec![0x03, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]),
@@ -391,7 +394,8 @@ mod tests {
             (Up::KeptSwap(&secret, Replaces::Nothing, b"b"), [&[0x07][..], &secret, &[0], b"b"].concat()),
             (Up::KeptSwap(&secret, Replaces::Copy(hash), b"b"), [&[0x07][..], &secret, &[1], &hash, b"b"].concat()),
             (Up::KeptSwap(&secret, Replaces::Off(hash), b""), [&[0x07][..], &secret, &[2], &hash].concat()),
-            (Up::KeptOff(&secret, hash), [&[0x08][..], &secret, &hash].concat()),
+            (Up::KeptOff(&secret, hash, Some(secret)), [&[0x08][..], &secret, &hash, &secret].concat()),
+            (Up::KeptOff(&secret, hash, None), [&[0x08][..], &secret, &hash].concat()),
         ];
         for (up, bytes) in cases {
             assert_eq!(up.encode(), bytes, "{up:?}");

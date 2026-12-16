@@ -93,6 +93,10 @@ pub(crate) struct Kept {
     /// An opt-out observed before the device that made it could send its choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_off: Option<[u8; 32]>,
+    /// Local opt-outs explicitly superseded since the last relay read. If we lose
+    /// the connection between toggles, any one of these may be the last one delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_off: Vec<[u8; 32]>,
 }
 
 impl Kept {

@@ -102,8 +102,8 @@ pub trait Relay {
     fn swap_copy(&self, room: &RoomName, secret: [u8; 32], replaces: Replaces, blob: Vec<u8>);
     fn get_copy(&self, room: &RoomName);
     /// Deletes the kept copy and leaves the server's off marker, which refuses saves until one turns it
-    /// on again.
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]);
+    /// on again. A retry supplies the hash of the copy read, so it cannot delete a newer one.
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32], expected: Option<[u8; 32]>);
 }
 
 /// What a save of the kept copy replaces on the server.
@@ -161,7 +161,7 @@ impl Relay for Direct<'_> {
     fn get_copy(&self, room: &RoomName) {
         self.server.inspect(|s| s.get_copy(room));
     }
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
-        self.server.inspect(|s| s.copy_off(room, secret, marker));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32], expected: Option<[u8; 32]>) {
+        self.server.inspect(|s| s.copy_off(room, secret, marker, expected));
     }
 }

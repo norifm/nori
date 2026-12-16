@@ -327,10 +327,13 @@ impl Relay for HubLink {
         s.tell(self.link, answer);
     }
 
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32], expected: Option<[u8; 32]>) {
         let Some(mut s) = self.open(room, Asked::CopyOff) else { return };
         match s.copies.get(room) {
             Some((set, _)) if *set != secret => s.refuse(self.link, room, Asked::CopyOff, Refusal::WrongSecret),
+            entry if expected.is_some_and(|hash| !matches!(entry, Some((_, Stored::Copy(blob))) if sha256(blob) == hash)) => {
+                s.tell(self.link, Heard::CopyChanged { room: room.clone() });
+            }
             _ => {
                 s.copies.insert(room.clone(), (secret, Stored::Off(marker)));
             }
@@ -575,7 +578,7 @@ impl HubSockets {
             }
             Up::KeptGet => s.link.get_copy(&s.room),
             Up::KeptSwap(secret, replaces, blob) => s.link.swap_copy(&s.room, *secret, replaces, blob.to_vec()),
-            Up::KeptOff(secret, marker) => s.link.copy_off(&s.room, *secret, marker),
+            Up::KeptOff(secret, marker, expected) => s.link.copy_off(&s.room, *secret, marker, expected),
         }
         drop(sockets);
         self.hub.stir();
@@ -667,7 +670,7 @@ mod tests {
         a.join(&room, RoomKind::Group);
         a.swap_copy(&room, [1; 32], Replaces::Nothing, b"one".to_vec());
         a.swap_copy(&room, [2; 32], Replaces::Copy(sha256(b"one")), b"two".to_vec());
-        a.copy_off(&room, [2; 32], [3; 32]);
+        a.copy_off(&room, [2; 32], [3; 32], None);
         a.get_copy(&room);
         let heard = a.heard();
         assert_eq!(heard[1..], [
@@ -680,7 +683,7 @@ mod tests {
         assert_eq!(a.heard(), [Heard::Refused { room: room.clone(), asked: Asked::Time, reason: Refusal::DailyWall }]);
         hub.wall(false);
         a.ask_time(&room);
-        a.copy_off(&room, [1; 32], [3; 32]);
+        a.copy_off(&room, [1; 32], [3; 32], None);
         a.get_copy(&room);
         assert_eq!(a.heard(), [Heard::Time { room: room.clone(), ms: 7, rtt_us: 0 }, Heard::OffMarker { room: room.clone(), marker: [3; 32] }]);
         // Off, a save that did not hear refuses; one turning it on goes.
