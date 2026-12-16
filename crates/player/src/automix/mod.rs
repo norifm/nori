@@ -112,8 +112,8 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 30 checks for shared pitch bends before treating a lead as singing.
-pub const ANALYSIS_VERSION: i32 = 30;
+/// Version 31 also checks vowel changes and distinguishes sustained vibrato from syllables.
+pub const ANALYSIS_VERSION: i32 = 31;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;

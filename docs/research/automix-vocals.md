@@ -204,17 +204,20 @@ about the chance of a clash in another library.
 
 ### When a riff looks like a singer
 
-A pulsing synth can move the voice level on every beat. In a 16-second
-test with four notes and ten harmonics, the word detector marked almost
-the whole melody as sung. The test replays the same envelope with and
-without vibrato. Only the version with vibrato should reserve time for
-a singer. Run it with
-`cargo test -j4 -p nori-player --lib a_pulsing_lead`.
+A pulse alone can look like a syllable. Play a four-note melody first
+with vibrato, then with the pitch held still, then with the same bends
+on a bass sound. All three move the voice level enough to trigger the
+word detector. Only the first should reserve time for a singer. Run
+`cargo test -j4 -p nori-player --lib a_pulsing_lead` to check.
 
-The analyzer checks whether several strong harmonics move up or down
-together over successive frames. A short passage of shared movement can
-keep the voice estimate even in a long instrumental arrangement. The
-lyrics check still gets the original activity curve. Checked words take
+The analyzer looks for several harmonics bending together, with some
+energy in the upper harmonics. Continuous vibrato on a held note is weak
+evidence of syllables. Conversely, a tuned voice can change vowels on
+a single pitch. When one harmonic series dominates, compare its strongest
+peak with the one about a syllable earlier. A new dominant harmonic on
+the same note can preserve a vocal estimate even without bends. In mixes
+with little stationary accompaniment, fewer bends suffice. The lyrics
+check still gets the original activity curve. Checked words take
 precedence over the estimate.
 
 The bar profiles keep the lead in either case. When an instrumental hook
@@ -222,10 +225,24 @@ competes with a singer, the mixer can lower the hook around 1 kHz during
 their longest overlap. A key change also needs room to return to the
 recorded pitch without bending an exposed hook.
 
-This is a cue for planning a mix. Strings can bend together, and a
-pitch-corrected voice can stay still. The 22 recordings above all
-retained their vocal estimates. They do not measure how often a voice
-might be missed in a different collection.
+All 22 full recordings above retained their vocal estimates. We also
+tested the 20 seconds with the most annotated singing in each recording,
+starting on a whole second. We estimated the vocal stem with Open-Unmix
+HQ, rounded voiced pitches to semitones, held the median of those pitches
+over each 160 ms block and resynthesized the voice with WORLD. We matched
+the stem level and added it back to the remaining accompaniment. This
+processing was only for the test.
+
+| Passages with a detected voice | Before (`98554aa4f`) | After |
+| --- | ---: | ---: |
+| Original mix | 21/22 | 22/22 |
+| Mix with pitch correction | 19/22 | 22/22 |
+| Isolated voice forced to 220 Hz on voiced frames | 15/22 | 20/22 |
+
+These development checks count whether a passage got a vocal span.
+They do not measure word timing or generalization to other music.
+Two isolated voices still went undetected. A brass section or a distorted
+solo can still sound enough like a singer to shorten an overlap.
 
 ### What changes when the app checks the lyrics
 
