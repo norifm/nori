@@ -1087,7 +1087,11 @@ impl Mixer {
             let wash = r.fill_break && p.kind == crate::types::TransitionKind::ReverbWash;
             let tail = if r.fill_break && !wash {
                 let end = len.min(send.end.saturating_add(frames(4000.0)));
-                let release = (end / 16).clamp(frames(500.0), frames(2000.0));
+                // Give a quieter recording more room to settle at its
+                // own level. Otherwise the wash can mask the start of
+                // a rest and expose the rest of it all at once.
+                let release = (end / 16).max(frames(self.gap_db * TRIM_GLIDE_MS_PER_DB));
+                let release = release.clamp(frames(500.0), frames(2000.0));
                 Span { start: end.saturating_sub(release.min(end / 4)), end }
             } else {
                 Span { start: len.saturating_sub(frames(decay * 250.0)), end: len }
@@ -2698,6 +2702,25 @@ mod tests {
         let ratio = rms(&heard[second(5)]) / rms(&pickup[second(4)]);
         assert!((0.5..0.8).contains(&ratio), "fill relative to the pickup: {ratio}");
         assert_eq!(&heard[second(7)], &pickup[second(7)]);
+    }
+
+    #[test]
+    fn the_room_fades_into_a_quieter_recording_before_the_mix_ends() {
+        let mut p = outgoing_only(8000);
+        p.in_fade_start_ms = 0;
+        p.in_fade_end_ms = 1000;
+        p.out_fade_start_ms = 0;
+        p.out_fade_end_ms = 1000;
+        p.in_gain_db = 9.0;
+        p.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, fill_break: true,
+        });
+        let mut intro = noise(8 * 48_000);
+        intro[6 * 48_000..].fill(0.0);
+        let y = mix(&p, &vec![0.0; intro.len()], &intro);
+        let ring = rms(&y[6 * 48_000 + 12_000..7 * 48_000]);
+        let release = rms(&y[7 * 48_000 + 24_000..]);
+        assert!(ring > 0.01 && release < 0.25 * ring, "{ring} -> {release}");
     }
 
     #[test]

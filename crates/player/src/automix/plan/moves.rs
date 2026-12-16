@@ -812,7 +812,9 @@ pub(super) fn carry_break(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     // separation if both songs have a line to deliver.
     let weak = bar_at(&a.outro_bars, first).is_some_and(|x| x.level_db < LOUD_DB);
     let flexible = matches!(m.kind, TransitionKind::FilterRide | TransitionKind::MixRampFade);
-    if weak && flexible && m.in_fade_end_ms > m.in_fade_start_ms && (!sings_after(a, first) || b.vocal_end_ms == 0) {
+    // A much louder opening needs the full glide into its own level.
+    let louder = m.in_gain_db < -6.0;
+    if weak && flexible && !louder && m.in_fade_end_ms > m.in_fade_start_ms && (!sings_after(a, first) || b.vocal_end_ms == 0) {
         let span = (bar_ms(a) * 0.75) as i64;
         m.in_fade_end_ms = m.in_fade_end_ms.min(m.in_fade_start_ms + span);
         if let Some(hp) = &mut m.in_high_pass {
