@@ -635,11 +635,16 @@ pub struct Playlist {
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub mixed: bool,
-    /// Whether the account saved this playlist of someone else's to its library; None where it can't be
-    /// saved (the account's own, or a source that keeps no saved playlists), which shows no seal.
+    /// Whether it is sealed: someone else's saved to the account's library, or the account's own or
+    /// nori's sealed on this device (the core's `favorites.rs`). None where it shows no seal: as a source
+    /// lists the account's own, and for a jam guest.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub starred: Option<bool>,
+    /// When it was sealed, in milliseconds since the epoch, where known (one sealed on this device).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub starred_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

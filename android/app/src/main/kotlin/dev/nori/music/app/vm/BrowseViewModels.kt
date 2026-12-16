@@ -89,7 +89,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.library.HomeShelf
 import dev.nori.music.ffi.library.browsePaging
-import dev.nori.music.ffi.library.homePinned
+import dev.nori.music.ffi.library.sealedPlaylists
 import dev.nori.music.ffi.library.homeRefreshDrops
 import dev.nori.music.ffi.library.homeShelves
 import dev.nori.music.ffi.library.homeRowsShown
@@ -143,10 +143,9 @@ private fun itemsOf(shelf: Shelf, pinned: List<Playlist>): dev.nori.music.ffi.Sh
     is Shelf.Songs -> dev.nori.music.ffi.ShelfItems.Songs(shelf.songs)
 }
 
-/** What Home is built from: the rows kept and the playlists pinned, of [profile] as [core] opened it, under [rules]. */
+/** What Home is built from: the rows kept, of [profile] as [core] opened it, under [rules]. */
 private data class HomeKey(
     val rows: List<HomeRow>,
-    val pins: List<dev.nori.music.ffi.model.ItemKey>,
     val profile: String,
     val core: dev.nori.music.ffi.Core,
     val rules: dev.nori.music.ffi.library.ProfileRules,
@@ -296,11 +295,11 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules, nori.plugins.homeVersion) { p, (key, core), _, feedVersion ->
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
         // member is added or removed (the group opens again with another core).
-        HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
+        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
     }.filterNotNull().distinctUntilChanged().flatMapLatest { key ->
         if (key != homeKey) select(null)
         homeKey = key
-        val (rows, pins, profile, _, rules) = key
+        val (rows, _, _, rules) = key
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         val shapes = dev.nori.music.ffi.library.homeShapes(shown)
@@ -330,8 +329,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             // The first screen's covers decoded from the device before the page is handed out, so it draws
             // them in its first frame rather than fading them in after.
             if (kept != null) dev.nori.music.data.CoverLoader.get(getApplication()).keepFromDevice(firstCovers(tiles, keptShelves, keptPinned, kept.offer), dev.nori.music.data.Covers.rules.card.toInt())
-            val pinned = if (HomeShelf.Pinned in shelves && pins.isNotEmpty()) combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
-                .map { all -> withContext(Dispatchers.Default) { homePinned(all, pins, profile) } }.catch { emit(emptyList()) }.onStart { emit(keptPinned) } else flowOf(emptyList())
+            val pinned = if (HomeShelf.Pinned in shelves) combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
+                .map { all -> withContext(Dispatchers.Default) { sealedPlaylists(all) } }.catch { emit(emptyList()) }.onStart { emit(keptPinned) } else flowOf(emptyList())
             // Each shelf with whether it is known: kept on the device with something in it, or answered since (its
             // first value is the kept one). The pinned shelf is not read here ([pinned] is).
             val known = keptShelves.mapIndexed { i, k -> !k.isEmpty || shelves[i] == HomeShelf.Pinned }
@@ -511,7 +510,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                     false
                 }
                 HomeShelf.Pinned -> {
-                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(nori.settings.value.let { p -> homePinned(it, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(p.activeServerId)) })) }
+                    nori.library.playlists().collect { _entries.value = Load.Ready(RowEntries.Playlists(sealedPlaylists(it))) }
                     false
                 }
             }
@@ -779,9 +778,6 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** The playlists pinned to Home, which lead the playlists shelf under Favorite (read by the core). */
-    private val pins = nori.settings.prefs.map { it.pinnedPlaylists }.distinctUntilChanged()
-
     @OptIn(ExperimentalCoroutinesApi::class)
     val shelves: StateFlow<Load<Shelves>> = combine(nori.opens, nori.reportedRules, order) { (_, core), _, choice -> Triple(core, nori.rules, choice) }
         // Anew as the profile opens and as its rules change (which sections it offers, whether it keeps an index).
@@ -794,7 +790,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
             // The client's, not the core's: it fills the playlists' mosaics from the songs the device keeps.
             val client = nori.client
             // The shelves the index fills are made again as a sync changes it.
-            combine(pages, pins, nori.library.indexVersion) { read, _, _ -> Shelves(choice, client.libraryOverview(read, sort, choice.reversed, seed)) }
+            combine(pages, nori.library.indexVersion) { read, _ -> Shelves(choice, client.libraryOverview(read, sort, choice.reversed, seed)) }
         }
         // Made by the core off the main thread: asking it there would open the profile on it.
         .flowOn(Dispatchers.IO).asLoad()

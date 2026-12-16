@@ -33,7 +33,7 @@ If the connection drops, refresh the state before trying an edit again.
 | --- | --- | --- |
 | `now` | | Song, playing and buffering flags, device and position in milliseconds |
 | `control` | `action` | `play`, `pause`, `toggle`, `next` or `previous` |
-| `quick` | | Up to nine pins and recent albums |
+| `quick` | | Up to nine favorite playlists and recent albums |
 | `search` | `query` | Songs, albums, artists and playlists |
 | `play` | `id`, `mode` | `play`, `next` or `enqueue` |
 | `queue` | Optional `start` | Up to 200 rows, current entry, total, revision and page offsets |

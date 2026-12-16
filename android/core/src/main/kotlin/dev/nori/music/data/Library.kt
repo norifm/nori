@@ -371,8 +371,10 @@ class Library(
             override fun moved() = marksMoved()
         }
         withContext(Dispatchers.IO) { lifted { client.starIn(source, kind.target, id, on, shown) } }
-        // Now the server has it, so the lists that come from it can be asked again.
+        // Now the server has it, so the lists that come from it can be asked again; a playlist's seal moves it
+        // in the lists of playlists too (the Favorite order, Home's favorite playlists).
         _starsVersion.update { it + 1 }
+        if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
     }
 
     /** Bumped when a playlist is made, added to or deleted, so the lists of playlists read again (the core has dropped the stale answer). */

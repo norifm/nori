@@ -11525,8 +11525,8 @@ export component AppWindow inherits Window {
     // The album's or artist's seal: offered where the profile keeps the account's favorites, and its state.
     in property <bool> page-can-star;
     in property <bool> page-starred;
-    // A playlist's page: its seal pins it on this device.
-    in property <bool> page-pinnable;
+    // A playlist's page shows its seal: saved to the account, or sealed on this device.
+    in property <bool> page-seals;
     callback page-star();
     callback more();
     callback search-edited(string);
@@ -14538,7 +14538,7 @@ export component AppWindow inherits Window {
                                                 PageActions {
                                                     alignment: start;
                                                     on: root.page-songs.length > 0;
-                                                    seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-pinnable);
+                                                    seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-seals);
                                                     liked: root.page-starred;
                                                     shuffle-lit: root.page-shuffle-lit;
                                                     pausing: root.page-pausing;

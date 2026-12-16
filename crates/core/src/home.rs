@@ -113,12 +113,12 @@ pub fn home_places(rows: Vec<Option<ShelfItems>>, feed: Vec<FeedShelf>) -> Vec<H
     home_woven(&rows, &feed)
 }
 
-/// What a shelf's page holds, as the shelf of `core`'s Home shows it.
-pub fn shelf_items(shelf: &HomeShelf, page: Page, core: &crate::Core) -> Option<ShelfItems> {
+/// What a shelf's page holds, as Home shows it.
+pub fn shelf_items(shelf: &HomeShelf, page: Page) -> Option<ShelfItems> {
     match (shelf, page) {
         (HomeShelf::Albums { .. }, Page::Albums { v }) => Some(ShelfItems::Albums { v }),
         (HomeShelf::Playlists { take }, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (HomeShelf::Pinned, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: core.pinned_of(v) }),
+        (HomeShelf::Pinned, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: nori_library::browse::sealed_playlists(v) }),
         _ => None,
     }
 }
@@ -158,7 +158,7 @@ impl Client {
             .iter()
             .map(|shelf| match (shelf, shelf_read(shelf)) {
                 (HomeShelf::Songs { sort, descending, limit }, _) => Ok(Some(ShelfItems::Songs { v: self.core.browse_songs(sort.clone(), *descending, false, 0, 0, 0, *limit)? })),
-                (_, Some(read)) => Ok(self.read_kept(read)?.and_then(|p| shelf_items(shelf, p, &self.core))),
+                (_, Some(read)) => Ok(self.read_kept(read)?.and_then(|p| shelf_items(shelf, p))),
                 (_, None) => Ok(None),
             })
             .collect::<NetResult<Vec<_>>>()?;

@@ -1724,21 +1724,23 @@ fn a_row_shows_the_seal_its_source_lists() {
     assert!(!line("One").contains('好') && line("Two").contains('好'), "{s}");
 }
 
+/// A playlist's seal is a favorite as any other: the core keeps it where it can (on this device for the
+/// account's own, which a Subsonic server can't star), and the seal fills as it marks it. Another source's playlist of the same id keeps its own.
 #[test]
-fn a_playlists_seal_pins_it() {
+fn a_playlists_seal_is_a_favorite() {
     let mut a = app();
-    a.open_playlist(&nori_core::Playlist { id: "pl-1".into(), ..Default::default() });
-    let pl = nori_core::PlaylistDetail::new(nori_core::Playlist { id: "pl-1".into(), ..Default::default() }, vec![song("1", "One", 200)]);
+    let own = nori_core::Playlist { id: "pl-1".into(), starred: Some(false), ..Default::default() };
+    a.open_playlist(&own);
+    let pl = nori_core::PlaylistDetail::new(own.clone(), vec![song("1", "One", 200)]);
     a.handle(Msg::Data(Req::Playlist("pl-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(pl), false))));
     draw(&mut a, 170, 40);
     let star = hit_rect(&a, Hit::Button(crate::app::Button::Star));
     click(&mut a, star.x + 1, star.y);
-    let own = nori_core::sources::PlaylistAt::Source { source: None };
-    assert_eq!(a.cmds.last(), Some(&Cmd::Pin("pl-1".into(), own, true)));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Star(nori_core::client::Starrable::Playlist, nori_core::Keyed::key(&own), true)));
+    star_asked(&mut a);
     draw(&mut a, 170, 40);
     assert!(seal_filled(&a, crate::app::Button::Star), "shown at once");
-    // Another source's playlist of the same id is not pinned with it.
-    let other = nori_core::Playlist { id: "pl-1".into(), source: Some("b".into()), ..Default::default() };
+    let other = nori_core::Playlist { id: "pl-1".into(), source: Some("b".into()), starred: Some(false), ..Default::default() };
     a.open_playlist(&other);
     let at = nori_core::sources::PlaylistAt::Source { source: Some("b".into()) };
     a.handle(Msg::Data(Req::Playlist("pl-1".into(), at), Ok(Data::Playlist(Box::new(nori_core::PlaylistDetail::new(other, vec![song("1", "One", 200)])), false))));

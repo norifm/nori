@@ -9,12 +9,11 @@ mod seal;
 use std::sync::Arc;
 
 use nori_db::favorites::Favorite;
-use nori_db::ItemKind;
 use nori_model::{alog, SoundProfile, Starrable};
 use nori_plugins::{KeptPlugins, PluginRestored, Plugins};
 use nori_settings::pictures;
 use nori_settings::settings::{restored_profile, SavedServer, SettingChange};
-use nori_settings::settings_store::{backed_prefs, Settings};
+use nori_settings::settings_store::{backed_pins, backed_prefs, pins_sealed, Settings};
 use serde::{Deserialize, Serialize};
 
 /// Why a backup couldn't be made or restored.
@@ -69,23 +68,11 @@ struct KeptFavorite {
 
 impl KeptFavorite {
     fn of(profile: String, f: Favorite) -> Option<KeptFavorite> {
-        let kind = match f.kind {
-            ItemKind::Song => Starrable::Song,
-            ItemKind::Album => Starrable::Album,
-            ItemKind::Artist => Starrable::Artist,
-        };
-        Some(KeptFavorite { profile, kind, id: f.id, record: serde_json::from_str(&f.record).ok()?, sealed_ms: f.sealed_ms })
+        Some(KeptFavorite { profile, kind: f.kind, id: f.id, record: serde_json::from_str(&f.record).ok()?, sealed_ms: f.sealed_ms })
     }
 
-    /// None for a saved playlist, which only its source keeps, never this device.
-    fn favorite(&self) -> Option<Favorite> {
-        let kind = match self.kind {
-            Starrable::Song => ItemKind::Song,
-            Starrable::Album => ItemKind::Album,
-            Starrable::Artist => ItemKind::Artist,
-            Starrable::Playlist => return None,
-        };
-        Some(Favorite { kind, id: self.id.clone(), record: self.record.to_string(), sealed_ms: self.sealed_ms })
+    fn favorite(&self) -> Favorite {
+        Favorite { kind: self.kind, id: self.id.clone(), record: self.record.to_string(), sealed_ms: self.sealed_ms }
     }
 }
 
@@ -101,7 +88,7 @@ fn favorites(settings: &Settings) -> Result<Vec<KeptFavorite>, BackupError> {
 /// ([`restored_profile`]).
 fn restore_favorites(settings: &Settings, kept: &[KeptFavorite], backed: &[SavedServer], here: &[SavedServer]) -> Result<(), BackupError> {
     let Some(db) = settings.app_db() else { return Ok(()) };
-    let rows: Vec<(String, Favorite)> = kept.iter().filter_map(|k| Some((restored_profile(here, backed, &k.profile), k.favorite()?))).collect();
+    let rows: Vec<(String, Favorite)> = kept.iter().map(|k| (restored_profile(here, backed, &k.profile), k.favorite())).collect();
     let restored = nori_db::favorites::restore(&mut db.lock(), &rows);
     restored.map_err(|e| database(e.into()))
 }
@@ -164,7 +151,10 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
     }
     let backed = backed_prefs(&contents.settings).servers;
     let change = settings.restore(&contents.settings, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored));
-    let warning = restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
+    // A backup from before pins were seals: its pinned playlists are sealed here.
+    let pinned = pins_sealed(&backed_pins(&contents.settings), nori_db::now_ms()).into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f));
+    let kept: Vec<KeptFavorite> = contents.favorites.iter().cloned().chain(pinned).collect();
+    let warning = restore_favorites(settings, &kept, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
     let plugins = plugins.restore(contents.plugins).await;
     Ok(Restored { settings: change, plugins, warning })
 }

@@ -325,16 +325,16 @@ class PageController: TablePage {
         }
     }
 
-    /// After Play: the record's seal where seals are kept, or a playlist's pin and a mix's Save as
-    /// playlist (the account's).
+    /// After Play: the record's or playlist's seal where it shows one, or a mix's Save as playlist (the
+    /// account's).
     private func ownGlyphs(_ head: [String: Any]) -> [UIView] {
         let kind = head["k"] as? String ?? ""
         let item = Item(head)
         guard !item.external else { return [] }
-        // Someone else's playlist its source can save to the account's library (a plugin's): saved there, not pinned here.
-        let saves = kind == "playlist" && head["saves"] as? Bool == true
-        if kind == "album" || kind == "artist" || saves {
-            guard Core.shared.rules.stars || saves else { return [] }
+        // A playlist's seal: saved to the account's library, or sealed on this iPod where the account can't keep it.
+        let seals = kind == "playlist" && head["seals"] as? Bool == true
+        if kind == "album" || kind == "artist" || seals {
+            guard Core.shared.rules.stars || seals else { return [] }
             let on = Core.shared.isFavorite(item)
             let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
             seal.look = look
@@ -346,20 +346,6 @@ class PageController: TablePage {
             return [seal]
         }
         guard Core.shared.rules.account else { return [] }
-        if kind == "playlist" {
-            // Pinned on this iPod: the server cannot star a playlist. Named by its ref, which says where it is kept.
-            let id = item.ref
-            let on = id.withCString { nori_ios_playlist_pinned($0) } != 0
-            let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
-            seal.look = look
-            seal.lit = on
-            seal.addAction { [weak self] in
-                id.withCString { nori_ios_playlist_pin($0, on ? 0 : 1) }
-                NotificationCenter.default.post(name: .noriFavorites, object: nil)
-                if let a = self?.answer { self?.hero(a) }
-            }
-            return [seal]
-        }
         // A mix's or a genre's songs kept on the account as a playlist, as Android's pages do.
         if kind == "mix" || kind == "genre", (head["count"] as? Int ?? 0) > 0 {
             let save = GlyphButton(Glyph.draw(Iconoir.plusCircle, 24), Say.saveAsPlaylist)

@@ -724,27 +724,6 @@ fn decades_sql(rows: &str) -> String {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Whether playlist `id`, kept where `at` says, is pinned on this device: the server cannot star a
-    /// playlist.
-    pub fn playlist_pinned(&self, id: String, at: crate::sources::PlaylistAt) -> bool {
-        self.session.settings.prefs(|p| nori_library::browse::playlist_pinned(&p.pinned_playlists, &kept_playlist(id, at), &self.id))
-    }
-
-    /// Pins playlist `id`, kept where `at` says, on this device, or lets it go; Home's shelf of pinned
-    /// playlists follows.
-    pub fn pin_playlist(&self, id: String, at: crate::sources::PlaylistAt, on: bool) {
-        let settings = &self.session.settings;
-        if let Some(mut prefs) = settings.current() {
-            prefs.pinned_playlists = pins_toggled(prefs.pinned_playlists, nori_library::browse::playlist_pin(&kept_playlist(id, at), &self.id), on);
-            settings.put(prefs);
-        }
-    }
-
-    /// The pinned playlists of `playlists`, as this profile lists them, in their order.
-    pub fn pinned_of(&self, playlists: Vec<crate::Playlist>) -> Vec<crate::Playlist> {
-        self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
-    }
-
     /// Whether `playlist` belongs to another account on the source it came from.
     pub fn playlist_is_shared(&self, playlist: &crate::Playlist) -> bool {
         nori_library::browse::playlist_is_shared(playlist, self.user_of(&playlist.source))
@@ -830,9 +809,8 @@ impl Core {
         }
         let played = self.playlists_played()?;
         if sort == PlaylistSort::Favorite {
-            let pins = self.session.settings.prefs(|p| p.pinned_playlists.clone());
             let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
-            return Ok(crate::overview::playlists_favorite_first(playlists, &pins, &self.id, reversed, at));
+            return Ok(crate::overview::playlists_favorite_first(playlists, reversed, at));
         }
         playlists.sort_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
@@ -993,36 +971,11 @@ impl Core {
     }
 }
 
-/// Playlist `id` as one kept where `at` says.
-fn kept_playlist(id: String, at: crate::sources::PlaylistAt) -> crate::Playlist {
-    match at {
-        crate::sources::PlaylistAt::Source { source } => crate::Playlist { id, source, ..Default::default() },
-        crate::sources::PlaylistAt::Device => crate::Playlist { id, mixed: true, ..Default::default() },
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::history::tests::song;
     use crate::Song;
-
-    #[test]
-    fn a_pin_lasts_until_let_go_and_is_of_the_source_that_keeps_it() {
-        let session: std::sync::Arc<nori_queue::Session> = Default::default();
-        session.settings.open("").unwrap();
-        let core = Core::new(String::new(), "a".into(), session).unwrap();
-        let p = |id: &str, source: Option<&str>| crate::Playlist { id: id.into(), source: source.map(String::from), ..Default::default() };
-        let at = |source: Option<&str>| crate::sources::PlaylistAt::Source { source: source.map(String::from) };
-        core.pin_playlist("p".into(), at(None), true);
-        core.pin_playlist("q".into(), at(Some("b")), true);
-        core.pin_playlist("p".into(), at(None), false);
-        assert!(!core.playlist_pinned("p".into(), at(None)));
-        assert!(core.playlist_pinned("q".into(), at(Some("b"))));
-        assert!(!core.playlist_pinned("q".into(), at(None)), "the profile's own playlist of the same id");
-        assert!(!core.playlist_pinned("q".into(), crate::sources::PlaylistAt::Device), "nori's own of the same id");
-        assert_eq!(core.pinned_of(vec![p("q", None), p("q", Some("b"))]), [p("q", Some("b"))]);
-    }
 
     #[test]
     fn shelf_reads() {
@@ -1413,8 +1366,8 @@ pub(crate) mod tests {
         assert_eq!(albums, ["al-a"]);
     }
 
-    /// Artists and playlists in their Favorite order: the favorites first, the newest starred (or the
-    /// pinned) leading, then the last listened, then the rest by name.
+    /// Artists and playlists in their Favorite order: the favorites first, the newest starred leading,
+    /// then the last listened, then the rest by name.
     #[test]
     fn artists_and_playlists_put_the_favorites_first() {
         let session: std::sync::Arc<nori_queue::Session> = Default::default();
@@ -1429,11 +1382,11 @@ pub(crate) mod tests {
         assert_eq!(ids(core.artists_in_order(artists, ArtistSort::Favorite, true).unwrap()), ["b", "c", "a", "d"], "the oldest favorite first");
 
         let playlist = |id: &str, name: &str| crate::Playlist { id: id.into(), name: name.into(), ..Default::default() };
-        let playlists = vec![playlist("p1", "Alpha"), playlist("p2", "Beta"), playlist("p3", "Gamma"), crate::Playlist { starred: Some(true), ..playlist("p4", "Saved") }];
-        core.pin_playlist("p3".into(), crate::sources::PlaylistAt::Source { source: None }, true);
+        let sealed = |at: i64, p: crate::Playlist| crate::Playlist { starred: Some(true), starred_at: Some(at), ..p };
+        let playlists = vec![playlist("p1", "Alpha"), playlist("p2", "Beta"), sealed(100, playlist("p3", "Gamma")), sealed(200, playlist("p4", "Delta"))];
         core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'p2', 2000)", []).unwrap();
         let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
-        assert_eq!(ids(core.playlists_in_order(playlists, PlaylistSort::Favorite, false).unwrap()), ["p3", "p4", "p2", "p1"]);
+        assert_eq!(ids(core.playlists_in_order(playlists, PlaylistSort::Favorite, false).unwrap()), ["p4", "p3", "p2", "p1"]);
     }
 
     #[test]

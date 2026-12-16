@@ -5,9 +5,9 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use nori_model::{Album, Artist, ItemKey, Playlist, Song};
+use nori_model::{Album, Artist, Playlist, Song};
 
-use crate::browse::{by_last_listen, playlist_pin, Decade, GenreTile, LibrarySection, LibrarySort};
+use crate::browse::{by_last_listen, Decade, GenreTile, LibrarySection, LibrarySort};
 use crate::mixes::Rng;
 
 /// How many items a shelf of the All page holds.
@@ -94,8 +94,6 @@ pub fn overview_sections(offered: &[LibrarySection]) -> Vec<LibrarySection> {
 #[derive(Debug, Clone, Default)]
 pub struct Rank<'a> {
     pub name: Cow<'a, str>,
-    /// Its place among the pinned, who lead under [`LibrarySort::Favorite`].
-    pub pin: Option<usize>,
     pub starred: bool,
     /// When it was starred, where the source says.
     pub starred_at: Option<i64>,
@@ -107,7 +105,7 @@ pub struct Rank<'a> {
 }
 
 /// `items` in `sort`'s order, turned around when `reversed`, shuffled by `seed` for
-/// [`LibrarySort::Random`]. Under Favorite the pinned lead, then the starred: one the source gives no
+/// [`LibrarySort::Random`]. Under Favorite the starred lead: one the source gives no
 /// date for first (a star of this session it has yet to list) in the order given, then the newest
 /// starred; then the rest by last listen. Whatever was never played or counted comes last in either
 /// direction, by name.
@@ -134,8 +132,7 @@ fn compare(a: &Rank<'_>, b: &Rank<'_>, sort: LibrarySort, reversed: bool) -> Ord
     let way = |x: u64, y: u64| if reversed { x.cmp(&y) } else { y.cmp(&x) };
     match sort {
         LibrarySort::Favorite => {
-            let pinned = a.pin.is_none().cmp(&b.pin.is_none()).then(a.pin.cmp(&b.pin));
-            pinned.then(b.starred.cmp(&a.starred)).then_with(|| match (a.starred && b.starred, a.starred_at, b.starred_at) {
+            b.starred.cmp(&a.starred).then_with(|| match (a.starred && b.starred, a.starred_at, b.starred_at) {
                 (false, ..) => by_listen(),
                 (true, None, None) => Ordering::Equal,
                 (true, None, Some(_)) => Ordering::Less,
@@ -160,28 +157,21 @@ fn album_key(a: &Album) -> (&Option<String>, &str) {
     (&a.source, &a.id)
 }
 
-/// `playlists` in the Favorite order, whole: the pinned (`pins`, of profile `profile`) in their order, then
-/// those saved to the account, then by last listen (`played`), turned around when `reversed`.
-pub fn playlists_favorite_first(playlists: Vec<Playlist>, pins: &[ItemKey], profile: &str, reversed: bool, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
-    ranked(playlists, LibrarySort::Favorite, reversed, 0, |p| Rank {
-        name: Cow::Borrowed(&p.name),
-        pin: pins.iter().position(|k| *k == playlist_pin(p, profile)),
-        starred: p.starred == Some(true),
-        played: played(p),
-        ..Default::default()
-    })
+/// What the page's orders rank playlist `p` by; `played` is its last listen.
+fn playlist_rank<'a>(p: &'a Playlist, played: &impl Fn(&Playlist) -> i64) -> Rank<'a> {
+    Rank { name: Cow::Borrowed(&p.name), starred: p.starred == Some(true), starred_at: p.starred_at, played: played(p), ..Default::default() }
 }
 
-/// The playlists shelf of `playlists`: under Favorite the pinned (`pins`, of profile `profile`) lead in
-/// their order, then those saved to the account; `played` is a playlist's last listen.
-pub fn overview_playlists(playlists: Vec<Playlist>, pins: &[ItemKey], profile: &str, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
-    let mut v = ranked(playlists, sort, reversed, seed, |p| Rank {
-        name: Cow::Borrowed(&p.name),
-        pin: pins.iter().position(|k| *k == playlist_pin(p, profile)),
-        starred: p.starred == Some(true),
-        played: played(p),
-        ..Default::default()
-    });
+/// `playlists` in the Favorite order, whole: the sealed, the newest sealed first, then by last listen
+/// (`played`), turned around when `reversed`.
+pub fn playlists_favorite_first(playlists: Vec<Playlist>, reversed: bool, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
+    ranked(playlists, LibrarySort::Favorite, reversed, 0, |p| playlist_rank(p, &played))
+}
+
+/// The playlists shelf of `playlists`: under Favorite the sealed lead, the newest sealed first; `played`
+/// is a playlist's last listen.
+pub fn overview_playlists(playlists: Vec<Playlist>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
+    let mut v = ranked(playlists, sort, reversed, seed, |p| playlist_rank(p, &played));
     v.truncate(OVERVIEW_SHELF);
     v
 }
@@ -330,19 +320,25 @@ mod tests {
     }
 
     #[test]
-    fn pinned_playlists_lead_favorites_then_saved_then_the_last_played() {
-        let p = |id: &str, name: &str, saved: Option<bool>| Playlist { id: id.into(), name: name.into(), starred: saved, ..Default::default() };
-        let playlists = vec![p("1", "Gym", None), p("2", "Calm", None), p("3", "Saved", Some(true)), p("4", "Pinned", None), p("5", "Never", None)];
-        let pins = vec![ItemKey { source: Some("me".into()), id: "4".into() }];
+    fn sealed_playlists_lead_favorites_the_newest_first_then_the_last_played() {
+        let p = |id: &str, name: &str, sealed: Option<bool>, at: Option<i64>| Playlist { id: id.into(), name: name.into(), starred: sealed, starred_at: at, ..Default::default() };
+        let playlists = vec![
+            p("1", "Gym", Some(false), None),
+            p("2", "Calm", None, None),
+            p("3", "Saved", Some(true), None),
+            p("4", "Sealed", Some(true), Some(20)),
+            p("5", "Never", Some(false), None),
+            p("6", "Older", Some(true), Some(10)),
+        ];
         let played = |p: &Playlist| match p.id.as_str() {
             "1" => 100,
             "2" => 200,
             _ => 0,
         };
-        let v = overview_playlists(playlists.clone(), &pins, "me", LibrarySort::Favorite, false, 0, played);
-        assert_eq!(names(&v, |p| &p.name), ["Pinned", "Saved", "Calm", "Gym", "Never"]);
-        let v = overview_playlists(playlists, &pins, "me", LibrarySort::ByName, false, 0, played);
-        assert_eq!(names(&v, |p| &p.name), ["Calm", "Gym", "Never", "Pinned", "Saved"], "a pin leads only the favorites");
+        let v = overview_playlists(playlists.clone(), LibrarySort::Favorite, false, 0, played);
+        assert_eq!(names(&v, |p| &p.name), ["Saved", "Sealed", "Older", "Calm", "Gym", "Never"], "a seal without a date (this session's) first");
+        let v = overview_playlists(playlists, LibrarySort::ByName, false, 0, played);
+        assert_eq!(names(&v, |p| &p.name), ["Calm", "Gym", "Never", "Older", "Saved", "Sealed"], "a seal leads only the favorites");
     }
 
     #[test]

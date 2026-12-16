@@ -741,14 +741,6 @@ impl Nori {
         client.core().history_clear().map_err(error)
     }
 
-    /// Pins playlist `id`, kept in `source` (null: the profile's own) or as nori's own (`mixed`), in this
-    /// browser, or lets it go; Home's shelf of pinned playlists follows.
-    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool) -> Result<(), JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
-        client.core().pin_playlist(id, at, on);
-        Ok(())
-    }
 
     /// The saved profile open now: what a page's read is of. Null before one opens.
     pub fn open_profile(&self) -> Option<String> {

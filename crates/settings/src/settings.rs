@@ -1063,10 +1063,6 @@ pub struct StoredPrefs {
     /// The home page's rows, in order; unlisted rows are hidden.
     #[setting("homeRows", Picks, default = HomeRow::FRESH.to_vec(), hidden)]
     pub home_rows: Vec<HomeRow>,
-    /// Playlists pinned on this device, each by the profile that keeps it and its id there
-    /// (`nori_library::browse::playlist_pin`).
-    #[setting("pinnedPlaylists", PINS, default = Vec::new(), hidden)]
-    pub pinned_playlists: Vec<nori_model::ItemKey>,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).
@@ -1171,35 +1167,29 @@ const LYRICS_ON: Custom<Vec<LyricsService>> = Custom { load: |t, d| match t {
         None => d,
     }, save: |o| lyrics_sources::to_names(o), set: None, show: None };
 
-/// Pins, one per line as each key's text; empty lines dropped. A line without a profile is one pinned
-/// before pins named their profile ([`pins_of_every_profile`]).
-const PINS: Custom<Vec<nori_model::ItemKey>> = Custom {
-    load: |t, _| t.map_or_else(Vec::new, |s| s.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text).collect()),
-    save: |l| l.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n"),
-    set: None,
-    show: None,
-};
+/// Where pins were stored, one per line as each key's text: Home's pinned playlists (to 1.3.5), then the
+/// All list's own (1.3.3 to 1.3.5) of playlists, albums and artists. A playlist's seal is a favorite kept
+/// on this device now (`nori_db::favorites`), and the albums and artists their stars lead.
+const PIN_KEYS: [&str; 4] = ["pinnedPlaylists", "libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"];
 
-/// The All list's own pins (1.3.3 to 1.3.5), each kind's key. Its playlists' join Home's pins
-/// ([`all_list_pins`]); its albums and artists, which their stars lead now, are let go.
-const ALL_LIST_PINS: [&str; 3] = ["libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"];
-
-/// Whether the settings still hold the All list's own pins, to be written again without them.
-pub(crate) fn all_list_pinned(raw: &HashMap<String, PrefValue>) -> bool {
-    ALL_LIST_PINS.iter().any(|k| raw.contains_key(*k))
+/// Whether the settings still hold pins, to be written again without them.
+pub(crate) fn pinned(raw: &HashMap<String, PrefValue>) -> bool {
+    PIN_KEYS.iter().any(|k| raw.contains_key(*k))
 }
 
-/// The playlists pinned to the top of the All list before it was a shelf per section.
-fn all_list_pins(raw: &HashMap<String, PrefValue>) -> Vec<nori_model::ItemKey> {
-    match raw.get(ALL_LIST_PINS[0]) {
-        Some(PrefValue::Text { v }) => v.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text).collect(),
-        _ => Vec::new(),
+/// The playlists the stored settings `raw` pinned, Home's first, each once, by the profile that keeps
+/// it among `servers` (the profiles as `raw` loads them): what is sealed on this device now.
+pub fn pinned_playlists(raw: &HashMap<String, PrefValue>, servers: &[SavedServer]) -> Vec<nori_model::ItemKey> {
+    let mut pins: Vec<nori_model::ItemKey> = Vec::new();
+    for key in &PIN_KEYS[..2] {
+        let Some(PrefValue::Text { v }) = raw.get(*key) else { continue };
+        for pin in v.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text) {
+            if !pins.contains(&pin) {
+                pins.push(pin);
+            }
+        }
     }
-}
-
-/// Whether stored pins hold one from before pins named their profile ([`pins_of_every_profile`]).
-pub(crate) fn bare_pins(raw: &HashMap<String, PrefValue>) -> bool {
-    matches!(raw.get("pinnedPlaylists"), Some(PrefValue::Text { v }) if v.split('\n').any(|p| !p.is_empty() && !p.contains(nori_model::ItemKey::SOURCE_MARK)))
+    pins_of_every_profile(pins, servers)
 }
 
 /// `pins` with each pinned before pins named their profile (by its id alone, so it pinned the playlist of
@@ -1852,12 +1842,6 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     migrate_picks(raw, &mut p);
     migrate_pure_black(raw, &mut p);
     grouped(&mut p, &merged_profiles(raw));
-    for pin in all_list_pins(raw) {
-        if !p.pinned_playlists.contains(&pin) {
-            p.pinned_playlists.push(pin);
-        }
-    }
-    p.pinned_playlists = pins_of_every_profile(std::mem::take(&mut p.pinned_playlists), &p.servers);
     // Before each profile had its own: one switch telling every profile's server.
     if let Some(PrefValue::Flag { v: false }) = raw.get(SCROBBLE_KEY) {
         p.servers.iter_mut().for_each(|s| s.scrobble_off = true);
@@ -3214,16 +3198,17 @@ mod tests {
         let p = load(&raw(&[("homeRows", t("RANDOM,NOPE,PINNED")), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2")), ("listPrefs", t(r#"{"x":"1","y":2}"#))]));
         assert_eq!(p.home_rows, [HomeRow::Random, HomeRow::Pinned]);
         let pin = |id: &str, source: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
-        assert_eq!(p.pinned_playlists, [pin("a", "p1"), pin("b", "p2")]);
+        let stored = raw(&[("servers", t(r#"[{"id":"p1"},{"id":"p2"}]"#)), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2"))]);
+        assert_eq!(pinned_playlists(&stored, &load(&stored).servers), [pin("a", "p1"), pin("b", "p2")]);
         assert_eq!(p.list_prefs.get("y").map(String::as_str), Some("2"));
         assert!(load(&raw(&[("homeRows", t(""))])).home_rows.is_empty(), "every row hidden");
         // Pinned by id alone, before pins named their profile: the playlist of that id in every profile, as
         // they were.
         let servers = t(r#"[{"id":"p1"},{"id":"p2"}]"#);
-        let old = raw(&[("servers", servers.clone()), ("pinnedPlaylists", t("a\nb\u{1f}p2\nb"))]);
-        assert!(bare_pins(&old));
-        assert_eq!(load(&old).pinned_playlists, [pin("a", "p1"), pin("a", "p2"), pin("b", "p2"), pin("b", "p1")]);
-        assert!(!bare_pins(&raw(&[("servers", servers), ("pinnedPlaylists", t("b\u{1f}p2"))])));
+        let old = raw(&[("servers", servers), ("pinnedPlaylists", t("a\nb\u{1f}p2\nb")), ("libraryPinnedPlaylists", t("c\u{1f}p1\nb\u{1f}p2")), ("libraryPinnedAlbums", t("l\u{1f}p1"))]);
+        assert!(pinned(&old));
+        assert_eq!(pinned_playlists(&old, &load(&old).servers), [pin("a", "p1"), pin("a", "p2"), pin("b", "p2"), pin("b", "p1"), pin("c", "p1")], "Home's first, the All list's after, each once");
+        assert!(!pinned(&save(&load(&old))), "written again without them");
         assert_eq!(load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows, HomeRow::every(), "an older install's rows stay");
         assert_eq!(load(&raw(&[])).home_rows, HomeRow::FRESH, "a new install's");
 
@@ -3958,7 +3943,7 @@ mod tests {
         let accounts = |at: usize| p.servers[at].scrobblers.iter().map(|a| a.id.as_str()).collect::<Vec<_>>();
         assert_eq!((accounts(1), accounts(2), accounts(3)), (vec!["s1"], vec!["s1"], vec![]), "the source scrobbles where the merged profile did");
         let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
-        assert_eq!(p.pinned_playlists, [pin("a1-group"), pin("a1"), pin("b2"), pin("c3")]);
+        assert_eq!(pinned_playlists(&old, &p.servers), [pin("a1-group"), pin("a1"), pin("b2"), pin("c3")]);
         assert_eq!(load(&save(&p)), p, "kept as a group from then on");
         assert!(!merged(&save(&p)));
         let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));

@@ -387,7 +387,7 @@ final class Core {
         item.ref.withCString { nori_ios_starred(starKind(item), $0, item.starred ? 1 : 0) } != 0
     }
 
-    /// Hearts (or un-hearts) a song, album or artist; the hearts are drawn again once it is marked.
+    /// Hearts (or un-hearts) a song, album, artist or playlist; the hearts are drawn again once it is marked.
     func favorite(_ item: Item, _ on: Bool) {
         item.ref.withCString { nori_ios_star(starKind(item), $0, on ? 1 : 0) }
     }

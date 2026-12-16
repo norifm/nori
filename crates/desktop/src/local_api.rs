@@ -321,16 +321,13 @@ impl Server {
             "duration":s.duration,"favorite":self.h.song_starred(&s.key(),s.starred)})
     }
 
-    fn playlist_pinned(&self, p: &Playlist) -> bool {
-        self.h.core.playlist_pinned(p.id.clone(), playlist_at(p))
-    }
-
     fn playlist(&self, p: &Playlist) -> Value {
         let id = self.remember(
             ("playlist", &p.source, &p.id, p.mixed),
             Item::Playlist(Box::new(p.clone())),
         );
-        let pinned = self.playlist_pinned(p);
+        // `pinned`, as the API has named it since sealed playlists were pins: whether it is sealed.
+        let pinned = p.starred == Some(true);
         json!({"pinned":pinned,"id":id,"kind":"playlist","title":p.name,"count":p.song_count})
     }
 
@@ -453,16 +450,13 @@ impl Server {
     }
 
     fn quick(&self) -> Answer {
-        let lists = self.h.core.session.settings.prefs(|p| !p.pinned_playlists.is_empty());
         let mut rows = Vec::new();
-        if lists {
-            if let Ok(Page::Playlists { v }) = self.page(Read::PlaylistList) {
-                rows.extend(
-                    v.iter()
-                        .filter(|p| p.song_count != Some(0) && self.playlist_pinned(p))
-                        .map(|p| self.playlist(p)),
-                );
-            }
+        if let Ok(Page::Playlists { v }) = self.page(Read::PlaylistList) {
+            rows.extend(
+                v.iter()
+                    .filter(|p| p.song_count != Some(0) && p.starred == Some(true))
+                    .map(|p| self.playlist(p)),
+            );
         }
         const PICKS: usize = 9;
         sort_pins(&mut rows);

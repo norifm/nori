@@ -381,7 +381,6 @@
 "Pause" = "暂停";
 "Paused here · Jam still playing" = "此处已暂停 · Jam 仍在播放";
 "Peak" = "峰值";
-"Pin" = "置顶";
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
 "Play next" = "下一首播放";
@@ -601,7 +600,6 @@
 "US Dollar" = "美元";
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";
-"Unpin" = "取消置顶";
 "Up next" = "即将播放";
 "Used when the first one doesn’t respond." = "主地址无响应时使用。";
 "User" = "用户名";

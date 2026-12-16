@@ -34,8 +34,8 @@
     const shelves = await Promise.all(
       rows.map(async (r): Promise<Row> => {
         if (r.kind === "pinned") {
-          const p = await read<{ pinned?: Playlist[] }>({ kind: "playlists" }).catch(() => ({ pinned: [] }));
-          return { row: r.row, albums: [], playlists: p.pinned ?? [], songs: [] };
+          const p = await read<{ sealed?: Playlist[] }>({ kind: "playlists" }).catch(() => ({ sealed: [] }));
+          return { row: r.row, albums: [], playlists: p.sealed ?? [], songs: [] };
         }
         if (r.kind === "playlists") {
           const p = await read<{ playlists?: Playlist[] }>({ kind: "playlists" }).catch(() => ({ playlists: [] }));

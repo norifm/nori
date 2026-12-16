@@ -169,9 +169,11 @@ impl SettingsStore {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
         let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::all_list_pinned(&raw) || crate::settings::merged(&raw) {
+        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::pinned(&raw) || crate::settings::merged(&raw) {
             let tx = c.transaction()?;
             put(&tx, &prefs)?;
+            // Pinned playlists are sealed on this device now, written with the settings that drop the pins.
+            db::favorites::kept_beside(&tx, &pins_sealed(&crate::settings::pinned_playlists(&raw, &prefs.servers), db::now_ms()))?;
             // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
             // it, written with the settings that make it one, so an upgrade that stops is made again whole.
             for from in crate::settings::merged_ids(&raw) {
@@ -713,25 +715,19 @@ impl Settings {
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
     /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`), its pins naming them so. `keep_pictures` keeps the pictures the
+    /// (`settings::servers_restored`). An older backup's pins are its favorites ([`backed_pins`]). `keep_pictures` keeps the pictures the
     /// restored profiles show and says which of them it couldn't: a profile showing one of those shows its
     /// letter. `server`: the profile in use changed.
     pub fn restore(&self, backed: &serde_json::Map<String, Value>, keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
-        let pins = |pins: &[nori_model::ItemKey]| -> Vec<nori_model::ItemKey> {
-            pins.iter()
-                .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
-                .collect()
-        };
-        let pinned_playlists = pins(&restored.pinned_playlists);
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
         let unkept = keep_pictures(&list.servers);
         let servers = list.servers.into_iter().map(|s| match &s.own_picture {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, ..restored };
+        let prefs = StoredPrefs { local_api: here.local_api, download_folders: here.download_folders, servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -810,8 +806,30 @@ fn laid_over<R>(stored: &StoredPrefs, overrides: &[(String, String)], f: impl Fn
 
 /// The settings a backup keeps ([`Settings::backed_up`]), read as stored ones are.
 pub fn backed_prefs(backed: &serde_json::Map<String, Value>) -> StoredPrefs {
-    let raw: HashMap<String, PrefValue> = backed.iter().filter_map(|(k, v)| Some((k.clone(), value_from(v.clone())?))).collect();
-    load(&raw)
+    load(&backed_raw(backed))
+}
+
+/// The playlists a backup from before pins were seals pinned, each by the profile of the backup's that
+/// keeps it ([`crate::settings::pinned_playlists`]).
+pub fn backed_pins(backed: &serde_json::Map<String, Value>) -> Vec<nori_model::ItemKey> {
+    let raw = backed_raw(backed);
+    crate::settings::pinned_playlists(&raw, &load(&raw).servers)
+}
+
+fn backed_raw(backed: &serde_json::Map<String, Value>) -> HashMap<String, PrefValue> {
+    backed.iter().filter_map(|(k, v)| Some((k.clone(), value_from(v.clone())?))).collect()
+}
+
+/// `pins` as playlists sealed on this device, each under the profile that keeps it, in their order: the
+/// first sealed last, at `now`, so it leads the Favorite order as it led the pins.
+pub fn pins_sealed(pins: &[nori_model::ItemKey], now: i64) -> Vec<(String, db::favorites::Favorite)> {
+    pins.iter()
+        .zip(0..)
+        .filter_map(|(pin, at)| {
+            let profile = crate::settings::server_db_id(pin.source.as_deref()?);
+            Some((profile, db::favorites::Favorite { kind: nori_model::Starrable::Playlist, id: pin.id.clone(), record: "null".into(), sealed_ms: now - at }))
+        })
+        .collect()
 }
 
 /// An equalizer screen tool (sliders are [`Settings::edit_band`] and [`Settings::edit_level`]).
@@ -1139,28 +1157,35 @@ mod tests {
         }
     }
 
-    /// The All list's own pins: its playlists join Home's pinned ones, its albums and artists go, and the
-    /// settings are written again without them, once.
+    /// Pinned playlists, Home's and the All list's, are sealed on this device in their order; the All
+    /// list's albums and artists go, and the settings are written again without any pin, once.
     #[test]
-    fn the_all_lists_pins_move_to_home_once() {
+    fn pinned_playlists_are_sealed_here_once() {
         let dir = nori_testdir::TempDir::new("all-list-pins");
         let path = dir.join("nori.db").display().to_string();
         let pin = |source: &str, id: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
         let servers = ["a"].map(|id| crate::settings::SavedServer { id: id.into(), ..Default::default() }).to_vec();
         {
             let mut c = db::open_app(&path).unwrap();
-            write(&mut c, &StoredPrefs { servers, pinned_playlists: vec![pin("a", "p1")], ..Default::default() }).unwrap();
+            write(&mut c, &StoredPrefs { servers, ..Default::default() }).unwrap();
             let text = |pins: &[nori_model::ItemKey]| to_json(&PrefValue::Text { v: pins.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n") });
+            c.execute("INSERT INTO settings VALUES ('pinnedPlaylists', ?1)", [text(&[pin("a", "p1")])]).unwrap();
             c.execute("INSERT INTO settings VALUES ('libraryPinnedPlaylists', ?1)", [text(&[pin("a", "p1"), pin("a", "p2")])]).unwrap();
             c.execute("INSERT INTO settings VALUES ('libraryPinnedAlbums', ?1)", [text(&[pin("a", "al1")])]).unwrap();
             c.execute("INSERT INTO settings VALUES ('libraryPinnedArtists', ?1)", [text(&[pin("a", "ar1")])]).unwrap();
         }
+        let sealed = || -> Vec<String> {
+            let c = db::open(&path, "a").unwrap();
+            db::favorites::favorites(&c).unwrap().into_iter().map(|f| format!("{:?} {}", f.kind, f.id)).collect()
+        };
         let migrated = SettingsStore::open(&path, Writer::default()).unwrap();
-        assert_eq!(migrated.prefs.pinned_playlists, [pin("a", "p1"), pin("a", "p2")], "Home's first, the All list's after, each once");
+        assert_eq!(sealed(), ["Playlist p1", "Playlist p2"], "Home's first, the All list's after, each once");
         let stored = read(&migrated.db.lock()).unwrap();
-        assert!(!["libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"].iter().any(|k| stored.contains_key(*k)), "{stored:?}");
+        assert!(!["pinnedPlaylists", "libraryPinnedPlaylists", "libraryPinnedAlbums", "libraryPinnedArtists"].iter().any(|k| stored.contains_key(*k)), "{stored:?}");
         drop(migrated);
-        assert_eq!(SettingsStore::open(&path, Writer::default()).unwrap().prefs.pinned_playlists, [pin("a", "p1"), pin("a", "p2")]);
+        db::favorites::drop(&db::open(&path, "a").unwrap(), nori_model::Starrable::Playlist, "p1").unwrap();
+        SettingsStore::open(&path, Writer::default()).unwrap();
+        assert_eq!(sealed(), ["Playlist p2"], "once: a seal let go stays so");
     }
 
     #[test]
@@ -1498,8 +1523,8 @@ mod tests {
             ["lyrics_timing:s1\u{1f}a1:00000000000000aa=250", "lyrics_timing:y1\u{1f}b2:00000000000000bb=-80"],
             "a lyric timing set in the merged profile holds in the group",
         );
-        let pins: Vec<String> = prefs.pinned_playlists.iter().map(|k| k.text().into_owned()).collect();
-        assert!(pins.contains(&"p1\u{1f}a1-group".to_string()), "a pinned playlist of nori's own stays pinned: {pins:?}");
+        let sealed: Vec<(nori_model::Starrable, String)> = db::favorites::favorites(&group).unwrap().into_iter().map(|f| (f.kind, f.id)).collect();
+        assert!(sealed.contains(&(nori_model::Starrable::Playlist, "p1".into())), "a pinned playlist of nori's own is sealed in the group: {sealed:?}");
         let names: Vec<&str> = prefs.servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names[..2], ["Home", ""], "the name is the group's alone");
         assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");

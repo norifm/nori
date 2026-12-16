@@ -6,7 +6,6 @@ import { failure, type Failure } from "../errors";
 import { W } from "../words";
 import { ask, ask as call, facts, onSaid } from "../rpc";
 import { route } from "./route.svelte";
-import type { Kept } from "./types";
 
 class Library {
   /** Bumped by every change: the pages read themselves again. */
@@ -18,12 +17,6 @@ class Library {
   /** Asks the server for a change (`{ kind, ... }`, crates/web pages.rs `Change`). */
   async change(c: Record<string, unknown>) {
     await ask("change", JSON.stringify(c));
-    this.rev++;
-  }
-
-  /** Pins playlist `id`, kept where `kept` says, in this browser, or lets it go. */
-  async pin(id: string, kept: Kept, on: boolean) {
-    await ask("pin_playlist", id, kept.source ?? null, !!kept.mixed, on);
     this.rev++;
   }
 

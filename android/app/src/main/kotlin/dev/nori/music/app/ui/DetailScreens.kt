@@ -263,10 +263,6 @@ private fun MoreSongsComing(modifier: Modifier) {
     Box(modifier.fillMaxWidth().padding(vertical = 20.dp).semantics { contentDescription = words }, contentAlignment = Alignment.Center) { LoadingDots(dot = 5.dp) }
 }
 
-/** Makes `playlist` a favourite on this phone, or not (the core's `pins_toggled`), as the profile open lists it. */
-private fun SettingsViewModel.pin(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) =
-    update { it.copy(pinnedPlaylists = dev.nori.music.ffi.library.pinsToggled(it.pinnedPlaylists, dev.nori.music.ffi.library.playlistPin(playlist, dev.nori.music.ffi.settings.serverDb(it.activeServerId)), on)) }
-
 /** Why a hero page's detail did not come, under the hero. */
 @Composable
 private fun LoadFailed(message: String) = Text(
@@ -595,15 +591,12 @@ private fun PlaylistPage(
         // Its own queue only: a song it shares with another playlist playing from there leaves it alone.
         queue = rememberPageQueue(from, detail?.queue),
         actions = {
-            // Someone else's playlist its source can save to the account's library (a plugin's): the heart saves it there.
+            // Its seal, where it shows one: saved to the account's library, or sealed on this phone where the
+            // account can't keep it (the core's `favorites.rs`).
             val record = detail?.playlist?.starred ?: playlist.starred
             if (record != null) {
-                val saved = rememberSeal(dev.nori.music.data.StarKind.PLAYLIST, playlist.key, record, actions)
-                FavoriteButton(saved) { actions.savePlaylist(playlist, !saved) }
-            } else {
-                val pinned = remember(prefs.pinnedPlaylists, prefs.activeServerId, playlist) { dev.nori.music.ffi.library.playlistPinned(prefs.pinnedPlaylists, playlist, dev.nori.music.ffi.settings.serverDb(prefs.activeServerId)) }
-                // Kept on this phone (the server cannot star a playlist); the home page's shelf of them is the account's.
-                if (LocalRules.current.account) FavoriteButton(pinned) { settings.pin(playlist, !pinned) }
+                val sealed = rememberSeal(dev.nori.music.data.StarKind.PLAYLIST, playlist.key, record, actions)
+                FavoriteButton(sealed) { actions.sealPlaylist(playlist, !sealed) }
             }
         },
         headLabel = head,

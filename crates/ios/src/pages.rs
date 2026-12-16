@@ -436,11 +436,11 @@ pub(crate) fn playlist_json(p: &Playlist) -> Value {
     v
 }
 
-/// Someone else's playlist its source can save to the account's library (a plugin's): `saves`, and `st`
-/// whether it is saved, so its seal saves it there rather than pinning it here.
+/// A playlist that shows a seal: `seals`, and `st` whether it is sealed. Its seal is a favorite as any
+/// other: saved to the account's library, or sealed on this device where the account can't keep it.
 fn saved_json(v: &mut Value, p: &Playlist) {
     if let Some(saved) = p.starred {
-        v["saves"] = json!(true);
+        v["seals"] = json!(true);
         v["st"] = json!(saved);
     }
 }
@@ -815,7 +815,7 @@ fn home_row(token: u64, client: &nori_core::client::Client, core: &nori_core::Co
             _ => None,
         }),
         HomeShelf::Pinned => pages(client, token, Read::PlaylistList, &|p| match p {
-            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, core.pinned_of(v).iter().map(playlist_json).collect())] })),
+            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, nori_core::browse::sealed_playlists(v).iter().map(playlist_json).collect())] })),
             _ => None,
         }),
     }
@@ -2102,7 +2102,8 @@ fn starrable(kind: i32) -> Option<Starrable> {
     }
 }
 
-/// Stars (`on` 1) or unstars a song (1), album (2) or artist (3), `id` its item's `ref`, in its source.
+/// Stars (`on` 1) or unstars a song (1), album (2), artist (3) or playlist (4), `id` its item's `ref`, in
+/// its source.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
@@ -2515,31 +2516,6 @@ pub extern "C" fn nori_ios_home_row_move(from: i32, to: i32) {
     nori_core::door::door(|| {
         let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return };
         change_home_rows(|rows| nori_core::browse::home_rows_moved(rows, from, to));
-    })
-}
-
-/// Whether the playlist `item` names (its `ref`, [`ItemRef::sent`]) is pinned (1) on this iPod.
-///
-/// # Safety
-/// `item` is NUL-terminated UTF-8.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_pinned(item: *const c_char) -> i32 {
-    nori_core::door::door(|| {
-        let item = ItemRef::taken(&c_text(item));
-        with_session(|s| i32::from(s.core.playlist_pinned(item.id.clone(), item.at()))).unwrap_or(0)
-    })
-}
-
-/// Pins the playlist `item` names (its `ref`) (`on` 1) or lets it go; the home page's shelf of pinned
-/// playlists follows.
-///
-/// # Safety
-/// `item` is NUL-terminated UTF-8.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_pin(item: *const c_char, on: i32) {
-    nori_core::door::door(|| {
-        let item = ItemRef::taken(&c_text(item));
-        with_session(|s| s.core.pin_playlist(item.id.clone(), item.at(), on != 0));
     })
 }
 

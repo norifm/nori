@@ -193,7 +193,6 @@ pub enum Cmd {
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
     /// Pins a playlist on this device, or lets it go.
-    Pin(String, nori_core::sources::PlaylistAt, bool),
     Setting(String, String),
     CheckDownloadLocation(Option<String>),
     SetDownloadLocation { parent: Option<String>, move_existing: bool },
@@ -6371,21 +6370,13 @@ impl App {
         self.downloaded.extend(ids.into_iter().zip(states));
     }
 
-    /// Flips the seal on the page's album or artist, or pins its playlist.
+    /// Flips the seal on the page's album, artist or playlist.
     fn star_page(&mut self) {
         let (kind, id, listed) = match self.page() {
             Some(Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. }) => (Starrable::Album, nori_core::Keyed::key(&d.album), d.album.starred),
             Some(Page::Artist { detail: Load::Ready(d), .. }) => (Starrable::Artist, nori_core::Keyed::key(&d.artist), d.artist.starred),
-            // Someone else's playlist its source can save: the seal saves it there instead of pinning it here.
+            // Saved to the account's library, or sealed on this device where the account can't keep it (the core's).
             Some(Page::Playlist { detail: Load::Ready(d), .. }) if d.playlist.starred.is_some() => (Starrable::Playlist, nori_core::Keyed::key(&d.playlist), d.playlist.starred == Some(true)),
-            Some(Page::Playlist { detail: Load::Ready(d), .. }) => {
-                let pin = nori_core::browse::playlist_pin(&d.playlist, &nori_core::settings::server_db_id(&self.prefs.active_server_id));
-                let on = !self.prefs.pinned_playlists.contains(&pin);
-                let cmd = Cmd::Pin(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist), on);
-                self.prefs.pinned_playlists = nori_core::browse::pins_toggled(std::mem::take(&mut self.prefs.pinned_playlists), pin, on);
-                self.cmds.push(cmd);
-                return;
-            }
             _ => return,
         };
         self.star(kind, id, listed);

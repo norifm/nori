@@ -862,9 +862,7 @@ enum PageShown {
     Artist,
     /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); and
     /// whether it follows the link it was imported from.
-    /// `saves` while its heart saves it to the account's library, where its source keeps others' playlists
-    /// (a plugin's), rather than pinning it here.
-    Playlist { editable: Option<nori_core::Playlist>, imported: bool, saves: bool },
+    Playlist { editable: Option<nori_core::Playlist>, imported: bool },
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
@@ -3478,14 +3476,14 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false, saves: false }),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false }),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::Folder(id, source) => (Fetch::Folder(id.clone(), source.clone()), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, saves: false }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
@@ -3509,7 +3507,7 @@ impl App {
         ui.set_page_mix(matches!(ask, PageAsk::Mix(_)));
         ui.set_page_genre(matches!(ask, PageAsk::Genre(_)));
         // A pin is kept here beside the account's playlists, as on Android.
-        ui.set_page_pinnable(matches!(ask, PageAsk::Playlist(_, PlaylistAt::Source { .. })) && self.account());
+        ui.set_page_seals(matches!(ask, PageAsk::Playlist(..)) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
         ui.set_page_sub_awaited(ask.reading().is_some_and(nori_core::sketch::head_line_awaited));
@@ -3904,14 +3902,11 @@ impl App {
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Playlist(d)) if shown => {
-                // Someone else's playlist its source can save: the heart saves it there, as on Android.
-                let saves = d.playlist.starred.is_some();
-                if let Some(listed) = d.playlist.starred {
-                    ui.set_page_pinnable(true);
-                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
-                } else {
-                    ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
-                }
+                // Its seal, where it shows one: saved to the account's library, or sealed on this device where
+                // the account can't keep it (the core's), as on Android.
+                ui.set_page_seals(d.playlist.starred.is_some());
+                let listed = d.playlist.starred.unwrap_or(false);
+                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.playlist.source.clone(), nori_core::client::Starrable::Playlist, &d.playlist.id, listed)));
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
@@ -3926,7 +3921,7 @@ impl App {
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 let imported = d.imported && editable.is_some();
-                self.page = Some(PageShown::Playlist { editable, imported, saves });
+                self.page = Some(PageShown::Playlist { editable, imported });
                 ui.set_page_filling(d.filling);
                 let moves = self.newer_songs(d.songs);
                 self.page_actions(PageKind::Playlist { imported });
@@ -6215,24 +6210,23 @@ impl App {
         self.session.as_ref().is_some_and(|x| x.starred(s, self.there()))
     }
 
-    /// Flips the album's or artist's seal on the page shown, or pins its playlist.
+    /// Flips the seal of the album, artist or playlist on the page shown.
     fn star_page(&self) {
         let ui = self.ui();
         let kind = match ui.get_page_kind() {
             PageLayout::Album => nori_core::client::Starrable::Album,
             PageLayout::Artist => nori_core::client::Starrable::Artist,
             PageLayout::List => {
-                if let (Some(PageShown::Playlist { saves: true, .. }), Some(Fetch::Playlist(id, PlaylistAt::Source { source }))) = (&self.page, &self.page_fetch) {
+                if let (true, Some(Fetch::Playlist(id, at))) = (ui.get_page_seals(), &self.page_fetch) {
                     let on = !ui.get_page_starred();
                     ui.set_page_starred(on);
-                    let (source, id) = (source.clone(), id.clone());
+                    // nori's own is kept in the profile open.
+                    let source = match at {
+                        PlaylistAt::Source { source } => source.clone(),
+                        PlaylistAt::Device => None,
+                    };
+                    let id = id.clone();
                     self.on_session(|s| s.star(source, nori_core::client::Starrable::Playlist, id, on));
-                    return;
-                }
-                if let (true, Some(Fetch::Playlist(id, at)), Some(s)) = (ui.get_page_pinnable(), &self.page_fetch, &self.session) {
-                    let on = !ui.get_page_starred();
-                    ui.set_page_starred(on);
-                    s.core.pin_playlist(id.clone(), at.clone(), on);
                 }
                 return;
             }

@@ -205,6 +205,8 @@ pub struct Core {
     artists_starred: Mutex<std::collections::HashMap<String, i64>>,
     /// The favourites kept on this device (favorites.rs).
     here: Mutex<stars::Ids>,
+    /// The profile's own playlists sealed on this device, each with when (favorites.rs).
+    playlists_here: Mutex<std::collections::HashMap<String, i64>>,
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
@@ -334,7 +336,7 @@ impl Core {
 
     /// Whether the source's favourites listed last, or those kept here, have the item.
     fn lists(&self, kind: client::Starrable, id: &str) -> bool {
-        self.listed.lock().has(kind, id) || self.here.lock().has(kind, id)
+        self.listed.lock().has(kind, id) || self.here.lock().has(kind, id) || (kind == client::Starrable::Playlist && self.playlist_sealed_here(id).is_some())
     }
 
     /// Corrects the record of each queued song of `source`, whose core is `of`, to `of`'s favourites
@@ -420,6 +422,7 @@ impl Core {
             listed: Mutex::default(),
             artists_starred: Mutex::default(),
             here: Mutex::default(),
+            playlists_here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),
             cache_revision: AtomicU64::new(0),

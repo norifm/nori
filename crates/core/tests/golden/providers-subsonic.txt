@@ -43,11 +43,11 @@ page songs [s1/200] #77063024ea7e1e73
 ended: ok
 asked getTopSongs&artist=A&count=20
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 asked getPlaylists
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 ended: ok
 asked getPlaylist&id=p1
 read_each StarredItems
@@ -89,8 +89,8 @@ stored ArtistById { id: "ar1" }: artist ar1* [al1/2] [] #0aa03730957159af digest
 stored ArtistAbout { id: "ar1" }: about Some("http://m") [ar1*] #0426414d9ade0cf4 digest=true fresh=true
 stored SimilarArtists { id: "ar1" }: about Some("http://m") [ar1*] #0426414d9ade0cf4 digest=true fresh=true
 stored TopSongs { name: "A", id: Some("ar1") }: songs [s1/200] #77063024ea7e1e73 digest=true fresh=true
-stored PlaylistList: playlists [p1/Some(1)] #157a044edcfee51b digest=true fresh=true
-stored PlaylistById { id: "p1" }: playlist p1/0 [s1/200] #d25be6b7c2f7b4ea digest=true fresh=true
+stored PlaylistList: playlists [p1/Some(1)] #79998b15f2e5edec digest=true fresh=true
+stored PlaylistById { id: "p1" }: playlist p1/0 [s1/200] #cd59ccbabc724960 digest=true fresh=true
 stored StarredItems: starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2 digest=true fresh=true
 stored GenreList: genres [Rock:9,Jazz:1] #51661f63a458e397 digest=true fresh=true
 stored RadioList: stations [r1] #1138e27d000362dc digest=true fresh=true
@@ -133,10 +133,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #77063024ea7e1e73
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 ended: ok
 read_each StarredItems
 page starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2
@@ -194,10 +194,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #77063024ea7e1e73
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 ended: ok
 read_each StarredItems
 page starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2
@@ -277,10 +277,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #77063024ea7e1e73
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 ended: ok
 read_each StarredItems
 page starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2
@@ -467,9 +467,9 @@ page about Some("http://m") [ar1*] #0426414d9ade0cf4
 read_now TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #77063024ea7e1e73
 read_now PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 read_now PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 read_now StarredItems
 page starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2
 read_now GenreList
@@ -542,10 +542,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1/200] #77063024ea7e1e73
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1/200] #d25be6b7c2f7b4ea
+page playlist p1/0 [s1/200] #cd59ccbabc724960
 ended: ok
 read_each StarredItems
 page starred [ar1*] [al2*/1] [s2*/180] 1 #f46d7fae743c68f2
@@ -605,9 +605,9 @@ page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 stored AlbumById { id: "al1" }: album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015 digest=true fresh=false
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
-stored PlaylistList: playlists [p1/Some(1)] #157a044edcfee51b digest=true fresh=true
+stored PlaylistList: playlists [p1/Some(1)] #79998b15f2e5edec digest=true fresh=true
 read_each HomeFeed
 page feed  #ef0697f9bdeeb4b1
 ended: ok
@@ -663,10 +663,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -726,10 +726,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -789,10 +789,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -852,10 +852,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -915,10 +915,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -978,10 +978,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1041,10 +1041,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1104,10 +1104,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1167,10 +1167,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1230,10 +1230,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1293,10 +1293,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d
@@ -1356,10 +1356,10 @@ read_each TopSongs { name: "A", id: Some("ar1") }
 page songs [s1*/200] #da50fd27659b2530
 ended: ok
 read_each PlaylistList
-page playlists [p1/Some(1)] #157a044edcfee51b
+page playlists [p1/Some(1)] #79998b15f2e5edec
 ended: ok
 read_each PlaylistById { id: "p1" }
-page playlist p1/0 [s1*/200] #c6706873a838f2ec
+page playlist p1/0 [s1*/200] #42cf9ad9261dc402
 ended: ok
 read_each StarredItems
 page starred [ar1*] [] [s1*/200,s9*/90,s2*/180] 3 #91d23b7f527cac3d

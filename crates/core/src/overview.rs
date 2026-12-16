@@ -114,8 +114,7 @@ impl Core {
             let items = match section {
                 LibrarySection::Playlists => {
                     let played = if matches!(sort, LibrarySort::ByName | LibrarySort::Random) { Default::default() } else { self.playlists_played()? };
-                    let pins = self.session.settings.prefs(|p| p.pinned_playlists.clone());
-                    let v = overview_playlists(std::mem::take(&mut playlists), &pins, &self.id, sort, reversed, seed, |p| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0));
+                    let v = overview_playlists(std::mem::take(&mut playlists), sort, reversed, seed, |p| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0));
                     LibraryShelfItems::Playlists { v }
                 }
                 LibrarySection::Albums => {

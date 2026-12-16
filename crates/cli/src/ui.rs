@@ -595,11 +595,6 @@ fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
     area
 }
 
-/// Whether `playlist`, as the profile open lists it, is pinned.
-fn pinned(prefs: &nori_core::settings::StoredPrefs, playlist: &nori_core::Playlist) -> bool {
-    nori_core::browse::playlist_pinned(&prefs.pinned_playlists, playlist, &nori_core::settings::server_db_id(&prefs.active_server_id))
-}
-
 fn failed(f: &mut Frame, area: Rect, t: &Theme, e: &str) {
     let text = vec![
         Line::from(Span::styled(tr("Could not load this page"), Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD))),
@@ -1274,7 +1269,6 @@ fn buttons(f: &mut Frame, hits: &mut Vec<(Rect, Hit)>, r: Rect, words: &[(Span<'
 /// it (`menus::page_actions`); then its songs, or an artist's albums under their shelves.
 fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let account = app.rules.account;
     let stars = app.rules.stars;
     let actions = app.page_actions();
     let missing = app.page_missing();
@@ -1289,17 +1283,13 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Genre { .. } | Page::Decade { .. } | Page::Folder { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
-    // star: None when the page has no seal (an album's or artist's where seals are kept, a playlist's
-    // pin where the account's are).
+    // star: None when the page has no seal (where the profile keeps none, or a playlist that shows none).
     let (title, by, caption, star): (String, String, String, Option<bool>) = match p {
         Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. } => (d.album.name.clone(), d.album.artist.clone(), crate::text::album_caption(d), stars.then(|| marks.stars.starred(Starrable::Album, &d.album.key(), d.album.starred))),
         Page::Artist { detail: Load::Ready(d), .. } | Page::DownloadedArtist { detail: Load::Ready(d), .. } => (d.artist.name.clone(), String::new(), crate::text::artist_caption(d), stars.then(|| marks.stars.starred(Starrable::Artist, &d.artist.key(), d.artist.starred))),
         Page::Playlist { detail: Load::Ready(d), .. } | Page::DownloadedPlaylist { detail: Load::Ready(d), .. } => {
-            // Saved to the account's library where its source keeps others' playlists, else pinned here.
-            let star = match d.playlist.starred {
-                Some(listed) => Some(marks.stars.starred(Starrable::Playlist, &d.playlist.key(), listed)),
-                None => account.then(|| pinned(prefs, &d.playlist)),
-            };
+            // Saved to the account's library, or sealed on this device where the account can't keep it.
+            let star = d.playlist.starred.map(|listed| marks.stars.starred(Starrable::Playlist, &d.playlist.key(), listed));
             (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default(), crate::text::playlist_caption(d), star)
         }
         Page::Row { title, items, .. } => (title.clone(), String::new(), crate::text::count(items.len() as u64, "entry", "entries"), None),
@@ -1317,7 +1307,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         // Until it is read, what the entry that opened it knew.
         Page::Album { known: Some(a), .. } => (a.name.clone(), a.artist.clone(), crate::text::known_caption(a.year, a.song_count, a.duration), stars.then(|| marks.stars.starred(Starrable::Album, &a.key(), a.starred))),
         Page::Artist { known: Some(a), .. } => (a.name.clone(), String::new(), a.album_count.filter(|&n| n > 0).map(|n| crate::text::count(n as u64, "release", "releases")).unwrap_or_default(), stars.then(|| marks.stars.starred(Starrable::Artist, &a.key(), a.starred))),
-        Page::Playlist { known: Some(p), .. } => (p.name.clone(), p.owner.clone().unwrap_or_default(), crate::text::known_caption(0, p.song_count.unwrap_or(0), p.duration), account.then(|| pinned(prefs, p))),
+        Page::Playlist { known: Some(p), .. } => (p.name.clone(), p.owner.clone().unwrap_or_default(), crate::text::known_caption(0, p.song_count.unwrap_or(0), p.duration), p.starred.map(|listed| marks.stars.starred(Starrable::Playlist, &p.key(), listed))),
         _ => return sketch(f, area, t, shown, reading, false),
     };
     if area.height < 5 {
