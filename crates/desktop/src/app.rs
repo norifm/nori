@@ -3242,11 +3242,21 @@ impl App {
         }
         // Links in Now Playing leave it only after we have saved its panel.
         ui.set_full_player(false);
+        self.uncover();
+    }
+
+    /// A panel covering the window (a narrow one) gives way wherever the window goes, so what it goes to shows.
+    fn uncover(&self) {
+        let ui = self.ui();
+        if ui.get_panel_covers() && ui.get_inspector() != Panel::None {
+            ui.set_inspector(Panel::None);
+        }
     }
 
     /// Shows `place` as it was left at `at`.
     fn show_where(&mut self, place: Where, at: Spot) {
         let ui = self.ui();
+        self.uncover();
         at.restore_player(&ui);
         self.transition_to(place.view());
         match place {

@@ -104,7 +104,8 @@ surfaces form the season's “paper”. Derive grays from ink.
   field visible at every desktop app width. On the web, it can collapse to an icon.
 - In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.
   In a narrower desktop window, the panel covers the window under both pills, with its tabs
-  below the top pill, and the page keeps its width. Esc closes every layout.
+  below the top pill, and the page keeps its width. Going to another page closes it.
+  Esc closes every layout.
 
 - Use sheets for other panels. Open settings for an item in the sidebar in a centered dialog.
 - Fit whole cards between the gutters on wide horizontally scrolling shelves.
