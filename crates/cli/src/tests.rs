@@ -519,6 +519,20 @@ fn an_album_opens_on_what_its_row_knew() {
 }
 
 #[test]
+fn narrow_library_keeps_the_open_section_in_reach() {
+    let mut a = app();
+    a.go(View::Playlists);
+    draw(&mut a, 34, 24);
+    let active = hit_rect(&a, Hit::Chip(View::Playlists));
+    assert!(active.right() <= 34);
+    let songs = hit_rect(&a, Hit::Chip(View::Songs));
+    click(&mut a, songs.x, songs.y);
+    assert_eq!(a.view, View::Songs);
+    draw(&mut a, 80, 24);
+    hit_rect(&a, Hit::Chip(View::All));
+}
+
+#[test]
 fn album_list_keys_and_clicks() {
     let mut a = app();
     a.heard(Some(song("1", "One", 200)));

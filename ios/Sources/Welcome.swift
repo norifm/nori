@@ -79,7 +79,7 @@ final class WelcomePage: CardsPage {
         sources.set(LoginPage.kinds.map { k in
             let words = Say.provider(k)
             let on = picked.contains(k)
-            let row = GroupRow(words.name, subtitle: words.about, icon: Glyph.draw(Iconoir.server, 20), trailing: PickMark(on)) { [weak self] in
+            let row = GroupRow(words.name, subtitle: words.about, icon: Glyph.draw(k == "local" ? Iconoir.musicNote : Iconoir.server, 20), trailing: PickMark(on)) { [weak self] in
                 self?.on(NORI_WELCOME_TOGGLED, k)
                 self?.lay()
             }

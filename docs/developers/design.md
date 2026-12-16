@@ -75,9 +75,22 @@ surfaces form the season's “paper”. Derive grays from ink.
 - Screens are built from the client's own parts (`ui/Design.kt` on Android). No raw Material widgets
   (`Button`, `FilterChip`, `OutlinedTextField`, `Divider`), no ripple press circle, no stock-looking
   button. On Android, no liquid-glass imitation. Measure before adding blur or a per-frame effect.
+- Tint the current navigation glyph with the accent. Keep the playing bars visible
+  on the playing row. In a row of choices, keep the selected option in
+  view when the row scrolls.
+- Underline the active section in Library and Search. Keep the sort and filter actions
+  unfilled so a second row of controls still reads as part of the same page. On a wide
+  desktop, place album controls beside the tabs when there are no active filter labels.
+- In Continue and the top search result, run the artwork to the edges and fade it into
+  the paper before the title. On phones, keep Play beside the search result name to
+  leave room for songs. Continue shows the song to resume and its saved position.
+  Keep upcoming songs in the player queue.
+- Let the artwork separate items on a shelf. A sleeve with a record behind it identifies
+  a mix. When a wide page pairs a portrait with a name, keep the face in frame.
 - Use the square **好** seal for Favorite. Show an outline for a song the listener can add
   and fill it in when the song is in Favorites.
-- Use Literata for page titles and Inter for everything else.
+- Use Literata for page titles, featured music and the listening total. Use Inter for
+  controls, lists and supporting details.
 - Fonts render the same in every toolkit: the same face and weight, with the blur where the design has
   one.
 
@@ -89,11 +102,13 @@ surfaces form the season's “paper”. Derive grays from ink.
   window controls, including when the sidebar is open.
 - In the full player, line up the first tab's icon with the lyrics, device icons and queue covers.
   Keep Autoplay and Automix together on the left and Shuffle and Repeat on the right.
-  On wide screens, the cover and seek bar share both edges, even on pause. Back stays at the
+  On phones, align the queue and lyrics with the seek bar. On wide screens, the
+  cover and seek bar share both edges, even on pause. Back stays at the
   left margin, below the window controls when they occupy that corner.
 - When another device plays, keep the artist and album links in the wide player. The device button
   names the output.
 - Use ink for playback controls and a muted shade for secondary labels and inactive controls.
+  Keep the transport glyphs directly on the page. Give Play and Pause more space.
 - Draw the seek bar track at 22% ink, the played portion in ink and the playhead in the accent.
   Once a transition is planned, mark its range at 45% ink.
 - At widths of 1000 px or more, open devices, lyrics and queue in a full-height sidebar on

@@ -1,33 +1,33 @@
 import UIKit
 
-/// What this iPod played, newest first, a page at a time, as Android's History: Listening stats and Clear
-/// history under its name.
+/// Listening stats belongs beside the page title. Clearing history takes a separate choice.
 final class HistoryPage: PageController {
     init() { super.init(kind: NORI_PAGE_HISTORY, title: Say.history) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let stats = TextAction(Say.listeningStats) { [weak self] in
+        let stats = GlyphButton(Glyph.draw(Iconoir.statsUpSquare, 22), Say.listeningStats, side: 44)
+        stats.tapped = { [weak self] in
             self?.navigationController?.pushViewController(StatsPage(), animated: true)
         }
-        let clear = TextAction(Say.clearHistory) { [weak self] in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let done = nori_ios_history_clear() != 0
-                DispatchQueue.main.async { done ? self?.reload() : Toast.show(Say.failed) }
+        let more = GlyphButton(Glyph.moreSmall, Say.more, side: 44)
+        more.tapped = { [weak self] in
+            guard let self = self else { return }
+            let sheet = Sheet(Say.history)
+            sheet.add(Say.clearHistory, glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let done = nori_ios_history_clear() != 0
+                    DispatchQueue.main.async { done ? self?.reload() : Toast.show(Say.failed) }
+                }
             }
+            sheet.show(from: self)
         }
-        let row = UIStackView(arrangedSubviews: [stats, clear, UIView()])
-        row.spacing = 2
-        row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: Space.gutter - 10, bottom: 6, trailing: Space.gutter)
-        underName = row
+        nameEnd = [stats, more]
     }
 }
 
-/// The listening stats, as Android's (from History): whose plays and how far back as chips, the plays in large
-/// type and the numbers under them on plates, the listening day as 24 bars and when it peaks, then the top
-/// lists. The core counts it all (`nori_ios_read`, NORI_PAGE_STATS).
+/// The core counts listening by period and source. The headline borrows the first ranked cover.
 final class StatsPage: CardsPage {
     private var token: UInt64 = 0
     private lazy var sketch = PageSketch(NORI_PAGE_STATS)
@@ -87,8 +87,7 @@ final class StatsPage: CardsPage {
         when.picked = { [weak self] i in self?.read((periods[i], source)) }
         views += [padded(whose, top: 4, bottom: 4, sides: 0), padded(when, top: 4, bottom: 4, sides: 0)]
 
-        // The headline: two numbers worth reading from across the room, the rest on plates.
-        let plays = label(Fonts.digits(36, .bold), Theme.label)
+        let plays = label(Fonts.title(36), Theme.label)
         plays.text = "\(d["plays"] as? Int ?? 0)"
         let what = label(Fonts.font(16, .medium, .headline), Theme.secondary, lines: 0)
         what.text = Say.statsHeadline(server: fromServer, ms: d["ms"] as? Int ?? 0)
@@ -100,7 +99,27 @@ final class StatsPage: CardsPage {
             head.addArrangedSubview(note)
             head.setCustomSpacing(6, after: what)
         }
-        views.append(padded(head, top: 14, bottom: 14))
+        let songs = d["songs"] as? [[String: Any]] ?? []
+        if let id = songs.compactMap({ $0["c"] as? String }).first(where: { !$0.isEmpty }) {
+            let art = CoverView(plate: false)
+            let side: CGFloat = 114
+            art.widthAnchor.constraint(equalToConstant: side).isActive = true
+            art.heightAnchor.constraint(equalToConstant: side).isActive = true
+            let fade = CAGradientLayer()
+            fade.frame = CGRect(x: 0, y: 0, width: side, height: side)
+            fade.startPoint = CGPoint(x: 0, y: 0.5)
+            fade.endPoint = CGPoint(x: 1, y: 0.5)
+            fade.locations = [0.48, 0.64, 0.88, 1]
+            fade.colors = [1, 0.82, 0.14, 0].map { UIColor(white: 0, alpha: $0).cgColor }
+            art.layer.mask = fade
+            art.show(id, points: side)
+            let row = UIStackView(arrangedSubviews: [art, head])
+            row.alignment = .center
+            row.spacing = 8
+            views.append(padded(row, top: 14, bottom: 14))
+        } else {
+            views.append(padded(head, top: 14, bottom: 14))
+        }
         let tiles = (d["tiles"] as? [[String: Any]] ?? []).map { StatPlate(value: $0["n"] as? Int ?? 0, words: Say.statKind($0["k"] as? String ?? "")) }
         for row in [Array(tiles.prefix(3)), Array(tiles.dropFirst(3))] where !row.isEmpty {
             let line = UIStackView(arrangedSubviews: row)
@@ -151,12 +170,14 @@ final class StatsPage: CardsPage {
     }
 }
 
-/// One number of the listening stats and what it counts, on a plate of the page's ink.
+/// A value and its unit in the listening summary.
 private final class StatPlate: UIView {
     init(value: Int, words: String) {
         super.init(frame: .zero)
-        backgroundColor = Theme.page.veil(0.06)
-        layer.cornerRadius = Radius.card
+        let rule = UIView()
+        rule.backgroundColor = Theme.hairline
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rule)
         let number = label(Fonts.digits(22, .semibold), Theme.label)
         number.text = "\(value)"
         number.adjustsFontSizeToFitWidth = true
@@ -169,8 +190,12 @@ private final class StatPlate: UIView {
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
         NSLayoutConstraint.activate([
-            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            rule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rule.topAnchor.constraint(equalTo: topAnchor),
+            rule.heightAnchor.constraint(equalToConstant: hairlineWidth),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor),
             column.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])

@@ -303,12 +303,15 @@ final class SectionTitle: UIControl {
     @objc private func fire() { more?() }
 }
 
-/// A choice chip: the chosen one raised on the surface with a hairline edge and in ink, the others quiet
-/// words.
+/// A chosen value in a strip takes the ink. Standalone actions keep their raised plate.
 final class Chip: UIButton {
     var chosen = false { didSet { paint() } }
 
-    init(_ words: String, chosen on: Bool = false, inset: CGFloat = 14) {
+    private let inStrip: Bool
+    private let underline = UIView()
+
+    init(_ words: String, chosen on: Bool = false, inset: CGFloat = 14, inStrip: Bool = false) {
+        self.inStrip = inStrip
         super.init(frame: .zero)
         setTitle(words, for: .normal)
         titleLabel?.font = Fonts.font(14, .medium, .subheadline)
@@ -318,15 +321,28 @@ final class Chip: UIButton {
         layer.cornerRadius = 17
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 34).isActive = true
+        if inStrip {
+            underline.isUserInteractionEnabled = false
+            underline.layer.cornerRadius = 1
+            addSubview(underline)
+        }
         chosen = on
         paint()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard inStrip, let title = titleLabel else { return }
+        underline.frame = CGRect(x: title.frame.minX, y: bounds.height - 2, width: title.frame.width, height: 2)
+    }
+
     private func paint() {
-        backgroundColor = chosen ? Theme.row : .clear
-        layer.borderWidth = chosen ? hairlineWidth : 0
+        backgroundColor = chosen && !inStrip ? Theme.row : .clear
+        underline.backgroundColor = Theme.accent
+        underline.isHidden = !chosen
+        layer.borderWidth = chosen && !inStrip ? hairlineWidth : 0
         layer.borderColor = Theme.hairline.cgColor
         setTitleColor(chosen ? Theme.label : Theme.secondary, for: .normal)
         accessibilityTraits = chosen ? [.button, .selected] : .button
@@ -348,7 +364,7 @@ final class ChipStrip: UIScrollView {
         row.spacing = spacing
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
-        let side = fit ? 0 : Space.gutter
+        let side = fit ? 0 : Space.gutter - 9
         if fit {
             isScrollEnabled = false
             row.distribution = .fillEqually
@@ -369,7 +385,7 @@ final class ChipStrip: UIScrollView {
     func set(_ words: [String], chosen: Int) {
         chips.forEach { $0.removeFromSuperview() }
         chips = words.enumerated().map { i, w in
-            let c = fit ? Chip(w, chosen: i == chosen, inset: 2) : Chip(w, chosen: i == chosen)
+            let c = Chip(w, chosen: i == chosen, inset: fit ? 2 : 9, inStrip: !fit)
             c.tag = i
             c.addTarget(self, action: #selector(tap(_:)), for: .touchUpInside)
             row.addArrangedSubview(c)
@@ -380,6 +396,9 @@ final class ChipStrip: UIScrollView {
     @objc private func tap(_ c: Chip) {
         guard !c.chosen else { return }
         chips.forEach { $0.chosen = $0 === c }
+        if !fit {
+            scrollRectToVisible(c.convert(c.bounds, to: self).insetBy(dx: -Space.gutter, dy: 0), animated: !Motion.plain)
+        }
         picked?(c.tag)
     }
 }

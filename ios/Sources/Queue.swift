@@ -561,7 +561,7 @@ final class QueueCell: UITableViewCell {
         cover.showSource(item.mark)
         title.text = item.title.isEmpty ? item.id : item.title
         detail.text = note ?? ([item.subtitle, item.by].filter { !$0.isEmpty }.joined(separator: " · "))
-        title.font = Fonts.font(16, playing ? .semibold : .regular)
+        title.font = Fonts.font(16, playing ? .semibold : .medium)
         title.textColor = playing ? Theme.Card.accent : Theme.Card.label.withAlphaComponent(played ? 0.45 : 1)
         selectedBackgroundView?.backgroundColor = Theme.Card.track
         detail.textColor = Theme.Card.secondary.withAlphaComponent(played ? 0.6 : 1)

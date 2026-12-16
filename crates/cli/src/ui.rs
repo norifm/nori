@@ -391,7 +391,13 @@ fn tab_line(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let used = tabs.last().map_or(area.x, |(_, r)| r.x + r.width);
     for (view, r) in tabs {
         let name = crate::chrome::tab_name(view);
-        put(f, Paragraph::new(Span::styled(name, if name == open { t.current() } else { t.dim() })), r);
+        let current = name == open;
+        if current && t.painted {
+            // Borrow the padding on either side without shifting the labels or the mouse targets.
+            let plate = Rect { x: r.x - 1, width: r.width + 2, ..r }.intersection(area);
+            put(f, Block::default().style(Style::default().bg(crate::art::blend(t.page, t.accent, 0.12))), plate);
+        }
+        put(f, Paragraph::new(Span::styled(name, if current { t.current() } else { t.dim() })), r);
         // The library's tab opens the section last open.
         let to = if view == View::Albums { app.library() } else { view };
         app.hits.push((r, Hit::Tab(to)));
@@ -448,7 +454,7 @@ fn keys_line(keys: &[(&'static str, &'static str)], t: &Theme) -> Line<'static> 
         if !spans.is_empty() {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(k, Style::default().fg(t.ink)));
+        spans.push(Span::styled(k, bold().fg(t.ink)));
         spans.push(Span::styled(format!(" {}", tr(word)), t.dim()));
     }
     Line::from(spans)
@@ -576,16 +582,26 @@ fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
     // The sections' chips, All first.
     let chips = app.sections();
     if !chips.is_empty() {
+        // Scroll the strip just enough to expose the section reached with [ or ].
+        let mut first = 0;
+        if let Some(at) = chips.iter().position(|v| *v == app.view) {
+            let mut used = chips[at].name().width();
+            first = at;
+            while first > 0 && used + 3 + chips[first - 1].name().width() <= area.width as usize {
+                first -= 1;
+                used += 3 + chips[first].name().width();
+            }
+        }
         let mut x = area.x;
-        for v in chips {
+        for &v in &chips[first..] {
             let name = v.name();
-            let w = name.width() as u16;
+            let w = name.width().min(area.width as usize) as u16;
             if x + w > area.x + area.width {
                 break;
             }
-            let style = if v == app.view { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
+            let style = if v == app.view { bold().fg(t.ink).add_modifier(Modifier::REVERSED) } else { t.dim() };
             let r = Rect { x, width: w, ..row_of(area, 0) };
-            put(f, Paragraph::new(Span::styled(name, style)), r);
+            put(f, Paragraph::new(Span::styled(fit(name, w as usize), style)), r);
             app.hits.push((r, Hit::Chip(v)));
             x += w + 3;
         }
@@ -2578,7 +2594,12 @@ fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, [a, track, b]: [Rect; 3]) 
     text(f, a, &format!("{:>5}", clock(pos)), t.dim());
     text(f, b, &clock(len), t.dim());
     let mix = app.now.mix_out.and_then(|m| m.on_bar(len));
-    track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, mix, t);
+    let share = if len > 0 { pos as f32 / len as f32 } else { 0.0 };
+    track_bar(f, track, share, mix, t);
+    if len > 0 && track.width > 0 {
+        let offset = (share.clamp(0.0, 1.0) * (track.width - 1) as f32).round() as u16;
+        text(f, Rect { x: track.x + offset, width: 1, ..track }, "●", t.current());
+    }
     app.seek_rect = track;
     if app.offers(|c| c.seek) {
         app.hits.push((track, Hit::Seek));
