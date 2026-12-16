@@ -1454,7 +1454,7 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
 const TITLE: &str = "nori";
 
 /// The smallest window, logical px.
-const MIN_SIZE: (f64, f64) = (1000.0, 560.0);
+const MIN_SIZE: (f64, f64) = (500.0, 560.0);
 
 /// The window's first size, logical px: 1280 by 820, made smaller to fit a smaller screen (`screen`, where
 /// the system says) with room for its taskbar and the window's frame, never under [`MIN_SIZE`].
@@ -2041,7 +2041,8 @@ mod tests {
             (Some((1920.0, 1080.0)), (1280.0, 820.0)),
             // A 1366 by 768 laptop at 100 %: the player stays above the taskbar.
             (Some((1366.0, 768.0)), (1256.72, 652.8)),
-            (Some((800.0, 600.0)), MIN_SIZE),
+            // An 800 by 600 screen: narrower than the old 1000 px least width, it now fits.
+            (Some((800.0, 600.0)), (736.0, MIN_SIZE.1)),
         ] {
             let (w, h) = first_size(screen);
             assert_eq!(((w * 100.0).round() / 100.0, (h * 100.0).round() / 100.0), size, "{screen:?}");

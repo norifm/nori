@@ -16673,9 +16673,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A window narrower than its least width (a tiling window manager may ignore it) leaves the album's
-    /// title column too narrow for Shuffle, a 180 px Play and the seal. Play gives up width until all three fit,
-    /// and grows back when the window does. `NORI_DESKTOP_SHOTS` keeps the head at each width.
+    /// A narrow window leaves the album's title column too narrow for Shuffle, a 180 px Play and the seal. Play
+    /// gives up width until all three fit, and grows back when the window does. Beside the sidebar the cover
+    /// shrinks too. `NORI_DESKTOP_SHOTS` keeps the head at each width.
     #[test]
     fn a_thin_album_head_squeezes_play_to_keep_the_seal() {
         let ui = shown_window(528.0, 900.0);
@@ -16704,13 +16704,18 @@ pub(crate) mod tests {
             let edge = ui.window().size().width as f32 / ui.window().scale_factor() - ui.get_dock_w() - ui.get_gutter_to();
             (rect(&play), rect(&seal), edge)
         };
-        for (i, width) in [528.0, 1280.0, 528.0].into_iter().enumerate() {
+        // The last: the narrowest window that docks the sidebar, whose page is narrower still.
+        for (i, (width, panel)) in [(528.0, Panel::None), (1280.0, Panel::None), (528.0, Panel::None), (760.0, Panel::Queue)].into_iter().enumerate() {
             ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+            ui.set_inspector(panel);
             let (play, seal, edge) = measure(&ui);
             keep_shot(&ui.window().take_snapshot().unwrap(), &format!("thin-album-head-{i}-{width}"));
             assert!(seal.1 <= edge, "the seal stays on the page at {width}: {seal:?} past {edge}");
             assert!(play.1 <= seal.0, "Play's words stay clear of the seal at {width}: {play:?} {seal:?}");
         }
+        ui.set_inspector(Panel::None);
+        ui.window().set_size(slint::LogicalSize::new(528.0, 900.0));
+        settled(&ui);
         click(&ui, "Play");
         let (_, seal, _) = measure(&ui);
         let y = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Seal").next().map(|e| e.absolute_position().y + e.size().height / 2.0).unwrap();
@@ -16720,7 +16725,7 @@ pub(crate) mod tests {
 
     /// Below 760 px the panel covers the whole window instead of squeezing the page beside it: its
     /// tabs under the top pill, its rows the window's width, and the page keeps its width under it. From there
-    /// it docks at the right again, even below the window's least width. `NORI_DESKTOP_SHOTS` keeps the queue at each width.
+    /// it docks at the right again. `NORI_DESKTOP_SHOTS` keeps the queue at each width.
     #[test]
     fn a_thin_window_opens_the_panel_over_the_page() {
         let ui = shown_window(528.0, 900.0);
@@ -17727,8 +17732,9 @@ pub(crate) mod tests {
         };
         let meet = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
-        // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
-        let ui = shown_window(1000.0, 820.0);
+        // The least pages: the narrowest window that docks the sidebar, the window's least width (AppWindow's
+        // min-width) with nothing beside the page; then a wide one.
+        let ui = shown_window(760.0, 820.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
@@ -17751,7 +17757,7 @@ pub(crate) mod tests {
         ui.set_folder_caption(words::folder_caption(1, 2, 430).into());
         ui.set_folder_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
         ui.show().unwrap();
-        for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
+        for (width, sidebar) in [(760.0, Panel::Queue), (500.0, Panel::None), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
             ui.set_inspector(sidebar);
             for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders] {
@@ -17769,9 +17775,22 @@ pub(crate) mod tests {
                 });
                 let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
                 assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
-                let chips: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect();
-                assert!(chips.len() >= 7, "{view:?} at {width}: section chips");
-                assert!(chips.iter().all(|c| c.0 >= 0.0 && c.2 <= width - ui.get_dock_w()), "{view:?} at {width}: section chips clear the sidebar");
+                let chips = || ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect::<Vec<_>>();
+                let edge = width - ui.get_dock_w() - ui.get_gutter_to();
+                let shown = chips();
+                assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
+                assert!(shown[0].0 >= 0.0, "{view:?} at {width}: the first section chip in the page: {shown:?}");
+                // Where they run past the page they scroll: a turn of the wheel over them brings the last into view.
+                if shown.last().unwrap().2 > edge {
+                    let at = slint::LogicalPosition::new(shown[0].0 + 10.0, (shown[0].1 + shown[0].3) / 2.0);
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -400.0 });
+                    settled(&ui);
+                    let last = *chips().last().unwrap();
+                    assert!(last.2 <= edge + 0.5, "{view:?} at {width}: the wheel brings the last section chip clear of the sidebar: {last:?} past {edge}");
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 400.0 });
+                    settled(&ui);
+                }
+                let chips = chips();
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
                 let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
                 match view {

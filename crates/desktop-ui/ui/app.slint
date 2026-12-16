@@ -10548,7 +10548,7 @@ export component AppWindow inherits Window {
     icon: @image-url("assets/logo.png");
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 1000px;
+    min-width: 500px;
     min-height: 560px;
     background: Theme.ground;
     default-font-size: 13px;
@@ -10894,9 +10894,8 @@ export component AppWindow inherits Window {
     // the page (the compositor's `set_sidebar`). Now Playing fades in over the page as it stands: the page
     // keeps its column under it, so nothing moves as it opens or closes.
     property <bool> docked: self.inspector != Panel.none;
-    // A window narrower than its least width (a tiling window manager may ignore it) still docks the panel down to
-    // 760 px, where the page keeps about 400 px. Narrower still, the panel covers the whole window, under both
-    // pills, and the page keeps its width.
+    // The panel docks down to a 760 px window, where the page keeps about 400 px. Narrower, it covers the whole
+    // window, under both pills, and the page keeps its width.
     out property <bool> panel-covers: self.width < 760px;
     // The panel's width, and how much of it it takes from the page.
     out property <length> sheet-w: self.panel-covers ? self.width : Theme.panel-w;
@@ -14508,7 +14507,10 @@ export component AppWindow inherits Window {
                                         // A right press on the artwork or the title opens the page's own menu, as its card's.
                                         head-art := Art {
                                             // Keep 428 px for the transport and three actions while the cover can shrink.
-                                            width: clamp(detail.width - detail.padding-left - detail.padding-right - parent.spacing - 428px, 184px, 240px);
+                                            // Beside the sidebar in a narrow window, it shrinks further to keep the
+                                            // transport at its least beside it.
+                                            property <length> room: detail.width - detail.padding-left - detail.padding-right - parent.spacing;
+                                            width: clamp(self.room - 428px, min(184px, self.room - primary.min-width), 240px);
                                             height: self.width;
                                             border-radius: 8px;
                                             source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
@@ -15197,6 +15199,17 @@ export component AppWindow inherits Window {
                     content-width: max(self.width, library-chips.preferred-width);
                     content-height: self.height;
                     interactive: library-chips.preferred-width > self.width;
+                    // A mouse's wheel turns them too, where they run past a narrow page.
+                    TouchArea {
+                        width: sections.content-width;
+                        scroll-event(e) => {
+                            if !sections.interactive || e.delta-y == 0 {
+                                return reject;
+                            }
+                            sections.content-x = clamp(sections.content-x + e.delta-y, sections.width - sections.content-width, 0px);
+                            accept
+                        }
+                    }
                     library-chips := HorizontalLayout {
                         y: 0;
                         height: 34px;
