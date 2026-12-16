@@ -827,7 +827,7 @@ pub(super) fn carry_break(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
         }
     }
     let send = Window { start_ms: 0, end_ms: m.duration_ms };
-    m.reverb = Some(Reverb { send, decay_s: 6.0, wet_db: 0.0, phrase_db: None, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
+    m.reverb = Some(Reverb { send, decay_s: 6.0, wet_db: 0.0, phrase_db: None, landing_db: None, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
 }
 
 /// A matched beat usually covers the breakdown. Catch only the last
@@ -847,7 +847,7 @@ fn carry_stop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
             let behind = t < m.in_fade_start_ms + (m.in_fade_end_ms - m.in_fade_start_ms) / 2;
             if (quiet || behind) && before.is_some_and(|x| x.level_db >= EFFECT_SOURCE_DB) {
                 let send = Window { start_ms: (t - bar_beats(a) * beat).max(0), end_ms: (t + beat).min(end) };
-                m.reverb = Some(Reverb { send, decay_s: 12.0, wet_db: -3.0, phrase_db: None, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
+                m.reverb = Some(Reverb { send, decay_s: 12.0, wet_db: -3.0, phrase_db: None, landing_db: None, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
                 return;
             }
         }
@@ -860,7 +860,7 @@ fn carry_stop(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
 fn glow_room(send: Window, b: Option<&TrackAnalysis>, start: i64) -> Reverb {
     let busy = b.filter(|b| sings_before(b, start as f64 + bar_ms(b)) || suits(b, start as f64) == Suits::Rise);
     let (decay_s, wet_db) = busy.map_or((4.5, -8.0), |b| ((bar_ms(b) as f32 * 0.001).clamp(1.4, 2.8), -10.0));
-    Reverb { send, decay_s, wet_db, phrase_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ }
+    Reverb { send, decay_s, wet_db, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ }
 }
 
 /// Rise, Smooth's way under a last line: the incoming song comes up from below, low-passed, while the outgoing song
@@ -957,7 +957,7 @@ pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
         return None;
     }
     let mut m = handover(TransitionKind::ReverbWash, x.at - bar, land, at, dur);
-    m.reverb = Some(Reverb { send: Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, phrase_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
+    m.reverb = Some(Reverb { send: Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
     (m.out_fade_start_ms, m.out_fade_end_ms) = (bar.round() as i64, (bar + 2.0 * beat).round() as i64);
     (m.in_fade_start_ms, m.in_fade_end_ms) = (land.round() as i64, (land + REVERB_IN_BARS * bar).round() as i64);
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
