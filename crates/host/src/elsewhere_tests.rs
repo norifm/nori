@@ -297,7 +297,8 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     let mut files = song_files();
     let a: Vec<_> = (0..6).flat_map(|i| sine(44_100, 220.0 + 110.0 * i as f64, 5.0, 16_000.0)).collect();
     files[0] = wav(44_100, &a);
-    let phone = desk("Phone", DeviceKind::Phone, &["a", "b"], &files);
+    let mut devices = grouped(2).into_iter();
+    let phone = desk("Phone", DeviceKind::Phone, devices.next().unwrap(), &["a", "b"], &files);
     for (id, samples) in [("a", a), ("b", sine(44_100, 440.0, 30.0, 16_000.0))] {
         let mut analysis = nori_core::automix::analysis::Analyzer::new(44_100, 30_000);
         analysis.feed_interleaved(&samples, 2, |v| v as f32 / 32768.0);
@@ -306,7 +307,7 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     phone.s.engine.play_at(0, 0);
     phone.time.run(Duration::from_millis(1500));
     assert!((phone.card.last_second_hz() - 220.0).abs() < 5.0);
-    let mac = desk("Mac", DeviceKind::Desktop, &["old"], &files);
+    let mac = desk("Mac", DeviceKind::Desktop, devices.next().unwrap(), &["old"], &files);
     let mut shown = Vec::new();
     mac.follow(&phone, &mut shown);
     assert_eq!(mac.s.now().mix_on_bar(), None);

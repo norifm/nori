@@ -92,7 +92,7 @@ fn a_providers_info_never_waits_behind_its_calls() {
 }
 
 /// What a plugin provider says of its account and songs elsewhere, through the core: the plugin built
-/// now names its account once signed in and declares its own, one built by nori 1.1.0 gets the
+/// now names its account once signed in and declares its own, one built before the optional account export gets the
 /// defaults (each device signs in itself, no account, a jam only on the host's network).
 #[test]
 fn a_provider_names_its_account_and_how_it_travels() {
@@ -101,7 +101,7 @@ fn a_provider_names_its_account_and_how_it_travels() {
     let fixture = nori_plugins::testing::FIXTURE;
     let built = [
         (nori_plugins::testing::fixture(""), SignInCopy::Copied, GuestStreams::GuestLookup, Some("ada-account")),
-        (nori_plugins::testing::built_by_nori_1_1(), SignInCopy::EachDevice, GuestStreams::SameNetwork, None),
+        (nori_plugins::testing::before_account_export(), SignInCopy::EachDevice, GuestStreams::SameNetwork, None),
     ];
     for (from, copy, streams, account) in built {
         let dir = nori_testdir::TempDir::new("identities-travel");
