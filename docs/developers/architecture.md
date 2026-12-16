@@ -233,7 +233,14 @@ meet after a loop or tempo change. A key change needs enough time to return to t
 recorded pitch before the first line. In a layered mix the incoming kick determines
 when the bass can change hands.
 
-The mixer follows the resulting plan as it plays. The [word timing checks](../research/automix-vocals.md)
+A bar can hide a short rest. During the same analysis pass, the player measures
+stereo power every 200 ms at each end of the song. The planner follows both decks
+through the fade to find a rest. With effects enabled, it can let the last chord
+ring until the next phrase. The mixer listens for the actual drop and turns
+the reverb down when the music returns. Older measurements still work without
+these levels.
+
+The [word timing checks](../research/automix-vocals.md)
 measure how well the app aligns lyrics and how often two voices compete.
 
 ### Download locations

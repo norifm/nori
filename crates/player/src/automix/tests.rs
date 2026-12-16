@@ -572,6 +572,25 @@ fn singing_spans_its_lines_over_a_loud_band() {
 }
 
 #[test]
+fn stereo_levels_keep_wide_notes_that_cancel_in_the_mono_analysis() {
+    let mut analyzer = Analyzer::new(8000, 2000);
+    let samples: Vec<_> = (0..16_000).flat_map(|i| {
+        let amplitude = if i < 8000 { 0.5 } else { 0.25 };
+        [amplitude, -amplitude]
+    }).collect();
+    for chunk in samples.chunks(494) {
+        analyzer.feed_interleaved(chunk, 2, |v| v);
+    }
+    let f = analyzer.take_features();
+    assert!(f.blocks_raw.iter().all(|v| *v == 0.0));
+    let expected = [12, 12, 12, 12, 12, 24, 24, 24, 24, 24];
+    assert_eq!(f.head.unwrap().levels, expected);
+    assert_eq!(f.tail.unwrap().levels, expected);
+    analyzer.feed(&[0.0; 8000]);
+    assert_eq!(analyzer.take_features().head.unwrap().levels, [240; 5]);
+}
+
+#[test]
 fn edge_bands_above_nyquist_are_silent() {
     let pcm: Vec<f32> = (0..8_000).map(|i| if i % 2 == 0 { 0.1 } else { -0.1 }).collect();
     let head = analyse("low rate", &pcm, 8_000).track.head.expect("a measured opening");

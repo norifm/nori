@@ -550,6 +550,7 @@ pub struct TransitionEngine {
     tail: Vec<u8>,
     /// The held stream's stream offset.
     held_offset_us: i64,
+    held_gain: f32,
     /// The last position reported; never goes backwards. `i64::MIN` before any.
     reported: i64,
     /// Song frames per frame of the stretcher's last output.
@@ -634,6 +635,7 @@ impl TransitionEngine {
             flight: Flight::default(),
             tail: Vec::new(),
             held_offset_us: 0,
+            held_gain: 1.0,
             reported: i64::MIN,
             stretch_pace: 1.0,
             mixer: None,
@@ -913,6 +915,7 @@ impl TransitionEngine {
             Phase::Pass => 0,
         };
         if held > 0 && self.held_offset_us == stream_offset_us {
+            self.held_gain *= ratio;
             // All of it: a looped hold is read again, and so is the seam baked from it as the mix began.
             crate::pcm::scale(&mut self.tail[..held], out.encoding, ratio);
             if matches!(self.flight.phase, Phase::Mix { .. }) {
@@ -1225,6 +1228,7 @@ impl TransitionEngine {
     fn begin_hold(&mut self, p: &Plan, out: Format, late_us: i64, before: Before, at_ms: i64) {
         self.flight.held_id = self.playing_id.clone().or_else(|| self.current_id.clone());
         self.held_offset_us = self.offset_us;
+        self.held_gain = self.gain.min(1.0);
         self.held_song = self.song.clone();
         self.heard.next_rate = if p.stretching() { p.tempo_ratio() } else { 1.0 };
         self.take_over(p, late_us);
@@ -1623,6 +1627,9 @@ impl TransitionEngine {
         let mut used = 0;
         if frames > 0 {
             let bytes = frames * fb;
+            if let Some((m, ..)) = self.mixer.as_mut() {
+                m.set_phrase_gain(self.held_gain.min(self.gain));
+            }
             match &mut mix_out {
                 MixOut::Looped { frame, held, .. } => {
                     let hold_frames = (len / fb).max(1);
@@ -3303,7 +3310,7 @@ mod tests {
         let mut p = fade("b", 1_000_000);
         let m = &mut p.mixer;
         (m.duration_ms, m.out_fade_start_ms, m.out_fade_end_ms, m.in_fade_start_ms, m.in_fade_end_ms) = (3313, 531, 1131, 531, 831);
-        m.reverb = Some(crate::types::Reverb { send: crate::types::Window { start_ms: 0, end_ms: 1063 }, decay_s: 4.5, wet_db: -8.0, fill_break: false, low_cut_hz: 250.0 });
+        m.reverb = Some(crate::types::Reverb { send: crate::types::Window { start_ms: 0, end_ms: 1063 }, decay_s: 4.5, wet_db: -8.0, phrase_db: None, fill_break: false, low_cut_hz: 250.0 });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         // The song ends where its fade does.

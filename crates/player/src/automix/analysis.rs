@@ -100,7 +100,7 @@ type EdgeFrame = (f32, [f32; EDGE_BANDS]);
 
 /// A file's edge from its frames: the median of each power, so a single hit at the seam (a drum on its first beat)
 /// does not stand for it.
-fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12]) -> Edge {
+fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
     let median = |f: &dyn Fn(&EdgeFrame) -> f32| {
         let mut v: Vec<f32> = frames.iter().map(f).collect();
         v.sort_by(f32::total_cmp);
@@ -108,6 +108,10 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12]) -> Edge {
     };
     Edge {
         db: median(&|x| x.0),
+        levels: blocks.chunks(2).map(|p| {
+            let mean = p.iter().sum::<f32>() / p.len() as f32;
+            (-20.0 * mean.max(1e-12).log10()).round() as u8
+        }).collect(),
         bands: (0..EDGE_BANDS).map(|i| median(&|x| x.1[i])).collect(),
         chroma: chroma.into_iter().map(|v| v as f32).collect(),
     }
@@ -368,10 +372,10 @@ impl Analyzer {
         self.samples += x.len() as u64;
     }
 
-    /// A stereo source's mid, (L + R) / 2, which everything is measured on, and side, (L - R) / 2, which the
-    /// vocal curve uses to keep to the middle of the image.
+    /// The side, (L - R) / 2, contributes to stereo power and vocal centering.
+    /// The other measurements use the mid, (L + R) / 2.
     fn feed_stereo(&mut self, mid: &[f32], side: &[f32]) {
-        self.meter.feed(mid);
+        self.meter.feed_stereo(mid, side);
         let len = mid.len().min(side.len());
         if self.dec == 2 && self.acc_n == 0 && mid[..len].iter().all(|v| v.is_finite()) && side[..len].iter().all(|v| v.is_finite()) {
             let pairs = len / 2;
@@ -693,13 +697,14 @@ impl Analyzer {
         f.instrumental = self.voice.instrumental();
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
-        f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         f.duration_s = self.samples as f64 / self.rate;
         if self.whole_frames >= EDGE_FRAMES {
             let span = EDGE_FRAMES as f64 / f.fps;
-            f.head = Some(edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span)));
-            f.tail = Some(edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s)));
+            let (head, tail) = self.meter.stereo_ends();
+            f.head = Some(edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head));
+            f.tail = Some(edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail));
         }
+        f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         self.reset();
         f
     }
