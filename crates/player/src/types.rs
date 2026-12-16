@@ -454,6 +454,10 @@ pub struct Reverb {
     /// Quieter of the two neighboring phrases in dBFS, when measured.
     #[cfg_attr(feature = "serde", serde(default))]
     pub phrase_db: Option<f32>,
+    /// Incoming level after the transition. A louder entrance can take
+    /// a longer return than the quieter of the two phrases would allow.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub landing_db: Option<f32>,
 }
 
 /// Relative. The outgoing track's tempo, alone of the two: its speed goes from 1 to `to` linearly over `window`

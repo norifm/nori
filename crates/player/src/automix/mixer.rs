@@ -521,6 +521,7 @@ struct EchoFx {
 struct BreakFill {
     /// Reference from the recordings, in full-scale units across all channels.
     phrase: f64,
+    landing: f64,
     replay_power: f64,
     observed: f64,
     fast: f64,
@@ -540,7 +541,7 @@ impl BreakFill {
         Self { replay_power: 1.0, fast: follow(0.10), slow: follow(0.25), wet_follow: follow(0.03), decay: 1.0 - follow(14.0), ..Self::default() }
     }
 
-    fn gain(&mut self, power: f64, wet: f64, full: f64) -> f64 {
+    fn gain(&mut self, power: f64, wet: f64, full: f64, ceiling: f64) -> f64 {
         self.power += self.fast * (power - self.power);
         self.body += self.slow * (power - self.body);
         // The high-passed return loses power sooner than the full mix.
@@ -548,9 +549,6 @@ impl BreakFill {
         self.room += self.wet_follow * (wet - self.room);
         // Remember the body of the last phrase through a slow fade.
         self.reference = (self.reference * self.decay).max(self.body);
-        // A drum hit can be much louder than either phrase. Keep the
-        // fallback 7 dB below the recent band when we know both sides.
-        // It still carries a fading chord if the intro itself goes quiet.
         let (missing, cap) = if self.phrase > 0.0 {
             self.observed += self.fast * (1.0 - self.observed);
             // Normalize the follower during startup. Ignore the first
@@ -558,8 +556,13 @@ impl BreakFill {
             if self.observed < 0.1 {
                 return 0.0;
             }
-            let phrase = self.phrase * self.replay_power * full * full;
-            ((0.55 * phrase).max(0.20 * self.reference) - self.power / self.observed, 8.0)
+            let scale = self.replay_power * full * full;
+            // Only a sustained drop should open the room between hits.
+            let carry = (0.49 * self.reference - 2.0 * self.body).max(0.20 * self.reference);
+            // Give the last reflection time to meet a much quieter intro.
+            // At a second to go allow twice its amplitude, at the end once.
+            let goal = (0.55 * self.phrase * scale).max(carry.min(ceiling * scale));
+            (goal - self.power / self.observed, 8.0)
         } else {
             (0.49 * self.reference - self.power, 5.0)
         };
@@ -863,6 +866,8 @@ struct Fades {
     /// The reverb send window and the fade at the end of its tail.
     verb_send: f64,
     verb: f64,
+    /// Maximum power to carry from the previous phrase, before playback gain.
+    carry_ceiling: f64,
 }
 
 impl FadeRun {
@@ -1113,6 +1118,8 @@ impl Mixer {
             // pause on either deck and takes longer to release on a long ride.
             let wash = r.fill_break && p.kind == crate::types::TransitionKind::ReverbWash;
             let phrase = r.phrase_db.filter(|db| r.fill_break && (-55.0..=0.0).contains(db));
+            let power = |db: f32| db_to_gain(db as f64).powi(2) * self.ch as f64;
+            let landing = r.landing_db.filter(|db| (-55.0..=0.0).contains(db)).or(phrase);
             let tail = if phrase.is_some() {
                 // Keep the last reflection under a short pickup, then
                 // taper it to zero over at most a quarter second.
@@ -1130,7 +1137,8 @@ impl Mixer {
             };
             ReverbFx {
                 fill: r.fill_break.then(|| BreakFill {
-                    phrase: phrase.map_or(0.0, |db| db_to_gain(db as f64).powi(2) * self.ch as f64),
+                    phrase: phrase.map_or(0.0, power),
+                    landing: landing.map_or(0.0, power),
                     ..BreakFill::new(rate)
                 }),
                 wash,
@@ -1485,6 +1493,11 @@ impl Mixer {
             echo,
             verb_send,
             verb,
+            carry_ceiling: self.reverb.as_ref().and_then(|r| r.fill.as_ref()).filter(|f| f.phrase > 0.0).map_or(0.0, |f| {
+                // 6 dB per second, evaluated once per fade run.
+                let left_s = self.len.saturating_sub(p) as f64 / self.rate;
+                f.landing * (2.0 * left_s.min(12.0)).exp2()
+            }),
         }
     }
 
@@ -1650,7 +1663,7 @@ impl Mixer {
             let gain = match (&mut r.fill, &self.return_duck) {
                 (Some(fill), Some(d)) => {
                     let wet = l * l * ch.div_ceil(2) as f64 + rr * rr * (ch / 2) as f64;
-                    let support = fill.gain(d.outgoing + d.incoming, wet, full);
+                    let support = fill.gain(d.outgoing + d.incoming, wet, full, self.fades.get(t, |f| f.carry_ceiling));
                     if r.wash { support.max(r.wet * return_gain * send) } else { support * r.wet }
                 }
                 _ => return_gain * r.wet,
@@ -2660,7 +2673,7 @@ mod tests {
     }
 
     fn reverb(send: Window, decay_s: f32) -> Option<Reverb> {
-        Some(Reverb { send, decay_s, wet_db: 0.0, phrase_db: None, fill_break: false, low_cut_hz: 100.0 })
+        Some(Reverb { send, decay_s, wet_db: 0.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 100.0 })
     }
 
     /// `x` through a band-pass around `hz`, about an octave wide.
@@ -2707,7 +2720,7 @@ mod tests {
     fn a_break_fill_stays_dry_until_the_band_stops_and_clears_on_the_next_hit() {
         let mut p = outgoing_only(5000);
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 12.0, wet_db: -3.0, low_cut_hz: 250.0, phrase_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 12.0, wet_db: -3.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
         });
         let mut band = noise(240_000);
         for x in &mut band {
@@ -2729,7 +2742,7 @@ mod tests {
         let mut p = outgoing_only(4000);
         p.reverb = Some(Reverb {
             send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
-            fill_break: true, phrase_db: Some(-20.0),
+            fill_break: true, phrase_db: Some(-20.0), landing_db: None,
         });
         // The mixer joins after the band has already faded to half the
         // preceding phrase's level. It cannot infer that level from the send.
@@ -2762,7 +2775,7 @@ mod tests {
         p.in_fade_start_ms = 0;
         p.in_fade_end_ms = 1500;
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
         });
         let mut pickup = noise(8 * 48_000);
         for x in &mut pickup {
@@ -2778,6 +2791,32 @@ mod tests {
     }
 
     #[test]
+    fn the_return_meets_the_incoming_phrase_before_the_last_quarter_second() {
+        let mut p = outgoing_only(4000);
+        p.out_fade_start_ms = 1000;
+        p.out_fade_end_ms = 1300;
+        p.in_fade_start_ms = 1000;
+        p.in_fade_end_ms = 1300;
+        let loud = noise(4 * 48_000);
+        let quiet: Vec<_> = loud.iter().map(|x| 0.04 * x).collect();
+        let hear = |mut p: TransitionPlan, landing_db| {
+            p.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
+                fill_break: true, phrase_db: Some(-39.0), landing_db: Some(landing_db),
+            });
+            mix(&p, &loud, &quiet)
+        };
+        let soft = hear(p.clone(), -39.0);
+        let strong = hear(p, -21.0);
+        let early = 96_000..108_000;
+        let late = 168_000..180_000;
+        let release = rms(&soft[late.clone()]);
+        assert!(rms(&soft[early]) > 2.0 * release, "missing the last chord");
+        assert!(release < 1.6 * rms(&quiet[late.clone()]), "return still up just before the end");
+        assert!(rms(&strong[late]) > 2.0 * release, "a louder entrance should keep its support");
+    }
+
+    #[test]
     fn the_room_fades_into_a_quieter_recording_before_the_mix_ends() {
         let mut p = outgoing_only(8000);
         p.in_fade_start_ms = 0;
@@ -2786,7 +2825,7 @@ mod tests {
         p.out_fade_end_ms = 1000;
         p.in_gain_db = 9.0;
         p.reverb = Some(Reverb {
-            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, fill_break: true,
+            send: Window { start_ms: 0, end_ms: 8000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 250.0, phrase_db: None, landing_db: None, fill_break: true,
         });
         let mut intro = noise(8 * 48_000);
         intro[6 * 48_000..].fill(0.0);
@@ -2799,7 +2838,7 @@ mod tests {
     #[test]
     fn reverb_is_wet_db_under_a_steady_send_without_its_lows() {
         let mut p = outgoing_only(6000);
-        p.reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 6000 }, decay_s: 1.0, wet_db: -6.0, phrase_db: None, fill_break: false, low_cut_hz: 250.0 });
+        p.reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 6000 }, decay_s: 1.0, wet_db: -6.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 });
         let zeros = vec![0f32; 288000];
         let wet = |x: &[f32]| {
             let y = mix(&p, x, &zeros);
@@ -2926,7 +2965,7 @@ mod tests {
             ("filter ride", TransitionPlan { low_pass: Some(Sweep { start_ms: 0, end_ms: 12_000, from_hz: 7_000.0, to_hz: 300.0 }), in_high_pass: Some(Sweep { start_ms: 0, end_ms: 9_000, from_hz: 1_200.0, to_hz: 20.0 }), ..trimmed.clone() }),
             ("mid dip", TransitionPlan { mid_dip: Some(MidDip { window: Window { start_ms: 0, end_ms: 12_000 }, db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }), ..trimmed.clone() }),
             ("echo, band, duck, swap", TransitionPlan { echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck: Some(Duck { at_ms: 8_000, len_ms: 500, db: -12.0 }) }), bass_swap: Some(BassSwap { at_ms: 4_000, len_ms: 2_000, cut_hz: 180.0 }), ..trimmed.clone() }),
-            ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),
+            ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),
         ];
         let frames = 44_100 * 12;
         let stereo = |f: f64| -> Vec<f32> { sine(f, frames).iter().flat_map(|v| [*v, -*v]).collect() };
