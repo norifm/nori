@@ -471,7 +471,15 @@ impl Session {
     pub fn cover(&self, key: CoverKey, px: u32, colours: bool) -> Option<Ticket> {
         let send = self.sender();
         self.host.cover(key.id.clone(), px, colours, move |image, colours, shown| {
-            if let Ok(image) = image { send(Msg::Cover { key: key.clone(), image, colours, shown }); }
+            let Ok(mut image) = image else { return };
+            // Only the artist banner requests Hero. Work on the color worker, after
+            // sampling the original, so neither the cache nor page colors change.
+            if key.size == CoverSize::Hero {
+                if let Some((pixels, height)) = nori_look::artwork::artist_banner(&image.pixels, image.width as usize, image.height as usize) {
+                    image = Arc::new(Image { pixels, width: image.width * 2, height: height as u32 });
+                }
+            }
+            send(Msg::Cover { key: key.clone(), image, colours, shown });
         })
     }
 

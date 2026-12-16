@@ -59,6 +59,7 @@ export struct LibraryTabs {
 
 // A decade with songs in the index: its first year, its name ("1990s") and how many songs it has.
 export struct DecadeLine {
+    share: float,
     start: int,
     name: string,
     count: int,
@@ -331,6 +332,11 @@ export struct ImportLine {
     state: string,
     // Still looked for: not open to a change yet.
     looking: bool,
+}
+
+export struct HistoryStamp {
+    date: string,
+    clock: string,
 }
 
 export struct SongRow {
@@ -608,15 +614,13 @@ export struct EqBandRow {
     shape: string,
 }
 
-// A mix on Home's "For you": its id, name and caption, up to four cover ids, the mix's own colour under its
-// covers, and its card's paper and ink.
+// A sleeve and the record that peeks out from behind it.
 export struct Pick {
     id: string,
+    favorite: bool,
     title: string,
     covers: [string],
     seed: color,
-    page: color,
-    ink: color,
 }
 
 // How a Home section is drawn (`browse::home_shapes`): a row of cards, two rows of small tiles, or songs as
@@ -682,6 +686,8 @@ export global Frame {
     out property <length> gap: 22px;
     out property <length> least: 150px;
     out property <length> title-y: Chrome.top-room + 8px;
+    // Center on the ink in 34px Literata, whose line box has more room above the letters.
+    out property <length> title-center: self.title-y + 30px;
     out property <length> find-width: 226px;
     // A library section's first thing (its bar, or its list where it has none): as far under the title's line
     // (`head-end`, the places and find field) on every section.
@@ -690,7 +696,7 @@ export global Frame {
     out property <length> under-title: Chrome.top-room + 76px;
     out property <length> under-bar: Chrome.top-room + 120px;
     // The foot of a page's title line (places and find field), which stays in place as the page scrolls.
-    out property <length> head-end: Chrome.top-room + 48px;
+    out property <length> head-end: self.title-center + 17px;
     // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
     out property <length> library-chips-y: Chrome.top-room + 58px;
     out property <length> library-head-end: Chrome.top-room + 92px;
@@ -1335,6 +1341,7 @@ component TabButton inherits Rectangle {
     width: row.preferred-width;
     border-radius: 18px;
     background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    animate background { duration: touch.pressed ? 0ms : Motion.fade-in; enabled: !Motion.reduced; easing: ease-out; }
     // How far its name is shown, and its rim: both slide as the room for them comes and goes.
     property <float> naming: root.named || (root.current && !root.tight) ? 1 : 0;
     animate naming { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
@@ -1990,8 +1997,16 @@ export global SourceMarks {
     pure callback mark(string) -> Mark;
 }
 
+export global Feather {
+    pure callback softness(string, int, int) -> float;
+}
+
 component Art inherits Rectangle {
+    in property <float> softness;
     in property <image> source;
+    // In a featured result the cover runs into the paper. Keep its source on the opaque edge.
+    in property <bool> feather-end;
+    in property <color> feather-color: Theme.raised;
     // The source whose mark it shows where marks show ("" the profile's own, which shows none).
     in property <string> mark-source;
     border-radius: 12px;
@@ -2016,7 +2031,13 @@ component Art inherits Rectangle {
             image-fit: cover;
         }
     }
-    Rectangle {
+    if root.feather-end: Rectangle {
+        background: @linear-gradient(90deg, root.feather-color.with-alpha(0) 0%,
+            root.feather-color.with-alpha(0.06 * root.softness) 24%, root.feather-color.with-alpha(0.32 * root.softness) 48%,
+            root.feather-color.with-alpha(0.18 + 0.40 * root.softness) 64%, root.feather-color.with-alpha(0.86 + 0.05 * root.softness) 88%,
+            root.feather-color 100%);
+    }
+    if !root.feather-end: Rectangle {
         border-radius: root.border-radius;
         border-width: 1px;
         border-color: Theme.fill;
@@ -2025,11 +2046,11 @@ component Art inherits Rectangle {
     // its edge follows the corner; on a round cover, inside its edge.
     if SourceMarks.shown && root.mark-source != "": Rectangle {
         property <bool> round: root.border-radius * 2 >= root.width;
-        property <length> plate: self.round ? 24px : max(root.border-radius * 2, 16px);
+        property <length> plate: self.round || root.feather-end ? 24px : max(root.border-radius * 2, 16px);
         property <length> centre: self.round ? root.width / 2 + (root.width / 2 - self.plate / 2) * 0.7071 : root.width - root.border-radius;
         property <Mark> mark: SourceMarks.mark(root.mark-source);
-        x: self.centre - self.plate / 2;
-        y: (self.round ? self.centre : root.height - root.border-radius) - self.plate / 2;
+        x: root.feather-end ? 12px : self.centre - self.plate / 2;
+        y: root.feather-end ? root.height - self.plate - 12px : (self.round ? self.centre : root.height - root.border-radius) - self.plate / 2;
         width: self.plate;
         height: self.plate;
         border-radius: self.plate / 2;
@@ -2855,25 +2876,25 @@ component CardView inherits Moving {
     in property <bool> playable: !root.round;
     in property <length> side: 176px;
     in property <bool> tile;
+    in property <bool> catalog;
+    in property <bool> current;
     callback open;
     callback play;
     // The artwork's side, and where the words start.
-    property <length> cover: root.tile ? root.height - 16px : root.side;
-    property <length> words-x: root.tile ? root.cover + 20px : 0;
+    property <length> cover: root.tile ? root.height - 10px : root.side;
+    property <length> words-x: root.tile ? root.cover + 12px : 0;
     property <length> words-w: root.tile ? root.width - root.words-x - (root.playable ? 54px : 12px) : root.side;
     property <bool> on-play;
     property <bool> hovered: touch.has-hover || root.on-play;
     width: root.side;
     height: root.tile ? 60px : root.side + 46px;
-    // The tile's corners are its artwork's and the inset round it.
-    border-radius: root.tile ? 16px : 0;
-    border-width: root.tile ? 1px : 0;
-    border-color: Theme.hairline;
-    background: !root.tile ? transparent : touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : root.hovered ? Theme.raised : Theme.panel;
+
+    border-radius: root.tile ? 10px : 0;
+    background: !root.tile ? transparent : touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : root.hovered ? Theme.hover : transparent;
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     Art {
-        x: root.tile ? 8px : 0;
-        y: root.tile ? 8px : 0;
+        x: 0;
+        y: root.tile ? 5px : 0;
         width: root.cover;
         height: root.cover;
         source: root.picture;
@@ -2882,7 +2903,7 @@ component CardView inherits Moving {
         Rectangle {
             border-radius: parent.border-radius;
             // Pressed, a wash of ink, as Android's ripple; under the pointer, a veil of the page.
-            background: root.tile ? transparent : touch.pressed ? Theme.press : root.hovered ? Theme.ground.with-alpha(0.25) : transparent;
+            background: root.tile ? transparent : touch.pressed ? Theme.press : root.hovered ? Theme.ground.with-alpha(0.12) : transparent;
             animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
             border-width: root.picked ? 2px : 0;
             border-color: Theme.accent;
@@ -2890,15 +2911,23 @@ component CardView inherits Moving {
     }
     property <bool> marked: root.card.remote || root.card.pinned;
     property <bool> mark-title: root.marked && root.card.sub == "";
+    property <length> playing-space: root.current ? 21px : 0;
+    if root.current: PlayingBars {
+        x: root.words-x;
+        y: title-line.y + (title-line.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        colour: Theme.accent;
+    }
     property <length> mark-space: 18px;
     title-line := Text {
-        x: root.words-x + (root.mark-title ? root.mark-space : 0);
+        x: root.words-x + root.playing-space + (root.mark-title ? root.mark-space : 0);
         y: root.tile ? 11px : root.side + 8px;
-        width: root.words-w - (root.mark-title ? root.mark-space : 0);
+        width: max(0px, root.words-w - root.playing-space - (root.mark-title ? root.mark-space : 0));
         text: root.card.title;
-        color: Theme.text;
-        font-size: 14px;
-        font-weight: 500;
+        color: root.current ? Theme.accent : Theme.text;
+        font-size: root.catalog && !root.tile ? 15px : 14px;
+        font-weight: 600;
         overflow: elide;
         horizontal-alignment: root.round ? center : left;
     }
@@ -2913,18 +2942,30 @@ component CardView inherits Moving {
     }
     if root.marked: Icon {
         property <length> line-width: root.mark-title ? title-line.preferred-width : sub-line.preferred-width;
-        x: root.words-x + (root.round ? max(0px, (root.words-w - root.mark-space - self.line-width) / 2) : 0px);
+        x: root.words-x + (root.mark-title ? root.playing-space : 0px) + (root.round ? max(0px, (root.words-w - root.mark-space - self.line-width) / 2) : 0px);
         y: root.mark-title ? title-line.y + (title-line.height - self.height) / 2 : sub-line.y + (sub-line.height - self.height) / 2;
         glyph: root.card.remote ? Icons.cloud-download : Icons.pin;
         colour: Theme.dim;
         width: 14px;
         height: 14px;
     }
+    // The year keeps its place even when a long artist name gets cut short.
+    property <bool> dated: root.catalog && root.card.year > 0;
+    if root.dated: Text {
+        x: root.words-x + root.words-w - self.width;
+        y: sub-line.y;
+        height: sub-line.height;
+        text: root.card.year;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
     sub-line := Link {
         x: root.words-x + (root.marked && !root.mark-title ? root.mark-space : 0);
         y: root.tile ? 30px : root.side + 26px;
-        width: root.words-w - (root.marked && !root.mark-title ? root.mark-space : 0);
-        text: root.card.sub;
+        width: max(0px, root.words-w - (root.marked && !root.mark-title ? root.mark-space : 0) - (root.dated ? 42px : 0px));
+        text: root.dated ? root.card.artist : root.card.sub;
         artist: root.card.sub-artist;
         source: root.card.source;
         color: Theme.dim;
@@ -2965,27 +3006,38 @@ component CardView inherits Moving {
     }
 }
 
-// A choice, as Android's chip: the chosen one raised on the surface with a hairline edge and in ink, the
-// others quiet words.
+// A chosen value takes the ink. Standalone actions keep their edge.
 component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> lit;
+    in property <bool> tab;
+    in property <length> tab-inset: 9px;
     // Edged while not lit too: a button that does something once (a preset), not one of a choice.
     in property <bool> edged;
     callback clicked;
     // Its width where nothing else sets it.
-    out property <length> natural: cl.preferred-width + 28px;
+    out property <length> natural: cl.preferred-width + (root.tab ? 2 * root.tab-inset : 28px);
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
-    background: root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
-    border-width: root.lit || root.edged ? 1px : 0;
+    background: root.lit && !root.tab ? Theme.text : Theme.wash(ch.has-hover, ch.pressed, transparent);
+    border-width: root.edged ? 1px : 0;
     border-color: Theme.hairline;
     cl := Text {
         text: root.text;
-        color: root.lit ? Theme.text : Theme.dim;
+        color: root.lit ? (root.tab ? Theme.text : Theme.ground) : Theme.dim;
         font-size: 14px;
         font-weight: 500;
+    }
+    if root.tab: Rectangle {
+        width: parent.width - 2 * root.tab-inset;
+        height: 2px;
+        y: parent.height - self.height;
+        border-radius: 1px;
+        background: Theme.accent;
+        opacity: root.lit ? 1 : 0;
+        transform-scale-x: root.lit ? 100% : 40%;
+        animate opacity, transform-scale-x { duration: Motion.move; enabled: !Motion.reduced; easing: Curves.move; }
     }
     ch := TouchArea {
         mouse-cursor: pointer;
@@ -2993,19 +3045,28 @@ component Chip inherits Rectangle {
     }
 }
 
+component SectionChip inherits Chip {
+    tab: true;
+    callback chosen(length, length);
+    function report-position() {
+        if self.lit { self.chosen(self.x, self.x + self.width); }
+    }
+    init => { self.report-position(); }
+    changed lit => { self.report-position(); }
+    changed x => { self.report-position(); }
+    changed width => { self.report-position(); }
+}
+
 // A pill of a [ListBar], a [Chip]'s size: raised while `raised` (the order, a filter that is on), quiet words
 // otherwise, and edged either way so it reads as a control.
 component BarPill inherits Rectangle {
-    in property <bool> raised;
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
     border-radius: self.height / 2;
-    background: root.raised ? Theme.panel : Theme.wash(bt.has-hover, bt.pressed, transparent);
-    border-width: 1px;
-    border-color: Theme.hairline;
+    background: Theme.wash(bt.has-hover, bt.pressed, transparent);
     HorizontalLayout {
-        padding-left: 13px;
+        padding-left: 9px;
         padding-right: self.padding-left;
         spacing: 6px;
         @children
@@ -3025,7 +3086,7 @@ component PlacePill inherits BarPill {
     Icon {
         y: (parent.height - self.height) / 2;
         glyph: root.icon;
-        colour: Theme.text;
+        colour: Theme.accent;
         width: 16px;
         height: 16px;
     }
@@ -3060,7 +3121,6 @@ component ListBar inherits HorizontalLayout {
     // The pills keep their own width; the room left goes before Shuffle.
     alignment: root.shuffle ? stretch : start;
     order-pill := BarPill {
-        raised: true;
         clicked => { orders-menu.show(); }
         Text {
             text: root.orders[root.order];
@@ -3075,13 +3135,6 @@ component ListBar inherits HorizontalLayout {
             colour: Theme.text;
             width: 14px;
             height: 14px;
-        }
-        Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.nav-arrow-down;
-            colour: Theme.dim;
-            width: 16px;
-            height: 16px;
         }
         orders-menu := PopupWindow {
             y: parent.height + 6px;
@@ -3104,7 +3157,6 @@ component ListBar inherits HorizontalLayout {
         }
     }
     if root.meta-offered: BarPill {
-        raised: root.meta-chips.length > 0;
         clicked => { root.meta-opened(); }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -3122,7 +3174,6 @@ component ListBar inherits HorizontalLayout {
         }
     }
     for chip in root.meta-chips: BarPill {
-        raised: true;
         clicked => { root.meta-removed(chip.field); }
         if chip.field == "favorites": Icon {
             y: (parent.height - self.height) / 2;
@@ -3334,6 +3385,9 @@ component Grid inherits Remembered {
     // chips stand above the list.
     in property <string> title;
     in property <bool> library-head;
+    in property <bool> album-layout;
+    in property <string> current-album;
+    in property <string> current-source;
     in property <[string]> orders;
     in property <[int]> ways;
     in property <int> order;
@@ -3384,14 +3438,19 @@ component Grid inherits Remembered {
     property <int> picked: root.keyed && KeyPick.section == root.region ? KeyPick.at : -1;
     property <int> menu-asked: KeyPick.menu-asked;
     changed columns => {
-        if root.keyed { KeyPick.columns = root.columns; }
+        if root.keyed {
+            KeyPick.columns = root.columns;
+            if root.album-layout && root.picked >= 0 {
+                root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.library-head-end);
+            }
+        }
     }
     // The card chosen's row, `top` in its content and `h` high: a grid laid in a page that scrolls round it (the
     // search's) has that page bring it into view.
     callback picked-row(length, length);
     changed picked => {
         if root.picked >= 0 {
-            root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, Frame.head-end);
+            root.reveal(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step, root.library-head ? Frame.library-head-end : Frame.head-end);
             root.picked-row(root.head + floor(root.picked / root.columns) * root.row-step, root.row-step);
         }
     }
@@ -3416,8 +3475,11 @@ component Grid inherits Remembered {
     in property <length> was-card-pad: root.card-pad;
     property <length> room: self.width - root.lag;
     property <length> was-room: root.room + root.swing;
-    property <int> columns: Frame.columns(root.room - root.card-pad * 2, Frame.least);
-    property <int> before: Frame.columns(root.was-room - root.was-card-pad * 2, Frame.least);
+    pure function across(available: length) -> int {
+        return Frame.columns(available, Frame.least);
+    }
+    property <int> columns: root.across(root.room - root.card-pad * 2);
+    property <int> before: root.across(root.was-room - root.was-card-pad * 2);
     property <bool> flowing: root.flow < 1 && root.before != root.columns;
     // The cards grow a little so the rows reach both edges.
     property <length> new-side: (root.room - root.card-pad * 2 - (root.columns - 1) * root.gap) / root.columns;
@@ -3501,6 +3563,8 @@ component Grid inherits Remembered {
                 : self.xo + (self.xn - self.xo) * root.flow;
             y: (self.down || self.up) && self.gone < self.leave ? self.yo : self.yn;
             side: root.side;
+            catalog: root.album-layout;
+            current: root.album-layout && root.current-album != "" && self.c.id == root.current-album && self.c.source == root.current-source;
             card: self.c;
             dimmed: root.library-only && self.c.remote;
             round: root.round || self.c.kind == 1;
@@ -3788,29 +3852,29 @@ component LineList inherits Remembered {
 // counted, and a cover of its songs at the end running into the paper.
 component GenreTile inherits Rectangle {
     in property <Card> card;
+    in property <float> softness;
     in property <image> picture;
     callback open;
-    height: 72px;
+    height: 80px;
     border-radius: 18px;
     clip: true;
-    background: touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : touch.has-hover ? Theme.raised : Theme.panel;
-    border-width: 1px;
-    border-color: Theme.hairline;
-    Image {
-        x: parent.width - self.width;
+    property <color> paper: touch.pressed ? Theme.raised.mix(Theme.text, 0.88) : touch.has-hover ? Theme.raised : Theme.panel;
+    background: self.paper;
+    animate paper { duration: Motion.reduced ? 0ms : Motion.fade-in; }
+    if root.picture.width > 0: Art {
+        x: 0px;
+        y: 0px;
         width: parent.height;
         height: parent.height;
         source: root.picture;
-        image-fit: cover;
-    }
-    Rectangle {
-        x: parent.width - self.width;
-        width: parent.height;
-        background: @linear-gradient(90deg, root.background 0%, root.background.transparentize(1) 75%);
+        border-radius: 0px;
+        softness: root.softness;
+        feather-end: true;
+        feather-color: root.paper;
     }
     VerticalLayout {
-        x: 14px;
-        width: parent.width - 14px - parent.height / 2;
+        x: root.picture.width > 0 ? parent.height + 4px : 14px;
+        width: parent.width - self.x - 14px;
         alignment: center;
         Text {
             text: root.card.title;
@@ -3818,6 +3882,8 @@ component GenreTile inherits Rectangle {
             font-family: Type.title;
             font-size: 17px;
             font-weight: 600;
+            wrap: word-wrap;
+            max-lines: 2;
             overflow: elide;
         }
         Text {
@@ -3855,12 +3921,13 @@ component SectionTitle inherits Rectangle {
         if root.more: Icon {
             y: (parent.height - self.height) / 2;
             glyph: Icons.nav-arrow-right;
-            colour: Theme.dim;
+            colour: touch.has-hover ? Theme.text : Theme.dim;
             width: 20px;
             height: 20px;
         }
     }
-    if root.more: TouchArea {
+    touch := TouchArea {
+        enabled: root.more;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -4040,8 +4107,8 @@ component ShelfView inherits VerticalLayout {
         flick.content-x = max(root.end, min(0, flick.content-x - by * root.columns * root.step));
         settle.running = true;
     }
-    spacing: 14px;
-    padding-bottom: 52px;
+    spacing: 12px;
+    padding-bottom: 34px;
     HorizontalLayout {
         padding-left: root.pad;
         padding-right: root.pad;
@@ -4161,9 +4228,7 @@ component ShelfView inherits VerticalLayout {
     }
 }
 
-// A mix on "For you", as Android's: a portrait card on the season's paper dyed with the mix (the core's
-// `mix_card_colours`, or its first cover's page once known), its covers a square on top running into that
-// paper, its name in Literata and a line under it in the card's ink.
+// A mix has a record behind its sleeve. The sleeve uses the same mosaic as the mix page.
 component PickCard inherits Rectangle {
     in property <Pick> pick;
     in property <length> side;
@@ -4181,16 +4246,34 @@ component PickCard inherits Rectangle {
     }
     callback open;
     width: floor(root.side / 1phx) * 1phx;
-    // A card's square and the room its words take under it, so it stands on the shelves' grid.
-    height: floor((root.side + 46px) / 1phx) * 1phx;
-    border-radius: 18px;
-    clip: true;
-    // Its paper and ink change together, as long as the page's own colors take (app.rs's FADE): a new
-    // appearance, or its first cover's colors once they are known.
-    property <color> paper: root.pick.page;
-    property <color> ink: root.pick.ink;
-    animate paper, ink { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
-    background: root.paper;
+    height: floor((root.side * 0.74 + 54px) / 1phx) * 1phx;
+    border-radius: 10px;
+    property <length> sleeve: root.width * 0.74;
+    Rectangle {
+        property <float> reveal: touch.has-hover && !Motion.reduced ? 0.26 : 0.21;
+        x: root.width * self.reveal;
+        animate reveal { duration: Motion.move; enabled: !Motion.reduced; easing: Curves.move; }
+        y: 0px;
+        width: root.sleeve;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 1phx;
+        border-color: Theme.text.with-alpha(0.24);
+        background: @linear-gradient(135deg, #171619, #08080a 33%, #38373c 57%, #101012 72%, #242327);
+        for n in 6: Rectangle {
+            width: parent.width * (0.50 + 0.088 * n);
+            height: self.width;
+            border-width: 1phx;
+            border-radius: self.width / 2;
+            border-color: #ffffff19;
+        }
+        Rectangle {
+            width: parent.width * 0.40;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.pick.seed;
+        }
+    }
     // A new mosaic fades in over the one it replaces: `faded` runs from the last change's count to this one's.
     property <image> under;
     property <image> over;
@@ -4204,47 +4287,63 @@ component PickCard inherits Rectangle {
         root.changes += 1;
     }
     Rectangle {
-        y: 0;
-        height: root.width;
-        background: root.pick.seed;
-        animate background { duration: Motion.reduced ? 0ms : 240ms; enabled: !Motion.reduced; easing: ease-out; }
-        Image {
-            width: root.width;
-            height: root.width;
+        x: 0px;
+        y: 0px;
+        height: root.sleeve;
+        width: root.sleeve;
+        clip: true;
+        border-radius: 8px;
+        background: root.pick.favorite ? #faf3e6 : root.pick.seed;
+        if root.pick.favorite: Icon {
+            glyph: Icons.seal;
+            colour: #bd3b24;
+            width: root.sleeve * 0.58;
+            height: self.width;
+            transform-rotation: -5deg;
+        }
+        if !root.pick.favorite && root.pick.covers.length == 0: Icon {
+            glyph: Icons.sparks;
+            colour: white;
+            width: root.sleeve * 0.48;
+            height: self.width;
+        }
+        if !root.pick.favorite: Image {
+            width: 100%;
+            height: 100%;
             source: root.under;
             image-fit: cover;
         }
-        Image {
-            width: root.width;
-            height: root.width;
+        if !root.pick.favorite: Image {
+            width: 100%;
+            height: 100%;
             source: root.over;
             image-fit: cover;
             opacity: clamp(root.faded - root.changes + 1, 0, 1);
         }
-        // The covers rubbed out into the card's paper from under halfway down.
-        Rectangle {
-            background: @linear-gradient(180deg, root.paper.with-alpha(0) 45%, root.paper 100%);
-        }
     }
-    // The name low on the paper, over the end of the fade.
-    VerticalLayout {
-        padding-left: 13px;
-        padding-right: 13px;
-        padding-bottom: 12px;
-        alignment: end;
-        Text {
-            text: root.pick.title;
-            color: root.ink;
-            font-family: Type.title;
-            font-size: 20px;
-            font-weight: 600;
-            letter-spacing: -0.3px;
-            wrap: word-wrap;
-            overflow: elide;
-        }
+    Text {
+        x: 0px;
+        y: root.sleeve + 9px;
+        width: root.width;
+        height: root.height - self.y;
+        vertical-alignment: top;
+        text: root.pick.title;
+        color: Theme.text;
+        font-family: Type.title;
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -0.3px;
+        wrap: word-wrap;
+        max-lines: 2;
+        overflow: elide;
     }
     Rectangle {
-        background: root.paper.with-alpha(touch.pressed ? 0.3 : touch.has-hover ? 0.15 : 0);
+        height: root.sleeve;
+        y: 0;
+        width: root.sleeve;
+        x: 0;
+        border-radius: 8px;
+        background: Theme.ground.with-alpha(touch.pressed ? 0.22 : 0);
         animate background { duration: Motion.reduced || touch.pressed ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
     }
     Rectangle {
@@ -4494,7 +4593,7 @@ component SongLine inherits ResultFace {
     callback act(int, string);
     property <[SongGo]> lines;
     height: root.thumb ? 56px : 44px;
-    border-radius: 7px;
+    border-radius: root.thumb ? 11px : 8px;
     background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
     border-width: root.picked ? 1px : 0;
@@ -4511,6 +4610,7 @@ component SongLine inherits ResultFace {
     }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.play(); }
         pointer-event(e) => {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
@@ -4559,7 +4659,15 @@ component SongLine inherits ResultFace {
                 width: 14px;
                 height: 13px;
             }
-            if !root.song.playing: Text {
+            if !root.song.playing && touch.has-hover: Icon {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                glyph: Icons.play-solid;
+                colour: Theme.text;
+            }
+            if !root.song.playing && !touch.has-hover: Text {
                 width: 100%;
                 text: root.number;
                 color: Theme.dim;
@@ -4574,7 +4682,8 @@ component SongLine inherits ResultFace {
             Text {
                 text: root.song.title;
                 color: root.song.playing ? Theme.accent : Theme.text;
-                font-size: 13px;
+                font-size: 14px;
+                font-weight: root.song.playing ? 600 : 500;
                 overflow: elide;
             }
             if (root.thumb || root.show-album) && !root.table: ArtistLine {
@@ -4675,11 +4784,11 @@ component SongLine inherits ResultFace {
     }
 }
 
-// A search's top result, as Home's Continue card: raised paper, the artwork running into it at its start,
-// what it is in small capitals, its name in Literata, its line and Play. A click opens it (a song plays).
+// The top result runs the cover into the paper. The card opens the result and Play starts it directly.
 component TopResult inherits ResultFace {
     in property <Card> card;
     in property <string> kind;
+    in property <float> softness;
     in property <image> picture;
     // Chosen with the keys: ringed in the accent.
     in property <bool> picked;
@@ -4697,27 +4806,27 @@ component TopResult inherits ResultFace {
         mouse-cursor: pointer;
         clicked => { root.open(); }
     }
-    Image {
-        x: 0;
-        width: parent.height;
+    property <length> inset: root.height < 210px ? 14px : 18px;
+    artwork := Art {
+        x: 0px;
+        width: min(parent.height, parent.width * 0.46);
         height: parent.height;
+        border-radius: 0px;
+        softness: root.softness;
+        feather-end: true;
         source: root.picture;
-        image-fit: cover;
-    }
-    Rectangle {
-        x: 0;
-        width: parent.height;
-        background: @linear-gradient(90deg, Theme.raised.with-alpha(0) 55%, Theme.raised 100%);
+        mark-source: root.card.source;
     }
     VerticalLayout {
-        x: parent.height + 6px;
-        width: parent.width - self.x - 18px;
-        padding-top: 18px;
-        padding-bottom: 16px;
+        x: artwork.width + 8px;
+        width: parent.width - self.x - root.inset;
+        padding-top: root.inset;
+        padding-bottom: root.inset;
         spacing: 2px;
         Text {
             text: root.kind;
             color: Theme.text.with-alpha(0.65);
+            overflow: elide;
             font-size: 11.5px;
             font-weight: 600;
             letter-spacing: 0.7px;
@@ -4736,7 +4845,7 @@ component TopResult inherits ResultFace {
                 text: root.card.title;
                 color: Theme.text;
                 font-family: Type.title;
-                font-size: 26px;
+                font-size: root.width < 410px ? 22px : 26px;
                 font-weight: 600;
                 wrap: word-wrap;
                 overflow: elide;
@@ -4765,24 +4874,30 @@ component TopResult inherits ResultFace {
         }
         HorizontalLayout {
             alignment: start;
-            Rectangle {
+            play-button := Rectangle {
                 height: 38px;
-                width: play-words.preferred-width + 28px;
+                width: play-words.preferred-width + 30px;
                 border-radius: 19px;
-                background: Theme.text.with-alpha(play-touch.pressed ? 0.7 : play-touch.has-hover ? 0.85 : 1);
+                background: play-touch.has-hover ? Theme.accent : Theme.pill;
+                animate background { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: ease-out; }
+                opacity: play-touch.pressed ? 0.75 : 1;
+                property <color> ink: play-touch.has-hover ? Theme.on-accent : Theme.pill-ink;
+                accessible-role: button;
+                accessible-label: L10n.t("Play");
+                accessible-action-default => { root.play(); }
                 play-words := HorizontalLayout {
                     alignment: center;
                     spacing: 6px;
                     Icon {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.play-solid;
-                        colour: Theme.raised;
+                        colour: play-button.ink;
                         width: 18px;
                         height: 18px;
                     }
                     Text {
                         text: L10n.t("Play");
-                        color: Theme.raised;
+                        color: play-button.ink;
                         font-size: 14px;
                         font-weight: 600;
                         vertical-alignment: center;
@@ -4879,7 +4994,7 @@ component ShelfSong inherits Moving {
         text: root.card.title;
         color: root.playing ? Theme.accent : Theme.text;
         font-size: 14px;
-        font-weight: 500;
+        font-weight: root.playing ? 600 : 500;
         overflow: elide;
     }
     if root.card.remote: Icon {
@@ -5584,7 +5699,7 @@ component PanelRow inherits Rectangle {
     // Off, the row is quiet and takes no click (what it holds after its words still does).
     in property <bool> enabled: true;
     callback clicked;
-    height: 52px;
+    height: root.line == "" ? 44px : 54px;
     border-radius: 10px;
     background: Theme.wash(rt.has-hover && root.enabled, rt.pressed && root.enabled, transparent);
     animate background { duration: Motion.reduced || rt.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
@@ -5595,20 +5710,17 @@ component PanelRow inherits Rectangle {
     }
     HorizontalLayout {
         padding-left: 6px;
-        padding-right: 8px;
-        spacing: 10px;
+        padding-right: 6px;
+        spacing: 12px;
         Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 34px;
-            height: 34px;
-            border-radius: 17px;
-            background: root.lit ? Theme.chosen : Theme.fill;
-            animate background { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
+            width: 24px;
+            height: 24px;
             Icon {
                 glyph: root.icon;
                 colour: root.lit ? Theme.accent : root.enabled ? Theme.text : Theme.dim;
-                width: 18px;
-                height: 18px;
+                width: 20px;
+                height: 20px;
             }
         }
         VerticalLayout {
@@ -5617,15 +5729,15 @@ component PanelRow inherits Rectangle {
             min-width: 0;
             Text {
                 text: root.title;
-                color: root.lit ? Theme.accent : root.enabled ? Theme.text : Theme.dim;
-                font-size: 13px;
-                font-weight: 600;
+                color: root.lit ? Theme.accent : root.enabled ? Theme.text : Theme.text.with-alpha(0.68);
+                font-size: 14px;
+                font-weight: root.lit ? 600 : 500;
                 overflow: elide;
             }
             if root.line != "": Text {
                 text: root.line;
                 color: Theme.dim;
-                font-size: 11px;
+                font-size: 12px;
                 overflow: elide;
             }
         }
@@ -6429,8 +6541,7 @@ component ChoiceMenu inherits PopupWindow {
     }
 }
 
-// One of the queue's pills, as Android's: filled in ink while `on`, a quiet plate while off, its glyph and,
-// given one, its label.
+// The active mode is marked under its glyph, including when a long label has to elide.
 component QueuePill inherits Rectangle {
     in property <Glyph> glyph;
     in property <string> label;
@@ -6438,27 +6549,33 @@ component QueuePill inherits Rectangle {
     callback clicked;
     height: 30px;
     border-radius: 9px;
-    background: root.on ? Theme.text.with-alpha(touch.pressed ? 0.7 : touch.has-hover ? 0.88 : 1) : Theme.wash(touch.has-hover, touch.pressed, Theme.fill);
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 160ms; }
     accessible-role: button;
     accessible-checked: root.on;
+    if root.on: Rectangle {
+        width: 4px;
+        height: 4px;
+        x: (root.label == "" ? parent.width / 2 : 8.5px) - self.width / 2;
+        y: parent.height - self.height;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
     HorizontalLayout {
-        alignment: center;
+        alignment: root.label == "" ? center : start;
         spacing: 6px;
-        padding-left: 8px;
-        padding-right: 8px;
         VerticalLayout {
             alignment: center;
             Icon {
                 glyph: root.glyph;
-                colour: root.on ? Theme.ground : Theme.text;
+                colour: root.on ? Theme.accent : Theme.dim;
                 width: 17px;
                 height: 17px;
             }
         }
         if root.label != "": Text {
             text: root.label;
-            color: root.on ? Theme.ground : Theme.text;
+            color: root.on ? Theme.accent : Theme.dim;
             font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
@@ -6551,11 +6668,28 @@ component QueueView inherits Rectangle {
     // Autoplay before AutoMix, as Android's row has them (`queue_settings` gives AutoMix first).
     property <[SettingRow]> settings-left: root.settings.length == 2 ? [root.settings[1], root.settings[0]] : root.settings;
     property <int> playing-row: -1;
+    property <length> now-top: root.playing-at + queue-scroll.content-y;
+    property <bool> away: root.playing-row >= 0 && root.playing-row < root.queue.length
+        && root.queue[root.playing-row].playing && (root.now-top <= -54px || root.now-top >= queue-scroll.height);
+    function return-to-song() {
+        root.browsed = false;
+        queue-scroll.content-y = -clamp(root.playing-at, 0px, max(0px, queue-scroll.content-height - queue-scroll.height));
+    }
     // As Android's queue, rows go soft at both ends: a row scrolled up is gone once 20 px of it are, one
     // going down fades over the last 64 px. `top` is where it is in sight, `h` its height.
     pure function edge(top: length, h: length) -> float {
         return clamp(1 + top / 20px, 0, 1) * clamp((queue-scroll.height - top - h / 2) / 64px, 0, 1);
     }
+    // Clear and Shuffle share one column, Add and Repeat another. The translated label sets the width.
+    clear-label := Text {
+        visible: false;
+        text: L10n.t("Clear");
+        font-size: 13px;
+        font-weight: 600;
+    }
+    property <length> clear-width: max(42px, clear-label.preferred-width + 20px);
+    property <length> end-width: 30px;
+    property <length> queue-inset: 7px;
     property <int> drag-to: root.drag-from < 0 ? -1 : max(root.playing-row + 1, min(root.queue.length - 1, root.drag-from + round(root.drag-dy / 54px)));
     VerticalLayout {
         padding-left: 12px;
@@ -6568,13 +6702,10 @@ component QueueView inherits Rectangle {
         }
         if root.from != "" || root.next != "" || root.clearable || root.keepable: HorizontalLayout {
             vertical-stretch: 0;
-            // On the rows' edges: the words where a row's cover starts (7px in), the + glyph's ring where its
-            // buttons end (4px in). The ring sits 4px inside its 26px button (3px around the glyph, then 1.25 of
-            // its 24 units), so the button reaches the edge; Clear's words come as close to the ring.
-            padding-left: 7px;
-            padding-right: 0;
+            padding-left: root.queue-inset;
+            padding-right: -2px;
             padding-bottom: 4px;
-            spacing: -4px;
+            spacing: 2px;
             Text {
                 horizontal-stretch: 1;
                 text: root.from != "" ? L10n.f("From %1$s", root.from) : root.next;
@@ -6583,14 +6714,26 @@ component QueueView inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                if root.away: IconButton {
+                    size: 26px;
+                    glyph: root.now-top < 0px ? Icons.arrow-up : Icons.arrow-down;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Now Playing");
+                    clicked => { root.return-to-song(); }
+                }
+            }
             if root.clearable: TextButton {
                 y: (parent.height - self.height) / 2;
+                width: root.clear-width;
                 text: L10n.t("Clear");
                 clicked => { root.clear(); }
             }
             if root.keepable: IconButton {
                 y: (parent.height - self.height) / 2;
-                size: 26px;
+                size: root.end-width;
                 glyph: Icons.plus-circle;
                 quiet: true;
                 accessible-role: button;
@@ -6598,18 +6741,18 @@ component QueueView inherits Rectangle {
                 clicked => { root.keep(); }
             }
         }
-        // One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right.
+        // Playback modes stay on one line, with shuffle and repeat at the right.
         if !Jam.guest || root.settings.length > 0: pills := HorizontalLayout {
             vertical-stretch: 0;
             spacing: 6px;
             // On the rows' edges, as the line above: from where a row's cover starts to where its buttons end.
-            padding-left: 7px;
-            padding-right: 4px;
+            padding-left: root.queue-inset;
+            padding-right: -2px;
             padding-top: 2px;
             padding-bottom: 8px;
             for q in root.settings-left: QueueModePill {
                 horizontal-stretch: 1;
-                max-width: 128px;
+                max-width: 108px;
                 item: q;
                 row-end: pills.absolute-position.x + pills.width - pills.padding-right;
                 glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
@@ -6619,16 +6762,16 @@ component QueueView inherits Rectangle {
             if !Jam.guest: HorizontalLayout {
                 alignment: end;
                 horizontal-stretch: 0;
-                spacing: 6px;
+                spacing: 2px;
                 QueuePill {
-                    width: 42px;
+                    width: root.clear-width;
                     glyph: Icons.shuffle;
                     on: root.shuffle;
                     accessible-label: L10n.t("Shuffle");
                     clicked => { root.toggle-shuffle(); }
                 }
                 QueuePill {
-                    width: 42px;
+                    width: root.end-width;
                     glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
                     on: root.repeat != 0;
                     accessible-label: L10n.t("Repeat");
@@ -6661,7 +6804,7 @@ component QueueView inherits Rectangle {
                 // Its buttons show while the pointer is over the row.
                 property <bool> hot: qt.has-hover || rm.hovered;
                 // A caption over the first song played, and over the first after the one playing.
-                property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
+                property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") + (root.from != "" && root.next != "" ? "   ·   " + root.next : "") : "";
                 property <length> caption-h: self.caption == "" ? 0 : 34px;
                 height: s.leaving || !self.opened ? 0 : self.caption-h + 54px;
                 opacity: s.leaving || !self.opened ? 0 : 1;
@@ -6704,10 +6847,12 @@ component QueueView inherits Rectangle {
                 }
                 changed y => { self.follow(); }
                 if qrow.caption != "": Caption {
-                    x: 7px;
+                    x: root.queue-inset;
                     y: 10px;
                     height: 20px;
                     text: qrow.caption;
+                    width: parent.width - 14px;
+                    overflow: elide;
                     vertical-alignment: center;
                     opacity: root.edge(qrow.top + self.y, self.height);
                 }
@@ -6768,7 +6913,7 @@ component QueueView inherits Rectangle {
                             }
                         }
                     HorizontalLayout {
-                        padding-left: 7px;
+                        padding-left: root.queue-inset;
                         padding-right: 4px;
                         spacing: 12px;
                         Rectangle {
@@ -7125,11 +7270,12 @@ component RowMenu inherits IconButton {
 // A row's part of its group's card, as Android's: the surface with a hairline edge round the whole group,
 // the card's corners where the group starts and ends.
 component Plate inherits Rectangle {
+    in property <bool> flat;
     in property <bool> first;
     in property <bool> last;
     in property <color> ground: Theme.panel;
     clip: true;
-    Rectangle {
+    if !root.flat: Rectangle {
         y: root.first ? 0 : -20px;
         height: root.height + (root.first ? 0 : 20px) + (root.last ? 0 : 20px);
         border-radius: 18px;
@@ -7637,6 +7783,8 @@ component ProfileLine inherits Rectangle {
 }
 
 component SettingLine inherits VerticalLayout {
+    in property <bool> in-panel;
+    in property <SettingRow> device-link;
     // Where usage part `i` starts along the bar: the parts before it.
     pure function usage-start(i: int) -> float {
         let shares = root.item.shares;
@@ -7767,10 +7915,10 @@ component SettingLine inherits VerticalLayout {
     }
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
     if root.item.kind == 0: HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 22px;
-        padding-bottom: 8px;
+        padding-left: root.in-panel ? 6px : 16px;
+        padding-right: root.in-panel ? 6px : 16px;
+        padding-top: root.in-panel ? 16px : 22px;
+        padding-bottom: root.in-panel ? 2px : 8px;
         Text {
             text: root.item.title;
             color: Theme.dim;
@@ -7782,7 +7930,7 @@ component SettingLine inherits VerticalLayout {
     }
     if root.item.kind == 9: HorizontalLayout {
         padding-left: 14px;
-        padding-right: 14px;
+        padding-right: root.in-panel ? 6px : 14px;
         padding-top: 6px;
         padding-bottom: 6px;
         Wrapped {
@@ -7801,8 +7949,8 @@ component SettingLine inherits VerticalLayout {
     }
     // A README's blocks, on the page, not on a plate.
     if root.item.kind >= 18 && root.item.kind <= 20: HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: root.in-panel ? 6px : 16px;
+        padding-right: root.in-panel ? 6px : 16px;
         padding-top: root.item.kind == 18 ? 10px : 3px;
         padding-bottom: 3px;
         spacing: 8px;
@@ -7820,8 +7968,8 @@ component SettingLine inherits VerticalLayout {
         }
     }
     if root.item.kind == 21: VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: root.in-panel ? 6px : 16px;
+        padding-right: root.in-panel ? 6px : 16px;
         padding-top: 3px;
         padding-bottom: 3px;
         Rectangle {
@@ -7840,6 +7988,7 @@ component SettingLine inherits VerticalLayout {
         }
     }
     if (root.item.kind != 0 && root.item.kind != 6 && root.item.kind != 8 && root.item.kind != 9 && root.item.kind != 13 && root.item.kind < 18) || root.item.kind == 25 || root.item.kind == 26: Plate {
+        flat: root.in-panel;
         first: root.item.first;
         last: root.item.last;
         min-height: 54px;
@@ -7852,8 +8001,8 @@ component SettingLine inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            padding-left: 16px;
-            padding-right: 14px;
+            padding-left: root.in-panel ? 6px : 16px;
+            padding-right: root.in-panel ? 6px : 14px;
             padding-top: 12px;
             padding-bottom: 12px;
             spacing: 6px;
@@ -8007,7 +8156,7 @@ component SettingLine inherits VerticalLayout {
                     }
                     // The downloads, each profile's under them, in from the dot.
                     if i == 1: VerticalLayout {
-                        padding-left: 16px;
+                        padding-left: root.in-panel ? 6px : 16px;
                         spacing: 2px;
                         for line in root.item.breakdown: Text {
                             text: line;
@@ -8027,7 +8176,7 @@ component SettingLine inherits VerticalLayout {
                 done(v) => { root.slid(root.item.name, root.item.min + v * (root.item.max - root.item.min), true); }
             }
         }
-        if !root.item.last: Rectangle {
+        if !root.in-panel && !root.item.last: Rectangle {
             x: 16px;
             y: parent.height - 1px;
             width: parent.width - 32px;
@@ -8036,30 +8185,38 @@ component SettingLine inherits VerticalLayout {
         }
     }
     // A device a plugin controls, as Android's card names it: the headset, its name, its batteries under it.
-    if root.item.kind == 22: Plate {
-        first: root.item.first;
-        last: root.item.last;
-        min-height: 54px;
+    if root.item.kind == 22: Rectangle {
+        height: 54px;
+        border-radius: 10px;
+        background: Theme.wash(head.has-hover && head.enabled, head.pressed && head.enabled, transparent);
+        accessible-role: button;
+        accessible-label: root.device-link.title != "" ? root.device-link.title : root.item.title;
+        accessible-action-default => { if head.enabled { root.action(root.device-link.name); } }
+        head := TouchArea {
+            enabled: root.device-link.enabled && root.device-link.name != "";
+            mouse-cursor: self.enabled ? pointer : default;
+            clicked => { root.action(root.device-link.name); }
+        }
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 14px;
-            padding-top: 10px;
-            padding-bottom: 10px;
+            padding-left: 6px;
+            padding-right: 6px;
             spacing: 12px;
             Icon {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.headset;
                 colour: Theme.text;
-                width: 20px;
-                height: 20px;
+                width: 24px;
+                height: 24px;
             }
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
+                min-width: 0px;
                 Text {
                     text: root.item.title;
                     color: Theme.text;
-                    font-size: 14px;
+                    font-size: 15px;
+                    font-weight: 600;
                     overflow: elide;
                 }
                 if root.item.detail != "": Text {
@@ -8069,25 +8226,24 @@ component SettingLine inherits VerticalLayout {
                     overflow: elide;
                 }
             }
-        }
-        if !root.item.last: Rectangle {
-            x: 16px;
-            y: parent.height - 1px;
-            width: parent.width - 32px;
-            height: 1px;
-            background: Theme.hairline;
+            if head.enabled: Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.settings;
+                colour: head.has-hover ? Theme.text : Theme.dim;
+                width: 20px;
+                height: 20px;
+            }
         }
     }
-    // A few as chips sharing the row, as Android's: one of them (a plugin's segments under their name, a
-    // device's noise modes alone) or any of them (a plugin's flags, each lit while on). Each chip is as wide
-    // as its word needs and they share what is left over.
+    // Keep related options together, scrolling only when translated labels need more room.
     if root.item.kind == 23 || root.item.kind == 24: Plate {
+        flat: root.in-panel;
         first: root.item.first;
         last: root.item.last;
         VerticalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 10px;
+            padding-left: root.in-panel ? 0px : 12px;
+            padding-right: root.in-panel ? 0px : 12px;
+            padding-top: root.in-panel ? 0px : 10px;
             padding-bottom: 10px;
             spacing: 8px;
             if root.item.title != "": VerticalLayout {
@@ -8104,15 +8260,23 @@ component SettingLine inherits VerticalLayout {
                     font-size: 12px;
                 }
             }
-            HorizontalLayout {
-                spacing: 6px;
-                opacity: root.item.enabled ? 1 : 0.45;
-                for o[i] in root.item.options: Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: chip.natural - 16px;
-                    height: chip.height;
-                    chip := Chip {
-                        width: parent.width;
+            Flickable {
+                height: 36px;
+                content-height: self.height;
+                content-width: modes.preferred-width;
+                interactive: self.content-width > self.width;
+                modes := HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    opacity: root.item.enabled ? 1 : 0.45;
+                    for o[i] in root.item.options: Chip {
+                        tab: true;
+                        tab-inset: 6px;
+                        accessible-role: button;
+                        accessible-label: o;
+                        accessible-checkable: true;
+                        accessible-checked: self.lit;
+                        accessible-action-default => { self.clicked(); }
                         text: o;
                         lit: root.item.kind == 24 ? root.item.lit[i] : i == root.item.chosen;
                         clicked => {
@@ -8126,7 +8290,7 @@ component SettingLine inherits VerticalLayout {
                 }
             }
         }
-        if !root.item.last: Rectangle {
+        if !root.in-panel && !root.item.last: Rectangle {
             x: 16px;
             y: parent.height - 1px;
             width: parent.width - 32px;
@@ -8144,9 +8308,9 @@ component DevicesView inherits Rectangle {
     in property <[DeviceRow]> devices;
     in property <string> pairing-link;
     in property <[PairedRow]> paired;
-    // The devices plugins control (Android's card: the headphones, their noise modes, the way on to their
-    // settings, which open in a dialog), which head the panel.
+    // Headphones and their noise modes. Open settings from the device name.
     in property <[SettingRow]> controls;
+    in property <bool> has-plugins;
     callback control-chosen(string, int);
     callback control-action(string);
     callback forget(PairedRow);
@@ -8155,131 +8319,147 @@ component DevicesView inherits Rectangle {
     callback open-jam();
     callback join-jam();
     callback show-pairing();
+    // Place accessories beside destinations when both columns fit. A
+    // sidebar keeps the same controls and order in one scrolling column.
+    property <bool> split: self.width >= 676px && (self.controls.length > 0 || self.has-plugins);
+    property <length> column: self.split ? (self.width - 56px) / 2 : self.width - 20px;
     Flickable {
         content-width: self.width;
-        VerticalLayout {
-            alignment: start;
-            padding-left: 10px;
-            padding-right: 10px;
-            spacing: 2px;
-            if root.controls.length > 0: VerticalLayout {
-                padding-bottom: 10px;
-                for r in root.controls: SettingLine {
+        content-height: max(routes.y + routes.height, extensions.y + extensions.height) + 22px;
+        accessories := VerticalLayout {
+            x: root.split ? root.width - root.column - 10px : 10px;
+            y: 0px;
+            width: root.column;
+            height: self.preferred-height;
+            for r[i] in root.controls: VerticalLayout {
+                if r.kind != 11: SettingLine {
                     item: r;
+                    in-panel: true;
+                    // The optional settings link follows the name or the noise choices.
+                    device-link: r.kind == 22 && !r.last && root.controls[i + 1].kind == 11 ? root.controls[i + 1]
+                        : r.kind == 22 && !r.last && !root.controls[i + 1].last && root.controls[i + 2].kind == 11 ? root.controls[i + 2] : { };
                     chosen(name, i) => { root.control-chosen(name, i); }
                     action(name) => { root.control-action(name); }
                 }
             }
-            VerticalLayout {
-                spacing: 2px;
-                for d in root.devices: VerticalLayout {
-                    PanelRow {
-                        icon: Glyphs.device(d.kind);
-                        title: d.name;
-                        line: d.line;
-                        lit: d.active;
-                        clicked => { root.pick(d.id); }
-                        if d.active: VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                glyph: Icons.check;
-                                colour: Theme.accent;
-                                width: 16px;
-                                height: 16px;
-                            }
-                        }
-                    }
-                    if d.note != "": HorizontalLayout {
-                        padding-left: 50px;
-                        padding-right: 6px;
-                        Text {
-                            text: d.note;
-                            color: Theme.danger;
-                            font-size: 11px;
-                            wrap: word-wrap;
+            if root.controls.length > 0 && !root.split: PanelRule {}
+        }
+        routes := VerticalLayout {
+            x: 10px;
+            y: root.split ? 0px : accessories.height;
+            width: root.column;
+            height: self.preferred-height;
+            spacing: 2px;
+            for d in root.devices: VerticalLayout {
+                PanelRow {
+                    icon: Glyphs.device(d.kind);
+                    title: d.name;
+                    line: d.line;
+                    lit: d.active;
+                    clicked => { root.pick(d.id); }
+                    if d.active: VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            glyph: Icons.check;
+                            colour: Theme.accent;
+                            width: 16px;
+                            height: 16px;
                         }
                     }
                 }
-                // The devices paired with this one: a click picks one that answers, as a device above; the ×
-                // forgets it. Then pairing another.
-                if root.pairing-link != "": PanelRule {}
-                if root.pairing-link != "": HorizontalLayout {
-                    padding-left: 6px;
+                if d.note != "": HorizontalLayout {
+                    padding-left: 42px;
+                    padding-right: 6px;
                     Text {
-                        height: 24px;
-                        text: L10n.t("Paired devices");
-                        color: Theme.dim;
+                        text: d.note;
+                        color: Theme.danger;
                         font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                        wrap: word-wrap;
                     }
                 }
-                for p in root.paired: PanelRow {
-                    icon: Glyphs.device(p.kind);
-                    title: p.name;
-                    line: p.line;
-                    lit: p.active;
-                    enabled: p.reachable;
-                    clicked => { root.pick(p.id); }
-                    IconButton {
-                        accessible-role: button;
-                        accessible-label: L10n.f("Forget %1$s", p.name);
-                        y: (parent.height - self.height) / 2;
-                        glyph: Icons.xmark;
-                        size: 28px;
-                        icon: 15px;
-                        ink: Theme.dim;
-                        clicked => { root.forget(p); }
-                    }
-                }
-                if root.pairing-link != "": PanelRow {
-                    icon: Icons.plus;
-                    title: L10n.t("Pair a device…");
-                    line: L10n.t("Show this computer’s code, or enter another’s");
-                    clicked => { root.show-pairing(); }
-                }
-                // The jam: starting one, or the one on (its row opens it in the queue panel) and ending it.
-                if Jam.on || Jam.hosting || Jam.note != "": PanelRule {}
-                if Jam.note != "": Text {
-                    text: Jam.note;
+            }
+            // The devices paired with this one: a click picks one that answers, as a device above; the ×
+            // forgets it. Then pairing another.
+            if root.pairing-link != "": PanelRule {}
+            if root.paired.length > 0: HorizontalLayout {
+                padding-left: 6px;
+                Text {
+                    height: 24px;
+                    text: L10n.t("Paired devices");
                     color: Theme.dim;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if Jam.on || Jam.hosting: PanelRow {
-                    icon: Icons.community;
-                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
-                    line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
-                    lit: Jam.hosting;
-                    clicked => {
-                        if Jam.hosting {
-                            root.open-jam();
-                        } else {
-                            Jam.start();
-                        }
-                    }
-                    if Jam.hosting: IconButton {
-                        y: (parent.height - self.height) / 2;
-                        glyph: Icons.log-out;
-                        size: 30px;
-                        icon: 16px;
-                        ink: Theme.danger;
-                        clicked => { Jam.end(); }
-                    }
-                }
-                // Someone else's jam, joined with their invite link.
-                if !Jam.guest: PanelRow {
-                    icon: Icons.plus;
-                    title: L10n.t("Join a Jam…");
-                    line: L10n.t("With the invite link someone sent you");
-                    clicked => { root.join-jam(); }
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
             }
-            // A controlled device's settings, or the plugins' rows that show here too, joined as one group.
-            VerticalLayout {
-                spacing: 0;
-                @children
+            for p in root.paired: PanelRow {
+                icon: Glyphs.device(p.kind);
+                title: p.name;
+                line: p.line;
+                lit: p.active;
+                enabled: p.reachable;
+                clicked => { root.pick(p.id); }
+                IconButton {
+                    accessible-role: button;
+                    accessible-label: L10n.f("Forget %1$s", p.name);
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.xmark;
+                    size: 28px;
+                    icon: 15px;
+                    ink: Theme.dim;
+                    clicked => { root.forget(p); }
+                }
             }
+            if root.pairing-link != "": PanelRow {
+                icon: Icons.plus;
+                title: L10n.t("Pair a device…");
+                line: L10n.t("Show this computer’s code, or enter another’s");
+                clicked => { root.show-pairing(); }
+            }
+            // The jam: starting one, or the one on (its row opens it in the queue panel) and ending it.
+            if Jam.on || Jam.hosting || Jam.note != "": PanelRule {}
+            if Jam.note != "": Text {
+                text: Jam.note;
+                color: Theme.dim;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if Jam.on || Jam.hosting: PanelRow {
+                icon: Icons.community;
+                title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
+                line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
+                lit: Jam.hosting;
+                clicked => {
+                    if Jam.hosting {
+                        root.open-jam();
+                    } else {
+                        Jam.start();
+                    }
+                }
+                if Jam.hosting: IconButton {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.log-out;
+                    size: 30px;
+                    icon: 16px;
+                    ink: Theme.danger;
+                    clicked => { Jam.end(); }
+                }
+            }
+            // Someone else's jam, joined with their invite link.
+            if !Jam.guest: PanelRow {
+                icon: Icons.plus;
+                title: L10n.t("Join a Jam…");
+                line: L10n.t("With the invite link someone sent you");
+                clicked => { root.join-jam(); }
+            }
+        }
+        extensions := VerticalLayout {
+            x: accessories.x;
+            width: root.column;
+            y: root.split ? accessories.height : routes.y + routes.height;
+            height: self.preferred-height;
+            if root.has-plugins && (!root.split || root.controls.length > 0): PanelRule {}
+            @children
         }
     }
 }
@@ -9863,12 +10043,21 @@ component TopColumn inherits VerticalLayout {
     }
 }
 
-// The most-played song leads the stack. Reuse the artwork from the ranked rows.
+// Pair the most-played track's cover with the totals for this period.
 component ListeningTotals inherits HorizontalLayout {
     in property <ListeningSummary> summary;
     in property <int> rev;
     pure callback art(string, int, int) -> image;
-    spacing: 16px;
+    spacing: 8px;
+    if root.summary.covers.length > 0: Art {
+        width: min(174px, root.width * 0.37);
+        height: self.width;
+        border-radius: 14px;
+        feather-end: true;
+        feather-color: Theme.ground;
+        softness: Feather.softness(root.summary.covers[0], 0, root.rev);
+        source: root.art(root.summary.covers[0], 0, root.rev);
+    }
     VerticalLayout {
         horizontal-stretch: 1;
         alignment: center;
@@ -9876,7 +10065,8 @@ component ListeningTotals inherits HorizontalLayout {
         Text {
             text: root.summary.plays;
             color: Theme.text;
-            font-size: 34px;
+            font-family: Type.title;
+            font-size: clamp(root.width * 0.065, 26px, 36px);
             font-weight: 700;
             letter-spacing: -0.8px;
             wrap: word-wrap;
@@ -9892,27 +10082,6 @@ component ListeningTotals inherits HorizontalLayout {
             color: Theme.dim;
             font-size: 15px;
             wrap: word-wrap;
-        }
-    }
-    if root.summary.covers.length > 0: stack := Rectangle {
-        property <length> side: min(154px, root.width * 0.28);
-        property <length> step: self.side * 0.21;
-        width: self.side * 1.16 + self.step * (root.summary.covers.length - 1);
-        min-height: self.side * 1.16;
-        for i in root.summary.covers.length: Rectangle {
-            property <int> place: root.summary.covers.length - 1 - i;
-            x: stack.side * 0.08 + self.place * stack.step;
-            y: (stack.height - self.height) / 2;
-            width: stack.side;
-            height: self.width;
-            transform-rotation: (self.place - (root.summary.covers.length - 1) / 2) * 11deg;
-            border-radius: 14px;
-            background: Theme.ground;
-            Art {
-                width: parent.width - 4px;
-                height: self.width;
-                source: root.art(root.summary.covers[parent.place], 0, root.rev);
-            }
         }
     }
 }
@@ -10061,8 +10230,8 @@ component StatsView inherits Rectangle {
                 }
                 if i == root.period: Rectangle {
                     y: parent.height - self.height;
-                    width: 30px;
-                    height: 3px;
+                    width: label.width;
+                    height: 2px;
                     border-radius: 1.5px;
                     background: Theme.accent;
                 }
@@ -10449,6 +10618,7 @@ export component AppWindow inherits Window {
     in property <bool> offer-shown;
     in property <string> offer-title;
     in property <string> offer-line;
+    in property <string> offer-time;
     in property <string> offer-art;
     callback take-offer();
     callback dismiss-offer();
@@ -10615,6 +10785,7 @@ export component AppWindow inherits Window {
     in property <[Card]> playlists;
     in property <[Card]> shared-playlists;
     in property <[SongRow]> songs;
+    in property <[HistoryStamp]> history-stamps;
     in property <bool> more-songs;
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
     in property <[Card]> favorite-albums;
@@ -10879,11 +11050,6 @@ export component AppWindow inherits Window {
     // lays out for the room between the gutters it goes to and comes from.
     property <length> inner-lag: self.page-lag - 2 * (self.page-gutter - self.gutter-to);
     property <length> inner-swing: self.slide-swing - 2 * (self.gutter-from - self.gutter-to);
-    // A page-wide shelf's card side, between the gutters: while the sidebar slides, from the one of the width
-    // the page comes from to the one it goes to, bound to the slide, never one of a width in between.
-    property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
-    property <length> shelf-side-from: Frame.side(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from, Frame.least);
-    out property <length> shelf-side: self.slide-flow < 1 ? self.shelf-side-from + (self.shelf-side-to - self.shelf-side-from) * self.slide-flow : self.shelf-side-to;
     // Where the page shown starts: an album's narrow column, import, downloads, or the gutter.
     property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
     // The views hosted inside the Library hub (sharing the pinned Library title, Places, Find and section chips).
@@ -10892,6 +11058,10 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-cards.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    // With room beside the tabs, the album controls stay in reach as the collection scrolls.
+    // Active filter labels need a row of their own.
+    property <bool> album-tools-in-head: root.view == View.albums && root.album-sorts.length > 0
+        && root.width - root.dock-w >= 1080px && root.albums-filter-chips.length == 0;
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12039,10 +12209,9 @@ export component AppWindow inherits Window {
             visible: full-screen.opacity < 1;
             // The page; it runs up under the top pill and under the player pill, and gives the docked sheet its room.
             Rectangle {
-                x: 0;
+                x: 0px;
                 width: root.page-w;
                 clip: true;
-
 
                 if root.view == View.home: Fade {
                     home-scroll := Remembered {
@@ -12052,14 +12221,15 @@ export component AppWindow inherits Window {
                             y: floor(home-scroll.content-y / 1phx + 0.5) * 1phx - home-scroll.content-y;
                             width: parent.width;
                             padding-bottom: 100px;
-                            Heading {
+                            property <bool> paired: root.offer-shown && root.home-filters.length == 0 && self.width - self.gutter * 2 >= 860px;
+                            if !home.paired: Heading {
                                 title: root.greeting;
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
                                 padding-bottom: root.home-filters.length > 0 ? 12px : 22px;
                             }
                             if root.home-filters.length > 0: HorizontalLayout {
-                                padding-left: home.gutter;
+                                padding-left: home.gutter - 9px;
                                 padding-right: home.gutter;
                                 padding-bottom: 18px;
                                 filters := Flickable {
@@ -12071,64 +12241,76 @@ export component AppWindow inherits Window {
                                         height: 34px;
                                         spacing: 4px;
                                         alignment: start;
-                                        for label[i] in root.home-filters: Chip {
+                                        for label[i] in root.home-filters: SectionChip {
                                             accessible-role: button;
                                             accessible-label: label;
                                             accessible-action-default => { root.home-filter-picked(i); }
                                             text: label;
                                             lit: i == root.home-filter;
-                                            function reveal() {
-                                                if self.lit {
-                                                    filters.content-x = clamp(filters.content-x, -self.x, max(-self.x, filters.width - self.x - self.width));
-                                                }
+                                            chosen(left, right) => {
+                                                filters.content-x = clamp(filters.content-x, -left, max(-left, filters.width - right));
                                             }
-                                            init => { self.reveal(); }
-                                            changed lit => { self.reveal(); }
-                                            changed x => { self.reveal(); }
-                                            changed width => { self.reveal(); }
                                             clicked => { root.home-filter-picked(i); }
                                         }
                                     }
                                 }
                             }
-                            // The queue another device left, offered as Spotify offers to carry on here: a card on
-                            // raised paper, the song, where it stands, Resume and a close.
                             if root.offer-shown: HorizontalLayout {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
-                                padding-bottom: 36px;
-                                alignment: start;
-                                // Three of the shelves' columns wide, on their grid, and as they are while the sidebar slides.
-                                property <length> room: parent.width - 2 * home.gutter;
-                                Rectangle {
-                                    width: min(3 * root.shelf-side + 2 * Frame.gap, parent.room);
-                                    height: 160px;
+                                padding-bottom: 24px;
+                                padding-top: home.paired ? Chrome.top-room + 8px : 0px;
+                                // Fit the greeting and the resume action on one line on a wide page.
+                                if home.paired: Text {
+                                    text: root.greeting;
+                                    font-family: Type.title;
+                                    font-size: 34px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.5px;
+                                    color: Theme.text;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                // Span three album columns and follow them as the sidebar slides.
+                                property <length> room: home.width - 2 * home.gutter;
+                                property <length> to: self.room - root.inner-lag;
+                                property <length> before: Frame.side(self.to + root.inner-swing, Frame.least);
+                                property <length> side: self.before + (Frame.side(self.to, Frame.least) - self.before) * root.slide-flow;
+                                offer := Rectangle {
+                                    width: min(parent.room, 3 * parent.side + 2 * Frame.gap);
+                                    horizontal-stretch: 0;
+                                    property <length> inset: 12px;
+                                    height: 136px;
                                     border-radius: 18px;
                                     clip: true;
                                     background: Theme.raised;
-                                    Image {
-                                        x: 0;
-                                        width: parent.height;
+                                    accessible-role: button;
+                                    accessible-label: L10n.t("Resume") + " " + root.offer-title;
+                                    accessible-action-default => { root.take-offer(); }
+                                    cover := Art {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: min(parent.height, parent.width * 0.39);
+                                        border-radius: 0px;
+                                        feather-end: true;
                                         height: parent.height;
+                                        softness: Feather.softness(root.offer-art, 0, root.covers-rev);
                                         source: root.art(root.offer-art, 0, root.covers-rev);
-                                        image-fit: cover;
-                                    }
-                                    Rectangle {
-                                        x: 0;
-                                        width: parent.height;
-                                        background: @linear-gradient(90deg, Theme.raised.with-alpha(0) 55%, Theme.raised 100%);
                                     }
                                     VerticalLayout {
-                                        x: parent.height + 6px;
-                                        width: parent.width - self.x - 16px;
-                                        padding-top: 16px;
-                                        padding-bottom: 14px;
+                                        x: cover.width + 8px;
+                                        y: offer.inset;
+                                        width: close.x - self.x;
+                                        height: parent.height - 2 * offer.inset;
+                                        spacing: 2px;
                                         Text {
-                                            text: L10n.t("CONTINUE");
-                                            color: Theme.text.with-alpha(0.65);
-                                            font-size: 11.5px;
+                                            text: L10n.t("CONTINUE") + (root.offer-time == "" ? "" : "   ·   " + root.offer-time);
+                                            color: Theme.dim;
+                                            font-size: 11px;
                                             font-weight: 600;
                                             letter-spacing: 0.7px;
+                                            overflow: elide;
                                         }
                                         Text {
                                             text: root.offer-title;
@@ -12136,61 +12318,55 @@ export component AppWindow inherits Window {
                                             font-family: Type.title;
                                             font-size: 21px;
                                             font-weight: 600;
-                                            wrap: word-wrap;
                                             overflow: elide;
-                                            max-lines: 2;
                                         }
                                         Text {
                                             text: root.offer-line;
-                                            color: Theme.text.with-alpha(0.7);
+                                            color: Theme.dim;
                                             font-size: 13px;
                                             overflow: elide;
                                         }
-                                        Rectangle {
-                                            vertical-stretch: 1;
-                                        }
+                                        Rectangle { vertical-stretch: 1; }
                                         HorizontalLayout {
+                                            height: 34px;
                                             alignment: start;
-                                            Rectangle {
-                                                height: 38px;
-                                                width: resume.preferred-width + 28px;
-                                                border-radius: 19px;
-                                                background: Theme.text;
-                                                resume := HorizontalLayout {
-                                                    alignment: center;
-                                                    spacing: 6px;
-                                                    Icon {
-                                                        y: (parent.height - self.height) / 2;
-                                                        glyph: Icons.play-solid;
-                                                        colour: Theme.raised;
-                                                        width: 18px;
-                                                        height: 18px;
-                                                    }
-                                                    Text {
-                                                        text: L10n.t("Resume");
-                                                        color: Theme.raised;
-                                                        font-size: 14px;
-                                                        font-weight: 600;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                                TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.take-offer(); }
-                                                }
+                                            spacing: 6px;
+                                            property <color> ink: offer-touch.has-hover ? Theme.accent : Theme.text;
+                                            opacity: offer-touch.pressed ? 0.7 : 1;
+                                            Icon {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 16px;
+                                                height: 16px;
+                                                glyph: Icons.play-solid;
+                                                colour: parent.ink;
+                                            }
+                                            Text {
+                                                text: L10n.t("Resume");
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                color: parent.ink;
+                                                vertical-alignment: center;
+                                                overflow: elide;
                                             }
                                         }
                                     }
-                                    IconButton {
-                                        x: parent.width - self.width - 2px;
-                                        y: 2px;
+                                    offer-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.take-offer(); }
+                                    }
+                                    close := IconButton {
+                                        x: parent.width - self.width - 4px;
+                                        y: 4px;
                                         glyph: Icons.xmark;
-                                        size: 40px;
+                                        size: 36px;
                                         icon: 18px;
-                                        ink: Theme.text.with-alpha(0.6);
+                                        ink: Theme.dim;
+                                        accessible-role: button;
+                                        accessible-label: L10n.t("Close");
                                         clicked => { root.dismiss-offer(); }
                                     }
                                 }
+                                if !home.paired: Rectangle { horizontal-stretch: 1; }
                             }
                             if root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
                                 flow: root.slide-flow;
@@ -12204,9 +12380,9 @@ export component AppWindow inherits Window {
                                 show-all => { root.go(View.for-you); }
                                 count: root.picks.length;
                                 loading: !root.picks-loaded;
-                                least: Frame.least;
-                                // A pick's card is 186/150 of its side tall: the band holds it and no more.
-                                below: self.side * 36 / 150;
+                                // Let the six mixes fill a wide row. A narrower page shows whole sleeves.
+                                least: 176px;
+                                below: 54px - self.side * 0.26;
                                 // The keys' first section (app.rs's `Section`s).
                                 picked: KeyPick.section == 0 ? KeyPick.at : -1;
                                 changed picked => {
@@ -12273,6 +12449,7 @@ export component AppWindow inherits Window {
                                                 y: r * section.drop + self.dy;
                                                 side: section.side;
                                                 tile: shelf.shape == ShelfShape.tiles;
+                                                current: self.tile && self.card.kind == 0 && root.now-album-id != "" && self.card.id == root.now-album-id && self.card.source == root.now-source;
                                                 card: shelf.cards[self.at];
                                                 round: self.card.kind == 1;
                                                 picture: root.art(self.card.art, 0, root.covers-rev);
@@ -12447,22 +12624,27 @@ export component AppWindow inherits Window {
                                                     clicked => { root.go(View.genres); }
                                                 }
                                             }
-                                            tiles := Rectangle {
-                                                property <length> gap: 12px;
-                                                property <int> columns: max(1, floor((self.width + self.gap) / (220px + self.gap)));
-                                                property <length> tile-w: (self.width - (self.columns - 1) * self.gap) / self.columns;
-                                                height: ceil(root.search-genres.length / self.columns) * (72px + self.gap) - self.gap;
-                                                for g[i] in root.search-genres: GenreTile {
-                                                    x: mod(i, tiles.columns) * (tiles.tile-w + tiles.gap);
-                                                    y: floor(i / tiles.columns) * (72px + tiles.gap);
-                                                    width: tiles.tile-w;
-                                                    card: g;
-                                                    picture: root.art(g.art, 0, root.covers-rev);
-                                                    open => { root.open-genre(g.id); }
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                tiles := Rectangle {
+                                                    property <length> gap: 12px;
+                                                    property <int> columns: max(1, floor((self.width + self.gap) / (220px + self.gap)));
+                                                    property <length> tile-w: (self.width - (self.columns - 1) * self.gap) / self.columns;
+                                                    height: ceil(root.search-genres.length / self.columns) * (80px + self.gap) - self.gap;
+                                                    for g[i] in root.search-genres: GenreTile {
+                                                        x: mod(i, tiles.columns) * (tiles.tile-w + tiles.gap);
+                                                        y: floor(i / tiles.columns) * (80px + tiles.gap);
+                                                        width: tiles.tile-w;
+                                                        card: g;
+                                                        softness: Feather.softness(g.art, 0, root.covers-rev);
+                                                        picture: root.art(g.art, 0, root.covers-rev);
+                                                        open => { root.open-genre(g.id); }
+                                                    }
                                                 }
                                             }
                                         }
-                                        // The decades as chips; the arrow lists them all.
+                                        // The lengths show the relative sizes of the decades in this library.
                                         if root.decades.length > 0: VerticalLayout {
                                             spacing: 10px;
                                             HorizontalLayout {
@@ -12474,22 +12656,63 @@ export component AppWindow inherits Window {
                                                     clicked => { root.go(View.decades); }
                                                 }
                                             }
-                                            HorizontalLayout {
-                                                spacing: 8px;
-                                                alignment: start;
-                                                for d in root.decades: Chip {
-                                                    text: d.name;
-                                                    lit: true;
-                                                    clicked => { root.open-decade(d.start); }
+                                            eras := Rectangle {
+                                                property <int> columns: max(1, floor((self.width + 16px) / 164px));
+                                                property <length> cell: (self.width + 16px) / self.columns;
+                                                height: ceil(root.decades.length / self.columns) * 70px;
+                                                for d[i] in root.decades: Rectangle {
+                                                    x: mod(i, eras.columns) * eras.cell;
+                                                    y: floor(i / eras.columns) * 70px;
+                                                    width: eras.cell - 16px;
+                                                    height: 66px;
+                                                    border-radius: 10px;
+                                                    background: Theme.wash(era.has-hover, era.pressed, transparent);
+                                                    Text {
+                                                        x: 8px;
+                                                        y: 7px;
+                                                        width: parent.width - total.width - 22px;
+                                                        text: d.name;
+                                                        color: Theme.text;
+                                                        font-family: Type.title;
+                                                        font-size: 19px;
+                                                        font-weight: 600;
+                                                        overflow: elide;
+                                                    }
+                                                    total := Text {
+                                                        x: parent.width - self.width - 8px;
+                                                        y: 14px;
+                                                        text: d.count;
+                                                        color: Theme.dim;
+                                                        font-size: 13px;
+                                                    }
+                                                    Rectangle {
+                                                        y: 44px;
+                                                        width: parent.width - 16px;
+                                                        height: 4px;
+                                                        border-radius: 2px;
+                                                        background: Theme.hairline;
+                                                        Rectangle {
+                                                            x: 0;
+                                                            width: max(4px, parent.width * d.share);
+                                                            border-radius: 2px;
+                                                            background: Theme.accent;
+                                                        }
+                                                    }
+                                                    era := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.open-decade(d.start); }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                                 if root.search-chips.length > 0: HorizontalLayout {
+                                    padding-left: -9px;
                                     padding-bottom: 24px;
                                     spacing: 8px;
                                     for c[i] in root.search-chips: Chip {
+                                        tab: true;
                                         text: c;
                                         lit: i == root.search-chip;
                                         clicked => { root.search-chip-picked(i); }
@@ -12520,8 +12743,10 @@ export component AppWindow inherits Window {
                                     }
                                     // All: the top result with the best songs beside it (or under it), then a row of each kind.
                                     if root.search-picked < 0 && (root.search-has-top || root.search-songs.length > 0): best := Rectangle {
-                                        property <length> top-w: found.side-by-side && root.search-songs.length > 0 ? min(520px, (self.width - 32px) * 0.45) : self.width;
-                                        property <length> top-h: root.search-has-top ? 46px + 224px : 0px;
+                                        property <length> top-w: min(520px, found.side-by-side && root.search-songs.length > 0 ? (self.width - 32px) * 0.45 : self.width);
+                                        // Align with four song rows when they share the line.
+                                        property <bool> full-height: found.side-by-side && root.search-songs.length >= 4;
+                                        property <length> top-h: root.search-has-top ? 46px + (self.full-height ? 224px : 196px) : 0px;
                                         property <length> songs-x: found.side-by-side && root.search-has-top ? self.top-w + 32px : 0px;
                                         property <length> songs-y: found.side-by-side || !root.search-has-top ? 0 : self.top-h + 36px;
                                         property <length> songs-h: root.search-songs.length > 0 ? self.songs-y + 46px + root.search-songs.length * 56px : 0px;
@@ -12538,7 +12763,7 @@ export component AppWindow inherits Window {
                                             }
                                             TopResult {
                                                 y: 46px;
-                                                height: 224px;
+                                                height: best.top-h - self.y;
                                                 // The keys' first section (app.rs's `Section`s), then the songs, albums, artists
                                                 // and playlists.
                                                 picked: KeyPick.section == 0 && KeyPick.at == 0;
@@ -12550,6 +12775,7 @@ export component AppWindow inherits Window {
                                                 dimmed: root.search-library-only && root.search-top.remote;
                                                 card: root.search-top;
                                                 kind: root.search-top-kind;
+                                                softness: Feather.softness(root.search-top.art, 0, root.covers-rev);
                                                 picture: root.art(root.search-top.art, 0, root.covers-rev);
                                                 open => { root.search-top-open(); }
                                                 play => { root.search-top-play(); }
@@ -12764,14 +12990,14 @@ export component AppWindow inherits Window {
                         property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
                         // A shelf's title, its gap, its cards with their words, and the space under it (ShelfView).
                         property <length> row-step: 30px + 10px + self.side + 46px + 44px;
-                        property <length> head: Frame.library-under-bar;
+                        property <length> head: root.album-tools-in-head ? Frame.library-under-title : Frame.library-under-bar;
                         property <int> first: max(0, floor((-self.content-y - self.head) / self.row-step) - 1);
                         property <int> visible-count: max(0, min(root.album-rows.length - self.first, ceil(self.height / self.row-step) + 2));
                         property <int> slots;
                         init => { self.slots = self.visible-count; }
                         changed visible-count => { self.slots = self.visible-count; }
                         content-height: self.head + root.album-rows.length * self.row-step + 100px;
-                        ListBar {
+                        if !root.album-tools-in-head: ListBar {
                             x: root.page-gutter;
                             y: Frame.library-bar-y;
                             orders: root.album-sorts;
@@ -12828,6 +13054,9 @@ export component AppWindow inherits Window {
                 if root.view == View.all || (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     cards-grid := Grid {
+                        album-layout: root.view == View.albums;
+                        current-album: root.now-album-id;
+                        current-source: root.now-source;
                         keyed: true;
                         flow: root.slide-flow;
                         lag: root.page-lag;
@@ -12837,7 +13066,7 @@ export component AppWindow inherits Window {
                         pad: root.page-gutter;
                         card-pad: Frame.gutter(root.width - root.dock-w);
                         was-card-pad: Frame.gutter(root.width - root.dock-w + root.slide-swing);
-                        orders: root.view == View.all ? root.library-sorts : root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
+                        orders: root.album-tools-in-head ? [] : root.view == View.all ? root.library-sorts : root.view == View.albums ? root.album-sorts : root.view == View.playlists ? root.playlist-sorts : [];
                         ways: root.view == View.all ? root.library-sort-ways : root.view == View.albums ? root.album-sort-ways : root.playlist-sort-ways;
                         order: root.view == View.all ? root.library-sort : root.view == View.albums ? root.album-sort : root.playlist-sort;
                         ordered(i) => {
@@ -12956,9 +13185,9 @@ export component AppWindow inherits Window {
                 if root.view == View.for-you: Fade {
                     push: true;
                     picks-grid := Remembered {
-                        property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, Frame.least);
+                        property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, 176px);
                         property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
-                        property <length> row-step: self.side + 46px + Frame.gap;
+                        property <length> row-step: self.side * 0.74 + 54px + Frame.gap;
                         content-height: Frame.under-title + ceil(root.picks.length / self.columns) * self.row-step + 100px;
                         property <int> first: max(0, floor((-self.content-y - Frame.under-title) / self.row-step) - 1) * self.columns;
                         property <int> visible-count: max(0, min(root.picks.length - self.first, (ceil(self.height / self.row-step) + 2) * self.columns));
@@ -13718,33 +13947,75 @@ export component AppWindow inherits Window {
                 }
 
                 // What was played here, the newest first, a page at a time; and a way to forget it.
-                if root.view == View.history: Fade {
+                if root.view == View.history: history-page := Fade {
                     push: true;
+                    property <length> stamp-width: root.history-stamps.length > 0 ? 108px : 0px;
                     VerticalLayout {
-                        HorizontalLayout {
+                        VerticalLayout {
                             padding-left: root.page-gutter;
-                            padding-right: root.page-gutter;
-                            padding-top: Chrome.top-room + 8px;
+                            // More's 20px glyph is inset in its hit area. Its ink ends above Time.
+                            padding-right: root.page-gutter - 4px;
+                            padding-top: Frame.title-y;
                             padding-bottom: 16px;
-                            PageTitle {
-                                text: L10n.t("History");
-                                horizontal-stretch: 1;
-                            }
-                            TextButton {
-                                y: (parent.height - self.height) / 2;
-                                text: L10n.t("Listening stats");
-                                clicked => { root.open-stats(); }
-                            }
-                            if root.songs.length > 0: TextButton {
-                                y: (parent.height - self.height) / 2;
-                                text: L10n.t("Clear history");
-                                clicked => { root.clear-history(); }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PageTitle {
+                                    text: L10n.t("History");
+                                    horizontal-stretch: 1;
+                                }
+                                PlacePill {
+                                    y: Frame.title-center - Frame.title-y - self.height / 2;
+                                    label: L10n.t("Listening stats");
+                                    icon: Icons.stats-up-square;
+                                    named: true;
+                                    accessible-action-default => { root.open-stats(); }
+                                    clicked => { root.open-stats(); }
+                                }
+                                if root.songs.length > 0: IconButton {
+                                    y: Frame.title-center - Frame.title-y - self.height / 2;
+                                    glyph: Icons.more-horiz;
+                                    accessible-role: button;
+                                    accessible-label: L10n.t("More");
+                                    accessible-action-default => { history-menu.show(); }
+                                    clicked => { history-menu.show(); }
+                                    history-menu := PopupWindow {
+                                        x: parent.width - self.width;
+                                        y: parent.height + 4px;
+                                        width: MenuShape.fit(history-options.preferred-width);
+                                        close-policy: close-on-click-outside;
+                                        Popover {
+                                            history-options := VerticalLayout {
+                                                padding: MenuShape.inset;
+                                                MenuRow {
+                                                    icon: Icons.trash;
+                                                    text: L10n.t("Clear history");
+                                                    clicked => {
+                                                        history-menu.close();
+                                                        root.clear-history();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         HorizontalLayout {
                             padding-left: root.page-gutter - 8px;
                             padding-right: root.page-gutter - 8px;
+                            if history-page.stamp-width > 0px: Rectangle {
+                                width: history-page.stamp-width;
+                                Text {
+                                    x: 8px;
+                                    text: L10n.t("Played");
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
                             SongHeads {
+                                horizontal-stretch: 1;
                                 height: 28px;
                                 opacity: root.songs.length > 0 ? 1 : 0;
                             }
@@ -13782,9 +14053,27 @@ export component AppWindow inherits Window {
                                 changed content-height => { self.near-end(); }
                                 for s[i] in root.songs: Rectangle {
                                     height: 56px;
+                                    if s.index >= 0 && s.index < root.history-stamps.length: VerticalLayout {
+                                        x: root.page-gutter;
+                                        width: history-page.stamp-width;
+                                        height: parent.height;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        if i == 0 || root.history-stamps[s.index].date != root.history-stamps[root.songs[i - 1].index].date: Text {
+                                            text: root.history-stamps[s.index].date;
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: root.history-stamps[s.index].clock;
+                                            color: Theme.dim;
+                                            font-size: 13px;
+                                        }
+                                    }
                                     SongLine {
-                                        x: root.page-gutter - 8px;
-                                        width: parent.width - 2 * self.x;
+                                        x: root.page-gutter - 8px + history-page.stamp-width;
+                                        width: parent.width - self.x - root.page-gutter + 8px;
                                         song: s;
                                         number: i + 1;
                                         table: true;
@@ -14249,24 +14538,44 @@ export component AppWindow inherits Window {
                 if root.view == View.page: Fade {
                     push: true;
                     Rectangle {
-                        // An artist: the picture across the page's whole width, drifting up slower than the page
-                        // as it scrolls, and dissolving into the page's colour.
+                        // An artist: the picture behind the title drifts up slower than the page
+                        // as it scrolls and dissolves into the page’s color.
                         if root.page-kind == PageLayout.artist: Rectangle {
                             y: max(-self.height, page-flick.content-y * 0.45);
                             width: parent.width;
                             height: root.artist-hero;
                             opacity: 1 + max(-0.8, page-flick.content-y / self.height);
                             clip: true;
-                            Image {
-                                width: 100%;
-                                height: 100%;
+                            // The natural aspect comes from the chosen crop. The right half
+                            // holds the photo. The left carries its light across to the title.
+                            portrait := Image {
+                                property <float> aspect: self.source.height > 0 ? self.source.width / self.source.height : 2.6;
+                                x: parent.width - self.width;
+                                width: min(parent.width * 1.38, parent.height * self.aspect);
+                                height: self.width / self.aspect;
                                 source: root.art(root.page-art, 2, root.covers-rev);
-                                image-fit: cover;
+                                image-fit: fill;
                                 opacity: self.source.width > 0 ? 1 : 0;
                                 animate opacity { duration: Motion.reduced ? 0ms : 400ms; enabled: !Motion.reduced; easing: ease-out; }
                             }
                             Rectangle {
-                                background: @linear-gradient(180deg, Theme.ground.with-alpha(0) 0%, Theme.ground.with-alpha(0) 45%, Theme.ground.with-alpha(0.7) 78%, Theme.ground 100%);
+                                x: portrait.x;
+                                width: portrait.width;
+                                height: portrait.height;
+                                background: @linear-gradient(90deg, Theme.ground 0%, Theme.ground.with-alpha(0.78) 12%,
+                                    Theme.ground.with-alpha(0.28) 32%, Theme.ground.with-alpha(0) 55%);
+                            }
+                            // When the queue is open, keep text on paper even when the
+                            // leading part of the landscape has scrolled past the gutter.
+                            Rectangle {
+                                height: portrait.height;
+                                background: @linear-gradient(90deg, Theme.ground 0%, Theme.ground.with-alpha(0.88) 23%,
+                                    Theme.ground.with-alpha(0.46) 43%, Theme.ground.with-alpha(0) 63%);
+                            }
+                            Rectangle {
+                                height: portrait.height;
+                                background: @linear-gradient(180deg, Theme.ground.with-alpha(0) 66%, Theme.ground.with-alpha(0.08) 76%,
+                                    Theme.ground.with-alpha(0.46) 87%, Theme.ground.with-alpha(0.91) 96%, Theme.ground 100%);
                             }
                         }
 
@@ -14281,13 +14590,14 @@ export component AppWindow inherits Window {
                                 padding-top: Frame.title-y;
                                 padding-bottom: 100px;
                                 spacing: 26px;
-                                // An artist: the name and the play button over the bottom of the picture, at the
-                                // page's gutter.
+                                // Center the name and transport on the available paper. A
+                                // portrait needs space on one side only, even when the queue opens.
                                 if root.page-kind == PageLayout.artist: VerticalLayout {
-                                    spacing: 12px;
-                                    // The picture behind, and the name: a right press opens the artist's menu.
+                                    property <length> room: root.page-art == "" ? 0px : min(root.page-w * 0.43, root.artist-hero * 1.12);
+                                    padding-right: min(self.room, max(0px, root.page-w - root.page-x * 2 - 344px));
+                                    spacing: 16px;
                                     Rectangle {
-                                        height: max(0px, root.artist-hero - Chrome.top-room - 8px - 140px);
+                                        height: root.page-art == "" ? 8px : max(8px, (root.artist-hero - Frame.title-y - 125px) / 2);
                                         RightPress {
                                             menu(x, y) => { Go.card-menu(root.page-card, @image-url(""), x, y); }
                                         }
@@ -14296,16 +14606,17 @@ export component AppWindow inherits Window {
                                         text: root.page-title;
                                         color: Theme.text;
                                         font-family: Type.title;
-                                        font-size: 44px;
+                                        font-size: clamp(root.page-w * 0.05, 32px, 56px);
                                         font-weight: 800;
                                         letter-spacing: -1px;
+                                        horizontal-alignment: center;
                                         wrap: word-wrap;
                                         RightPress {
                                             menu(x, y) => { Go.card-menu(root.page-card, @image-url(""), x, y); }
                                         }
                                     }
                                     HorizontalLayout {
-                                        alignment: start;
+                                        alignment: center;
                                         PageActions {
                                             seal: root.page-can-star;
                                             liked: root.page-starred;
@@ -14317,6 +14628,7 @@ export component AppWindow inherits Window {
                                             save => { root.page-save(); }
                                         }
                                     }
+                                    padding-bottom: root.page-art == "" ? 0px : max(0px, (root.artist-hero - Frame.title-y - 161px) / 2);
                                 }
                                 // An album, a playlist or a mix: the artwork with its title block
                                 // standing on the artwork's foot, as Android's head reads: the title, who, what the list
@@ -14325,12 +14637,15 @@ export component AppWindow inherits Window {
                                 if root.page-kind == PageLayout.album || root.page-kind == PageLayout.list: VerticalLayout {
                                     spacing: 24px;
                                     HorizontalLayout {
-                                        spacing: 28px;
+                                        spacing: 8px;
                                         // A right press on the artwork or the title opens the page's own menu, as its card's.
                                         head-art := Art {
-                                            width: 240px;
-                                            height: 240px;
-                                            border-radius: 8px;
+                                            width: clamp(detail.width * 0.21, 182px, 268px);
+                                            height: self.width;
+                                            border-radius: 14px;
+                                            feather-end: true;
+                                            feather-color: Theme.ground;
+                                            softness: root.page-covers.length >= 4 ? 0 : Feather.softness(root.page-art, 1, root.covers-rev);
                                             source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
                                             RightPress {
                                                 menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
@@ -14343,7 +14658,7 @@ export component AppWindow inherits Window {
                                                 text: root.page-title;
                                                 color: Theme.text;
                                                 font-family: Type.title;
-                                                font-size: 34px;
+                                                font-size: clamp(detail.width / 32, 29px, 39px);
                                                 font-weight: 700;
                                                 letter-spacing: -0.5px;
                                                 wrap: word-wrap;
@@ -14702,7 +15017,8 @@ export component AppWindow inherits Window {
                             height: self.preferred-height;
                             alignment: start;
                             spacing: 4px;
-                            for t[i] in root.settings-tabs: Chip {
+                            for t[i] in root.settings-tabs: SectionChip {
+                                tab-inset: settings-page.inset;
                                 text: t;
                                 lit: i == root.settings-tab;
                                 clicked => { root.settings-tab-chosen(i); }
@@ -14787,7 +15103,7 @@ export component AppWindow inherits Window {
                         see-monthly => { root.support-monthly-open = true; }
                         open-again => { root.support-open-again(); }
                     }
-                    // The rail: the categories one under another, the one shown raised, its first row level with
+                    // The rail keeps the active category marked and its first row level with
                     // the column's first header (whose words stand 22 px into it); it stays as the column scrolls.
                     if self.rail > 0.5: VerticalLayout {
                         opacity: max(0, 2 * parent.rail - 1);
@@ -14803,17 +15119,23 @@ export component AppWindow inherits Window {
                             accessible-checked: i == root.settings-tab;
                             accessible-action-default => { root.settings-tab-chosen(i); }
                             height: settings-page.rail-step - parent.spacing;
-                            border-radius: 18px;
-                            background: i == root.settings-tab ? Theme.panel : Theme.wash(rail-touch.has-hover, rail-touch.pressed, transparent);
-                            border-width: i == root.settings-tab ? 1px : 0px;
-                            border-color: Theme.hairline;
+                            border-radius: 10px;
+                            background: Theme.wash(rail-touch.has-hover, rail-touch.pressed, transparent);
+                            if i == root.settings-tab: Rectangle {
+                                x: 0px;
+                                y: (parent.height - self.height) / 2;
+                                width: 3px;
+                                height: 18px;
+                                border-radius: 1.5px;
+                                background: Theme.accent;
+                            }
                             Text {
                                 x: settings-page.inset;
                                 width: parent.width - 2 * settings-page.inset;
                                 text: t;
-                                color: i == root.settings-tab ? Theme.text : Theme.dim;
+                                color: i == root.settings-tab ? Theme.accent : rail-touch.has-hover ? Theme.text : Theme.dim;
                                 font-size: 14px;
-                                font-weight: 500;
+                                font-weight: i == root.settings-tab ? 650 : 500;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -14960,7 +15282,7 @@ export component AppWindow inherits Window {
                     property <bool> has-find: root.list-name != "" && root.view != View.decades;
                     x: 0;
                     width: parent.width - root.page-gutter - (self.has-find ? Frame.find-width + 8px : 0px);
-                    y: Chrome.top-room + 14px;
+                    y: Frame.title-center - self.height / 2;
                     height: 34px;
                     spacing: 8px;
                     alignment: end;
@@ -14980,7 +15302,7 @@ export component AppWindow inherits Window {
                 // A field that narrows what the page lists.
                 if root.list-find-shown: Field {
                     x: parent.width - self.width - root.page-gutter;
-                    y: Chrome.top-room + 14px;
+                    y: Frame.title-center - self.height / 2;
                     width: Frame.find-width;
                     height: 34px;
                     border-radius: 17px;
@@ -14994,10 +15316,37 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library: Flickable {
-                    x: root.page-gutter;
+                if root.album-tools-in-head: ListBar {
+                    width: self.preferred-width;
+                    x: parent.width - root.page-gutter - self.width + 8px;
                     y: Frame.library-chips-y;
-                    width: parent.width - 2 * root.page-gutter;
+                    orders: root.album-sorts;
+                    ways: root.album-sort-ways;
+                    order: root.album-sort;
+                    ordered(i) => { root.album-sort-chosen(i); }
+                    meta-offered: root.albums-filter-offered;
+                    meta-opened => { root.albums-filter-opened(); }
+                    shuffle: root.can-shuffle;
+                    shuffled => { root.shuffle-library(true); }
+                }
+                if root.in-library: sections := Flickable {
+                    // Keep the selected section visible when a sidebar takes some of the page.
+                    property <length> selected-left;
+                    property <length> selected-right;
+                    function reveal() {
+                        let offset = max(self.width - self.content-width, min(0px, self.content-x));
+                        self.content-x = clamp(offset, -self.selected-left, max(-self.selected-left, self.width - self.selected-right));
+                    }
+                    changed width => { self.reveal(); }
+                    changed content-width => { self.reveal(); }
+                    function select(left: length, right: length) {
+                        self.selected-left = left;
+                        self.selected-right = right;
+                        self.reveal();
+                    }
+                    x: root.page-gutter - 9px;
+                    y: Frame.library-chips-y;
+                    width: parent.width - 2 * root.page-gutter - (root.album-tools-in-head ? 360px : 0px);
                     height: 34px;
                     content-width: max(self.width, library-chips.preferred-width);
                     content-height: self.height;
@@ -15007,42 +15356,50 @@ export component AppWindow inherits Window {
                         height: 34px;
                         spacing: 6px;
                         alignment: start;
-                        if root.library-tabs.all: Chip {
+                        if root.library-tabs.all: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("All");
                             lit: root.view == View.all;
                             clicked => { root.go(View.all); }
                         }
-                        if root.library-tabs.albums: Chip {
+                        if root.library-tabs.albums: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Albums");
                             lit: root.view == View.albums;
                             clicked => { root.go(View.albums); }
                         }
-                        if root.library-tabs.artists: Chip {
+                        if root.library-tabs.artists: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Artists");
                             lit: root.view == View.artists;
                             clicked => { root.go(View.artists); }
                         }
-                        if root.library-tabs.songs: Chip {
+                        if root.library-tabs.songs: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Songs");
                             lit: root.view == View.songs;
                             clicked => { root.go(View.songs); }
                         }
-                        if root.library-tabs.playlists: Chip {
+                        if root.library-tabs.playlists: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Playlists");
                             lit: root.view == View.playlists;
                             clicked => { root.go(View.playlists); }
                         }
-                        if root.library-tabs.genres: Chip {
+                        if root.library-tabs.genres: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Genres");
                             lit: root.view == View.genres;
                             clicked => { root.go(View.genres); }
                         }
-                        if root.library-tabs.decades: Chip {
+                        if root.library-tabs.decades: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Decades");
                             lit: root.view == View.decades;
                             clicked => { root.go(View.decades); }
                         }
-                        if root.library-tabs.folders: Chip {
+                        if root.library-tabs.folders: SectionChip {
+                            chosen(left, right) => { sections.select(left, right); }
                             text: L10n.t("Folders");
                             lit: root.view == View.folders;
                             clicked => { root.go(View.folders); }
@@ -15356,6 +15713,7 @@ export component AppWindow inherits Window {
                     pairing-link: root.pairing-link;
                     paired: root.paired;
                     controls: root.device-controls;
+                    has-plugins: root.device-plugin-rows.length > 0;
                     control-chosen(name, i) => { root.setting-chosen(name, i); }
                     control-action(name) => { root.setting-action(name); }
                     forget(p) => { root.forgetting = p; root.forget-open = true; }
@@ -15364,6 +15722,7 @@ export component AppWindow inherits Window {
                     join-jam => { root.join-open = true; }
                     show-pairing => { root.pair-error = ""; root.pairing-open = true; }
                     for r in root.device-plugin-rows: SettingLine {
+                        in-panel: true;
                         item: r;
                         toggled(name, on) => { root.setting-toggled(name, on); }
                         chosen(name, i) => { root.setting-chosen(name, i); }
@@ -15654,6 +16013,9 @@ export component AppWindow inherits Window {
         // lyrics (the line sung sharp, the rest soft: the compositor blurs them, glass.wgsl) or what plays next.
 
         full-screen := Rectangle {
+            property <float> panel-reveal: 1;
+            property <duration> panel-duration: Motion.fade-in;
+            animate panel-reveal { duration: Motion.reduced ? 0ms : self.panel-duration; easing: Curves.fade-in; }
             opacity: root.full-player ? 1 : 0;
             visible: self.opacity > 0.01;
             animate opacity { duration: Motion.reduced ? 0ms : 300ms; enabled: !Motion.reduced; easing: ease-out; }
@@ -15710,7 +16072,7 @@ export component AppWindow inherits Window {
                 Art {
                     width: parent.width;
                     height: self.width;
-                    border-radius: 8px;
+                    border-radius: 14px;
                     source: root.sleeved ? root.sleeve : root.art(root.now-art, 1, root.covers-rev);
                     RightPress {
                         menu(x, y) => { root.song-menu-at(x, y); }
@@ -15749,12 +16111,12 @@ export component AppWindow inherits Window {
                                 artist: root.now-artist-id;
                                 source: root.now-source;
                                 credits: root.now-credits;
-                                color: Theme.text.with-alpha(0.6);
+                                color: Theme.text.with-alpha(0.8);
                                 font-size: 15px;
                             }
                             if root.now-album != "": Text {
                                 text: " — ";
-                                color: Theme.text.with-alpha(0.45);
+                                color: Theme.dim;
                                 font-size: 15px;
                             }
                             if root.now-album != "": Link {
@@ -15763,7 +16125,7 @@ export component AppWindow inherits Window {
                                 album: root.now-album-id;
                                 art: root.now-art;
                                 source: root.now-source;
-                                color: Theme.text.with-alpha(0.45);
+                                color: Theme.dim;
                                 font-size: 15px;
                                 overflow: elide;
                             }
@@ -15979,8 +16341,8 @@ export component AppWindow inherits Window {
             // the window can say where the line sung is; its lines only while shown.
             full-lyrics := Flickable {
                 visible: root.full-panel == Panel.lyrics && root.lyrics-lines.length > 0;
-                opacity: root.lyrics-waiting ? 0 : 1;
-                animate opacity { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
+                opacity: root.full-panel != Panel.lyrics || root.lyrics-waiting ? 0 : 1;
+                animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; enabled: !Motion.reduced; easing: ease-out; }
                 property <bool> waiting: root.lyrics-waiting;
                 changed waiting => {
                     if !self.waiting {
@@ -16115,6 +16477,7 @@ export component AppWindow inherits Window {
                 }
             }
             if full-screen.visible && root.full-panel == Panel.queue: QueueView {
+                opacity: full-screen.panel-reveal;
                 x: full-screen.panel-x - 19px;
                 width: root.width / 2 - 70px;
                 y: 64px;
@@ -16149,9 +16512,18 @@ export component AppWindow inherits Window {
                 y: full-screen.toolbar-y;
                 current: root.full-panel;
                 devices: root.devices-on;
-                picked(p) => { root.full-panel = p; }
+                picked(p) => {
+                    if p != root.full-panel {
+                        full-screen.panel-duration = 0ms;
+                        full-screen.panel-reveal = 0;
+                        root.full-panel = p;
+                        full-screen.panel-duration = Motion.fade-in;
+                        full-screen.panel-reveal = 1;
+                    }
+                }
             }
             if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
+                opacity: full-screen.panel-reveal;
                 x: full-screen.panel-x - 16px;
                 width: parent.width - self.x - 60px;
                 y: 64px;
@@ -16160,6 +16532,7 @@ export component AppWindow inherits Window {
                 pairing-link: root.pairing-link;
                 paired: root.paired;
                 controls: root.device-controls;
+                has-plugins: root.device-plugin-rows.length > 0;
                 control-chosen(name, i) => { root.setting-chosen(name, i); }
                 control-action(name) => { root.setting-action(name); }
                 forget(p) => { root.forgetting = p; root.forget-open = true; }
@@ -16168,6 +16541,7 @@ export component AppWindow inherits Window {
                 join-jam => { root.join-open = true; }
                 show-pairing => { root.pair-error = ""; root.pairing-open = true; }
                 for r in root.device-plugin-rows: SettingLine {
+                    in-panel: true;
                     item: r;
                     toggled(name, on) => { root.setting-toggled(name, on); }
                     chosen(name, i) => { root.setting-chosen(name, i); }

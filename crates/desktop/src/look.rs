@@ -81,6 +81,16 @@ pub fn cover(shared: &nori_core::queue::Session, prefs: &StoredPrefs, system_dar
     Look { table: dress::dyed(&page, &dye), ..base }
 }
 
+/// On an artist page the portrait itself is the paper. Keep its original
+/// contrast pair, even for a night photograph opened in the day theme.
+pub fn artist(shared: &nori_core::queue::Session, prefs: &StoredPrefs, system_dark: bool, today: Today, edge: u32, accent: u32) -> Look {
+    let base = plain(shared, prefs, system_dark, today);
+    let (page, ink, accent) = nori_look::cover::artist_paper(edge, accent);
+    let table = dress::page(edge, page, ink, accent, page);
+    let danger = if nori_look::color::luminance(page) < 0.5 { DANGER_DARK } else { DANGER_LIGHT };
+    Look { table, danger, ..base }
+}
+
 impl Look {
     /// `self` a fraction `t` of the way to `other`: the page's colors cross-fade as one.
     pub fn towards(&self, other: &Look, t: f32) -> Look {
@@ -116,6 +126,7 @@ impl Look {
         window.global::<crate::Chrome>().set_tint(crate::compositor::PILL_TINT);
     }
 
+    #[cfg(test)]
     pub fn ink(&self) -> u32 {
         self.table[dress::ON]
     }

@@ -45,7 +45,8 @@ use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLi
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
 const LARGE_PX: u32 = 800;
-const HERO_PX: u32 = 1600;
+// The panoramic artist texture is twice the source width, at most 2.6 MP.
+const HERO_PX: u32 = 1200;
 /// Bytes of decoded covers kept per class.
 const SMALL_BYTES: usize = 32 * 1024 * 1024;
 const LARGE_BYTES: usize = 24 * 1024 * 1024;
@@ -204,6 +205,17 @@ fn listening_curve(hours: &[f32]) -> String {
         write!(path, " C{} {:.2} {} {:.2} {x} {:.2}", x - 20, y(i - 1) + slope(i - 1) / 3.0, x - 10, y(i) - slope(i) / 3.0, y(i)).unwrap();
     }
     path
+}
+
+fn history_stamp(started_ms: i64) -> crate::HistoryStamp {
+    let seconds = started_ms.div_euclid(1000);
+    let local = seconds + nori_core::library::local_offset_s(seconds);
+    let (year, month, day) = nori_look::theme::utc_calendar(local);
+    let minutes = local.rem_euclid(86_400) / 60;
+    crate::HistoryStamp {
+        date: format!("{year:04}-{month:02}-{day:02}").into(),
+        clock: format!("{:02}:{:02}", minutes / 60, minutes % 60).into(),
+    }
 }
 
 /// Shows the listening stats `page`; `server`: how the server account's plays stood when asked for.
@@ -581,13 +593,20 @@ impl FolderExplorer {
     }
 }
 
+/// A sleeve blends toward its title. A panoramic photo lends the page its
+/// own background. Keep this with the exact image, including a stand-in.
+enum Artwork {
+    Sleeve(f32),
+    Portrait(Option<u32>),
+}
+
 /// Decoded covers, looked up by the `art` callback while drawing. A missing cover is requested once;
 /// its arrival bumps `covers-rev` so pictures look again. Least recently drawn are evicted first.
 #[derive(Default)]
 struct Art {
     /// The profile whose covers these are: two servers may number their covers alike.
     profile: String,
-    images: HashMap<CoverKey, (Image, Instant)>,
+    images: HashMap<CoverKey, (Image, Instant, Artwork)>,
     mosaics: HashMap<Vec<String>, Mosaic>,
     /// Page colours of large covers, by cover id.
     colours: HashMap<String, Rc<CoverColours>>,
@@ -676,23 +695,23 @@ impl Art {
                 }
             }
         }
-        self.images.insert(key.clone(), (image, now));
+        self.images.insert(key.clone(), (image, now, Artwork::Sleeve(0.0)));
         if let Some(c) = colours {
             self.colours.insert(id.clone(), Rc::from(c));
         }
         let limit = if large { LARGE_BYTES } else { SMALL_BYTES };
         let class = |k: &CoverKey| (k.size != CoverSize::Card) == large;
         let bytes = |image: &Image| { let size = image.size(); size.width as usize * size.height as usize * 4 };
-        let mut kept: usize = self.images.iter().filter(|(k, _)| class(k)).map(|(_, (image, _))| bytes(image)).sum();
+        let mut kept: usize = self.images.iter().filter(|(k, _)| class(k)).map(|(_, (image, _, _))| bytes(image)).sum();
         while kept > limit {
             let oldest = self
                 .images
                 .iter()
                 .filter(|(k, _)| class(k))
-                .min_by_key(|(_, (_, drawn))| *drawn)
+                .min_by_key(|(_, (_, drawn, _))| *drawn)
                 .map(|(k, _)| k.clone());
             let Some(old) = oldest else { break };
-            let (image, _) = self.images.remove(&old).expect("the oldest cover");
+            let (image, _, _) = self.images.remove(&old).expect("the oldest cover");
             kept -= bytes(&image);
             self.asked.remove(&old);
             if large && !self.images.keys().any(|k| k.id == old.id && k.size != CoverSize::Card) {
@@ -726,7 +745,7 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
     }
     let k = CoverKey { id: id.to_string(), size: cover_size(size) };
     let mut a = art.borrow_mut();
-    if let Some((i, drawn)) = a.images.get_mut(&k) {
+    if let Some((i, drawn, _)) = a.images.get_mut(&k) {
         *drawn = Instant::now();
         let i = i.clone();
         // Still on screen: its own picture stays asked for.
@@ -763,7 +782,7 @@ fn pick_image(art: &RefCell<Art>, app: &AppHandle, covers: ModelRc<SharedString>
             let image = image.clone();
             let now = Instant::now();
             for id in &ids {
-                if let Some((_, drawn)) = cache.images.get_mut(&CoverKey { id: id.clone(), size: CoverSize::Card }) {
+                if let Some((_, drawn, _)) = cache.images.get_mut(&CoverKey { id: id.clone(), size: CoverSize::Card }) {
                     *drawn = now;
                 }
             }
@@ -1625,6 +1644,13 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         };
         let main_art = art_cb(&art);
         ui.on_art(move |id, size, _rev| main_art(id, size));
+        let edges = art.clone();
+        ui.global::<crate::Feather>().on_softness(move |id, size, _rev| {
+            match edges.borrow().images.get(&CoverKey { id: id.into(), size: cover_size(size) }) {
+                Some((_, _, Artwork::Sleeve(spread))) => *spread,
+                _ => 0.0,
+            }
+        });
         let (pick_art, pick_app) = (art.clone(), me.clone());
         let pick_compositor = compositor.clone();
         ui.on_pick_art(move |covers, _rev| pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images)));
@@ -3200,6 +3226,7 @@ impl App {
         // These views draw one list: the last view's goes.
         if matches!(view, View::Songs | View::Favorites | View::History | View::Downloads) {
             self.songs.clear();
+            ui.set_history_stamps(ModelRc::default());
             self.show_songs();
         }
         self.read_view(view);
@@ -3606,9 +3633,6 @@ impl App {
         if let Some(c) = &self.now_cover {
             self.wash_to(c, FADE);
         }
-        if self.ui().get_picks_loaded() {
-            self.show_picks();
-        }
     }
 
     /// A cover's wash on the season's paper, as its page is dyed; none where pages wear no cover.
@@ -3629,6 +3653,12 @@ impl App {
         } else {
             None
         };
+        if let Some(c) = cover.filter(|_| !ui.get_full_player() && ui.get_page_kind() == PageLayout::Artist && prefs.theme.covers_tint_pages()) {
+            let key = CoverKey { id: ui.get_page_art().to_string(), size: CoverSize::Hero };
+            if let Some((_, _, Artwork::Portrait(Some(edge)))) = self.art.borrow().images.get(&key) {
+                return crate::look::artist(&self.root.app, &prefs, dark, today, *edge, c.accent);
+            }
+        }
         match cover {
             Some(c) => crate::look::cover(&self.root.app, &prefs, dark, today, c),
             None => crate::look::plain(&self.root.app, &prefs, dark, today),
@@ -3978,6 +4008,11 @@ impl App {
                 if after.is_none() {
                     self.songs.clear();
                 }
+                // Keep one stamp per play, including repeated plays of the same song. Format only the new page.
+                let stamps = ui.get_history_stamps();
+                let mut times = if after.is_none() { Vec::new() } else { stamps.iter().collect() };
+                times.extend(page.entries.iter().map(|e| history_stamp(e.started_ms)));
+                ui.set_history_stamps(ModelRc::new(VecModel::from(times)));
                 self.songs.extend(page.entries.into_iter().map(|e| e.song));
                 ui.set_more_songs(self.history_pages.more());
                 self.show_songs();
@@ -4129,32 +4164,17 @@ impl App {
         });
     }
 
-    /// Home's "For you": each mix's card on the season's paper dyed with the mix (the core's
-    /// `mix_card_colours`), or once its first cover's colors are known with those, as the mix's page wears them.
     fn show_picks(&self) {
-        use nori_core::mixes::board::{mix_card_colours, mix_tile_colours};
-        let prefs = self.root.app.settings.effective().unwrap_or_default();
-        let (dark, today) = (self.compositor.system_dark(), crate::look::Today::now());
-        let papers = crate::look::papers(&prefs, dark, today);
-        let art = self.art.borrow();
+        use nori_core::mixes::board::mix_tile_colours;
         let picks: Vec<Pick> = self
             .mixes
             .iter()
             .map(|t| {
-                let card = mix_card_colours(t.id.clone(), papers.light, papers.dark, papers.dark_theme);
-                let (page, ink) = match t.covers.first().and_then(|c| art.colours.get(c)) {
-                    Some(c) => {
-                        let look = crate::look::cover(&self.root.app, &prefs, dark, today, c);
-                        (look.page(), look.ink())
-                    }
-                    None => (card.page, card.ink),
-                };
                 Pick {
+                    favorite: t.favourites,
                     title: words::mix_name(t.name).into(),
                     covers: ModelRc::new(VecModel::from(t.covers.iter().map(SharedString::from).collect::<Vec<_>>())),
                     seed: colour(mix_tile_colours(t.id.clone())[0]),
-                    page: colour(page),
-                    ink: colour(ink),
                     id: t.id.as_str().into(),
                 }
             })
@@ -4186,6 +4206,8 @@ impl App {
         if let Some((o, s)) = song {
             ui.set_offer_title(s.title.as_str().into());
             ui.set_offer_line(words::offer_place(&s.artist, o.index as usize + 1, o.songs.len()).into());
+            let seconds = (o.position_ms / 1000) as i64;
+            ui.set_offer_time(if seconds > 0 { nori_core::numbers::clock(seconds, false).into() } else { SharedString::default() });
             ui.set_offer_art(s.cover_art.clone().unwrap_or_default().into());
         }
     }
@@ -8161,9 +8183,20 @@ impl App {
         let large = key.size != CoverSize::Card;
         let picture = self.compositor.picture(&image.pixels, image.width, image.height);
         let small = key.size == CoverSize::Card;
-        match shown {
-            Shown::Own => self.art.borrow_mut().insert(key, picture.clone(), colours, Instant::now()),
-            Shown::StandIn => self.art.borrow_mut().stand_in(key, picture.clone(), colours, Instant::now()),
+        {
+            let mut art = self.art.borrow_mut();
+            match shown {
+                Shown::Own => art.insert(key.clone(), picture.clone(), colours, Instant::now()),
+                Shown::StandIn => art.stand_in(key.clone(), picture.clone(), colours, Instant::now()),
+            }
+            if let Some((_, _, treatment)) = art.images.get_mut(&key) {
+                let (w, h) = (image.width as usize, image.height as usize);
+                *treatment = if key.size == CoverSize::Hero {
+                    Artwork::Portrait(nori_look::artwork::artist_edge(&image.pixels, w, h))
+                } else {
+                    Artwork::Sleeve(nori_look::artwork::softness(&image.pixels, w, h))
+                };
+            }
         }
         if small && self.is_picture(&id) {
             self.plugged.pictures.insert(id.clone(), picture);
@@ -8185,9 +8218,6 @@ impl App {
                 self.page_tint_asked = None;
                 self.page_colours(c.as_deref());
             }
-        }
-        if self.mixes.iter().any(|m| m.covers.first() == Some(&id)) && self.art.borrow().colours.contains_key(&id) {
-            self.show_picks();
         }
     }
 
@@ -9856,7 +9886,14 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
-    let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::all()).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
+    let mut chips: Vec<SharedString> = Vec::new();
+    if !v.kinds.is_empty() {
+        chips.push(words::all().into());
+        for &kind in &v.kinds {
+            let count = nori_core::search::count_of(&found, kind);
+            chips.push(format!("{}  {count}", words::search_kind(kind)).into());
+        }
+    }
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     ui.set_search_library_only(v.library_only);
@@ -9983,7 +10020,11 @@ fn play_shuffled(h: &nori_host::session::Handle, albums: bool) -> Result<(), Str
 
 /// The decades as their lines: a decade's name, its first year, how many songs it has.
 fn decade_lines(decades: &[nori_core::browse::Decade]) -> ModelRc<crate::DecadeLine> {
-    let lines = decades.iter().map(|d| crate::DecadeLine { start: d.start as i32, name: words::decade(d.start).into(), count: d.song_count as i32 });
+    let largest = decades.iter().map(|d| d.song_count).max().unwrap_or(1).max(1);
+    let lines = decades.iter().map(|d| crate::DecadeLine {
+        start: d.start as i32, name: words::decade(d.start).into(), count: d.song_count as i32,
+        share: d.song_count as f32 / largest as f32,
+    });
     ModelRc::new(VecModel::from(lines.collect::<Vec<_>>()))
 }
 
@@ -10871,7 +10912,7 @@ pub(crate) mod tests {
         ui.set_artists(many("Artist", 1));
         ui.set_playlists(many("Playlist", 2));
         ui.set_genres(many("Genre", 6));
-        ui.set_decades(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
+        ui.set_decades(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { share: 1.0, start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
         let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
@@ -11128,7 +11169,7 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
         ui.set_genres(cards((1..=60).map(|n| Card { title: format!("Genre {n}").into(), id: format!("g{n}").into(), kind: 6, ..Default::default() })));
-        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { start: 2010, name: "2010s".into(), count: 2 }])));
+        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { share: 1.0, start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { share: 1.0, start: 2010, name: "2010s".into(), count: 2 }])));
         ui.set_view(View::Genres);
         ui.show().unwrap();
         settled(&ui);
@@ -11577,6 +11618,27 @@ pub(crate) mod tests {
         let two_lines = under_title("Reflections Laughing (feat. Florence + The Machine)");
         let too_long = under_title("Reflections Laughing (feat. Florence + The Machine, Travis Scott) and a good deal more words than fit");
         assert!(two_lines == too_long, "the card's line and button moved");
+    }
+
+    #[test]
+    fn closing_continue_never_resumes_the_queue() {
+        let ui = testing_window();
+        ui.set_view(View::Home);
+        ui.set_picks_loaded(true);
+        ui.set_offer_shown(true);
+        ui.set_offer_title("Tears Of The Star".into());
+        ui.set_offer_line("CASIOPEA · 2 of 8".into());
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        ui.on_take_offer(move || seen.borrow_mut().push("resume"));
+        let seen = actions.clone();
+        ui.on_dismiss_offer(move || seen.borrow_mut().push("dismiss"));
+        ui.show().unwrap();
+        settled(&ui);
+        click(&ui, "Close");
+        click(&ui, "Resume");
+        click(&ui, "Tears Of The Star");
+        assert_eq!(*actions.borrow(), ["dismiss", "resume", "resume"]);
     }
 
     #[test]
@@ -12461,6 +12523,13 @@ pub(crate) mod tests {
         }
     }
 
+    // The cover scales with the window. Follow the first row when the head or sidebar changes size.
+    fn first_song_y(ui: &AppWindow) -> f32 {
+        let row = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "SongLine")
+            .min_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x)).expect("a song row");
+        row.absolute_position().y + row.size().height / 2.0
+    }
+
     /// A page's song rows show their songs: a row with a song draws more than an empty one.
     #[test]
     fn song_rows_show_their_songs() {
@@ -12477,7 +12546,8 @@ pub(crate) mod tests {
             slint::platform::update_timers_and_animations();
             let shot = ui.window().take_snapshot().unwrap();
             // The first row under the header.
-            let (w, rows) = (shot.width() as usize, 380..420);
+            let y = first_song_y(&ui).round() as usize;
+            let (w, rows) = (shot.width() as usize, y - 20..y + 20);
             rows.flat_map(|y| shot.as_slice()[y * w..(y + 1) * w].to_vec()).collect::<Vec<_>>()
         };
         let song = SongRow { title: "Glass Harbour".into(), time: "3:21".into(), index: 0, ..Default::default() };
@@ -12540,7 +12610,7 @@ pub(crate) mod tests {
         use slint::platform::PointerEventButton::{Left, Right};
         // The menu opens where the row is pressed: the song at its head with its two glyphs at the end, then
         // Play, and the album's line a group below.
-        let row = (400.0, 400.0);
+        let row = (400.0, first_song_y(&ui));
         // Its 6 px inset, the song's head (46 px, the glyphs 32 px at its end), its hairline, 32 px rows, and
         // 7 px between groups.
         let glyph = |n: f32| (row.0 + 260.0 - 6.0 - (2.0 - n) * 32.0 + 16.0, row.1 + 6.0 + 23.0);
@@ -12585,7 +12655,7 @@ pub(crate) mod tests {
         };
         settle();
         use slint::platform::PointerEventButton::Left;
-        press(ui.window(), 400.0, 400.0, Left);
+        press(ui.window(), 400.0, first_song_y(&ui), Left);
         settle();
         press(ui.window(), 1100.0, 271.0, Left);
         settle();
@@ -12644,7 +12714,7 @@ pub(crate) mod tests {
         let (play_hovered, play_held) = hover_then_hold("card-play", p.x + 27.0, p.y - 8.0 - 27.0);
         ui.set_view(View::Page);
         settled(&ui);
-        let (row_hovered, row_held) = hover_then_hold("song-row", 400.0, 400.0);
+        let (row_hovered, row_held) = hover_then_hold("song-row", 400.0, first_song_y(&ui));
         assert!(cover_hovered != cover_held, "the cover is drawn pressed");
         assert!(play_hovered != play_held, "the play button is drawn pressed");
         assert!(row_hovered != row_held, "the song row is drawn pressed");
@@ -12837,16 +12907,26 @@ pub(crate) mod tests {
         }
     }
 
-    /// The headphones a plugin controls head the devices panel as one card, as Android's: their noise modes
-    /// are chips that share its width, a press on one chooses it, and the last row opens their settings.
+    /// The accessory name opens settings, and each noise mode is its own action.
+    /// They stay together above the routes in a sidebar and alongside them in a wide player.
     #[test]
-    fn a_controlled_devices_noise_modes_are_chips_across_its_card() {
+    fn device_controls_follow_their_headphones_in_both_layouts() {
+        use i_slint_backend_testing::ElementHandle;
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui.set_devices_on(true);
+        ui.set_has_song(true);
+        crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs { theme: nori_core::settings::ThemeMode::Dark, ..Default::default() }, true, crate::look::Today { month: 10, day: 19, southern: false }).paint(&ui);
+        ui.set_devices(ModelRc::new(VecModel::from(vec![crate::DeviceRow { name: "This computer".into(), active: true, ..Default::default() }])));
+        ui.set_paired(ModelRc::new(VecModel::from(vec![crate::PairedRow { name: "Studio phone".into(), line: "Not nearby · seen today".into(), kind: 1, ..Default::default() }])));
+        ui.set_pairing_link("test".into());
+        ui.set_device_plugin_rows(ModelRc::new(VecModel::from(vec![
+            crate::SettingRow { kind: 0, title: "REMOTE SWITCH".into(), ..Default::default() },
+            crate::SettingRow { kind: 1, title: "Remote control".into(), name: "plugin-row:test:remote".into(), on: true, enabled: true, first: true, last: true, ..Default::default() },
+        ])));
         let words = |w: &[&str]| ModelRc::new(VecModel::from(w.iter().map(|o| slint::SharedString::from(*o)).collect::<Vec<_>>()));
         ui.set_device_controls(ModelRc::new(VecModel::from(vec![
             crate::SettingRow { kind: 22, title: "WH-1000XM5".into(), detail: "80%".into(), first: true, ..Default::default() },
@@ -12866,21 +12946,38 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         settle();
-        let view = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
-        let chips: Vec<(f32, f32)> = view.query_descendants().match_inherits("Chip").find_all().iter().map(|c| (c.absolute_position().x, c.size().width)).collect();
-        let (left, right) = (view.absolute_position().x + 10.0 + 12.0, view.absolute_position().x + view.size().width - 10.0 - 12.0);
-        assert_eq!(chips.len(), 3);
-        assert!((chips[0].0 - left).abs() < 1.0 && (chips[2].0 + chips[2].1 - right).abs() < 1.0, "the chips run from {left} to {right}: {chips:?}");
-        assert!(chips.windows(2).all(|c| (c[1].0 - (c[0].0 + c[0].1) - 6.0).abs() < 1.0), "6 px between them: {chips:?}");
-        assert!(chips[2].1 > chips[1].1, "a longer word has the wider chip: {chips:?}");
-        let click = |x: f32, y: f32| {
-            press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
-            settle();
+        let check = |wide: bool| {
+            let view = ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().unwrap();
+            let chips = view.query_descendants().match_inherits("Chip").find_all();
+            let route = view.query_descendants().match_inherits("PanelRow").find_first().unwrap();
+            let header = ElementHandle::find_by_accessible_label(&ui, "Device settings").next().unwrap();
+            assert_eq!(chips.len(), 3);
+            let first = chips[0].absolute_position();
+            let last = chips[2].absolute_position();
+            assert_eq!(first.y, last.y);
+            assert!(last.x + chips[2].size().width <= view.absolute_position().x + view.size().width);
+            assert!((first.x - header.absolute_position().x).abs() <= 1.0);
+            if wide {
+                assert!(first.x >= route.absolute_position().x + route.size().width);
+            } else {
+                assert!(first.y + chips[0].size().height <= route.absolute_position().y);
+            }
+            keep_shot(&ui.window().take_snapshot().unwrap(), if wide { "devices-wide" } else { "devices-sidebar" });
+            for e in [&chips[2], &header] {
+                let p = e.absolute_position();
+                press(ui.window(), p.x + e.size().width / 2.0, p.y + e.size().height / 2.0, slint::platform::PointerEventButton::Left);
+                settle();
+            }
+            assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["device-noise:AA 2", "device-open:AA"]);
         };
-        let chip = view.query_descendants().match_inherits("Chip").find_all().remove(2);
-        click(chip.absolute_position().x + chip.size().width / 2.0, chip.absolute_position().y + chip.size().height / 2.0);
-        click(left + 20.0, chip.absolute_position().y + chip.size().height + 10.0 + 27.0);
-        assert_eq!(*did.borrow(), ["device-noise:AA 2", "device-open:AA"]);
+        check(false);
+        ui.set_inspector(Panel::None);
+        ui.set_full_panel(Panel::Devices);
+        ui.set_full_player(true);
+        ui.window().set_size(slint::PhysicalSize::new(1710, 900));
+        settle();
+        settle();
+        check(true);
     }
 
     /// A controlled device's settings open in a dialog in the middle of the window, over the page: the panel
@@ -12928,7 +13025,7 @@ pub(crate) mod tests {
         assert!(sheet().is_none() && !ui.get_dialog_open());
         let view = ElementHandle::find_by_element_type_name(&ui, "DevicesView").next().expect("the devices panel");
         let chips = || view.query_descendants().match_inherits("Chip").find_all().len();
-        let open = view.query_descendants().match_inherits("SettingLine").find_all().pop().expect("the way on to its settings");
+        let open = ElementHandle::find_by_accessible_label(&ui, "Device settings").next().expect("the way on to its settings");
         click(middle(&open));
         assert_eq!(did.borrow_mut().drain(..).collect::<Vec<_>>(), ["device-open:AA"]);
 
@@ -13438,6 +13535,32 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(*jumped.borrow(), [39, 2, 2, 2, 39, 2, 2, 2]);
+    }
+
+    #[test]
+    fn returning_to_the_current_track_does_not_jump_playback() {
+        use slint::platform::WindowEvent;
+        let ui = testing_window();
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_queue_from("Album".into());
+        ui.set_inspector(Panel::Queue);
+        let rows = (0..40).map(|i| SongRow { title: format!("Song {i}").into(), index: i, playing: i == 0, ..Default::default() });
+        ui.set_queue(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
+        let jumped = Rc::new(RefCell::new(Vec::new()));
+        let seen = jumped.clone();
+        ui.on_jump(move |i| seen.borrow_mut().push(i));
+        ui.show().unwrap();
+        settled(&ui);
+        let panel = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "QueueView").next().unwrap();
+        let top = panel.absolute_position();
+        let position = slint::LogicalPosition::new(top.x + 120.0, top.y + 200.0);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -30_000.0 });
+        settled(&ui);
+        click(&ui, "Now Playing");
+        assert!(middle(&ui, "Now Playing").is_none());
+        assert!(jumped.borrow().is_empty());
     }
 
     #[test]
@@ -15139,7 +15262,7 @@ pub(crate) mod tests {
     }
 
     /// A library grid keeps Home's frame: its margins grow with the window, 1440 px of it at most in the middle,
-    /// and cards from 150 px; the cards start under the title, and under the bar where the list has one.
+    /// and cards from 150 px. The album toolbar shares the tabs' line on wide windows.
     #[test]
     fn library_grids_keep_homes_frame() {
         i_slint_backend_testing::init_no_event_loop();
@@ -15160,14 +15283,35 @@ pub(crate) mod tests {
             (at.x.round(), at.y.round(), size.width.round())
         };
         for (view, width, want, why) in [
-            (View::Albums, 1728, (144.0, 238.0, 161.0), "eight across 1440 in the middle, under the library head and the bar"),
-            (View::Albums, 1280, (40.0, 238.0, 153.0), "seven across"),
-            (View::Albums, 760, (32.0, 238.0, 158.0), "four across"),
+            (View::Albums, 1728, (144.0, 182.0, 161.0), "eight across 1440 under the tabs"),
+            (View::Albums, 1280, (40.0, 182.0, 153.0), "seven across with the controls beside the tabs"),
+            (View::Albums, 760, (32.0, 238.0, 158.0), "four across under the controls"),
             (View::Playlists, 1728, (144.0, 182.0, 161.0), "under the library head alone"),
             (View::Playlists, 760, (32.0, 182.0, 158.0), "under the library head alone, narrow"),
         ] {
             assert_eq!(first(view, width), want, "{view:?} at {width}: {why}");
         }
+    }
+
+    #[test]
+    fn album_grid_keeps_the_keyboard_on_the_same_record_as_the_window_resizes() {
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_view(View::Albums);
+        ui.set_album_sorts(strings(&["Title"]));
+        ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![1])));
+        ui.set_albums(cards((0..30).map(|i| Card { title: format!("Album {i}").into(), ..Default::default() })));
+        ui.show().unwrap();
+        settled(&ui);
+        let keys = ui.global::<crate::KeyPick>();
+        keys.set_at(3);
+        ui.window().set_size(slint::PhysicalSize::new(640, 820));
+        settled(&ui);
+        assert_eq!((keys.get_columns(), keys.get_at()), (3, 3));
+        assert!(middle(&ui, "Album 3").unwrap().1 > middle(&ui, "Album 0").unwrap().1);
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        settled(&ui);
+        assert_eq!((keys.get_columns(), keys.get_at()), (7, 3));
+        assert_eq!(middle(&ui, "Album 3").unwrap().1, middle(&ui, "Album 0").unwrap().1);
     }
 
     #[test]
@@ -15191,7 +15335,7 @@ pub(crate) mod tests {
         };
         for (width, gutter) in [(1728, 144.0), (760, 32.0)] {
             settle(View::Page, width);
-            let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == 240.0).expect("the page's cover");
+            let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == if width > 1000 { 268.0 } else { 182.0 }).expect("the page's cover");
             let p = cover.absolute_position();
             assert_eq!((p.x.round(), p.y.round()), (gutter, 84.0), "the cover at {width}");
             settle(View::Shelf, width);
@@ -15200,7 +15344,7 @@ pub(crate) mod tests {
         ui.global::<crate::Chrome>().set_top_x(280.0);
         ui.global::<crate::Chrome>().set_top_w(1040.0);
         settle(View::Page, 1600);
-        let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == 240.0).expect("the page's cover");
+        let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").find(|a| a.size().width.round() == 268.0).expect("the page's cover");
         assert_eq!(cover.absolute_position().x.round(), 280.0, "the album in the pills' column");
         settle(View::Shelf, 1600);
         assert_eq!(at("Recently played").0, 80.0, "a full-width page at the gutter");
@@ -15701,7 +15845,7 @@ pub(crate) mod tests {
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((0..6).map(|i| crate::Pick {
-            seed: Color::from_rgb_u8(255, 0, 0), page: Color::from_rgb_u8(0, 0, 255),
+            seed: Color::from_rgb_u8(255, 0, 0),
             covers: ModelRc::new(VecModel::from((0..4).map(|j| format!("pick-{i}-{j}").into()).collect::<Vec<_>>())),
             ..Default::default()
         }).collect::<Vec<_>>())));
@@ -15907,7 +16051,7 @@ pub(crate) mod tests {
         let pick = mosaic(&vec![image.clone(); 4]).unwrap();
         ui.on_pick_art(move |_, _| pick.clone());
         ui.on_art(move |_, _, _| image.clone());
-        let pick = crate::Pick { seed: Color::from_rgb_u8(255, 0, 0), page: Color::from_rgb_u8(0, 0, 255), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() };
+        let pick = crate::Pick { seed: Color::from_rgb_u8(255, 0, 0), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() };
         ui.set_picks(ModelRc::new(VecModel::from(vec![pick; 2])));
         ui.show().unwrap();
         for (logical_width, scale) in [(1280, 1.0), (1261, 1.0), (1258, 1.0), (1280, 1.25), (1261, 1.5), (1280, 2.0)] {
@@ -15922,11 +16066,12 @@ pub(crate) mod tests {
             let top = (0..frame.height() as usize).find(|&y| pixels[y * width as usize..(y + 1) * width as usize].iter().any(white)).expect("the pick is visible");
             let line = &pixels[(top + 20) * width as usize..(top + 21) * width as usize];
             let left = line.iter().position(white).unwrap();
-            let right = line.iter().rposition(white).unwrap();
-            // The rightmost white is in the second card; each card fills half the shelf.
-            let side = (right - left - (22.0 * scale) as usize).div_ceil(2);
-            for y in top + (14.0 * scale) as usize..top + side * 45 / 100 {
-                for x in left + 2..left + side - 2 {
+            // The mosaic occupies the sleeve, with a record and paper showing to its right.
+            let card = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "PickCard").next().unwrap();
+            let side = (card.size().width * scale * 0.74).round() as usize;
+            let inset = (10.0 * scale) as usize;
+            for y in top + inset..top + side - inset {
+                for x in left + inset..left + side - inset {
                     let p = pixels[y * width as usize + x];
                     assert!(p.r.abs_diff(p.g) <= 1, "background shows through at {x},{y}, width {width}: {p:?}");
                 }
@@ -16236,7 +16381,9 @@ pub(crate) mod tests {
         tap(0.0, 0.0);
         // The head's pencil and trash, at its right end level with Play; the sheets' buttons at their foot,
         // placed from the sheet's top (it stands in the middle of the window).
-        let (rename, delete) = ((1174.0, 303.0), (1218.0, 303.0));
+        let cover = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Art").next().unwrap();
+        let y = cover.absolute_position().y + cover.size().height - 22.0;
+        let (rename, delete) = ((1174.0, y), (1218.0, y));
         let below = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Dialog").next().map(|d| d.query_descendants().match_inherits("MenuSheet").find_first().unwrap().absolute_position().y).expect("a sheet") - 80.0;
         let (cancel, confirm) = ((675.0, 170.0), (765.0, 170.0));
         tap(rename.0, rename.1);
@@ -16604,7 +16751,13 @@ pub(crate) mod tests {
         ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
         settled(&ui);
         assert!(middle(&ui, "Glass Harbour").unwrap().1 < middle(&ui, "Paper Moon").unwrap().1, "the newest first");
-        click(&ui, "Clear history");
+        let title = middle(&ui, "History").unwrap();
+        let stats = middle(&ui, "Listening stats").unwrap();
+        let more = middle(&ui, "More").unwrap();
+        assert!((stats.1 - more.1).abs() < 1.0 && (stats.1 - title.1 - 5.0).abs() < 2.0);
+        assert!(stats.0 > 960.0 && more.0 > stats.0);
+        assert!(middle(&ui, "Clear history").is_none());
+        choose_option(&ui, "More", 0);
 
         ui.set_view(View::Downloads);
         ui.set_downloads_line("4 to go · 1 failed".into());
@@ -17064,7 +17217,7 @@ pub(crate) mod tests {
         ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
         ui.set_favorite_albums(cards(0));
         ui.set_genres(cards(6));
-        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 1990, name: "1990s".into(), count: 4 }])));
+        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { share: 1.0, start: 1990, name: "1990s".into(), count: 4 }])));
         ui.set_folder_tree(ModelRc::new(VecModel::from(vec![
             FolderNode { id: "f-1".into(), source: "".into(), name: "Vinyl Rips".into(), depth: 0, expanded: false, has_children: true, selected: true },
         ])));
