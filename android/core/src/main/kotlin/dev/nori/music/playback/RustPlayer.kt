@@ -701,6 +701,49 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return done()
     }
 
+    /**
+     * Songs the core already took out, by their list indexes in any order, gone from the list as one change.
+     * A clear takes thousands at once, and media3 builds and sends its whole list again for each change: one
+     * removal each made clearing a long queue quadratic, and the app hung.
+     */
+    fun removeAll(indexes: Collection<Int>) {
+        val gone = BooleanArray(items.size)
+        for (i in indexes) if (i in gone.indices) gone[i] = true
+        if (gone.none { it }) return
+        val playingGone = gone.getOrElse(current) { false }
+        // The song playing keeps its place among those left; gone, the first left after it takes it.
+        val at = (0 until current.coerceAtMost(items.size)).count { !gone[it] }
+        val keptItems = items.filterIndexed { i, _ -> !gone[i] }
+        val keptUids = uids.filterIndexed { i, _ -> !gone[i] }
+        items.clear(); items.addAll(keptItems)
+        uids.clear(); uids.addAll(keptUids)
+        current = at.coerceAtMost(items.size - 1).coerceAtLeast(0)
+        edited()
+        if (items.isEmpty()) {
+            RustPlayerJni.pause(h)
+        } else if (playingGone) {
+            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
+        }
+        invalidateState()
+    }
+
+    /**
+     * Songs the core put back, each with the list index it went back to as it did (in that order), added
+     * as one change, as [removeAll] takes them out.
+     */
+    fun putBack(back: List<Pair<Int, MediaItem>>) {
+        if (back.isEmpty()) return
+        for ((index, item) in back) {
+            val at = index.coerceIn(0, items.size)
+            if (items.isNotEmpty() && at <= current) current++
+            items.add(at, item)
+            uids.add(at, nextUid++)
+        }
+        stations(back.map { it.second })
+        edited()
+        invalidateState()
+    }
+
     override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> {
         val on = uids.getOrNull(current)
         val moving = items.subList(fromIndex, toIndex).toList()
