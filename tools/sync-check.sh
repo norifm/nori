@@ -12,4 +12,13 @@ sync_root="${NORI_SYNC_ROOT:-$(dirname "$(dirname "$common")")/nori-sync}"
 target="${CARGO_TARGET_DIR:-$here/../target}"
 python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli
 python3 "$here/with-resource.py" build bash -c "cd '$sync_root' && cargo build -j4 --release -p nori-sync-server"
+for ((i=1; i<=$#; i++)); do
+    if [[ "${!i}" = --android ]]; then
+        j=$((i+1))
+        serial=${!j:?--android requires a serial}
+        abi=$(adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')
+        (cd "$here/.." && python3 tools/with-resource.py build ./gradlew :app:assembleDebug -PsyncTest -PrustTargets="$abi" -PrustFeatures=)
+        exec python3 "$here/with-resource.py" "device:$serial" python3 "$here/sync-check.py" "$target/debug/nori-cli" "$sync_root/target/release/nori-sync-server" "$@"
+    fi
+done
 exec python3 "$here/sync-check.py" "$target/debug/nori-cli" "$sync_root/target/release/nori-sync-server" "$@"

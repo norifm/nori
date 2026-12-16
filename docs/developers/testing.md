@@ -535,13 +535,23 @@ local port, with two members to a group room. It then drives headless `nori-cli 
   The check also kills a test host during a second jam. Reopening the profile must remove both
   the share and the playlist.
 
-`tools/sync-check.sh --android SERIAL` then clears the app's debug build on that device and pairs it into
-the group through `tools/app.sh sync`. The app plays the group's profile, and a terminal controls it and
-takes the music. The emulator hears no mDNS from the computer, so that goes through the server. With the
-server stopped, the app is handed the terminal's door (`tools/mdns-door.py`) and takes the music back
-through it. `adb reverse` gives the device the server's and Navidrome's ports, so both sides reach them
-at one address. The Rust tests cover the protocol and the rules. This check covers what only a real
-server, real sockets and a real network show.
+For a USB phone or emulator, start the Navidrome fixture, unlock the device and use its serial
+from `adb devices`. The app will play test music at the device’s current volume.
+
+```sh
+NORI_SYNC_ROOT=../nori-sync tools/sync-check.sh --android SERIAL
+```
+
+Use a checkout of the matching v2 relay. Add `--fixture-port 5274` to test through a local
+octo-fiesta pointing at the fixture. The script builds a separate debug app called **nori sync test**
+(`-PsyncTest`, package `dev.nori.music.synctest`) and removes it afterward. It stops if the test
+package is already installed or a required port is taken. Use test profiles only.
+
+The phone pairs with a terminal, receives a profile and plays from it. The terminal pauses, resumes
+and takes playback. After the relay stops, the phone takes playback back over a direct connection.
+The runner forwards the music server and relay with `adb reverse`. It supplies the announced address
+through the emulator’s host alias or a separate USB forward on a phone. It checks the direct protocol
+without depending on phone multicast. It does not measure speaker latency or Wi-Fi discovery.
 
 `tools/sync-check.sh --web URL [--shots DIR]` also runs `web/check/sync.mjs` against the web client served
 at `URL` (`python3 web/serve.py --port 8082 --server http://localhost:4533`). A new browser pairs from the

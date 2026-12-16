@@ -19,6 +19,7 @@ served there (web/serve.py beside the fixture Navidrome), which pairs a browser 
 round, and web/check/jam.mjs, where two browsers play on each other and jam; --shots DIR keeps sync.mjs's
 screenshots. It stops everything it started.
 """
+from contextlib import ExitStack
 import json
 import os
 import queue
@@ -35,6 +36,7 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+TEST_APP = "dev.nori.music.synctest"
 passed, failed = 0, 0
 
 
@@ -259,6 +261,8 @@ def main():
         FIXTURE = f"http://localhost:{int(port)}"
         if not fixture_up():
             sys.exit("fixture port is not listening")
+    if android and not fixture_up():
+        sys.exit("Android playback needs the local fixture (tools/dev-server.sh)")
     if len(args) != 2:
         sys.exit("usage: sync-check.py NORI_CLI SYNC_SERVER_BINARY [--fixture-port PORT] [--android SERIAL] [--web URL [--shots DIR]]")
     cli, server_binary = args
@@ -488,74 +492,126 @@ def check_jam(cli, address, work, devices, remote):
 
 
 def app(serial, *words):
-    out = subprocess.run([str(HERE / "app.sh"), *words], env=dict(os.environ, ANDROID_SERIAL=serial), capture_output=True, text=True, timeout=60)
+    out = subprocess.run([str(HERE / "app.sh"), *words], env=dict(os.environ, ANDROID_SERIAL=serial, NORI_PKG=TEST_APP), capture_output=True, text=True, timeout=60)
     return out.stdout.strip()
 
 
+class TestPorts:
+    """adb drops all reverse forwards on reconnect. Keep only the ones this test owns."""
+
+    def __init__(self, serial):
+        self.adb = ["adb", "-s", serial, "reverse"]
+        self.ports = {}
+
+    def listed(self):
+        lines = subprocess.check_output([*self.adb, "--list"], text=True).splitlines()
+        return {parts[-2]: parts[-1] for line in lines if len(parts := line.split()) >= 2}
+
+    def add(self, host, device):
+        answer = subprocess.check_output([*self.adb, "--no-rebind", f"tcp:{device}", f"tcp:{host}"], text=True)
+        device = device or int(answer.strip())
+        self.ports[device] = host
+        return device
+
+    def restore(self):
+        current = self.listed()
+        for device, host in self.ports.items():
+            if current.get(f"tcp:{device}") != f"tcp:{host}":
+                print(f"     (restoring lost adb forward on port {device})", file=sys.stderr)
+                self.add(host, device)
+
+    def close(self):
+        current = self.listed()
+        for device, host in self.ports.items():
+            if current.get(f"tcp:{device}") == f"tcp:{host}":
+                subprocess.run([*self.adb, "--remove", f"tcp:{device}"], check=True)
+
+
 def check_android(serial, desk, server, address, data):
-    """The app on `serial`, started afresh, pairs into the desk's group through the server on this Mac,
-    plays the group's profile, and the desk controls it: through the server, as the emulator hears no
-    mDNS, and then directly once the desk's door is handed to it."""
-    # A code carries its server, which both sides must reach at one address, and the synced profile its
-    # Navidrome: the device's own ports are this Mac's.
-    ports = [address.rsplit(":", 1)[1], "4533"]
-    for port in ports:
-        subprocess.run(["adb", "-s", serial, "reverse", f"tcp:{port}", f"tcp:{port}"], check=True, capture_output=True)
-    try:
-        check_app(serial, desk, server, address, data)
-    finally:
-        for port in ports:
-            subprocess.run(["adb", "-s", serial, "reverse", "--remove", f"tcp:{port}"], capture_output=True)
+    """Install a disposable test build beside the listener's app, then remove only our installation."""
+    adb = ["adb", "-s", serial]
+    build = HERE.parent / "android/app/build/outputs/apk/debug"
+    metadata = json.loads((build / "output-metadata.json").read_text())
+    if metadata["applicationId"] != TEST_APP:
+        sys.exit("Build the isolated debug APK with -PsyncTest before testing Android")
+    if subprocess.run([*adb, "shell", "pm", "path", TEST_APP], capture_output=True).stdout.strip():
+        sys.exit(f"{TEST_APP} is already installed on {serial}. Choose a clean test device.")
+    with ExitStack() as cleanup:
+        ports = TestPorts(serial)
+        cleanup.callback(ports.close)
+        for url in (address, FIXTURE):
+            port = urllib.parse.urlsplit(url).port
+            ports.add(port, port)
+        subprocess.run([*adb, "install", str(build / "app-debug.apk")], check=True)
+        cleanup.callback(subprocess.run, [*adb, "uninstall", TEST_APP], check=True)
+        check_app(serial, desk, server, address, data, ports)
 
 
-def app_playing(serial, playing):
-    return lambda: f'"playing":{"true" if playing else "false"}' in app(serial, "state")
+def check_app(serial, desk, server, address, data, ports):
+    def run(*words):
+        ports.restore()
+        return app(serial, *words)
 
+    def app_playing(playing):
+        return lambda: f'"playing":{"true" if playing else "false"}' in run("state")
 
-def check_app(serial, desk, server, address, data):
-    subprocess.run(["adb", "-s", serial, "shell", "pm", "clear", "dev.nori.music"], capture_output=True)
-    app(serial, "launch")
-    app(serial, "sync", "server", address)
-    app(serial, "sync", "code")
-    code = wait_until("the app's code", 30, lambda: re.search(r"(nori://pair#\S+)", app(serial, "sync", "pairing")))
+    run("start")
+    run("sync", "server", address)
+    run("sync", "code")
+    code = wait_until("the app's code", 30, lambda: re.search(r"(nori://pair#\S+)", run("sync", "pairing")))
     check("the app shows a code", code)
     if not code:
         return
     desk.ask(f"take {code.group(1)}")
     asked = desk.until("what to confirm", 30, "pairing", r"Confirm")
     desk.ask("confirm")
-    wait_until("the app's question", 30, lambda: "Join" in app(serial, "sync", "pairing"))
-    app(serial, "sync", "join")
-    check("the app pairs into the group", asked and wait_until("paired", 30, lambda: "Paired" in app(serial, "sync", "pairing")))
-    check("the app is connected", wait_until("connected", 30, lambda: "Connected" in app(serial, "sync", "state")))
-    check("the app has the group's profile", wait_until("profiles", 30, lambda: "Records" in app(serial, "sync", "profiles")))
-    app(serial, "set", "remoteControl", "true")
-    app(serial, "play", "search:Long Track 01")
-    check("the app plays the synced profile", wait_until("the app playing", 60, app_playing(serial, True)))
+    wait_until("the app's question", 30, lambda: "Join" in run("sync", "pairing"))
+    run("sync", "join")
+    check("the app pairs into the group", asked and wait_until("paired", 30, lambda: "Paired" in run("sync", "pairing")))
+    check("the app is connected", wait_until("connected", 30, lambda: "Connected" in run("sync", "state")))
+    check("the app has the group's profile", wait_until("profiles", 30, lambda: "Records" in run("sync", "profiles")))
+    run("set", "remoteControl", "true")
+    run("play", "search:Long Track 01")
+    check("the app plays the synced profile", wait_until("the app playing", 60, app_playing(True)))
     desk.ask("remote watch on")
-    check("the desk sees the app playing, through the server", desk.until("the app", 30, "remote devices", r"devices (?![^|]*nearby)[^|]*:playing Long Track"))
+    # A physical phone can also be found by multicast. On the emulator the relay must carry it.
+    via = r"(?![^|]*nearby)" if serial.startswith("emulator-") else ""
+    check("the desk sees the app playing", desk.until("the app", 30, "remote devices", rf"devices {via}[^|]*:playing Long Track"))
     desk.ask("remote send * pause")
-    check("the desk pauses the app", wait_until("the app paused", 20, app_playing(serial, False)))
+    check("the desk pauses the app", wait_until("the app paused", 20, app_playing(False)))
     desk.ask("remote send * play")
-    check("and plays it again", wait_until("the app playing again", 20, app_playing(serial, True)))
+    check("and plays it again", wait_until("the app playing again", 20, app_playing(True)))
     desk.ask("remote pick *")
     desk.ask("remote watch off")
     desk.ask("remote pick here")
     check("the desk moves the music to itself", wait_until("the desk playing", 30, playing(desk, "here", "playing")))
-    check("and the app hands it over, following the desk", wait_until("the app following", 20, lambda: re.search(r'"playingOn":"[^"]+"', app(serial, "state"))))
+    check("and the app hands it over, following the desk", wait_until("the app following", 20, lambda: re.search(r'"playingOn":"[^"]+"', run("state"))))
     # The emulator hears no multicast from here: the app is handed the desk's door as mDNS has it.
     resolved = subprocess.run([sys.executable, str(HERE / "mdns-door.py"), str(data / "nori.db")], capture_output=True, text=True)
     check("the desk announces its door", resolved.returncode == 0)
     if resolved.returncode != 0:
         return
-    door = __import__("json").loads(resolved.stdout)["door"]
+    door = json.loads(resolved.stdout)["door"]
+    if not serial.startswith("emulator-"):
+        # A USB phone has no emulator shortcut to the host. Forward the announced socket.
+        _, port, txt = door.split("|", 2)
+        forwarded = ports.add(int(port), 0)
+        door = f"127.0.0.1|{forwarded}|{txt}"
     server.stop()
-    app(serial, "remote", "watch", "on")
-    app(serial, "remote", "found", door)
-    check("without the server the app finds the desk at its door", wait_until("nearby", 30, lambda: "(nearby): playing" in app(serial, "remote", "devices")))
-    app(serial, "remote", "watch", "off")
-    app(serial, "remote", "pick", "here")
-    check("and takes the music back through it", wait_until("the app playing", 30, app_playing(serial, True)))
+    # Discovery can arrive as the listener is still starting. Repeat the announcement
+    # until the app reports the desk playing over a direct connection.
+    def nearby():
+        if run("remote", "watch", "on") != "ok" or run("remote", "found", door) != "found":
+            return False
+        return "(nearby): playing" in run("remote", "devices")
+
+    found = wait_until("nearby", 30, nearby)
+    check("without the server the app finds the desk at its door", found)
+    if not found:
+        return
+    run("remote", "watch", "off")
+    run("remote", "pick", "here")
+    check("and takes the music back through it", wait_until("the app playing", 30, app_playing(True)))
     check("the desk hands it over", wait_until("the desk following", 20, lambda: not re.match(r"now here playing", desk.ask("now"))))
     server.start()
 

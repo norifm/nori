@@ -81,6 +81,12 @@ android {
     } else ""
 
     buildTypes {
+        getByName("debug") {
+            // The sync runner resets only this disposable installation.
+            val isolated = providers.gradleProperty("syncTest").isPresent
+            if (isolated) applicationIdSuffix = ".synctest"
+            manifestPlaceholders["debugLabel"] = if (isolated) "nori sync test" else "nori"
+        }
         release {
             buildConfigField("String", "GIT_SHA", "\"$releaseGitSha\"")
             isMinifyEnabled = true
