@@ -154,6 +154,10 @@ impl Shared {
     /// and its sign-in when none came) under this, or a new profile as `new_id`.
     pub(crate) fn server(&self, local: Option<&SavedServer>, new_id: &str) -> Option<SavedServer> {
         let mut map = self.profile.clone();
+        // Even a malformed profile cannot claim a local plugin session or certificate.
+        for key in LOCAL {
+            map.remove(key);
+        }
         let mine = local.map(server_json);
         let mine = mine.as_ref().and_then(Value::as_object);
         let mut keep = |key: &str| {
@@ -261,6 +265,8 @@ pub(crate) mod tests {
         theirs.profile.remove("apiKey");
         let kept = theirs.server(Some(&here), "unused").unwrap();
         assert_eq!((kept.user.as_str(), kept.password.as_str()), ("me", "pw"), "no sign-in came: this device's own stays");
+        theirs.profile.insert("id".into(), "local".into());
+        theirs.profile.insert("clientCert".into(), "c.p12".into());
         let new = theirs.server(None, "n3").unwrap();
         assert_eq!((new.id.as_str(), new.client_cert.as_str(), new.user.as_str(), new.password.as_str()), ("n3", "", "", ""), "a new profile without its sign-in waits for one, with no account named");
     }

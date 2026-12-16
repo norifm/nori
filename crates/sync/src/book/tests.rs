@@ -183,6 +183,11 @@ fn a_move_to_another_server_drops_this_device_s_certificate() {
     let renamed = a.say();
     b.hear(renamed);
     assert_eq!(b.get("House").client_cert, "b.p12", "the same server keeps it");
+    a.edit("House", |s| s.alt_url = "https://second.example".into());
+    b.hear(a.say());
+    assert!(b.get("House").client_cert.is_empty());
+    assert_eq!(b.notices.pop(), Some(Notice::CertificateDropped { name: "House".into() }));
+    b.edit("House", |s| (s.client_cert, s.client_cert_password) = ("b.p12".into(), "pw".into()));
     a.edit("House", |s| s.url = "https://new.example".into());
     let moved = a.say();
     b.hear(moved);
@@ -320,6 +325,28 @@ fn a_sign_in_on_another_device_is_accepted_only_for_the_same_account() {
 }
 
 #[test]
+fn conflicting_first_sign_ins_do_not_keep_another_accounts_credentials() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    a.servers.push(SavedServer { id: "local-group".into(), sync_off: true, kind: ServerKind::Group, members: vec!["yt".into()], ..Default::default() });
+    b.edit("YT", |s| s.api_key = "Bob's cookie".into());
+    let local = b.get("YT").id.clone();
+    a.book.signed_in("yt", Some("UC1".into()), None, "a");
+    // A concurrent edit has no account yet. It must not erase the local verification.
+    b.edit("YT", |s| s.name = "Tube".into());
+    a.hear(b.say());
+    b.book.signed_in(&local, Some("UC2".into()), None, "b");
+    a.meet(&mut b);
+    assert_eq!(b.get("Tube").api_key, "Bob's cookie");
+    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
+    assert_eq!(synced.api_key, "");
+    assert_ne!(synced.id, "yt", "the plugin session is keyed by local profile ID");
+    assert!(a.servers.iter().any(|s| s.sync_off && s.id == "yt" && s.api_key == "cookie"));
+    assert_eq!(a.servers.iter().find(|s| s.id == "local-group").unwrap().members, ["yt"]);
+    assert!(matches!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { .. }));
+}
+
+#[test]
 fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
     a.meet(&mut b);
@@ -328,7 +355,9 @@ fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
     assert_eq!(check, SignInCheck::Accepted, "no account was named before");
     a.hear(said);
-    assert_eq!(a.book.signed_in("yt", Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
+    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
+    assert_ne!(synced.id, "yt", "an unverified pre-pairing session stays local");
+    assert_eq!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
 }
 
 #[test]

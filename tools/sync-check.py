@@ -87,7 +87,7 @@ class Server:
         try:
             with socket.create_connection(("127.0.0.1", self.port), timeout=1) as s:
                 s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                return b"nori-sync v1" in s.recv(4096)
+                return b"nori-sync v2" in s.recv(4096)
         except OSError:
             return False
 

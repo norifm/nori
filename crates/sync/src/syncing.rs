@@ -332,6 +332,7 @@ struct Lan {
 #[derive(PartialEq)]
 struct Shown {
     state: SyncState,
+    keeps_copy: bool,
     pairing: PairingView,
     /// The group's devices, and which are online.
     devices: Vec<(String, bool)>,
@@ -865,8 +866,10 @@ impl Syncing {
 
     /// What a client shows of sync.
     fn shown(&self, inner: &Inner, now: i64) -> Shown {
-        let devices = inner.running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
-        Shown { state: self.state_of(inner, now), pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: inner.nearby.jams.clone() }
+        let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
+        let keeps_copy = paired.is_some_and(|p| p.session.keeps_copy());
+        let devices = paired.map(|p| p.session.devices().into_iter().map(|d| (d.device, d.online)).collect()).unwrap_or_default();
+        Shown { state: self.state_of(inner, now), keeps_copy, pairing: inner.pairing.clone(), devices, nearby: self.nearby_of(inner), jams: inner.nearby.jams.clone() }
     }
 
     fn nearby_of(&self, inner: &Inner) -> Vec<NearbyDevice> {
@@ -1078,17 +1081,23 @@ impl Syncing {
     /// The sync and sync server settings, or whether the device is paired, may have changed: sync starts
     /// or stops to match. Off closes every connection and forgets nothing.
     pub fn settings_changed(&self) {
-        self.with(|s, inner, _| {
+        self.with(|s, inner, now| {
             let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.pair.is_some()));
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner),
+                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => s.open_session(inner, now),
                 (false, true) if !jam => s.stop(inner),
                 (false, true) => {
                     // The jam stays; only sync stops.
                     let r = inner.running.as_mut().expect("running");
                     r.paired.take().iter().for_each(|p| p.link.leave_all());
-                    r.pair.take().iter().filter_map(Pair::link).for_each(Link::leave_all);
+                    if let Some(pair) = r.pair.take() {
+                        if let Some(link) = pair.link() {
+                            link.leave_all();
+                        }
+                        inner.pairing = PairingView::Refused { reason: PairingRefused::SyncOff };
+                    }
                 }
                 _ => {}
             }
@@ -1148,6 +1157,13 @@ impl Syncing {
     /// The group's other devices, with when each was last seen; none while not paired.
     pub fn devices(&self) -> Vec<Seen> {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.devices()).unwrap_or_default()
+    }
+
+    /// The relay in use can differ from the setting for future codes. Omit credentials and paths.
+    pub fn group_origin(&self) -> Option<String> {
+        let inner = self.inner();
+        let paired = inner.running.as_ref()?.paired.as_ref()?;
+        Some(crate::wire::server_url(paired.session.server())?.origin().ascii_serialization())
     }
 
     /// Whether the group keeps an encrypted copy on the server.
@@ -1343,10 +1359,20 @@ impl Syncing {
     /// The user confirmed on the device with the profiles; `keep_copy` is the answer to the first
     /// pairing's question. The key goes once the new device's user said yes too.
     pub fn pair_confirm(&self, keep_copy: bool) {
+        if let PairingView::Confirm { confirmation } = self.pairing() {
+            self.pair_confirm_displayed(confirmation, keep_copy);
+        }
+    }
+
+    /// The prompt captured by a UI callback must still be the one on screen.
+    pub fn pair_confirm_displayed(&self, displayed: Confirmation, keep_copy: bool) {
         let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
             let Some(running) = running.as_mut() else { return };
+            if !matches!(pairing, PairingView::Confirm { confirmation } if *confirmation == displayed) {
+                return;
+            }
             let Some(Pair::Admitting { approved, .. }) = running.pair.as_mut() else { return };
             *approved = Some(keep_copy);
             s.admit(running, presence, pairing, now, &mut tells);
@@ -1609,6 +1635,10 @@ impl Syncing {
     /// only one that needs no server (`nearby`).
     fn pair_begin(&self, nearby: bool, begin: impl FnOnce(&Syncing, &Running, i64) -> Option<Pair>) {
         self.with(|s, inner, _| {
+            // Only dismissal or completion can release a prompt for another pairing link.
+            if matches!(inner.pairing, PairingView::Confirm { .. } | PairingView::Join { .. } | PairingView::Waiting { .. }) {
+                return;
+            }
             if !s.sync_on() && !nearby {
                 inner.pairing = PairingView::Refused { reason: PairingRefused::SyncOff };
                 return;
@@ -1689,7 +1719,7 @@ fn jam_heard(heard: Heard, now: i64) -> Option<JamHeard> {
         Heard::Left { member, .. } => JamHeard::Left { member: member.0 },
         Heard::Message { from, payload, .. } => JamHeard::Said { from: from.0, payload },
         Heard::Time { ms, rtt_us, .. } => JamHeard::Clock { offset_us: ms * 1000 - now, rtt_us },
-        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
+        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::OffMarker { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
     })
 }
 

@@ -59,14 +59,29 @@ pub struct Misrouted {
     pub to_everyone: bool,
 }
 
+#[derive(Clone)]
+enum Stored {
+    Copy(Vec<u8>),
+    Off([u8; 32]),
+}
+
+impl Stored {
+    fn blob(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Copy(bytes) => Some(bytes.clone()),
+            Self::Off(_) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     clock: Clock,
     rooms: BTreeMap<RoomName, Room>,
     /// Meeting rooms whose time ran out, and when.
     closed: BTreeMap<RoomName, i64>,
-    /// Each group room's write secret and copy; None once the group turned it off.
-    copies: BTreeMap<RoomName, ([u8; 32], Option<Vec<u8>>)>,
+    /// Each group room's write secret and copy or off marker.
+    copies: BTreeMap<RoomName, ([u8; 32], Stored)>,
     inboxes: Vec<VecDeque<Heard>>,
     wall: bool,
     /// Which messages the server loses, by their payload.
@@ -186,7 +201,7 @@ impl Hub {
 
     /// The kept copy of `room`, as stored.
     pub fn copy(&self, room: &RoomName) -> Option<Vec<u8>> {
-        self.0.lock().unwrap().copies.get(room).and_then(|(_, blob)| blob.clone())
+        self.0.lock().unwrap().copies.get(room).and_then(|(_, stored)| stored.blob())
     }
 
     /// How many members `room` has.
@@ -291,29 +306,33 @@ impl Relay for HubLink {
             return s.refuse(self.link, room, Asked::PutCopy, Refusal::WrongSecret);
         }
         let fits = match (replaces, stored.map(|(_, copy)| copy)) {
-            (Replaces::Off, None | Some(None)) | (Replaces::Nothing, None) => true,
-            (_, Some(None)) => return s.tell(self.link, Heard::CopyOff { room: room.clone() }),
-            (Replaces::Copy(hash), Some(Some(copy))) => hash == sha256(&copy),
+            (Replaces::Off(_) | Replaces::Nothing, None) => true,
+            (Replaces::Off(marker), Some(Stored::Off(current))) if marker == current => true,
+            (_, Some(Stored::Off(_))) => return s.tell(self.link, Heard::CopyOff { room: room.clone() }),
+            (Replaces::Copy(hash), Some(Stored::Copy(copy))) => hash == sha256(&copy),
             _ => false,
         };
         if !fits {
             return s.tell(self.link, Heard::CopyChanged { room: room.clone() });
         }
-        s.copies.insert(room.clone(), (secret, Some(blob)));
+        s.copies.insert(room.clone(), (secret, Stored::Copy(blob)));
     }
 
     fn get_copy(&self, room: &RoomName) {
         let Some(mut s) = self.open(room, Asked::GetCopy) else { return };
-        let blob = s.copies.get(room).and_then(|(_, blob)| blob.clone());
-        s.tell(self.link, Heard::Copy { room: room.clone(), blob });
+        let answer = match s.copies.get(room) {
+            Some((_, Stored::Off(marker))) => Heard::OffMarker { room: room.clone(), marker: *marker },
+            entry => Heard::Copy { room: room.clone(), blob: entry.and_then(|(_, stored)| stored.blob()) },
+        };
+        s.tell(self.link, answer);
     }
 
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
         let Some(mut s) = self.open(room, Asked::CopyOff) else { return };
         match s.copies.get(room) {
             Some((set, _)) if *set != secret => s.refuse(self.link, room, Asked::CopyOff, Refusal::WrongSecret),
             _ => {
-                s.copies.insert(room.clone(), (secret, None));
+                s.copies.insert(room.clone(), (secret, Stored::Off(marker)));
             }
         }
     }
@@ -467,6 +486,7 @@ impl HubSockets {
                     Heard::Left { member, .. } => Ok(Down::Left(member.0 as u16)),
                     Heard::Message { from, payload, .. } => Ok(Down::Message { from: from.0 as u16, alone: false, payload }),
                     Heard::Time { ms, .. } => Ok(Down::Time { t1: s.times.pop_front().expect("asked"), t2: ms * 1000, t3: ms * 1000 }),
+                    Heard::OffMarker { marker, .. } => Ok(Down::Off(marker)),
                     Heard::Copy { blob, .. } => Ok(Down::Kept(blob)),
                     Heard::CopyChanged { .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::Changed, retry_after_ms: 0 }),
                     Heard::CopyOff { .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::KeptOff, retry_after_ms: 0 }),
@@ -555,7 +575,7 @@ impl HubSockets {
             }
             Up::KeptGet => s.link.get_copy(&s.room),
             Up::KeptSwap(secret, replaces, blob) => s.link.swap_copy(&s.room, *secret, replaces, blob.to_vec()),
-            Up::KeptOff(secret) => s.link.copy_off(&s.room, *secret),
+            Up::KeptOff(secret, marker) => s.link.copy_off(&s.room, *secret, marker),
         }
         drop(sockets);
         self.hub.stir();
@@ -647,7 +667,7 @@ mod tests {
         a.join(&room, RoomKind::Group);
         a.swap_copy(&room, [1; 32], Replaces::Nothing, b"one".to_vec());
         a.swap_copy(&room, [2; 32], Replaces::Copy(sha256(b"one")), b"two".to_vec());
-        a.copy_off(&room, [2; 32]);
+        a.copy_off(&room, [2; 32], [3; 32]);
         a.get_copy(&room);
         let heard = a.heard();
         assert_eq!(heard[1..], [
@@ -660,12 +680,12 @@ mod tests {
         assert_eq!(a.heard(), [Heard::Refused { room: room.clone(), asked: Asked::Time, reason: Refusal::DailyWall }]);
         hub.wall(false);
         a.ask_time(&room);
-        a.copy_off(&room, [1; 32]);
+        a.copy_off(&room, [1; 32], [3; 32]);
         a.get_copy(&room);
-        assert_eq!(a.heard(), [Heard::Time { room: room.clone(), ms: 7, rtt_us: 0 }, Heard::Copy { room: room.clone(), blob: None }]);
+        assert_eq!(a.heard(), [Heard::Time { room: room.clone(), ms: 7, rtt_us: 0 }, Heard::OffMarker { room: room.clone(), marker: [3; 32] }]);
         // Off, a save that did not hear refuses; one turning it on goes.
         a.swap_copy(&room, [1; 32], Replaces::Nothing, b"late".to_vec());
-        a.swap_copy(&room, [1; 32], Replaces::Off, b"on".to_vec());
+        a.swap_copy(&room, [1; 32], Replaces::Off([3; 32]), b"on".to_vec());
         a.swap_copy(&room, [1; 32], Replaces::Copy(sha256(b"late")), b"stale".to_vec());
         assert_eq!(a.heard(), [Heard::CopyOff { room: room.clone() }, Heard::CopyChanged { room: room.clone() }]);
         assert_eq!(hub.copy(&room), Some(b"on".to_vec()));

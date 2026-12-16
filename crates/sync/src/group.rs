@@ -38,6 +38,9 @@ pub(crate) fn in_order(devices: &mut [Seen]) {
 pub(crate) struct KeepCopy {
     pub on: bool,
     pub stamp: Stamp,
+    /// The exact opt-out this choice supersedes. A later one always blocks a retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<[u8; 32]>,
 }
 
 mod key_text {
@@ -87,6 +90,9 @@ pub(crate) fn new_device_id() -> String {
 pub(crate) struct Kept {
     pub group: Group,
     pub book: Book,
+    /// An opt-out observed before the device that made it could send its choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_off: Option<[u8; 32]>,
 }
 
 impl Kept {

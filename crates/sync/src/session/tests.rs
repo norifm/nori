@@ -321,6 +321,75 @@ fn the_group_is_kept_beside_the_profiles_and_a_device_that_never_paired_has_none
 }
 
 #[test]
+fn a_copy_reenabled_offline_is_saved_on_reconnect() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let dir = nori_testdir::TempDir::new("reenable-copy");
+    pixel.store.open(dir.path().join("nori.db").to_str().unwrap()).unwrap();
+    let room = pixel.session().room();
+    pixel.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    pixel.link.drop_connection();
+    pixel.act(|s, l| s.keep_copy(l, true));
+    pixel.act(|s, l| s.keep_copy(l, false));
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW);
+    assert!(hub.copy(&room).is_none());
+    pixel.link.drop_connection();
+    pixel.act(|s, l| s.keep_copy(l, true));
+    pixel.store.writer.flush();
+    let before_upload = Session::open(pixel.store.clone()).unwrap();
+    pixel.session = Some(Session::open(pixel.store.clone()).unwrap());
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert!(hub.copy(&room).is_some());
+    // Lose the reply to the upload by reopening the state from just before it.
+    pixel.link.drop_connection();
+    pixel.session = Some(before_upload);
+    mac.act(|s, l| s.keep_copy(l, false));
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert!(hub.copy(&room).is_none(), "a past retry cannot undo another device's later opt-out");
+    // A peer re-enabled against a different marker. Its preference alone cannot undo this one.
+    let mut stale = pixel.session().group().keep.clone();
+    stale.stamp.n += 1;
+    stale.replaces = Some([5; 32]);
+    let servers = pixel.servers.clone();
+    pixel.act(|s, l| s.take(Changes::default(), stale, &servers, &phone(), NOW + 2, l));
+    assert!(!pixel.session().keeps_copy());
+    settle(&mut [&mut pixel], NOW + 2);
+    pixel.store.writer.flush();
+    pixel.session = Some(Session::open(pixel.store.clone()).unwrap());
+    assert!(!pixel.session().keeps_copy(), "the observed opt-out survives restarting offline");
+    pixel.act(|s, l| s.keep_copy(l, true));
+    settle(&mut [&mut pixel], NOW + 3);
+    assert!(hub.copy(&room).is_some(), "a fresh choice can replace the observed marker");
+}
+
+#[test]
+fn a_peer_reenables_the_marker_the_relay_has_before_its_upload_arrives() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    mac.act(|s, l| s.keep_copy(l, false));
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    pixel.act(|s, l| l.get_copy(&s.room()));
+    settle(&mut [&mut pixel], NOW);
+    // The Mac changed the preference twice while this device still remembered the first opt-out.
+    let marker = [5; 32];
+    mac.act(|s, l| l.copy_off(&s.room(), s.group().key.copy_secret(), marker));
+    let mut enabled = mac.session().group().keep.clone();
+    enabled.stamp.n += 3;
+    enabled.on = true;
+    enabled.replaces = Some(marker);
+    let servers = pixel.servers.clone();
+    pixel.act(|s, l| s.take(Changes::default(), enabled, &servers, &phone(), NOW + 1, l));
+    assert!(!pixel.session().keeps_copy(), "wait for the relay to confirm the new marker");
+    settle(&mut [&mut pixel], NOW + 1);
+    assert!(pixel.session().keeps_copy() && hub.copy(&room).is_some());
+}
+
+#[test]
 fn a_copy_turned_off_while_the_server_refused_is_deleted_when_it_is_back() {
     let hub = Hub::new(NOW);
     let (mut pixel, _mac) = two(&hub);

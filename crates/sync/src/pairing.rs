@@ -427,7 +427,7 @@ impl Welcomed {
         let mut book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_default();
         let mut list = servers.to_vec();
         let changed = book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
-        let session = Session::with(Kept { group: self.group, book }, store, true);
+        let session = Session::with(Kept { group: self.group, book, observed_off: None }, store, true);
         session.save();
         (session, changed.then_some(list))
     }
@@ -677,12 +677,12 @@ impl Admitting {
         }
         let device = new_device_id();
         let mut book = Book::default();
-        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device) };
+        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
         book.notice(servers, here, &device, now_ms);
         let mut group = Group { key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
         let new = self.send(relay, &group, book.state(), now_ms)?;
         group.saw(&new, &self.code.name, now_ms);
-        let session = Session::with(Kept { group, book }, store, false);
+        let session = Session::with(Kept { group, book, observed_off: None }, store, false);
         session.save();
         Ok(session)
     }

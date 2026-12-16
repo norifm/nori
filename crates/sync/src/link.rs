@@ -302,6 +302,7 @@ impl Link {
                     let rtt_us = rtt_us.max(0);
                     Heard::Time { room: name, ms: (t3 + rtt_us / 2) / 1000, rtt_us }
                 }
+                Down::Off(marker) => Heard::OffMarker { room: name, marker },
                 Down::Kept(blob) => Heard::Copy { room: name, blob },
                 Down::Done(_) => return,
                 Down::Refused { code: Code::Changed, .. } => Heard::CopyChanged { room: name },
@@ -473,8 +474,8 @@ impl Relay for Link {
         self.queue(room, Queued::Frame(Up::KeptGet.encode()));
     }
 
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
-        self.queue(room, Queued::Frame(Up::KeptOff(&secret).encode()));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
+        self.queue(room, Queued::Frame(Up::KeptOff(&secret, marker).encode()));
     }
 }
 

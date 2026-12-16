@@ -23,6 +23,9 @@ struct Record {
     shared: Shared,
     /// This device's own id for the profile, which its downloads, history and queue are kept under.
     local: String,
+    /// The account verified here. A concurrent rename can arrive before the other device signs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified: Option<String>,
     /// Added on this device by sync, not by the user here.
     from_sync: bool,
     /// Sync this profile is off here: the device keeps it, and what the others say about it is ignored.
@@ -114,6 +117,49 @@ fn address(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
+/// Only carry device-local secrets over to a profile that can still use them.
+fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -> Option<SavedServer> {
+    let mut made = profile.server(Some(local), &local.id)?;
+    if !made.client_cert.is_empty() && (address(&local.url) != address(&made.url) || address(&local.alt_url) != address(&made.alt_url)) {
+        (made.client_cert, made.client_cert_password) = (String::new(), String::new());
+        notices.push(Notice::CertificateDropped { name: made.name.clone() });
+    }
+    Some(made)
+}
+
+impl Record {
+    fn other_account(&self, incoming: Option<&str>) -> bool {
+        let Some(incoming) = incoming else { return false };
+        match &self.verified {
+            Some(verified) => verified != incoming,
+            // A local plugin may have a session that predates pairing, even with no saved password.
+            None => !self.from_sync && matches!(self.shared.kind(), ServerKind::Plugin { .. }),
+        }
+    }
+
+    /// Plugins keep sessions by local ID. If two first sign-ins disagree, leave the original
+    /// account and its downloads local and give the synced account an unused ID.
+    fn isolate_account(&mut self, account: Option<&str>, servers: &mut [SavedServer]) {
+        if !self.other_account(account) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.local, new_server_id());
+        self.verified = None;
+        self.from_sync = true;
+        for server in servers {
+            if server.id == old {
+                server.sync_off = true;
+            }
+            if server.sync_off {
+                continue;
+            }
+            for member in server.members.iter_mut().filter(|id| **id == old) {
+                member.clone_from(&self.local);
+            }
+        }
+    }
+}
+
 /// Whether `a` and `b` are one profile: the same kind, server address and user, or the same account.
 fn same(a: &SavedServer, a_account: Option<&str>, b: &SavedServer, b_account: Option<&str>) -> bool {
     let at_server = !a.url.trim().is_empty() && address(&a.url) == address(&b.url) && a.user == b.user;
@@ -193,7 +239,7 @@ impl Book {
                     let profile = self.members_out(body(s, here, None));
                     let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), profile, account: None, account_name: None, plugin: here.plugin(&s.kind), newer: Default::default() };
                     out.profiles.push(shared.clone());
-                    self.records.push(Record { shared, local: s.id.clone(), from_sync: false, off: false });
+                    self.records.push(Record { shared, local: s.id.clone(), verified: None, from_sync: false, off: false });
                 }
             }
         }
@@ -315,10 +361,17 @@ impl Book {
             // one, with its downloads and history.
             Some(t) if self.records[t].from_sync && !gone.from_sync => {
                 let kept = &mut self.records[t];
+                if gone.other_account(kept.shared.account.as_deref()) {
+                    if let Some(local) = servers.iter_mut().find(|s| s.id == gone.local) {
+                        local.sync_off = true;
+                    }
+                    return true;
+                }
                 let dropped = std::mem::replace(&mut kept.local, gone.local);
                 kept.from_sync = false;
-                let made = servers.iter().find(|s| s.id == kept.local).and_then(|s| kept.shared.server(Some(s), &kept.local));
+                kept.verified = gone.verified;
                 servers.retain(|s| s.id != dropped);
+                let made = servers.iter().find(|s| s.id == kept.local).and_then(|s| on_device(&kept.shared, s, notices));
                 if let (Some(made), Some(s)) = (made, servers.iter_mut().find(|s| s.id == kept.local)) {
                     *s = made;
                 }
@@ -384,7 +437,7 @@ impl Book {
             m.clone_from(&id);
         }
         servers.push(made);
-        self.records.push(Record { shared, local: id, from_sync: true, off: false });
+        self.records.push(Record { shared, local: id, verified: None, from_sync: true, off: false });
         true
     }
 
@@ -416,16 +469,17 @@ impl Book {
     /// A move to another server drops this device's client certificate for the profile: it was made
     /// for the server before.
     fn apply(&mut self, i: usize, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
+        self.records[i].isolate_account(p.account.as_deref(), servers);
         let local = self.records[i].local.clone();
         let at = servers.iter().position(|s| s.id == local);
-        let Some(mut made) = p.server(at.map(|i| &servers[i]), &local) else { return false };
+        let made = match at {
+            Some(at) => on_device(&p, &servers[at], notices),
+            None => p.server(None, &local),
+        };
+        let Some(mut made) = made else { return false };
         self.members_in(&mut made);
         let profile = self.members_out(body(&made, here, Some(&p.profile)));
         let r = &mut self.records[i];
-        if at.is_some_and(|at| !made.client_cert.is_empty() && address(&servers[at].url) != address(&made.url)) {
-            (made.client_cert, made.client_cert_password) = (String::new(), String::new());
-            notices.push(Notice::CertificateDropped { name: made.name.clone() });
-        }
         let plugin = p.plugin.clone().or_else(|| r.shared.plugin.clone());
         r.shared = Shared { profile, plugin, id: r.shared.id.clone(), ..p };
         match at {
@@ -536,7 +590,12 @@ impl Book {
         let Some(i) = self.records.iter().position(|r| r.local == local && !r.off) else { return (SignInCheck::Accepted, Changes::default()) };
         let shared = &self.records[i].shared;
         let check = sign_in_check(shared.account.as_deref(), shared.account_name.as_deref(), account.as_deref());
-        if check != SignInCheck::Accepted || (shared.account == account && shared.account_name == name) {
+        if check != SignInCheck::Accepted {
+            return (check, Changes::default());
+        }
+        let unchanged = shared.account == account && shared.account_name == name;
+        self.records[i].verified = account.clone();
+        if unchanged {
             return (check, Changes::default());
         }
         let stamp = self.next(by);

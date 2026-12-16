@@ -161,8 +161,6 @@ enum OnServer {
     Known(Replaces),
     /// An unreadable or newer copy must survive subsequent local changes.
     Unreadable,
-    /// The group turned it off: nothing saves until a device turns it on.
-    Off,
 }
 
 /// What remote control hears in the group room.
@@ -304,7 +302,7 @@ impl Session {
 
     /// Whether the group keeps a copy on the server.
     pub fn keeps_copy(&self) -> bool {
-        self.group().keep.on
+        self.group().keep.on && self.kept.observed_off.is_none()
     }
 
     /// Whether profile `local` syncs: removing it removes it from every paired device, and turning its
@@ -457,7 +455,7 @@ impl Session {
     /// answer's merge saves. Too large, it is not saved, and the event says so once.
     fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
         let replaces = match self.on_server {
-            OnServer::Off | OnServer::Unreadable => return None,
+            OnServer::Unreadable => return None,
             OnServer::Unknown => {
                 relay.get_copy(&self.room());
                 return None;
@@ -518,9 +516,14 @@ impl Session {
         events.extend(notices.into_iter().map(|c| self.notice_event(c)));
         self.kept.book.seen(&keep.stamp);
         if keep.stamp > self.group().keep.stamp {
-            // Turned on elsewhere: the copy that device saved is read before this one saves.
+            // A peer may have enabled the copy without seeing our relay's later opt-out.
+            // Read back its save before reporting the copy as enabled.
             if keep.on && !self.keeps_copy() {
                 self.on_server = OnServer::Unknown;
+                relay.get_copy(&self.room());
+            }
+            if !keep.on || self.kept.observed_off == keep.replaces {
+                self.kept.observed_off = None;
             }
             self.kept.group.keep = keep;
         }
@@ -559,14 +562,28 @@ impl Session {
             }
             Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
-            Heard::CopyChanged { room: r } if r == room => {
+            Heard::OffMarker { room: r, marker } if r == room => {
+                // A lost reply can only retry the opt-out the user already replaced.
+                // Any other marker stays off until a new explicit choice.
+                if self.group().keep.on && self.group().keep.replaces == Some(marker) {
+                    // The peer's approval and the relay agree, even if we cached an older marker.
+                    if self.kept.observed_off.take().is_some() {
+                        self.save();
+                    }
+                    self.on_server = OnServer::Known(Replaces::Off(marker));
+                    return Outcome { events: self.put_copy(relay).into_iter().collect(), ..Outcome::default() };
+                }
+                self.on_server = OnServer::Unknown;
+                if self.kept.observed_off != Some(marker) {
+                    self.kept.observed_off = Some(marker);
+                    self.save();
+                }
+                Outcome::default()
+            }
+            Heard::CopyChanged { room: r } | Heard::CopyOff { room: r } if r == room => {
                 // Another device saved first: read its copy, and the merge saves over it.
                 self.on_server = OnServer::Unknown;
                 relay.get_copy(&room);
-                Outcome::default()
-            }
-            Heard::CopyOff { room: r } if r == room => {
-                self.on_server = OnServer::Off;
                 Outcome::default()
             }
             Heard::Refused { room: r, reason, .. } if r == room => Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() },
@@ -709,7 +726,7 @@ impl Session {
     /// back into it.
     fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
         let Some(blob) = blob else {
-            self.on_server = OnServer::Known(Replaces::Nothing);
+            self.on_server = OnServer::Known(self.group().keep.replaces.map_or(Replaces::Nothing, Replaces::Off));
             let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
             return Outcome { events, ..Outcome::default() };
         };
@@ -720,16 +737,22 @@ impl Session {
         if copy.read_by > VERSION {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
+        self.kept.observed_off = None;
         self.on_server = OnServer::Known(Replaces::Copy(sha256(&blob)));
         let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if !self.keeps_copy() {
-            self.on_server = OnServer::Off;
-            relay.copy_off(&self.room(), self.group().key.copy_secret());
+            self.on_server = OnServer::Unknown;
+            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker());
         } else if behind {
             out.events.extend(self.put_copy(relay));
         }
         out
+    }
+
+    fn off_marker(&self) -> [u8; 32] {
+        let stamp = &self.group().keep.stamp;
+        sha256(&[&stamp.n.to_be_bytes()[..], stamp.by.as_bytes()].concat())
     }
 
     /// Turns the kept copy on or off for the whole group; off deletes it from the server and leaves a
@@ -739,15 +762,17 @@ impl Session {
             return Vec::new();
         }
         let stamp = self.kept.book.next(&self.group().device.clone());
-        self.kept.group.keep = KeepCopy { on, stamp };
+        let replaces = on.then(|| self.kept.observed_off.unwrap_or_else(|| self.off_marker()));
+        self.kept.observed_off = None;
+        self.kept.group.keep = KeepCopy { on, stamp, replaces };
         self.say(relay, To::Everyone, &Said::Profiles { changes: Changes::default(), keep: self.group().keep.clone(), whole: false });
         let mut events = Vec::new();
-        if on {
-            (self.on_server, self.too_large) = (OnServer::Known(Replaces::Off), false);
+        if let Some(marker) = replaces {
+            (self.on_server, self.too_large) = (OnServer::Known(Replaces::Off(marker)), false);
             events.extend(self.put_copy(relay));
         } else {
-            self.on_server = OnServer::Off;
-            relay.copy_off(&self.room(), self.group().key.copy_secret());
+            self.on_server = OnServer::Unknown;
+            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker());
         }
         self.save();
         events
@@ -794,6 +819,9 @@ impl Session {
     pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>) -> (SignInCheck, Vec<SyncEvent>) {
         let by = self.group().device.clone();
         let (check, changes) = self.kept.book.signed_in(local, account, name, &by);
+        if check == SignInCheck::Accepted && changes.is_empty() {
+            self.save();
+        }
         (check, self.spread(relay, &changes))
     }
 
@@ -809,6 +837,9 @@ impl Session {
     pub fn reset(&mut self, relay: &dyn Relay) {
         self.say(relay, To::Everyone, &Said::Bye);
         relay.leave(&self.room());
+        self.kept.group.keep.on = self.keeps_copy();
+        self.kept.group.keep.replaces = None;
+        self.kept.observed_off = None;
         self.kept.group.key = GroupKey::new();
         self.kept.group.seen.clear();
         self.peers.clear();

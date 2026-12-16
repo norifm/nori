@@ -81,6 +81,8 @@ pub enum Heard {
     Time { room: RoomName, ms: i64, rtt_us: i64 },
     /// The kept copy of `room`; None when it has none.
     Copy { room: RoomName, blob: Option<Vec<u8>> },
+    /// An opt-out, identified so only an explicit re-enable can replace it.
+    OffMarker { room: RoomName, marker: [u8; 32] },
     /// A save of `room`'s kept copy named another copy than the one stored: read it again and merge.
     CopyChanged { room: RoomName },
     /// The group turned `room`'s kept copy off: nothing saves until it is turned on.
@@ -101,7 +103,7 @@ pub trait Relay {
     fn get_copy(&self, room: &RoomName);
     /// Deletes the kept copy and leaves the server's off marker, which refuses saves until one turns it
     /// on again.
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32]);
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]);
 }
 
 /// What a save of the kept copy replaces on the server.
@@ -112,7 +114,7 @@ pub enum Replaces {
     /// The copy with this SHA-256.
     Copy([u8; 32]),
     /// No copy: keeping one is turned on again, over the off marker if there is one.
-    Off,
+    Off([u8; 32]),
 }
 
 /// The member a device reached directly, through its LAN door, stands for while its messages are
@@ -159,7 +161,7 @@ impl Relay for Direct<'_> {
     fn get_copy(&self, room: &RoomName) {
         self.server.inspect(|s| s.get_copy(room));
     }
-    fn copy_off(&self, room: &RoomName, secret: [u8; 32]) {
-        self.server.inspect(|s| s.copy_off(room, secret));
+    fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32]) {
+        self.server.inspect(|s| s.copy_off(room, secret, marker));
     }
 }

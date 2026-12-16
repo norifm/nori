@@ -66,7 +66,7 @@ fn a_room_is_a_socket_of_its_own_and_what_is_sent_before_its_welcome_waits_for_i
     link.send(&room, To::Everyone, b"hello".to_vec());
     link.get_copy(&room);
     let asked = sockets.take();
-    assert_eq!(asked, [Asked::Open(0, format!("wss://sync.example/room/{}?v=1&kind=group", room.as_str()))], "nothing sent before the welcome");
+    assert_eq!(asked, [Asked::Open(0, format!("wss://sync.example/room/{}?v=2&kind=group", room.as_str()))], "nothing sent before the welcome");
     link.frame(0, &welcome(4, vec![2]));
     assert_eq!(link.heard(), [Heard::Joined { room: room.clone(), me: Member(4), members: vec![Member(2)] }]);
     assert_eq!(sockets.take(), [Asked::Send(0, Up::SendAll(b"hello").encode()), Asked::Send(0, Up::KeptGet.encode())]);

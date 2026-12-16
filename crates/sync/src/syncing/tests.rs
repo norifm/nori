@@ -260,6 +260,10 @@ fn the_client_hears_when_the_state_or_who_is_online_changes() {
     pair(&pixel, &mac);
     let heard = |d: &Device| d.told.changed.swap(0, Ordering::Relaxed) > 0;
     let (_, _) = (heard(&pixel), heard(&mac));
+    pixel.syncing.keep_copy(false);
+    settle(&[&pixel, &mac]);
+    assert!(!mac.syncing.keeps_copy() && heard(&mac), "the open settings screen learns of the opt-out");
+    heard(&pixel);
     mac.net.drop_all();
     settle(&[&pixel, &mac]);
     assert_eq!((heard(&mac), heard(&pixel)), (true, true), "the Mac went offline, and left the Pixel's group room");
@@ -792,6 +796,69 @@ fn a_paired_device_s_sync_tells_its_client_nothing_before_the_client_has_it() {
     let again = Syncing::new(pixel.settings.clone(), Net::new(&hub, None), told.clone(), Reach::Computer, Box::new(move || tasks.clone() as Arc<dyn Tasks>));
     assert_eq!(told.changed.load(Ordering::Relaxed), 0, "nothing while it is made");
     assert_eq!(again.state(), SyncState::Connecting, "and it starts at once");
+}
+
+#[test]
+fn approval_before_the_words_are_shown_does_not_count() {
+    let hub = Hub::new(NOW);
+    let old = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let new = Device::new(&hub, Reach::Computer, vec![]);
+    new.syncing.pair_show("MacBook".into());
+    settle(&[&new]);
+    let PairingView::Code { link } = new.syncing.pairing() else { panic!("code") };
+    old.syncing.pair_take(link, Came::Link, "Pixel".into());
+    old.syncing.pair_confirm(true);
+    settle(&[&old, &new]);
+    new.syncing.pair_join();
+    settle(&[&old, &new]);
+    assert!(matches!(old.syncing.pairing(), PairingView::Confirm { .. }));
+    assert!(!paired(&new.settings));
+    let displayed = old.syncing.pairing();
+    let other = Device::new(&hub, Reach::Computer, vec![]);
+    other.syncing.pair_show("Another".into());
+    settle(&[&other]);
+    let PairingView::Code { link } = other.syncing.pairing() else { panic!("code") };
+    old.syncing.pair_take(link, Came::Link, "Pixel".into());
+    settle(&[&old, &new, &other]);
+    assert_eq!(old.syncing.pairing(), displayed, "an incoming link cannot replace a visible confirmation");
+    let PairingView::Confirm { mut confirmation } = displayed.clone() else { panic!("confirmation") };
+    confirmation.words.push("different".into());
+    old.syncing.pair_confirm_displayed(confirmation, true);
+    assert_eq!(old.syncing.pairing(), displayed);
+    old.syncing.pair_confirm(false);
+    settle(&[&old, &new]);
+    assert!(paired(&new.settings) && !old.syncing.keeps_copy());
+}
+
+#[test]
+fn sync_can_restart_without_disconnecting_a_jam() {
+    struct Jam;
+    impl JamRoom for Jam {
+        fn heard(&self, _: JamHeard) {}
+    }
+    let hub = Hub::new(NOW);
+    let a = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let b = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&a, &b);
+    b.syncing.jam_open(crate::NORI_SERVER.into(), RoomName::random(), false, Arc::new(Jam));
+    let c = Device::new(&hub, Reach::Computer, vec![]);
+    c.syncing.pair_show("Tablet".into());
+    settle(&[&a, &b, &c]);
+    let PairingView::Code { link } = c.syncing.pairing() else { panic!("code") };
+    b.syncing.pair_take(link, Came::Link, "Mac".into());
+    settle(&[&a, &b, &c]);
+    assert!(matches!(b.syncing.pairing(), PairingView::Confirm { .. }));
+    b.set_sync(false);
+    assert!(matches!(b.syncing.pairing(), PairingView::Refused { reason: PairingRefused::SyncOff }));
+    settle(&[&a, &b]);
+    assert_eq!(b.net.open_sockets(), 1);
+    b.set_sync(true);
+    settle(&[&a, &b]);
+    assert_eq!(b.syncing.state(), SyncState::Connected);
+    assert!(b.syncing.jam_say(None, vec![1]));
+    a.rename("Music");
+    settle(&[&a, &b]);
+    assert_eq!(b.names(), ["Music"]);
 }
 
 #[test]

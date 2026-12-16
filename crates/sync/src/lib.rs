@@ -42,10 +42,10 @@ pub use syncing::{pair_side, ActiveProfile, InRoom, PairSide, PairingView, Profi
 /// nori's own sync server, used unless the settings name another.
 pub const NORI_SERVER: &str = "https://sync.norifm.com";
 
-/// The sync server the settings choose (`sync`, `sync_server`); None when sync is off.
+/// The sync server the settings choose; None when sync is off or its address is unusable.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
-    on.then(|| address.unwrap_or_else(|| NORI_SERVER.into()))
+    on.then(|| address.unwrap_or_else(|| NORI_SERVER.into())).filter(|server| wire::server_url(server).is_some())
 }
 
 /// Whether `text` is a pairing code a device shows ([`Syncing::pair_take`] takes it), as a link opened

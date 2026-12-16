@@ -1,4 +1,4 @@
-//! The sync server's frames, version 1 (the server project's PROTOCOL.md): what a member sends, what the
+//! The sync server's frames, version 2 (the server project's PROTOCOL.md): what a member sends, what the
 //! server answers, its close codes, and the address of a room. Integers are big-endian; times are µs
 //! since the Unix epoch on the server's clock.
 
@@ -6,7 +6,7 @@ use crate::keys::RoomName;
 use crate::room::{Refusal, Replaces, RoomKind};
 
 /// The protocol version this nori speaks.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// A frame a member sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub enum Up<'a> {
     /// Stores the blob only in place of what the member last saw.
     KeptSwap(&'a [u8; 32], Replaces, &'a [u8]),
     /// Deletes the copy and leaves the off marker.
-    KeptOff(&'a [u8; 32]),
+    KeptOff(&'a [u8; 32], [u8; 32]),
 }
 
 impl Up<'_> {
@@ -33,7 +33,7 @@ impl Up<'_> {
             Up::Time(_) => 0x03,
             Up::KeptGet => 0x04,
             Up::KeptSwap(..) => 0x07,
-            Up::KeptOff(_) => 0x08,
+            Up::KeptOff(..) => 0x08,
         }
     }
 
@@ -55,11 +55,17 @@ impl Up<'_> {
                         out.push(1);
                         out.extend_from_slice(hash);
                     }
-                    Replaces::Off => out.push(2),
+                    Replaces::Off(marker) => {
+                        out.push(2);
+                        out.extend_from_slice(marker);
+                    }
                 }
                 out.extend_from_slice(blob);
             }
-            Up::KeptOff(secret) => out.extend_from_slice(&secret[..]),
+            Up::KeptOff(secret, marker) => {
+                out.extend_from_slice(&secret[..]);
+                out.extend_from_slice(marker);
+            }
         }
         out
     }
@@ -89,6 +95,7 @@ pub enum Down {
     /// `t1` as sent, `t2` when the request arrived, `t3` when the answer left, µs.
     Time { t1: i64, t2: i64, t3: i64 },
     Kept(Option<Vec<u8>>),
+    Off([u8; 32]),
     /// A kept-copy swap or off went through.
     Done(Asked),
     Refused { asked: Asked, code: Code, retry_after_ms: u32 },
@@ -194,7 +201,11 @@ impl Down {
                 return match b.u8()? {
                     0 => b.end().map(|_| Down::Kept(None)),
                     1 => Ok(Down::Kept(Some(b.rest()))),
-                    _ => Err(Unreadable("a kept copy neither there nor not")),
+                    2 => {
+                        let marker = b.take()?;
+                        b.end().map(|_| Down::Off(marker))
+                    }
+                    _ => Err(Unreadable("unknown kept copy state")),
                 };
             }
             0x86 => Down::Done(Asked::of(b.u8()?).ok_or(Unreadable("done for no request"))?),
@@ -326,6 +337,7 @@ impl Down {
             Down::Left(m) => [&[0x82][..], &m.to_be_bytes()].concat(),
             Down::Message { from, alone, payload } => [&[0x83][..], &from.to_be_bytes(), &[*alone as u8], payload].concat(),
             Down::Time { t1, t2, t3 } => [&[0x84][..], &t1.to_be_bytes(), &t2.to_be_bytes(), &t3.to_be_bytes()].concat(),
+            Down::Off(marker) => [&[0x85, 2][..], marker].concat(),
             Down::Kept(None) => vec![0x85, 0],
             Down::Kept(Some(blob)) => [&[0x85, 1][..], blob].concat(),
             Down::Done(asked) => vec![0x86, tag_of(asked)],
@@ -355,10 +367,10 @@ pub(crate) fn read_up(frame: &[u8]) -> Up<'_> {
             match body[32] {
                 0 => Up::KeptSwap(secret, Replaces::Nothing, &body[33..]),
                 1 => Up::KeptSwap(secret, Replaces::Copy(body[33..65].try_into().expect("a hash")), &body[65..]),
-                _ => Up::KeptSwap(secret, Replaces::Off, &body[33..]),
+                _ => Up::KeptSwap(secret, Replaces::Off(body[33..65].try_into().expect("a marker")), &body[65..]),
             }
         }
-        0x08 => Up::KeptOff(body.try_into().expect("a secret")),
+        0x08 => Up::KeptOff(body[..32].try_into().expect("a secret"), body[32..].try_into().expect("a marker")),
         _ => panic!("no such frame"),
     }
 }
@@ -378,8 +390,8 @@ mod tests {
             (Up::KeptGet, vec![0x04]),
             (Up::KeptSwap(&secret, Replaces::Nothing, b"b"), [&[0x07][..], &secret, &[0], b"b"].concat()),
             (Up::KeptSwap(&secret, Replaces::Copy(hash), b"b"), [&[0x07][..], &secret, &[1], &hash, b"b"].concat()),
-            (Up::KeptSwap(&secret, Replaces::Off, b""), [&[0x07][..], &secret, &[2]].concat()),
-            (Up::KeptOff(&secret), [&[0x08][..], &secret].concat()),
+            (Up::KeptSwap(&secret, Replaces::Off(hash), b""), [&[0x07][..], &secret, &[2], &hash].concat()),
+            (Up::KeptOff(&secret, hash), [&[0x08][..], &secret, &hash].concat()),
         ];
         for (up, bytes) in cases {
             assert_eq!(up.encode(), bytes, "{up:?}");
@@ -391,7 +403,7 @@ mod tests {
     #[test]
     fn what_the_server_sends_reads_from_these_bytes() {
         let welcome = [
-            &[0x80, 1, 2, 0x00, 0x05][..],
+            &[0x80, 2, 2, 0x00, 0x05][..],
             &65_536u32.to_be_bytes(),
             &240u32.to_be_bytes(),
             &4_194_304u32.to_be_bytes(),
@@ -400,13 +412,14 @@ mod tests {
             &[0x00, 0x02, 0x00, 0x01, 0x00, 0x03],
         ]
         .concat();
-        let cases: [(Vec<u8>, Down); 9] = [
+        let cases: [(Vec<u8>, Down); 10] = [
             (welcome, Down::Welcome(Welcome { you: 5, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4_194_304, max_members: 2, closes_at: Some(1_700_000_000_000_000), members: vec![1, 3] })),
             (vec![0x81, 0x00, 0x07], Down::Joined(7)),
             (vec![0x82, 0xff, 0xff], Down::Left(65_535)),
             (vec![0x83, 0x00, 0x02, 0x01, b'o', b'k'], Down::Message { from: 2, alone: true, payload: b"ok".to_vec() }),
             ([&[0x84][..], &1i64.to_be_bytes(), &2i64.to_be_bytes(), &3i64.to_be_bytes()].concat(), Down::Time { t1: 1, t2: 2, t3: 3 }),
             (vec![0x85, 0x00], Down::Kept(None)),
+            ([&[0x85, 2][..], &[5; 32]].concat(), Down::Off([5; 32])),
             (vec![0x85, 0x01, b'b'], Down::Kept(Some(b"b".to_vec()))),
             (vec![0x86, 0x08], Down::Done(Asked::KeptOff)),
             (vec![0x87, 0x02, 0x0f, 0xa9, 0x00, 0x00, 0x03, 0xe8], Down::Refused { asked: Asked::SendTo, code: Code::TooFast, retry_after_ms: 1000 }),
@@ -415,7 +428,7 @@ mod tests {
             assert_eq!(Down::decode(&bytes), Ok(down.clone()), "{bytes:02x?}");
             assert_eq!(down.encode(), bytes, "the tests' server says it so");
         }
-        let group = [&[0x80, 1, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
+        let group = [&[0x80, 2, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
         assert!(matches!(Down::decode(&group), Ok(Down::Welcome(Welcome { closes_at: None, .. }))), "no closing time but a meeting room's");
     }
 
@@ -429,9 +442,9 @@ mod tests {
             (vec![0x83, 0x00, 0x01, 0x02], "to an unknown someone"),
             (vec![0x85, 0x00, b'x'], "nothing kept, with a blob"),
             (vec![0x86, 0x09], "done for an unknown request"),
-            ([&[0x80, 1, 4][..], &[0; 22]].concat(), "a welcome to an unknown kind of room"),
+            ([&[0x80, 2, 4][..], &[0; 22]].concat(), "a welcome to an unknown kind of room"),
             (vec![0x87, 0x01, 0x0f, 0x00, 0, 0, 0, 0], "an unknown refusal code"),
-            ([&[0x80, 2, 1][..], &[0; 22]].concat(), "a welcome of version 2"),
+            ([&[0x80, 3, 1][..], &[0; 22]].concat(), "a welcome of version 3"),
         ] {
             assert!(Down::decode(&bytes).is_err(), "{why}");
         }
@@ -461,14 +474,14 @@ mod tests {
     fn a_room_s_address_follows_the_server_s() {
         let room = RoomName::parse(&"A".repeat(43)).unwrap();
         let a = "A".repeat(43);
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=1&kind=group"));
-        assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=1&kind=meeting"));
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=1&kind=jam"));
-        assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=1&kind=group"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&kind=group"));
+        assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=2&kind=meeting"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&kind=jam"));
+        assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=2&kind=group"));
         for invalid in ["https://", "https:///path", "https://user:pass@example.org", "https://relay.example:invalid", "https://relay.example/path?x=1", "https://relay.example/#key", "https://relay.example/\\other", "https://relay.example/\r\nheader", "http://public.example"] {
             assert_eq!(room_url(invalid, &room, RoomKind::Group), None, "{invalid:?}");
         }
-        assert_eq!(room_url("http://[::1]:8080/nori/", &room, RoomKind::Group).unwrap(), format!("ws://[::1]:8080/nori/room/{a}?v=1&kind=group"));
+        assert_eq!(room_url("http://[::1]:8080/nori/", &room, RoomKind::Group).unwrap(), format!("ws://[::1]:8080/nori/room/{a}?v=2&kind=group"));
         assert_eq!(room_url("ftp://example.com", &room, RoomKind::Group), None);
     }
 }
