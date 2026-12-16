@@ -8391,6 +8391,7 @@ impl App {
             p.set_repeat(ui.get_repeat());
             p.set_volume(ui.get_volume());
             p.set_inspector(ui.get_inspector());
+            p.set_last_panel(ui.get_shown_panel());
             p.set_covers_rev(ui.get_covers_rev());
             p.set_devices_on(ui.get_devices_on());
             p.set_jam(ui.global::<crate::Jam>().get_strip());
@@ -14658,14 +14659,14 @@ pub(crate) mod tests {
     }
 
     /// However narrow the pill, its buttons stay in it and clear of the seek bar: the song's words go before
-    /// them, and lyrics and the queue go last, an open one never.
+    /// them, and last the devices, lyrics and the queue fold into one button for the panel shown last.
     #[test]
     fn the_pills_buttons_fit_however_narrow() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() },
         ))).unwrap();
         let mut seen = Vec::new();
-        for room in [440.0f32, 540.0, 620.0, 1200.0] {
+        for room in [376.0f32, 440.0, 540.0, 620.0, 1200.0] {
             for open in [Panel::None, Panel::Queue] {
                 let bar = pill();
                 bar.window().set_size(slint::LogicalSize::new(room, 64.0));
@@ -14694,9 +14695,55 @@ pub(crate) mod tests {
             }
         }
         let panels = |o: Panel| seen.iter().filter(|s| s.1 == o).map(|s| (s.0, s.2, s.3.len())).collect::<Vec<_>>();
-        // (room, the song's words shown, buttons shown): the words go first, then lyrics and the queue but an open one.
-        assert_eq!(panels(Panel::None), [(440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
-        assert_eq!(panels(Panel::Queue), [(440.0, false, 3), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+        // (room, the song's words shown, buttons shown): the words go first, then the three panels' buttons fold
+        // into one, open or not.
+        assert_eq!(panels(Panel::None), [(376.0, false, 2), (440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+        assert_eq!(panels(Panel::Queue), [(376.0, false, 2), (440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+    }
+
+    /// A pill too narrow for the devices', lyrics' and queue's buttons keeps one: it is named after the panel shown
+    /// last, opens it and closes whichever is open. The devices' panel, once remote control is off, gives way to
+    /// the queue.
+    #[test]
+    fn a_narrow_pill_keeps_one_button_for_the_last_panel() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() },
+        ))).unwrap();
+        // The narrowest pill: beside the sidebar in the narrowest window that docks it.
+        for (last, devices, name, opens) in [
+            (Panel::Lyrics, true, "Lyrics", Panel::Lyrics),
+            (Panel::Devices, true, "Devices", Panel::Devices),
+            (Panel::Queue, true, "Queue", Panel::Queue),
+            (Panel::Devices, false, "Queue", Panel::Queue),
+        ] {
+            let bar = pill();
+            bar.window().set_size(slint::LogicalSize::new(376.0, 64.0));
+            bar.set_room(376.0);
+            bar.set_has_song(true);
+            bar.set_devices_on(devices);
+            bar.set_last_panel(last);
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let seen = asked.clone();
+            bar.on_set_inspector(move |p| seen.borrow_mut().push(p));
+            bar.show().unwrap();
+            let settle = || {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+                slint::platform::update_timers_and_animations();
+            };
+            settle();
+            let shown = |label: &str| {
+                i_slint_backend_testing::ElementHandle::find_by_accessible_label(&bar, label).find(|e| e.is_valid() && e.computed_opacity() > 0.99)
+            };
+            let panels: Vec<_> = ["Devices", "Lyrics", "Queue"].into_iter().filter(|l| shown(l).is_some()).collect();
+            assert_eq!(panels, [name], "{last:?}, devices {devices}: one button");
+            let button = shown(name).unwrap();
+            let (p, size) = (button.absolute_position(), button.size());
+            press(bar.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+            bar.set_inspector(opens);
+            settle();
+            press(bar.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+            assert_eq!(*asked.borrow(), [opens, Panel::None], "{last:?}, devices {devices}: it opens the panel, then closes it");
+        }
     }
 
     #[test]
