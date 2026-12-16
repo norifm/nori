@@ -167,7 +167,7 @@ private fun SketchPart(part: Sketch) {
             }
         }
         is Sketch.Grid -> BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
-            val columns = if (LocalWide.current) ((maxWidth + GRID_GAP) / (GRID_MIN + GRID_GAP)).toInt().coerceAtLeast(2) else 2
+            val columns = ((maxWidth + GRID_GAP) / (albumMinimumWidth() + GRID_GAP)).toInt().coerceAtLeast(1)
             Column(verticalArrangement = Arrangement.spacedBy(GRID_GAP)) {
                 repeat(FILL / columns + 1) { r ->
                     Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) { repeat(columns) { c -> Card(part.art, Modifier.weight(1f), r * columns + c) } }

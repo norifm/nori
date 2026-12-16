@@ -493,7 +493,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
         val unmasked = remember { android.graphics.Rect() }
         LazyColumn(
             state = list,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = maxHeight / 2),
+            contentPadding = PaddingValues(start = PLAYER_GUTTER, end = PLAYER_GUTTER, top = 8.dp, bottom = maxHeight / 2),
             modifier = Modifier.remoteRestores()
                 .onGloballyPositioned { c ->
                     val b = c.boundsInWindow()
@@ -629,7 +629,7 @@ private fun LyricsHeader(vm: PlayerViewModel, actions: ActionsViewModel, song: d
     val menu = LocalPlayerMenu.current
     val seal by vm.seal.collectAsStateWithLifecycle()
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = PLAYER_GUTTER, end = PLAYER_GUTTER, top = 4.dp, bottom = 8.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         // The cover and the title go back to the artwork, as the song playing does in the queue; the seal and

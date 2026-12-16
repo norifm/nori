@@ -1,14 +1,8 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -86,9 +83,6 @@ private fun <T> Pick(value: T, options: List<T>, modifier: Modifier = Modifier, 
 /** Mix tiles' colours by mix id, kept across scrolling so a tile scrolled back into view does not ask the core again. */
 private val tileColours = android.util.LruCache<String, List<androidx.compose.ui.graphics.Color>>(64)
 
-/** Mix cards' dyed paper by mix and season, kept for the same reason. */
-private val cardColours = android.util.LruCache<Pair<String, Papers>, dev.nori.music.ffi.look.Palette>(64)
-
 private fun tileColours(id: String) =
     tileColours[id] ?: dev.nori.music.ffi.library.mixTileColours(id).map { androidx.compose.ui.graphics.Color(it.toInt()) }.also { tileColours.put(id, it) }
 
@@ -136,45 +130,63 @@ private fun MixArt(card: MixCard, size: androidx.compose.ui.unit.Dp) {
 
 private val MIX_COVERS_FADE = FadeTimes(inMs = stage.fadeMs.toFloat(), outMs = stage.fadeMs.toFloat(), under = true)
 
-private val MIX_CARD_WIDTH = 142.dp
-private val ART_FADE = androidx.compose.ui.graphics.Brush.verticalGradient(0.45f to androidx.compose.ui.graphics.Color.Black, 1f to androidx.compose.ui.graphics.Color.Transparent)
-private val MIX_CARD_HEIGHT = 166.dp
+private val MIX_CARD_WIDTH = 146.dp
 
-/**
- * A mix on Home: a portrait card on the season's paper dyed with the mix's colour, its art a square on
- * top running into that paper, and its name low on the paper, over the end of the fade, in the card's
- * own ink. [fill]: as wide as the cell it is in, the same proportions.
- */
+/** A mix has a record behind its sleeve, so it reads differently from a single album. */
 @Composable
-internal fun MixCardView(card: MixCard, papers: Papers, modifier: Modifier = Modifier, fill: Boolean = false, onClick: () -> Unit) {
-    if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { MixCardBody(card, papers, maxWidth, Modifier, onClick) }
-    else MixCardBody(card, papers, MIX_CARD_WIDTH, modifier, onClick)
+internal fun MixCardView(card: MixCard, modifier: Modifier = Modifier, fill: Boolean = false, onClick: () -> Unit) {
+    if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { MixCardBody(card, maxWidth, Modifier, onClick) }
+    else MixCardBody(card, MIX_CARD_WIDTH, modifier, onClick)
 }
 
 @Composable
-private fun MixCardBody(card: MixCard, papers: Papers, width: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
-    val dyed = remember(card.id, papers) {
-        cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
-    }
-    // The page of the mix opened from this card wears its first cover's colours (HeroPage), so the card
-    // fades into the same ones when they are known; until then, the mix's own dyed paper.
-    val tint = rememberCoverPalette(card.covers.firstOrNull())
-    val page = tint?.background ?: androidx.compose.ui.graphics.Color(dyed.page.toInt())
-    val ink = tint?.let { androidx.compose.ui.graphics.Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: androidx.compose.ui.graphics.Color(dyed.ink.toInt())
+private fun MixCardBody(card: MixCard, width: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
-    Box(modifier.size(width, width * (MIX_CARD_HEIGHT / MIX_CARD_WIDTH)).clip(TileShape).background(page).combinedClickable(onClick = onClick, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) })) {
-        // The art is rubbed out into the card's paper rather than painted over with it: a painted edge
-        // let the covers show through as a light line wherever it fell between pixels (an overscroll stretch).
-        Box(
-            Modifier.size(width)
-                .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                .drawWithContent { drawContent(); drawRect(ART_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) }
-                .background(seed),
-        ) { MixCovers(card.covers, width) }
+    val press = remember { MutableInteractionSource() }
+    val down by press.collectIsPressedAsState()
+    val reveal = androidx.compose.animation.core.animateFloatAsState(
+        if (down && !AppMotion.reduce) 1f else 0f, AppMotion.move(if (down) 90 else stage.moveMs), label = "record",
+    )
+    val sleeve = width * 0.74f
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)
+    Column(
+        modifier.width(width)
+            .combinedClickable(interactionSource = press, indication = null, onClick = onClick, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }),
+    ) {
+        Box(Modifier.size(width, sleeve)) {
+            Box(
+                Modifier.offset(x = width * 0.21f).size(sleeve)
+                    .graphicsLayer { translationX = size.width * 0.067f * reveal.value }
+                    .drawWithCache {
+                        val shine = Brush.linearGradient(
+                            0f to Color(0xff171619), 0.33f to Color(0xff08080a), 0.57f to Color(0xff38373c),
+                            0.72f to Color(0xff101012), 1f to Color(0xff242327),
+                        )
+                        val groove = Stroke(1f)
+                        onDrawBehind {
+                            drawCircle(shine)
+                            for (i in 0..5) drawCircle(Color.White.copy(alpha = 0.095f), size.width * (0.25f + 0.044f * i), style = groove)
+                            drawCircle(seed, size.width * 0.20f)
+                            drawCircle(ink.copy(alpha = 0.24f), size.width * 0.49f, style = groove)
+                        }
+                    },
+            )
+            Box(Modifier.size(sleeve).clip(shape).background(if (card.favourites) Color(0xfffaf3e6) else seed)) {
+                when {
+                    card.favourites -> Icon(
+                        Kanji.Sealed, null, Modifier.align(Alignment.Center).size(sleeve * 0.58f).graphicsLayer { rotationZ = -5f },
+                        tint = Color(0xffbd3b24),
+                    )
+                    card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.align(Alignment.Center).size(sleeve * 0.48f), tint = Color.White)
+                    else -> MixCovers(card.covers, sleeve)
+                }
+            }
+        }
         Text(
-            card.title, Modifier.align(Alignment.BottomStart).padding(start = 13.dp, end = 13.dp, bottom = 12.dp),
-            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)),
+            card.title, Modifier.padding(top = 8.dp),
+            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)),
             color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
@@ -185,9 +197,8 @@ private fun MixCardBody(card: MixCard, papers: Papers, width: androidx.compose.u
 fun MixTiles(vm: MixesViewModel = viewModel()) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val papers = LocalPapers.current
     LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(cards.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(cards, key = { it.id }) { c -> MixCardView(c, papers, itemMotion()) { nav.mix(c.id) } }
+        items(cards, key = { it.id }) { c -> MixCardView(c, itemMotion()) { nav.mix(c.id) } }
     }
 }
 
@@ -369,15 +380,37 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
 fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
     val history by vm.entries.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    LargeTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.HISTORY)) {
+        GlyphButton(Iconoir.StatsUpSquare, say.listeningStats, onClick = nav::stats)
+        if ((history as? dev.nori.music.app.vm.Load.Ready)?.data?.isNotEmpty() == true) {
+            val clear: () -> Unit = { vm.clear() }
+            MoreButton(listOf(say.clearHistory to clear))
+        }
+    }
     LoadBox(history, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { entries ->
         val rows = rememberSongListState(actions)
         val list = rememberLazyListState()
         LaunchedEffect(list, entries.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= entries.size - 30 }.collect { if (it) vm.loadMore() } }
         val songs = rememberSealed(remember(entries) { entries.map { it.song } }, actions)
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val clock = remember(context) { android.text.format.DateFormat.getTimeFormat(context) }
+        val date = remember(context) { android.text.format.DateFormat.getMediumDateFormat(context) }
+        val zone = remember { java.time.ZoneId.systemDefault() }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            item { Row(Modifier.padding(horizontal = 8.dp)) { TextAction(say.listeningStats, nav::stats); TextAction(say.clearHistory, vm::clear) } }
-            if (entries.isEmpty()) item { Text(noteText(Note.NO_HISTORY), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h")
+            if (entries.isEmpty()) item { EmptyNote(Note.NO_HISTORY) }
+            songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "h",
+                stamp = { i ->
+                    val start = entries[i].startedMs
+                    val previous = entries.getOrNull(i - 1)?.startedMs
+                    val newDay = remember(start, previous, zone) {
+                        fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+                        previous == null || day(start) != day(previous)
+                    }
+                    if (newDay) Caption(remember(start, date) { date.format(java.util.Date(start)) },
+                        Modifier.padding(start = Space.gutter, top = 14.dp, bottom = 4.dp))
+                    remember(start, clock) { clock.format(java.util.Date(start)) }
+                },
+            )
         }
     }
 }
@@ -406,8 +439,8 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
             val (music, activity) = remember(page) {
                 page.tiles.partition { it.kind == StatKind.SONGS || it.kind == StatKind.ARTISTS || it.kind == StatKind.ALBUMS }
             }
-            val covers = remember(page) {
-                st.topSongs.mapNotNull { it.song.coverArt }.distinct().take(3).mapNotNull { vm.cover(it, CoverSize.CARD) }
+            val cover = remember(page) {
+                st.topSongs.firstNotNullOfOrNull { vm.cover(it.song.coverArt, CoverSize.CARD) }
             }
             val scheme = MaterialTheme.colorScheme
             val words = say
@@ -416,16 +449,20 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.section),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.row),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (cover != null) BoxWithConstraints(Modifier.weight(0.42f, fill = false)) {
+                        val side = minOf(maxWidth, 156.dp)
+                        Box(Modifier.size(side).clip(CardShape)) { BlendedCover(cover, side, scheme.background) }
+                    }
+                    Column(Modifier.weight(0.58f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            plays, style = MaterialTheme.typography.headlineMedium,
+                            plays, style = titled(MaterialTheme.typography.headlineMedium),
                             autoSize = TextAutoSize.StepBased(20.sp, 30.sp), maxLines = 2,
                         )
                         if (!fromServer) Text(say.statsTime(page), style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(2.dp))
-                        if (covers.isEmpty()) {
+                        if (cover == null) {
                             Text(
                                 music.joinToString("  ·  ") { words.statsCount(it) },
                                 style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
@@ -434,7 +471,6 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                             Text(say.statsCount(it), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
                         }
                     }
-                    if (covers.isNotEmpty()) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TopCovers(covers) }
                 }
                 Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
                 Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
@@ -469,31 +505,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
 /** Let long translated labels scroll instead of squeezing the four time ranges. */
 @Composable
 private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).selectableGroup().remoteRestores(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            StatsPeriod.entries.forEach { item ->
-                val selected = item == period
-                val press = remember { MutableInteractionSource() }
-                Box(
-                    Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
-                        .selectable(selected, interactionSource = press, indication = null, role = Role.Tab) { choose(item) }
-                        .height(ACTION_SIDE).widthIn(min = ACTION_SIDE),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        say.statsPeriod(item), Modifier.padding(horizontal = 4.dp), maxLines = 1,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                    )
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(28.dp, 3.dp).background(scheme.primary, PillShape))
-                }
-            }
-        }
-    }
+    SectionStrip(StatsPeriod.entries.map(say::statsPeriod), period.ordinal) { choose(StatsPeriod.entries[it]) }
 }
 
 @Composable
@@ -502,25 +514,6 @@ private fun ServerNote(note: String) {
         note, Modifier.padding(horizontal = Space.gutter).padding(top = Space.row),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-}
-
-/** Keep the most-played sleeve in front, with an edge of page showing between covers. */
-@Composable
-private fun TopCovers(urls: List<String>) {
-    val paper = MaterialTheme.colorScheme.background
-    BoxWithConstraints(Modifier.widthIn(max = 172.dp).fillMaxWidth()) {
-        val step = maxWidth * 0.13f
-        val side = maxWidth - step * urls.lastIndex - Space.tight * 2
-        Box(Modifier.fillMaxWidth().height(side + Space.section), contentAlignment = Alignment.CenterStart) {
-            for (i in urls.indices.reversed()) {
-                val tilt = (i - urls.lastIndex / 2f) * 11f
-                Box(Modifier.padding(start = Space.tight + step * i).graphicsLayer { rotationZ = tilt }
-                    .border(2.dp, paper, CardShape)) {
-                    Cover(urls[i], side, radius = Radius.card)
-                }
-            }
-        }
-    }
 }
 
 private val HOUR_TICKS = listOf(0, 6, 12, 18, 23)

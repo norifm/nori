@@ -65,6 +65,9 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
 
     /** Just the key, so a list can highlight its playing row without observing the whole player. */
     val currentKey: StateFlow<dev.nori.music.ffi.model.ItemKey?> = state.map { it.current?.key }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val currentAlbum = state.map { s ->
+        s.current?.let { song -> song.albumId?.takeIf { it.isNotBlank() }?.let { dev.nori.music.ffi.model.ItemKey(song.source, it) } }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
      * Whether the queue is the one [page] started (nori-queue `playlist_from`): its Play or Shuffle, or a

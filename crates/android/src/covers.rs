@@ -108,7 +108,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         reconfigure: env.get_method_id(&bitmap, "reconfigure", "(IILandroid/graphics/Bitmap$Config;)V")?,
         allocation: env.get_method_id(&bitmap, "getAllocationByteCount", "()I")?,
         recycle: env.get_method_id(&bitmap, "recycle", "()V")?,
-        done: env.get_method_id(&waiter, "done", "(Landroid/graphics/Bitmap;I)V")?,
+        done: env.get_method_id(&waiter, "done", "(Landroid/graphics/Bitmap;IF)V")?,
         bitmap: env.new_global_ref(&bitmap)?,
         argb,
         rgb565,
@@ -120,6 +120,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
 #[derive(Clone)]
 struct Drawn {
     bitmap: GlobalRef,
+    softness: f32,
     bytes: usize,
 }
 
@@ -167,16 +168,17 @@ impl Paint for Bitmaps {
         let small = opaque && self.rgb565;
         let (config, pixel) = if small { (&java.rgb565, 2) } else { (&java.argb, 4) };
         let mut scratch = self.idle.lock().pop().unwrap_or_default();
+        let mut softness = 0.0;
         let drawn = env.with_local_frame(4, |env| -> Result<GlobalRef, Fail> {
             let (w, h) = (w as jint, h as jint);
             if !self.hardware {
                 let b = create(env, java, w, h, config)?;
-                draw(env, decoder, &mut scratch.rgba, bytes, &b, false)?;
+                softness = draw(env, decoder, &mut scratch.rgba, bytes, &b, false)?;
                 has_alpha(env, java, &b, !opaque)?;
                 return Ok(env.new_global_ref(b)?);
             }
             let b = scratch.bitmap(env, java, w, h, config, pixel)?;
-            draw(env, decoder, &mut scratch.rgba, bytes, b.as_obj(), false)?;
+            softness = draw(env, decoder, &mut scratch.rgba, bytes, b.as_obj(), false)?;
             has_alpha(env, java, b.as_obj(), !opaque)?;
             let args = [JValue::Object(java.hardware.as_obj()).as_jni(), JValue::Bool(0).as_jni()];
             // SAFETY: `copy` is Bitmap's `(Bitmap.Config, boolean) -> Bitmap`, called on a Bitmap with those arguments.
@@ -196,7 +198,7 @@ impl Paint for Bitmaps {
         self.idle.lock().push(scratch);
         let bytes = w * h * pixel;
         match drawn {
-            Ok(bitmap) => Ok(Drawn { bitmap, bytes }),
+            Ok(bitmap) => Ok(Drawn { bitmap, bytes, softness }),
             Err(Fail::Decode(e)) => Err(e),
             Err(Fail::Java) => Err(DecodeError::Target),
         }
@@ -294,7 +296,7 @@ fn pack_565(rgba: &[u8], width: usize, height: usize, out: &mut [u8], stride: us
 
 /// Decodes `bytes` to fill `bitmap` (`idct`: `Decoder::set_idct_scaling`). RGB_565 goes through `rgba`.
 #[allow(clippy::ptr_arg, reason = "the Android build resizes `rgba`")]
-fn draw(env: &JNIEnv, decoder: &mut Decoder, rgba: &mut Vec<u8>, bytes: &[u8], bitmap: &JObject, idct: bool) -> Result<(), Fail> {
+fn draw(env: &JNIEnv, decoder: &mut Decoder, rgba: &mut Vec<u8>, bytes: &[u8], bitmap: &JObject, idct: bool) -> Result<f32, Fail> {
     #[cfg(target_os = "android")]
     {
         let Some(mut b) = crate::look::bitmap::Locked::new_or_565(env, bitmap) else { return Err(Fail::Decode(DecodeError::Target)) };
@@ -305,9 +307,10 @@ fn draw(env: &JNIEnv, decoder: &mut Decoder, rgba: &mut Vec<u8>, bytes: &[u8], b
             rgba.resize(width * height * 4, 0);
             decoder.decode_into(bytes, Target { px: rgba, width, height, stride: width * 4 }, Alpha::Premultiplied).map_err(Fail::Decode)?;
             pack_565(rgba, width, height, b.pixels_mut(), stride);
-            Ok(())
+            Ok(nori_look::artwork::premultiplied_softness(rgba, width, height, width * 4))
         } else {
-            decoder.decode_into(bytes, Target { px: b.pixels_mut(), width, height, stride }, Alpha::Premultiplied).map_err(Fail::Decode)
+            decoder.decode_into(bytes, Target { px: b.pixels_mut(), width, height, stride }, Alpha::Premultiplied).map_err(Fail::Decode)?;
+            Ok(nori_look::artwork::premultiplied_softness(b.pixels_mut(), width, height, stride))
         }
     }
     #[cfg(not(target_os = "android"))]
@@ -336,8 +339,9 @@ fn deliver(waiter: &GlobalRef, r: Result<Drawn, nori_covers::Error>, shown: Show
         (Ok(d), Shown::Own) => (d.bitmap.as_obj(), OK),
         (Err(e), _) => (&null, code(e)),
     };
-    let args = [JValue::Object(bitmap).as_jni(), JValue::Int(status).as_jni()];
-    // SAFETY: `done` is `CoverPixels.Waiter`'s `(Bitmap, int) -> void`, and `waiter` implements it.
+    let softness = r.as_ref().map_or(0.0, |p| p.softness);
+    let args = [JValue::Object(bitmap).as_jni(), JValue::Int(status).as_jni(), JValue::Float(softness).as_jni()];
+    // SAFETY: `done` is `CoverPixels.Waiter`'s `(Bitmap, int, float) -> void`, and `waiter` implements it.
     let _ = unsafe { env.call_method_unchecked(waiter.as_obj(), java.done, ReturnType::Primitive(Primitive::Void), &args) };
     cleared(&mut env);
 }
@@ -621,7 +625,7 @@ fn decode_kept(env: &mut JNIEnv, path: &JString, bitmap: &JObject, idct: jboolea
             return UNREADABLE;
         }
         match draw(env, &mut kept.decoder, &mut kept.rgba, &kept.bytes, bitmap, idct != 0) {
-            Ok(()) => OK,
+            Ok(_) => OK,
             Err(Fail::Decode(DecodeError::Unknown)) => UNKNOWN,
             Err(Fail::Decode(DecodeError::Target)) | Err(Fail::Java) => BAD_BITMAP,
             Err(Fail::Decode(_)) => BROKEN,

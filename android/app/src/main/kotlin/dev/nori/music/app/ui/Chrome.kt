@@ -83,7 +83,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
@@ -607,7 +609,11 @@ private fun TabButton(tab: Tab, selected: Boolean, chrome: ChromeColours, modifi
         modifier.clip(PillShape)
             .focusShown(press, chrome.quiet)
             .clickable(interactionSource = press, indication = null, onClick = onClick)
-            .semantics { contentDescription = tab.label },
+            .semantics {
+                contentDescription = tab.label
+                role = androidx.compose.ui.semantics.Role.Tab
+                this.selected = selected
+            },
         Alignment.Center,
     ) {
         Icon(tab.icon, null, Modifier.size(21.dp).graphicsLayer { rotationZ = turn() }, tint = colour)

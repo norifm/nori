@@ -32,6 +32,8 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -135,9 +137,9 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Ra
 }
 
 @Composable
-private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp, plate: Boolean, standIns: List<String?>) {
+private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp, plate: Boolean, standIns: List<String?>, picture: CoverImage? = null) {
     val px = with(LocalDensity.current) { size.roundToPx() }
-    val cover = rememberCover(url, px, px, standIns)
+    val cover = picture ?: rememberCover(url, px, px, standIns)
     // Sized by its layout: asked for from layout, where the size is known, rather than through a state
     // that would compose every such cover a second time. The last size is kept for the next address.
     val measured = remember { IntArray(2) }
@@ -501,7 +503,8 @@ fun SongRow(
             Column(Modifier.weight(1f).padding(start = if (number != null) 14.dp else 12.dp, end = 8.dp)) {
                 // With no second line (an album's own tracks) the cloud leads the title rather than standing alone under it.
                 RemoteLine(
-                    say.title(song.title), song.isExternal && line.isEmpty(), MaterialTheme.typography.bodyLarge,
+                    say.title(song.title), song.isExternal && line.isEmpty(),
+                    MaterialTheme.typography.bodyLarge.copy(fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Medium),
                     color = if (playing) scheme.primary else scheme.onSurface,
                 )
                 // Worked out by the core when the song was read (`fmt::song_line`), not per row.
@@ -551,7 +554,7 @@ fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.grap
     val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val advancing by player.advancing.collectAsStateWithLifecycle()
     // On an e-ink screen they stand still: every frame there is paid for.
-    val moving = advancing && !LocalEinkScreen.current
+    val moving = advancing && !LocalEinkScreen.current && !AppMotion.reduce
     val phase = remember { androidx.compose.runtime.mutableFloatStateOf(barsClock()) }
     val seen = seen()
     val drawing = remember { BarsDrawing() }
@@ -713,6 +716,8 @@ fun LazyListScope.songRows(
     pageWhole: Boolean = false,
     /** What the row at a place in [songs] offers to change, shown in its menu: a playlist's own rows. */
     edits: ((Int) -> dev.nori.music.app.vm.RowEdits?)? = null,
+    /** History dates and times are formatted only for visible plays. */
+    stamp: (@Composable (Int) -> String)? = null,
 ) {
     val (onRight, onLeft) = actions.swipes
     val (playingKey, downloaded, selected, menu, rowMenu) = list
@@ -738,6 +743,8 @@ fun LazyListScope.songRows(
         val sheet = LocalPlayerSheet.current
         val modifier = if (moving) itemMotion() else Modifier
         val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
+        val time = stamp?.invoke(at)
+        val line = lines?.getOrNull(k) ?: s.line
         SongRow(
             s, if (numbered) null else remember(s) { cover(s) },
             onClick = { if (actions.tap(songs, at, from, playing = playing, stream = stream)) sheet.open() }, onMenu = opened,
@@ -745,7 +752,7 @@ fun LazyListScope.songRows(
             number = if (numbered) s.track.toInt() else null, playing = playing, downloaded = key in downloaded,
             selected = key in selected, onLongClick = opened,
             swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
-            line = lines?.getOrNull(k) ?: s.line, pageWhole = pageWhole,
+            line = if (time == null) line else if (line.isBlank()) time else "$time · $line", pageWhole = pageWhole,
         )
     }
 }
@@ -799,18 +806,25 @@ private object SwipeActs {
 @OptIn(ExperimentalFoundationApi::class)
 fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
-    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true,
+    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true, year: UInt? = null, current: Boolean = false,
 ) {
     Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
-        if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
+        if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = if (LocalWide.current) Radius.card else 8.dp, mark = mark)
         else Cover(coverUrl, size, radius = Radius.card, mark = mark)
-        RemoteLine(
-            title, remote && subtitle.isBlank(), color = Color.Unspecified,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (current) AlbumBars()
+            RemoteLine(
+                title, remote && subtitle.isBlank(), color = if (current) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            )
+        }
         // A line high even when empty, so a shelf keeps its height while cards scroll in.
-        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp))
+        val caption = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp)
+        if (year == null) RemoteLine(subtitle, remote, caption)
+        else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RemoteLine(subtitle, remote, caption, Modifier.weight(1f).padding(end = 6.dp))
+            Text(year.toString(), style = caption.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -850,22 +864,32 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
         // Always two, so a shelf keeps its height while longer names scroll in.
         RemoteLine(
             name, remote && subtitle.isBlank(), minLines = 2, maxLines = 2, color = Color.Unspecified,
-            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), modifier = Modifier.padding(top = 7.dp),
+            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(top = 8.dp),
         )
         RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
     }
 }
 
+/** One subscription per shelf or grid, independent of the playback clock. */
+@Composable
+internal fun currentAlbumKey(): ItemKey? {
+    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    return player.currentAlbum.collectAsStateWithLifecycle().value
+}
+
+@Composable
+internal fun AlbumBars() = PlayingBars(MaterialTheme.colorScheme.primary, Modifier.padding(end = 6.dp).size(13.dp))
+
 /** A long press opens its menu, unless [menu] is off (a downloaded album plays from the phone). */
 @Composable
-fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true) {
+fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Boolean = false, menu: Boolean = true, enabled: Boolean = true, catalog: Boolean = false, current: Boolean = false) {
     val open = LocalCardMenu.current
     CoverCard(
         album.name,
-        album.subtitle,
+        if (catalog) album.artist else album.subtitle,
         coverUrl, size, onClick, modifier, fill, remote = album.isExternal,
         onLongClick = if (menu) { { open(dev.nori.music.app.vm.CardItem.OfAlbum(album)) } } else null,
-        mark = album.source, enabled = enabled,
+        mark = album.source, enabled = enabled, current = current, year = album.year.takeIf { catalog && LocalWide.current && it > 0u },
     )
 }
 
@@ -1013,7 +1037,7 @@ fun prefetchCovers(context: android.content.Context, urls: List<String?>) {
  * is still the minimum, past its sides), and inset so its glyph ends at the gutter, where the list's head
  * and hairline do.
  */
-private val MENU_BUTTON = 32.dp
+private val MENU_BUTTON = 40.dp
 private val MENU_GLYPH = 20.dp
 private val MENU_INSET = Space.gutter - (MENU_BUTTON - MENU_GLYPH) / 2
 
@@ -1035,6 +1059,30 @@ internal fun Modifier.secondaryClick(menu: (() -> Unit)?): Modifier = if (menu =
                 event.changes.forEach { it.consume() }
                 menu()
             }
+        }
+    }
+}
+
+
+/** The title sets the height. Keep the sleeve flush with the leading edge even in RTL. */
+@Composable
+internal fun BoxScope.BlendedCover(url: String?, artWidth: Dp, paper: Color) {
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val cover = rememberCover(url, 0)
+    val spread = cover.softness
+    val fade = remember(paper, rtl, spread) {
+        val stops = arrayOf(
+            0f to 0f, 0.24f to (0.06f * spread), 0.48f to (0.32f * spread),
+            0.64f to (0.18f + 0.40f * spread), 0.88f to (0.86f + 0.05f * spread), 1f to 1f,
+        )
+        androidx.compose.ui.graphics.Brush.horizontalGradient(
+            *stops.map { (x, alpha) -> (if (rtl) 1f - x else x) to paper.copy(alpha = alpha) }.sortedBy { it.first }.toTypedArray(),
+        )
+    }
+    Box(Modifier.matchParentSize()) {
+        Box(Modifier.width(artWidth).fillMaxHeight()) {
+            CoverPicture(url, 0.dp, Modifier.matchParentSize(), 0.dp, true, emptyList(), cover)
+            Box(Modifier.matchParentSize().background(fade))
         }
     }
 }

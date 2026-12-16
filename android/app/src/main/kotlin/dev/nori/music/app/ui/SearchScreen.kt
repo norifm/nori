@@ -8,11 +8,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -58,7 +60,10 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
     val taps = searchFocusKey()
     val opened = remember { taps }
     Column {
-        LargeTitle(say.search)
+        // Keep the search field and results above the keyboard once the query gives this page a title.
+        androidx.compose.animation.AnimatedVisibility(ui.query.isBlank(), enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+            LargeTitle(say.search)
+        }
         SearchField(
             ui.query, vm::setQuery, say.searchHint,
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp), testTag = "search", autofocus = taps != opened,
@@ -70,24 +75,21 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         }
 
         if (ui.kinds.isNotEmpty()) {
-            val chips = rememberLazyListState()
-            // A shelf heading can select a chip outside the visible part of the row.
-            LaunchedEffect(ui.kind, ui.kinds) {
-                val index = ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0
-                val info = chips.layoutInfo
-                val visible = info.visibleItemsInfo.any { it.index == index && it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
-                if (!visible) {
-                    if (AppMotion.reduce) chips.scrollToItem(index) else chips.animateScrollToItem(index)
-                }
-            }
-            LazyRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search-kinds").remoteRestores(), chips,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.gutter),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
-                items(ui.kinds, key = { it.name }) { k -> Chip(say.searchKind(k), ui.kind == k, itemMotion()) { vm.pick(k) } }
-            }
+            val result = ui.answer.results
+            SectionStrip(
+                listOf(say.searchAll) + ui.kinds.map(say::searchKind),
+                ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0,
+                Modifier.padding(top = 6.dp).testTag("search-kinds"),
+                count = { index ->
+                    when (ui.kinds.getOrNull(index - 1)) {
+                        SearchKind.SONGS -> result?.songs?.size
+                        SearchKind.ALBUMS -> result?.albums?.size
+                        SearchKind.ARTISTS -> result?.artists?.size
+                        SearchKind.PLAYLISTS -> result?.playlists?.size
+                        null -> null
+                    }
+                },
+            ) { vm.pick(ui.kinds.getOrNull(it - 1)) }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.
         androidx.activity.compose.BackHandler(ui.kind != null) { vm.pick(null) }
@@ -118,10 +120,28 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                         }
                     }
                 }
-                if (browse.decades.isNotEmpty()) item(key = "decades") {
-                    SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
-                    LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(browse.decades, key = { it.start.toInt() }) { d -> Chip(remember(d.start) { say.decade(d.start.toInt()) }, selected = true) { nav.decade(d.start.toInt()) } }
+                if (browse.decades.isNotEmpty()) {
+                    item(key = "decades") {
+                        SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
+                    }
+                    val largest = browse.decades.maxOf { it.songCount }.toFloat().coerceAtLeast(1f)
+                    items(browse.decades.chunked(2), key = { "decade-" + it.first().start }) { pair ->
+                        Row(Modifier.padding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            for (d in pair) Column(
+                                Modifier.weight(1f).clip(TileShape).clickable { nav.decade(d.start.toInt()) }.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(remember(d.start) { say.decade(d.start.toInt()) }, Modifier.weight(1f),
+                                        style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp)), maxLines = 1)
+                                    Text(d.songCount.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Box(Modifier.fillMaxWidth().height(4.dp).clip(PillShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))) {
+                                    Box(Modifier.fillMaxWidth(d.songCount.toFloat() / largest).fillMaxHeight().background(MaterialTheme.colorScheme.primary, PillShape))
+                                }
+                            }
+                            if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -173,10 +193,7 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
         }
         layout.top?.let { t ->
             item(key = "top") {
-                Column(itemMotion()) {
-                    SectionTitle(say.topResult, first = true)
-                    TopResultCard(t, r, vm, actions, play, cloud)
-                }
+                Column(itemMotion().padding(top = 12.dp)) { TopResultCard(t, r, vm, actions, play, cloud) }
             }
         }
         layout.sections.forEachIndexed { index, section ->
@@ -209,13 +226,12 @@ private fun <T> SearchShelf(cards: List<T>, key: (T) -> String, card: @Composabl
     ) { items(cards, key = key, itemContent = card) }
 }
 
-/** A kind picked whole, as a grid under the chips: artists three across, the rest two. */
+/** Use the same sleeve sizes as Library when opening all matches of one kind. */
 @Composable
 private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cloud: CloudResults) {
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    val artists = kind == SearchKind.ARTISTS
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
+        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(albumMinimumWidth()), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.gutter, end = Space.gutter, top = 12.dp, bottom = Space.gutter + LocalChromeInset.current),
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
     ) {
@@ -232,7 +248,7 @@ private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cl
 }
 
 /**
- * The search's top result, as Home's Continue card: raised paper, the cover running into it, what it is in
+ * The top result has the kind in
  * small capitals, its name in Literata, its line and Play. A tap opens it (a song plays).
  */
 @Composable
@@ -259,44 +275,35 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
     }
     val scheme = MaterialTheme.colorScheme
     val enabled = cloud.enabled(top.remote)
-    val page = scheme.surfaceContainerHigh
     val ink = scheme.onSurface
     val url = vm.cover(top.cover, CoverSize.CARD)
-    Box(
-        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).height(TOP_HEIGHT).then(cloud.style(top.remote)).clip(TileShape).background(page)
+    val paper = scheme.surfaceContainer
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = Space.gutter).then(cloud.style(top.remote)).clip(TileShape).background(paper)
             .secondaryClick(hold.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = top.open, onLongClick = hold).testTag("search-top"),
     ) {
-        Row {
-            Box(Modifier.size(TOP_HEIGHT)) {
-                Cover(url, TOP_HEIGHT, radius = 0.dp, plate = false)
-                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(0.55f to androidx.compose.ui.graphics.Color.Transparent, 1f to page)))
+        val artWidth = minOf(maxWidth * 0.34f, 116.dp)
+        BlendedCover(url, artWidth, paper)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = artWidth).padding(start = artWidth + 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
+                Text(
+                    remember(t.kind) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                    color = ink.copy(alpha = 0.65f),
+                )
+                RemoteLine(
+                    top.name, top.remote && top.line.isBlank(), modifier = Modifier.padding(vertical = 2.dp),
+                    style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 23.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                    color = ink, maxLines = 2,
+                )
+                if (top.line.isNotBlank()) RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.7f))
             }
-            Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
-                Column {
-                    Text(
-                        remember(t.kind) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
-                        color = ink.copy(alpha = 0.65f),
-                    )
-                    RemoteLine(
-                        top.name, top.remote && top.line.isBlank(), modifier = Modifier.padding(top = 6.dp),
-                        style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                        color = ink, maxLines = 2,
-                    )
-                    RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
-                }
-                Row(
-                    Modifier.height(38.dp).clip(PillShape).background(ink).clickable(enabled = enabled, onClick = top.playIt).padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    androidx.compose.material3.Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
-                    Text(say.play, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), color = page)
-                }
-            }
+            GlyphButton(Iconoir.PlaySolid, say.play, enabled = enabled, iconSize = 28.dp, onClick = top.playIt)
         }
     }
 }
-
-private val TOP_HEIGHT = 178.dp
 
 private val GRAY = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(0f) })
 
@@ -350,17 +357,14 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
 @Composable
 private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, onClick: () -> Unit, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
-    androidx.compose.material3.Surface(onClick, modifier.height(GENRE_TILE), shape = TileShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface, border = hairlineBorder()) {
+    androidx.compose.material3.Surface(onClick, modifier.height(GENRE_TILE), shape = TileShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface) {
         androidx.compose.foundation.layout.Box {
-            androidx.compose.foundation.layout.Box(
-                Modifier.align(Alignment.CenterEnd).size(GENRE_TILE)
-                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                    .drawWithContent { drawContent(); drawRect(COVER_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) },
-            ) { Cover(cover, GENRE_TILE, radius = 0.dp) }
-            Column(Modifier.align(Alignment.CenterStart).padding(start = 14.dp, end = GENRE_TILE / 2)) {
+            val artWidth = if (cover != null) 60.dp else 0.dp
+            if (cover != null) BlendedCover(cover, artWidth, scheme.surfaceContainer)
+            Column(Modifier.align(Alignment.CenterStart).padding(start = if (cover != null) artWidth + 4.dp else 14.dp, end = 10.dp)) {
                 Text(
-                    g.name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    g.name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(remember(g.songCount) { say.songs(g.songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }
@@ -368,8 +372,7 @@ private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, o
     }
 }
 
-private val GENRE_TILE = 72.dp
-private val COVER_FADE = androidx.compose.ui.graphics.Brush.horizontalGradient(0f to androidx.compose.ui.graphics.Color.Transparent, 0.75f to androidx.compose.ui.graphics.Color.Black)
+private val GENRE_TILE = 80.dp
 
 /** A recent search: tapped, it searches again; swiped either way, it is forgotten. */
 /** [first]: right under its header, as a shelf's cards sit under theirs, without the room between rows above it. */

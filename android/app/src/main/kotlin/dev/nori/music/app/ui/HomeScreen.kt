@@ -1,6 +1,5 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.zIndex
@@ -39,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.width
@@ -99,24 +97,10 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             // Library, and which rows this page has in Settings, Appearance.
             item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
             if (ui.filters.isNotEmpty()) item(key = "filters") {
-                val strip = rememberLazyListState()
-                val active = ui.filters.indexOf(ui.selected) + 1
-                LaunchedEffect(active) {
-                    val layout = strip.layoutInfo
-                    val item = layout.visibleItemsInfo.firstOrNull { it.index == active }
-                    if (item == null) strip.animateScrollToItem(active)
-                    else {
-                        val overflow = item.offset + item.size - (layout.viewportEndOffset - layout.afterContentPadding)
-                        if (item.offset < 0) strip.animateScrollBy(item.offset.toFloat())
-                        else if (overflow > 0) strip.animateScrollBy(overflow.toFloat())
-                    }
-                }
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), strip, contentPadding = edgePadding(horizontal = Space.gutter, vertical = 8.dp)) {
-                    items(ui.filters.size + 1) { i ->
-                        val filter = ui.filters.getOrNull(i - 1)
-                        Chip(filter?.label ?: say.searchAll, i == active) { vm.select(filter) }
-                    }
-                }
+                SectionStrip(
+                    listOf(say.searchAll) + ui.filters.map { it.label }, ui.filters.indexOf(ui.selected) + 1,
+                    Modifier.bleedsToEdges().padding(top = 4.dp),
+                ) { vm.select(ui.filters.getOrNull(it - 1)) }
             }
             ui.filterError?.let { message ->
                 item(key = "filter-error") { Text(message, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -376,10 +360,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
     }
 }
 
-/** Albums as two rows of small tiles to go back to: the cover on the tile's plate, its name and line beside it. */
+/** Albums as two rows of small tiles to go back to: the cover, its name and line beside it. */
 private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: String, albums: List<Album>, vm: HomeViewModel, route: String, first: Boolean = false) {
     item(key = route, contentType = "tiles") {
         val nav = LocalNav.current
+        val playing = currentAlbumKey()
         val open = LocalCardMenu.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first)
@@ -392,16 +377,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
             ) {
                 gridItems(albums, key = { it.rowKey }, contentType = { "album-tile" }) { a ->
                     Row(
-                        Modifier.width(220.dp).height(TILE).clip(TILE_SHAPE)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .border(hairlineBorder(), TILE_SHAPE)
+                        Modifier.width(212.dp).height(TILE).clip(TILE_SHAPE)
                             .combinedClickable(onClick = { nav.album(a.id, a) }, onLongClick = { open(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     ) {
-                        // The tile's corners are its cover's and the inset round it.
-                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD), radius = Radius.cover, mark = a.source)
+                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - 6.dp, radius = Radius.cover, mark = a.source)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+                            val current = playing != null && a.source == playing.source && a.id == playing.id
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                if (current) AlbumBars()
+                                RemoteLine(
+                                    a.name, a.isExternal && a.subtitle.isBlank(), color = if (current) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Unspecified,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                )
+                            }
                             RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
                         }
                     }
@@ -415,9 +404,8 @@ private const val SONGS_PER_COLUMN = 3
 /** How much of the next column of songs shows at the edge, and the widest a column grows. */
 private val COLUMN_PEEK = 50.dp
 private val COLUMN_MAX = 420.dp
-private val TILE = 60.dp
-private val TILE_PAD = 8.dp
-private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover + TILE_PAD)
+private val TILE = 56.dp
+private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)
 
 /** An album, playlist or song print on a shelf. */
 internal val PRINT = 136.dp
@@ -428,54 +416,44 @@ internal const val MIXES_ROW = "mixes"
 /** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
 private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty()
 
-/**
- * The queue another device or app left on the server, offered at the top of Home the way Spotify offers
- * to carry on here: a card on the paper dyed with the song's cover, the song, where it stands, Resume and
- * dismiss.
- */
+/** Resume the queue another device left on the server. */
 @Composable
 private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions: ActionsViewModel, onPlay: () -> Unit, onDismiss: () -> Unit) {
     val song = offer.songs.getOrNull(offer.index.toInt()) ?: return
     val url = actions.cover(song.coverArt, CoverSize.CARD)
-    val papers = LocalPapers.current
-    val look = rememberCoverPalette(url)?.look
     val scheme = MaterialTheme.colorScheme
-    val page = look?.let { androidx.compose.ui.graphics.Color(it[dev.nori.music.look.CoverLook.BACKGROUND]) } ?: scheme.surfaceContainerHigh
-    val ink = look?.let { androidx.compose.ui.graphics.Color(it[dev.nori.music.look.CoverLook.ON]) } ?: scheme.onSurface
+    val ink = scheme.onSurface
+    val position = remember(offer.positionMs) { (offer.positionMs.toLong() / 1000).takeIf { it > 0 }?.let(::duration) }
     Box(
         Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 16.dp).height(CONTINUE_HEIGHT)
-            .clip(TileShape).background(page)
+            .clip(TileShape).background(scheme.surfaceContainer)
             // On a TV the card's own tap would hide Resume and dismiss inside it from the remote; Resume does the same.
             .then(if (LocalTv.current) Modifier else Modifier.clickable(onClick = onPlay)),
     ) {
-        Row {
-            Box(Modifier.size(CONTINUE_HEIGHT)) {
-                Cover(url, CONTINUE_HEIGHT, radius = 0.dp, plate = false)
-                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(0.55f to androidx.compose.ui.graphics.Color.Transparent, 1f to page)))
-            }
-            Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
-                Column {
-                    Text(
-                        remember { say.continueLabel.uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
-                        color = ink.copy(alpha = 0.65f),
-                    )
-                    Text(
-                        song.title, Modifier.padding(top = 6.dp),
-                        style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                        color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        remember(song, offer) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) }, Modifier.padding(top = 2.dp),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.7f),
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                }
+        BlendedCover(url, CONTINUE_HEIGHT, scheme.surfaceContainer)
+        Row(Modifier.fillMaxSize().padding(start = CONTINUE_HEIGHT + 6.dp, end = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).fillMaxHeight().padding(top = 6.dp), Arrangement.SpaceEvenly) {
+                Text(
+                    remember(position) { listOfNotNull(say.continueLabel.uppercase(), position).joinToString("  ·  ") }, Modifier.padding(end = 34.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                    color = ink.copy(alpha = 0.72f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    song.title,
+                    style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 23.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                    color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    remember(song, offer) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.78f),
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
                 Row(
-                    Modifier.height(38.dp).remoteRing(PillShape, ink).clip(PillShape).background(ink).clickable(onClick = onPlay).padding(horizontal = 14.dp),
+                    Modifier.height(34.dp).remoteRing(PillShape, ink).clip(PillShape).clickable(onClick = onPlay).padding(end = 10.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
-                    Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
-                    Text(say.resume, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), color = page)
+                    Icon(Iconoir.PlaySolid, null, Modifier.size(16.dp), tint = ink)
+                    Text(say.resume, Modifier.padding(start = 5.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), color = ink, maxLines = 1)
                 }
             }
         }
@@ -489,7 +467,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
     }
 }
 
-private val CONTINUE_HEIGHT = 178.dp
+private val CONTINUE_HEIGHT = 120.dp
 
 /** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
 @Composable
@@ -497,7 +475,7 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel) {
     if (key == MIXES_ROW) MixesFull() else RowFull(key, actions)
 }
 
-/** The prints of a full view: two across, as many as fit on a wide screen, [onEnd] when the last row nears. */
+/** Use the same columns as Library. Ask for the next page as the last row nears. */
 @Composable
 internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
     val list = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
@@ -505,7 +483,7 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
         androidx.compose.runtime.snapshotFlow { list.layoutInfo.let { it.totalItemsCount - (it.visibleItemsInfo.lastOrNull()?.index ?: 0) <= 12 } }.collect { if (it) onEnd() }
     }
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        if (LocalWide.current) androidx.compose.foundation.lazy.grid.GridCells.Adaptive(GRID_MIN) else androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(albumMinimumWidth()),
         Modifier.remoteRestores().fadesUnderTitle(list),
         state = list,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.gutter, bottom = Space.gutter + LocalChromeInset.current),
@@ -517,13 +495,12 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
 @Composable
 private fun MixesFull(vm: dev.nori.music.app.vm.MixesViewModel = viewModel()) {
     val cards by vm.cards.collectAsStateWithLifecycle()
-    val papers = LocalPapers.current
     val nav = LocalNav.current
     Column {
         LargeTitle(say.forYou)
         PrintGrid(onEnd = {}) {
             gridItems(cards, key = { it.id }, contentType = { "mix" }) { c ->
-                MixCardView(c, papers, Modifier.fillMaxWidth(), fill = true) { nav.mix(c.id) }
+                MixCardView(c, Modifier.fillMaxWidth(), fill = true) { nav.mix(c.id) }
             }
         }
     }

@@ -34,7 +34,7 @@ import java.io.File
  */
 class CoverLoader private constructor(context: Context) {
     /** A picture kept for an address; [whole] when it is the file's own size, so no view can want it bigger. */
-    class Kept(val url: String, val bitmap: Bitmap, val whole: Boolean) {
+    class Kept(val url: String, val bitmap: Bitmap, val whole: Boolean, val softness: Float) {
         /** Whether it is enough for a view [width] x [height] pixels. */
         fun fits(width: Int, height: Int): Boolean = whole || bitmap.width >= width && bitmap.height >= height
     }
@@ -143,6 +143,10 @@ class CoverLoader private constructor(context: Context) {
      * come with [CoverPixels.STAND_IN].
      */
     fun request(url: String, width: Int, height: Int, standIns: List<String> = emptyList(), done: (Bitmap?, Int) -> Unit): Request =
+        requestPicture(url, width, height, standIns) { pic, status -> done(pic?.bitmap, status) }
+
+    /** Keep the decoder's fade estimate with the picture, including temporary stand-ins. */
+    fun requestPicture(url: String, width: Int, height: Int, standIns: List<String>, done: (Kept?, Int) -> Unit): Request =
         Request(url, width, height, false, standIns, done).also { it.start() }
 
     /**
@@ -252,12 +256,15 @@ class CoverLoader private constructor(context: Context) {
     /** Deletes the covers on the disk; they are fetched again as they are shown. Off the main thread. */
     fun clearDisk() = CoverPixels.clear(loader)
 
-    /** Keeps [bitmap] for [url] unless a larger picture of it is kept already. */
-    private fun keep(url: String, bitmap: Bitmap, whole: Boolean) {
+    /** Keeps [picture] unless a larger picture of it is kept already. */
+    private fun keep(picture: Kept) {
+        val url = picture.url
+        val bitmap = picture.bitmap
+        val whole = picture.whole
         val key = key(url)
         if (key == NO_KEY) return
         val old = memory.get(key)
-        if (old == null || whole && !old.whole || bitmap.width * bitmap.height > old.bitmap.width * old.bitmap.height) memory.put(key, Kept(url, bitmap, whole))
+        if (old == null || whole && !old.whole || bitmap.width * bitmap.height > old.bitmap.width * old.bitmap.height) memory.put(key, picture)
     }
 
     /**
@@ -271,11 +278,11 @@ class CoverLoader private constructor(context: Context) {
         private val height: Int,
         private val kept: Boolean,
         private val standIns: List<String> = emptyList(),
-        private val then: (Bitmap?, Int) -> Unit,
+        private val then: (Kept?, Int) -> Unit,
     ) : CoverPixels.Waiter, Runnable {
         private val ticket = java.util.concurrent.atomic.AtomicLong(0L)
         private val over = java.util.concurrent.atomic.AtomicBoolean(false)
-        @Volatile private var got: Bitmap? = null
+        @Volatile private var got: Kept? = null
         @Volatile private var status = CoverPixels.OK
 
         internal fun start() {
@@ -286,12 +293,13 @@ class CoverLoader private constructor(context: Context) {
         }
 
         /** On a loader thread. A stand-in is handed on by itself; the cover's own comes after it. */
-        override fun done(bitmap: Bitmap?, status: Int) {
+        override fun done(bitmap: Bitmap?, status: Int, softness: Float) {
             if (status == CoverPixels.STAND_IN) {
-                if (bitmap != null) main.post { if (!over.get()) then(bitmap, CoverPixels.STAND_IN) }
+                if (bitmap != null) main.post { if (!over.get()) then(Kept(url, bitmap, false, softness), CoverPixels.STAND_IN) }
                 return
             }
-            got = bitmap
+            // Smaller than asked for, or asked for at its own size: that is the whole picture.
+            got = bitmap?.let { Kept(url, it, width == 0 || it.width < width || it.height < height, softness) }
             this.status = status
             main.post(this)
         }
@@ -302,8 +310,7 @@ class CoverLoader private constructor(context: Context) {
             CoverPixels.cancel(ticket.getAndSet(0L))
             val b = got
             got = null
-            // Smaller than asked for, or asked for at its own size: that is the whole picture.
-            if (b != null) keep(url, b, width == 0 || b.width < width || b.height < height)
+            if (b != null) keep(b)
             then(b, status)
         }
 

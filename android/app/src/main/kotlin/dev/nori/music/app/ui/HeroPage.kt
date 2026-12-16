@@ -179,11 +179,14 @@ fun HeroPage(
         val wide = LocalWide.current
         val heroScroll: (Float) -> Float = if (wide) { _ -> 0f } else { h -> if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else h }
         // The artwork and the wash it melts into: the cover full width, the page's own artwork, or room for the status bar.
+        // Leave room for the first tracks below Play on short portrait screens.
+        val height = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
         val artwork: @Composable () -> Unit = {
             if (picture != null) Box(
                 Modifier.fillMaxWidth().layout { measurable, constraints ->
                     val side = constraints.maxWidth
-                    val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side + HERO_DEEPER.roundToPx()))
+                    val artHeight = if (wide) side else minOf(side, (height * 0.46f).roundToPx())
+                    val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, artHeight + HERO_DEEPER.roundToPx()))
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
                     // Fade, read in the draw phase: scrolling never recomposes the hero.
@@ -191,7 +194,7 @@ fun HeroPage(
                     .then(held),
             ) {
                 // The parallax, also in the draw phase: the picture lags the page, clipped to its box.
-                val lag = Modifier.fillMaxSize().clipToBounds().graphicsLayer { translationY = heroScroll(size.height) * 0.4f }
+                val lag = Modifier.fillMaxSize().clipToBounds().graphicsLayer { translationY = if (AppMotion.reduce) 0f else heroScroll(size.height) * 0.4f }
                 // The cover fades into the page as the player's sleeve does: its last stretch blurs and eases
                 // out with no slope at either end, so there is no row where the picture is seen to stop, and
                 // the title stands where that fade is nearly over. The blur and the fade are the page's, not
@@ -436,8 +439,8 @@ internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?
             // What the list holds fades in when the page's answer brings it, and from one count to the next.
             androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
                 LookText(
-                    words, { look.color(CoverLook.ON_VARIANT) }, Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    words, { look.color(CoverLook.ON_80) }, Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             actions?.invoke(this)

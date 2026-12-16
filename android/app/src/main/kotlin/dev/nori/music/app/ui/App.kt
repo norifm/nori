@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,7 +102,13 @@ private fun Inset(content: @Composable () -> Unit) {
  * Navigation as the screens see it; they never touch the NavController. Going anywhere puts the player
  * away first, the way an artist tapped on Apple's player drops it and opens the artist underneath.
  */
-class Nav(private val c: NavHostController, private val sheet: PlayerSheet, private val pages: Pages) {
+class Nav(
+    private val c: NavHostController, private val sheet: PlayerSheet, private val pages: Pages,
+    section: MutableState<dev.nori.music.ffi.settings.LibrarySection?>,
+) {
+    // Switching tabs pops the detail pages. Keep the library's own choices with the tab controller.
+    var libraryTab by section
+
     fun go(route: String) { if (sheet.isOpen) sheet.close(); c.navigate(route) }
 
     /**
@@ -202,10 +209,8 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun homeRows() = go("home-rows")
     /** A section the Library page has a chip for is chosen there; the others are pages of their own. */
     fun librarySection(s: dev.nori.music.ffi.settings.LibrarySection) {
-        if (s.onLibraryPage()) { libraryAsked = s; tab("library") } else go("library/${s.name}")
+        if (s.onLibraryPage()) { libraryTab = s; tab("library") } else go("library/${s.name}")
     }
-    /** The section [librarySection] asked the Library page for, until it arrives there. */
-    var libraryAsked: dev.nori.music.ffi.settings.LibrarySection? = null
     fun autoEq() = go("autoeq")
     fun back() { if (sheet.isOpen) sheet.close() else pages.back() }
     /**
@@ -392,7 +397,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 if (open) keyboard?.hide()
             }
         }
-        val nav = remember(controller) { Nav(controller, sheet, pages) }
+        val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
+        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab) }
         // A jam just joined opens on it: the player, turned to the queue with the jam over it.
         if (guest) {
             var arrived by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }

@@ -6,7 +6,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.runtime.setValue
@@ -95,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.role
 import dev.nori.music.app.R
@@ -507,7 +510,9 @@ fun SectionHeader(
         )
         action?.invoke(this)
         if (onMore != null) Icon(
-            Iconoir.NavArrowRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Iconoir.NavArrowRight, null,
+            Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -1010,17 +1015,87 @@ fun SearchField(
 /** How far a [Chip]'s words stand from its sides. */
 internal val CHIP_SIDE_PADDING = 14.dp
 
-/** A choice chip: the selected one raised on the surface with a hairline edge and in ink, the others quiet words. */
+/** A single underline travels with the selected label, in the same scrolling coordinates as the words. */
 @Composable
-fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, onClick: () -> Unit) {
+fun SectionStrip(
+    labels: List<String>, active: Int, modifier: Modifier = Modifier,
+    count: (Int) -> Int? = { null }, onClick: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+    val edges = remember(labels) { androidx.compose.runtime.mutableStateMapOf<Int, androidx.compose.ui.unit.IntOffset>() }
+    val target = edges[active]
+    val line = target?.let { androidx.compose.animation.core.animateIntOffsetAsState(it, AppMotion.move(), label = "section") }
+    val accent = scheme.primary
+    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { Space.gutter.roundToPx() }
+    val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
+    LaunchedEffect(target, scroll.viewportSize) {
+        if (target == null || scroll.viewportSize <= 0) return@LaunchedEffect
+        val left = target.x - inset
+        val right = target.y + inset - scroll.viewportSize
+        val next = scroll.value.coerceIn(minOf(left, right), left)
+        if (next != scroll.value) scroll.animateScrollTo(next, AppMotion.move())
+    }
+    Row(
+        modifier.fillMaxWidth().remoteRestores().horizontalScroll(scroll).drawBehind {
+            val (left, right) = line?.value ?: return@drawBehind
+            drawRoundRect(
+                accent, topLeft = androidx.compose.ui.geometry.Offset(left.toFloat(), size.height - 2.dp.toPx()),
+                size = androidx.compose.ui.geometry.Size((right - left).toFloat(), 2.dp.toPx()),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()),
+            )
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(Space.gutter - 8.dp + LocalPageStart.current))
+        labels.forEachIndexed { index, label ->
+            val selectedTab = active == index
+            val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            val color = androidx.compose.animation.animateColorAsState(
+                if (selectedTab) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "section ink",
+            )
+            Row(
+                Modifier.remoteRing(PillShape).semantics { selected = selectedTab }
+                    .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Tab) { onClick(index) }
+                    .heightIn(min = 40.dp).onPlaced {
+                        val left = it.positionInParent().x.toInt()
+                        val padding = padPx
+                        edges[index] = androidx.compose.ui.unit.IntOffset(left + padding, left + it.size.width - padding)
+                    }.padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, color = color.value,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                count(index)?.let {
+                    Text(it.toString(), Modifier.padding(start = 5.dp), color = if (selectedTab) accent else scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+            if (index < labels.lastIndex) Spacer(Modifier.width(4.dp))
+        }
+        Spacer(Modifier.width(Space.gutter - 8.dp + LocalPageEnd.current))
+    }
+}
+
+/** Invert a chosen value. A link has a plate and no selection state. */
+@Composable
+fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, link: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     // The pill is 34 dp: Material's 48 dp touch floor would add 7 dp of air above and below it.
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) { Surface(
         onClick = onClick, shape = PillShape,
-        color = if (selected) scheme.surfaceContainer else Color.Transparent,
-        contentColor = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
-        border = if (selected) hairlineBorder() else null,
-        modifier = modifier,
+        color = when {
+            link -> scheme.surfaceContainer
+            selected -> scheme.onSurface
+            else -> Color.Transparent
+        },
+        contentColor = when {
+            link -> scheme.onSurface
+            selected -> scheme.background
+            else -> scheme.onSurfaceVariant
+        },
+        border = if (link) hairlineBorder() else null,
+        modifier = if (link) modifier else modifier.semantics { this.selected = selected },
     ) {
         Box(Modifier.height(34.dp).padding(horizontal = sidePadding), Alignment.Center) {
             Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1)

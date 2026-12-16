@@ -106,7 +106,7 @@ object Bench {
         val left = java.util.concurrent.CountDownLatch(urls.size)
         val failed = java.util.concurrent.atomic.AtomicInteger()
         val waiter = object : CoverPixels.Waiter {
-            override fun done(bitmap: Bitmap?, status: Int) {
+            override fun done(bitmap: Bitmap?, status: Int, softness: Float) {
                 if (bitmap == null) failed.incrementAndGet() else bitmap.recycle()
                 left.countDown()
             }

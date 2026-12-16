@@ -419,14 +419,30 @@ fun SettingsScreen(vm: SettingsViewModel) {
             }
             return@Column
         }
-        // One card, in a plain column: a remote reaches its rows below the screen, which a lazy list's one item hid.
+        // Keep every row reachable by a remote, including the ones below the fold.
         val scroll = rememberScrollState()
-        Column(Modifier.fadesUnderTitle(scroll).verticalScroll(scroll).padding(top = 8.dp, bottom = LocalChromeInset.current)) {
+        Column(Modifier.fadesUnderTitle(scroll).verticalScroll(scroll).padding(top = 8.dp, bottom = LocalChromeInset.current + Space.gutter),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val sections = remember(groups) {
+                groups.filter { it.id != "about" }.groupBy {
+                    when (it.id) {
+                        "servers" -> 0
+                        "library", "data" -> 2
+                        else -> 1
+                    }
+                }.values
+            }
+            sections.forEach { section ->
+                GroupCard {
+                    section.forEachIndexed { i, g ->
+                        GroupRow(g.title, { nav.settingsGroup(g.id) }, subtitle = g.summary, icon = groupIcon(g.id), chevron = true, divider = i < section.lastIndex)
+                    }
+                }
+            }
             GroupCard {
-                groups.forEachIndexed { i, g ->
-                    GroupRow(g.title, { nav.settingsGroup(g.id) }, subtitle = g.summary, icon = groupIcon(g.id), chevron = true, divider = i < groups.lastIndex || perf || supported)
-                    // Plugins go before About, the last group.
-                    if (i == groups.lastIndex - 1) GroupRow(say.plugins, nav::plugins, subtitle = say.pluginsSummary, icon = Iconoir.Sparks, chevron = true)
+                GroupRow(say.plugins, nav::plugins, subtitle = say.pluginsSummary, icon = Iconoir.Sparks, chevron = true)
+                groups.firstOrNull { it.id == "about" }?.let { g ->
+                    GroupRow(g.title, { nav.settingsGroup(g.id) }, subtitle = g.summary, icon = groupIcon(g.id), chevron = true, divider = perf || supported)
                 }
                 // A build with a support service offers the Support page last.
                 if (supported) GroupRow(say.supportTitle, nav::support, icon = Kanji.Seal, chevron = true, divider = perf)

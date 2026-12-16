@@ -39,7 +39,7 @@ object CoverPixels {
     /** Who waits for a cover. Called from native code by name: see consumer-rules.pro. */
     interface Waiter {
         /** On a loader thread: [bitmap] with [status] [OK] or [STAND_IN], or null. */
-        fun done(bitmap: Bitmap?, status: Int)
+        fun done(bitmap: Bitmap?, status: Int, softness: Float)
     }
 
     /**

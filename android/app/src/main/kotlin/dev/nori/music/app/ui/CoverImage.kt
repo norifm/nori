@@ -1,6 +1,6 @@
 package dev.nori.music.app.ui
 
-import android.graphics.Bitmap
+import dev.nori.music.data.CoverLoader.Kept
 import android.os.Handler
 import android.os.Looper
 import dev.nori.music.app.PerfHooks
@@ -40,10 +40,12 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
      * same cover asked for at a list's size). With none in memory, one kept on disk comes through the
      * loader.
      */
-    private val first = if (url == null || loader == null) null else loader.standIn(listOf(url) + standIns)?.bitmap
+    private val first = if (url == null || loader == null) null else loader.standIn(listOf(url) + standIns)
 
     /** The picture, once there is one. */
-    var image by mutableStateOf(first?.asImageBitmap())
+    var image by mutableStateOf(first?.bitmap?.asImageBitmap())
+        private set
+    internal var softness by androidx.compose.runtime.mutableFloatStateOf(first?.softness ?: 0f)
         private set
 
     /** In memory when the view was composed: drawn at once, not faded in. */
@@ -54,7 +56,11 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
 
     private val fetch = CoverFetch(
         url, if (loader != null) Loads(loader, standIns.filterNotNull()) else Nowhere, first,
-        shown = { b -> if (image?.asAndroidBitmap() !== b) image = b.asImageBitmap(); state = READY },
+        shown = { picture ->
+            if (image?.asAndroidBitmap() !== picture.bitmap) image = picture.bitmap.asImageBitmap()
+            softness = picture.softness
+            state = READY
+        },
         missing = { state = MISSING },
     )
     private var painted: Pair<ImageBitmap, Painter>? = null
@@ -77,12 +83,12 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
     internal fun stop() = fetch.stop()
 
     /** The app's loader, as a [CoverFetch] asks it. */
-    private class Loads(private val loader: CoverLoader, private val standIns: List<String>) : CoverFetch.Source<Bitmap> {
-        override fun kept(url: String, width: Int, height: Int): Pair<Bitmap, Boolean>? =
-            loader.kept(url)?.let { it.bitmap to it.fits(width, height) }
+    private class Loads(private val loader: CoverLoader, private val standIns: List<String>) : CoverFetch.Source<Kept> {
+        override fun kept(url: String, width: Int, height: Int): Pair<Kept, Boolean>? =
+            loader.kept(url)?.let { it to it.fits(width, height) }
 
-        override fun load(url: String, width: Int, height: Int, standing: Boolean, done: (Bitmap?, Int) -> Unit): CoverFetch.Handle {
-            val r = loader.request(url, width, height, if (standing) standIns else emptyList(), done)
+        override fun load(url: String, width: Int, height: Int, standing: Boolean, done: (Kept?, Int) -> Unit): CoverFetch.Handle {
+            val r = loader.requestPicture(url, width, height, if (standing) standIns else emptyList(), done)
             return CoverFetch.Handle { r.cancel() }
         }
 
@@ -103,9 +109,9 @@ class CoverImage internal constructor(val url: String?, loader: CoverLoader?, st
     }
 
     /** No loader (a preview): nothing is ever asked for. */
-    private object Nowhere : CoverFetch.Source<Bitmap> {
-        override fun kept(url: String, width: Int, height: Int): Pair<Bitmap, Boolean>? = null
-        override fun load(url: String, width: Int, height: Int, standing: Boolean, done: (Bitmap?, Int) -> Unit) = CoverFetch.Handle {}
+    private object Nowhere : CoverFetch.Source<Kept> {
+        override fun kept(url: String, width: Int, height: Int): Pair<Kept, Boolean>? = null
+        override fun load(url: String, width: Int, height: Int, standing: Boolean, done: (Kept?, Int) -> Unit) = CoverFetch.Handle {}
         override fun later(ms: Long, run: () -> Unit) = CoverFetch.Handle {}
         override fun failed(url: String, status: Int, again: Boolean) {}
         override fun whenBack(run: () -> Unit) = CoverFetch.Handle {}
