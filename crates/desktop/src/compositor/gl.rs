@@ -710,17 +710,20 @@ impl Draw {
             if fresh {
                 *own.texture.borrow_mut() = Some(Texture::new(native.clone(), context, size)?);
             }
-            if fresh || layer.dirty.get() {
-                layer.dirty.set(false);
-                if role == Role::Page {
-                    self.blurred = None;
-                }
+            let asked = layer.dirty.replace(false) || fresh;
+            if paints(asked, &layer.window) {
                 let mut texture = own.texture.borrow_mut();
+                let mut drew = true;
                 if let Some(texture) = texture.as_mut() {
                     context.reset(None);
-                    own.renderer
+                    let damage = own.renderer
                         .render_to_surface(texture.surface.as_mut().unwrap(), context, !fresh)
                         .map_err(|e| e.to_string())?;
+                    drew = damage.is_none_or(|d| d.iter().next().is_some());
+                }
+                // Painted only as it animates, the page keeps its blur unless something on it changed.
+                if role == Role::Page && (asked || drew) {
+                    self.blurred = None;
                 }
             }
         }
@@ -1856,9 +1859,10 @@ mod tests {
         }
     }
 
-    /// A swipe's glide on the queue redraws it on every frame, and leaves it drawn where it stopped: with a
-    /// `z` on its rows, Slint drew the list without updating it, the list stopped asking to be redrawn, and it
-    /// jumped to where the glide had got at the next touch.
+    /// A swipe's glide on the queue redraws it on every frame, and leaves it drawn where it stopped. The queue's
+    /// rows have a `z`, and Slint draws such a ListView without its window asking to be drawn again as it
+    /// glides: the compositor painted only layers that asked, so the queue stood still until the next touch,
+    /// then jumped to where the glide had got.
     #[test]
     #[ignore = "requires X11 and OpenGL; run with --ignored"]
     #[allow(deprecated)]
@@ -1903,16 +1907,16 @@ mod tests {
             .surface
             .with_context(&mut |context| {
                 let mut texture = Texture::new(native.clone(), context, size).unwrap();
-                // A frame as the compositor draws it: the layer only if its window asked, over what it drew before.
+                // A frame as the compositor draws it: the layer when it [`paints`], over what it drew before.
                 let mut frame = |retained: bool| {
                     clock.set(clock.get() + Duration::from_millis(16));
                     slint::platform::update_timers_and_animations();
-                    let asked = layer.asked.replace(false);
-                    if asked {
+                    let painted = paints(layer.asked.replace(false), &layer.window);
+                    if painted {
                         context.reset(None);
                         layer.renderer.render_to_surface(texture.surface.as_mut().unwrap(), context, retained).unwrap();
                     }
-                    asked
+                    painted
                 };
                 for _ in 0..30 {
                     frame(false);

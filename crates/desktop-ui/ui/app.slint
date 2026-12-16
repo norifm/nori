@@ -6464,119 +6464,6 @@ component QueueModePill inherits QueuePill {
     }
 }
 
-// A song of the queue: its cover (darkened under the playing glyph), title, artists and album, who asked for it
-// in a jam, and the button that takes it out. A row draws it, and so does the row held in a drag, over the list.
-component QueueSong inherits HorizontalLayout {
-    in property <SongRow> song;
-    in property <int> covers-rev;
-    // The playing glyph over the cover; only while in sight, as it animates.
-    in property <bool> glyph;
-    // The remove button slid out.
-    in property <bool> removable;
-    out property <bool> remove-hovered: rm.hovered;
-    pure callback art(string, int, int) -> image;
-    callback remove();
-    padding-left: 7px;
-    padding-right: 4px;
-    spacing: 12px;
-    Rectangle {
-        y: (parent.height - self.height) / 2;
-        width: 40px;
-        height: 40px;
-        Art {
-            width: 100%;
-            height: 100%;
-            border-radius: 8px;
-            source: root.art(root.song.art, 0, root.covers-rev);
-            mark-source: root.song.source;
-        }
-        // The song playing: its cover darkened under the playing glyph.
-        if root.glyph: Rectangle {
-            border-radius: 8px;
-            background: #00000066;
-            PlayingBars {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                colour: white;
-                width: 17px;
-                height: 16px;
-            }
-        }
-    }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Text {
-            text: root.song.title;
-            color: root.song.playing ? Theme.accent : Theme.text;
-            font-size: 14px;
-            font-weight: root.song.playing ? 600 : 400;
-            overflow: elide;
-        }
-        HorizontalLayout {
-            alignment: start;
-            ArtistLine {
-                max-width: self.preferred-width;
-                // The artists before the album, which elides first.
-                horizontal-stretch: 0;
-                text: root.song.artist;
-                artist: root.song.artist-id;
-                source: root.song.source;
-                credits: root.song.credits;
-                color: Theme.dim;
-                font-size: 12px;
-            }
-            if root.song.album != "": Text {
-                text: " — ";
-                color: Theme.dim;
-                font-size: 12px;
-            }
-            if root.song.album != "": Link {
-                horizontal-stretch: 1;
-                text: root.song.album;
-                album: root.song.album-id;
-                art: root.song.art;
-                source: root.song.source;
-                color: Theme.dim;
-                font-size: 12px;
-                overflow: elide;
-            }
-        }
-    }
-    // Who asked for it in the jam.
-    if root.song.by != "": Rectangle {
-        y: (parent.height - self.height) / 2;
-        height: 18px;
-        width: min(bt.preferred-width, 72px) + 14px;
-        border-radius: 9px;
-        background: Theme.chosen;
-        bt := Text {
-            width: min(self.preferred-width, 72px);
-            text: root.song.by;
-            color: Theme.dim;
-            font-size: 10px;
-            font-weight: 600;
-            overflow: elide;
-        }
-    }
-    // Out, while hovered; the songs still to come are dragged to another place.
-    edit := Rectangle {
-        width: root.removable ? 26px : 0;
-        clip: true;
-        animate width { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-        HorizontalLayout {
-            alignment: end;
-            rm := IconButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.xmark;
-                size: 26px;
-                icon: 13px;
-                clicked => { root.remove(); }
-            }
-        }
-    }
-}
-
 component QueueView inherits Rectangle {
     // Every song in play order: those played (dimmed, under "History", seen by scrolling up), the one playing,
     // then "Playing next" and the rest, as Android's queue.
@@ -6643,9 +6530,6 @@ component QueueView inherits Rectangle {
     property <int> drag-from: -1;
     property <length> drag-dy;
     property <length> drag-start;
-    // Where the row held was in sight when pressed, and the list's scroll then.
-    property <length> drag-top;
-    property <length> drag-scroll;
     property <bool> dragging: false;
     // Let go: the held row glides into its slot (dropping), then the move is sent and every row is drawn
     // at its new place. A frame may arrive long after the timer fires.
@@ -6753,9 +6637,7 @@ component QueueView inherits Rectangle {
         // sight exist; in a layout every row is made at once, and a row reading the layout's geometry
         // solves it again for each row added (a 10,000-song queue froze the window for 17 s). Nothing
         // here may go over every song: what needs the whole queue, as where the song playing is, comes
-        // summed up from app.rs (`playing-row`). A row may read its own geometry and the list's. Give the
-        // rows no `z`: Slint (1.19) then draws them in z order without updating the list, so the list
-        // stops redrawing while a swipe glides on and jumps to where it got at the next touch.
+        // summed up from app.rs (`playing-row`). A row may read its own geometry and the list's.
         list-box := Rectangle {
             width: root.width - 24px;
             vertical-stretch: 1;
@@ -6781,7 +6663,7 @@ component QueueView inherits Rectangle {
                     // A row put in opens from nothing; one leaving folds away (app.rs takes it out after).
                     property <bool> opened: !s.fresh;
                     // Its buttons show while the pointer is over the row.
-                    property <bool> hot: qt.has-hover || face.remove-hovered;
+                    property <bool> hot: qt.has-hover || rm.hovered;
                     // A caption over the first song played, and over the first after the one playing.
                     property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                     property <length> caption-h: self.caption == "" ? 0 : 34px;
@@ -6791,6 +6673,7 @@ component QueueView inherits Rectangle {
                     opacity: s.leaving || !self.opened ? 0 : 1;
                     animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
                     clip: s.leaving || !self.opened;
+                    z: i == root.drag-from ? 1 : 0;
                     property <bool> is-playing: s.playing;
                     changed is-playing => {
                         if self.is-playing {
@@ -6854,9 +6737,12 @@ component QueueView inherits Rectangle {
                         height: 54px;
                         // Concentric with the cover: its 8 px corner and the 7 px around it.
                         border-radius: 15px;
-                        background: Theme.wash(qt.has-hover, qt.pressed, transparent);
-                        // Already played: quieter. The row held in a drag is drawn raised over the list instead.
-                        opacity: i == root.drag-from && (root.dragging || root.dropping) ? 0 : (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
+                        // The row held is raised over the rows it passes.
+                        background: i == root.drag-from && (root.dragging || root.dropping) ? Theme.raised : Theme.wash(qt.has-hover, qt.pressed, transparent);
+                        border-width: i == root.drag-from && (root.dragging || root.dropping) ? 1px : 0;
+                        border-color: Theme.hairline;
+                        // Already played: quieter.
+                        opacity: (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
                         // The row's content inside it, so the row stays hovered over its links and buttons.
                         // A click plays it. A song still to come is dragged to another place: pressed, it follows the
                         // pointer once it has moved a few pixels, and lands on the row it is let go over. A click comes
@@ -6879,8 +6765,6 @@ component QueueView inherits Rectangle {
                                     root.drag-dy = 0;
                                     root.dragging = false;
                                     root.drag-start = self.absolute-position.y + self.mouse-y;
-                                    root.drag-top = qrow.top + qrow.caption-h;
-                                    root.drag-scroll = queue-scroll.content-y;
                                 }
                                 if e.kind == PointerEventKind.up && root.drag-from == i {
                                     if root.dragging && root.drag-to != i {
@@ -6902,39 +6786,108 @@ component QueueView inherits Rectangle {
                                     }
                                 }
                             }
-                        face := QueueSong {
-                            song: s;
-                            covers-rev: root.covers-rev;
-                            glyph: s.playing && qrow.top + qrow.height > 0px && qrow.top < queue-scroll.visible-height;
-                            removable: root.editable && qrow.hot && !s.playing;
-                            art(id, size, rev) => { return root.art(id, size, rev); }
-                            remove => { root.remove(s.index); }
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 4px;
+                            spacing: 12px;
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 40px;
+                                height: 40px;
+                                Art {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 8px;
+                                    source: root.art(s.art, 0, root.covers-rev);
+                                    mark-source: s.source;
+                                }
+                                // The song playing: its cover darkened under the playing glyph.
+                                if s.playing && qrow.top + qrow.height > 0px && qrow.top < queue-scroll.visible-height: Rectangle {
+                                    border-radius: 8px;
+                                    background: #00000066;
+                                    PlayingBars {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        colour: white;
+                                        width: 17px;
+                                        height: 16px;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: s.title;
+                                    color: s.playing ? Theme.accent : Theme.text;
+                                    font-size: 14px;
+                                    font-weight: s.playing ? 600 : 400;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    ArtistLine {
+                                        max-width: self.preferred-width;
+                                        // The artists before the album, which elides first.
+                                        horizontal-stretch: 0;
+                                        text: s.artist;
+                                        artist: s.artist-id;
+                                        source: s.source;
+                                        credits: s.credits;
+                                        color: Theme.dim;
+                                        font-size: 12px;
+                                    }
+                                    if s.album != "": Text {
+                                        text: " — ";
+                                        color: Theme.dim;
+                                        font-size: 12px;
+                                    }
+                                    if s.album != "": Link {
+                                        horizontal-stretch: 1;
+                                        text: s.album;
+                                        album: s.album-id;
+                                        art: s.art;
+                                        source: s.source;
+                                        color: Theme.dim;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            // Who asked for it in the jam.
+                            if s.by != "": Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 18px;
+                                width: min(bt.preferred-width, 72px) + 14px;
+                                border-radius: 9px;
+                                background: Theme.chosen;
+                                bt := Text {
+                                    width: min(self.preferred-width, 72px);
+                                    text: s.by;
+                                    color: Theme.dim;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                            }
+                            // Out, while hovered; the songs still to come are dragged to another place.
+                            edit := Rectangle {
+                                width: root.editable && qrow.hot && !s.playing ? 26px : 0;
+                                clip: true;
+                                animate width { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
+                                HorizontalLayout {
+                                    alignment: end;
+                                    rm := IconButton {
+                                        y: (parent.height - self.height) / 2;
+                                        glyph: Icons.xmark;
+                                        size: 26px;
+                                        icon: 13px;
+                                        clicked => { root.remove(s.index); }
+                                    }
+                                }
+                            }
                         }
                         }
-                    }
-                }
-            }
-            // The row held in a drag, raised over the rows it passes. Drawn over the list, as a `z` on its
-            // rows would stop the list redrawing (see above).
-            Rectangle {
-                clip: true;
-                if root.drag-from >= 0 && (root.dragging || root.dropping): Rectangle {
-                    // Where it was pressed, moved with the pointer, and with the list if it scrolls meanwhile.
-                    y: root.drag-top + root.drag-dy + queue-scroll.content-y - root.drag-scroll;
-                    // Let go, it glides into its slot as the rows it passed did.
-                    animate y { duration: 120ms; enabled: root.dropping && !Motion.reduced; easing: ease-out; }
-                    height: 54px;
-                    // Concentric with the cover: its 8 px corner and the 7 px around it.
-                    border-radius: 15px;
-                    background: Theme.raised;
-                    border-width: 1px;
-                    border-color: Theme.hairline;
-                    opacity: root.edge(self.y, self.height);
-                    QueueSong {
-                        song: root.queue[root.drag-from];
-                        covers-rev: root.covers-rev;
-                        removable: root.editable;
-                        art(id, size, rev) => { return root.art(id, size, rev); }
                     }
                 }
             }
