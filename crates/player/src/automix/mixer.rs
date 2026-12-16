@@ -339,11 +339,10 @@ impl BassCorrelation {
         self.energy = [aa, bb, ab];
     }
 
-    fn positive(&self) -> f64 {
+    fn correlation(&self) -> f64 {
         let [aa, bb, ab] = self.energy;
         let scale = (aa * bb).sqrt();
-        // Never try to undo phase cancellation by boosting a near-null.
-        if scale > 0.0 { (ab / scale).clamp(0.0, 1.0) } else { 1.0 }
+        if scale > 0.0 { (ab / scale).clamp(-1.0, 1.0) } else { 1.0 }
     }
 }
 
@@ -1272,14 +1271,24 @@ impl Mixer {
         let (trim_out, trim_in) = trims(self.gap_db, self.trim_span.progress(p));
         // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
-            let swapped = raised_cos(s.progress(p));
+            let correlation = self.bass.as_ref().map_or(0.0, BassCorrelation::correlation);
+            // Opposite polarities can cancel for most of a long swap. Move
+            // through the null faster, keeping the center and both endpoints.
+            // Never boost the null or flip either song's polarity.
+            let mut swapped = raised_cos(s.progress(p));
+            if correlation < -0.25 && swapped > 0.0 && swapped < 1.0 {
+                let min_width = (0.045 * self.rate / (s.end - s.start) as f64).min(1.0);
+                let width = 1.0 - (1.0 - min_width) * raised_cos(((-correlation - 0.25) / 0.55).min(1.0));
+                let x = 2.0 * swapped - 1.0;
+                swapped = 0.5 + 0.5 * x / (x * x + width * width * (1.0 - x * x)).sqrt();
+            }
             let heard = |fader: f64| (fader / SWAP_HEARD).min(1.0);
             let (own_out, own_in) = (1.0 - swapped * heard(inc), 1.0 - (1.0 - swapped) * heard(out));
-            let (lows_out, lows_in) = if let Some(bass) = &self.bass {
+            let (lows_out, lows_in) = if self.bass.is_some() {
                 // Power of the sum (Fink, Holters & Zölzer, DAFx 2016). Identical
                 // kicks add at equal gain, independent bass lines at equal power.
                 let (a, b) = (out * own_out, inc * own_in);
-                let lows = (a * a + b * b + 2.0 * bass.positive() * a * b).sqrt();
+                let lows = (a * a + b * b + 2.0 * correlation.max(0.0) * a * b).sqrt();
                 let k = if lows > 0.0 { (out + inc).min(1.0) / lows } else { 1.0 };
                 (k * own_out, k * own_in)
             } else {
@@ -2009,6 +2018,24 @@ mod tests {
             let db = |at: usize| 20.0 * (rms(&y[at..at + 1920]) / rms(&bass[at..at + 1920])).log10();
             let (worst, at) = (0..72_000).step_by(1920).map(|at| (db(at), at)).fold((0f64, 0), |w, d| if d.0.abs() > w.0.abs() { d } else { w });
             assert!(worst.abs() < 0.5, "in fade to {in_end_ms} ms, swap {at_ms}+{len_ms} ms: {worst:+.1} dB at {:.2} s", at as f64 / RATE);
+        }
+    }
+
+    #[test]
+    fn opposing_bass_notes_do_not_cancel_for_a_bar() {
+        let mut p = plan();
+        p.kind = TransitionKind::BeatMatched;
+        (p.duration_ms, p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_end_ms) = (3000, 3000, 3000, 0);
+        let x = sine(50.0, 144_000);
+        let inverted: Vec<_> = x.iter().map(|x| -*x).collect();
+        for len_ms in [125, 500, 2000] {
+            p.bass_swap = Some(BassSwap { at_ms: 1500 - len_ms / 2, len_ms, cut_hz: 180.0 });
+            let y = mix(&p, &x, &inverted);
+            for part in y.windows(4800).step_by(480) {
+                let db = 20.0 * (rms(part) / rms(&x[..4800])).log10();
+                assert!((-1.5..0.5).contains(&db), "{len_ms} ms swap: {db:+.2} dB");
+            }
+            assert!(y.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01));
         }
     }
 
