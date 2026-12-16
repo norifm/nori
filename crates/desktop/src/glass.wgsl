@@ -40,15 +40,25 @@ fn vs(@builtin(vertex_index) i: u32) -> V {
     return o;
 }
 
+// Crossfade the page only. The dock and player stay live throughout.
+fn copy_pixel(uv: vec2<f32>) -> vec4<f32> {
+    let current = textureSampleLevel(src, smp, uv, 0.0);
+    if (uv.x * u.view.x < u.shape.y) {
+        let previous = textureSampleLevel(pyramid, smp, uv, 0.0);
+        return mix(previous, current, u.shape.w);
+    }
+    return current;
+}
+
 @fragment
 fn fs_copy(v: V) -> @location(0) vec4<f32> {
-    return textureSampleLevel(src, smp, v.uv, 0.0) * (1.0 - u.gather.w);
+    return copy_pixel(v.uv) * (1.0 - u.gather.w);
 }
 
 // The native window is opaque; layer copies keep their own alpha for blending.
 @fragment
 fn fs_opaque(v: V) -> @location(0) vec4<f32> {
-    let c = textureSampleLevel(src, smp, v.uv, 0.0);
+    let c = copy_pixel(v.uv);
     return vec4<f32>(c.rgb, 1.0);
 }
 

@@ -4931,6 +4931,7 @@ name = "nori-desktop"
 version = "1.3.6-beta.2"
 dependencies = [
  "arboard",
+ "block2 0.6.2",
  "glow 0.18.0",
  "glutin",
  "i-slint-backend-testing",

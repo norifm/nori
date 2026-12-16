@@ -61,6 +61,8 @@ const QUEUE_FOLD_MS: u64 = 180;
 /// them ([`Section`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Spot {
+    // Restore the player over this page, never the song or playback position.
+    player: Option<Panel>,
     scroll: f32,
     chosen: Option<usize>,
     section: usize,
@@ -71,7 +73,19 @@ impl Spot {
     fn of(ui: &AppWindow) -> Self {
         let pick = ui.global::<crate::KeyPick>();
         let chosen = usize::try_from(pick.get_at()).ok();
-        Spot { scroll: ui.global::<crate::Scroll>().get_at(), chosen, section: pick.get_section().max(0) as usize }
+        Spot {
+            player: ui.get_full_player().then(|| ui.get_full_panel()),
+            scroll: ui.global::<crate::Scroll>().get_at(),
+            chosen,
+            section: pick.get_section().max(0) as usize,
+        }
+    }
+
+    fn restore_player(self, ui: &AppWindow) {
+        if let Some(panel) = self.player.filter(|_| ui.get_has_song()) {
+            ui.set_full_panel(panel);
+            ui.set_full_player(true);
+        }
     }
 
     /// The next page or tab `ui` shows starts here.
@@ -86,13 +100,15 @@ impl Spot {
     }
 }
 
-/// Where the window is, for Back and Forward: a view, a page (`View::Page`), or a folder of the folders'
-/// explorer.
+/// A history destination includes the selection when a view hosts several pages.
 #[derive(Clone, Debug, PartialEq)]
 enum Where {
     View(View),
     Page(PageAsk),
     Folder(FolderKey),
+    Artist { id: String, source: Option<String> },
+    Settings(i32),
+    Shelf(i32),
 }
 
 impl Where {
@@ -102,6 +118,9 @@ impl Where {
             Where::View(view) => *view,
             Where::Page(_) => View::Page,
             Where::Folder(_) => View::Folders,
+            Where::Artist { .. } => View::Artists,
+            Where::Settings(_) => View::Settings,
+            Where::Shelf(_) => View::Shelf,
         }
     }
 
@@ -128,10 +147,15 @@ struct History {
 }
 
 impl History {
+    fn can_back(&self, view: View) -> bool {
+        !self.back.is_empty() || up_from(view).is_some()
+    }
+
     /// `to` is shown, from `from` left at `at`: Back returns there, and Forward has nothing left.
-    fn moved(&mut self, from: Where, at: Spot, to: &Where) {
-        if from.holds(to) {
-            return;
+    fn moved(&mut self, from: Where, at: Spot, to: &Where) -> bool {
+        // A link in Now Playing can point at the very page under the player.
+        if at.player.is_none() && from.holds(to) {
+            return false;
         }
         self.ahead.clear();
         if from.kept() {
@@ -140,6 +164,7 @@ impl History {
                 self.back.remove(0);
             }
         }
+        true
     }
 
     /// Back from `here`, left at `at`: the place before it and where it was left.
@@ -320,6 +345,16 @@ fn up_from(view: View) -> Option<View> {
     }
 }
 
+fn can_swipe(ui: &AppWindow, history: &History, forward: bool) -> bool {
+    if ui.get_dialog_open() || ui.get_search_preview_shown() {
+        return false;
+    }
+    if !ui.get_pages_shown() {
+        return !forward && ui.get_can_step_out();
+    }
+    if forward { !history.ahead.is_empty() } else { history.can_back(ui.get_view()) }
+}
+
 /// Weak handle to the app for callbacks and timers.
 #[derive(Clone)]
 struct AppHandle(Weak<RefCell<App>>);
@@ -354,6 +389,8 @@ const PLUGIN_SCALE: i32 = 1000;
 /// Library lists as loaded, before the find filter.
 #[derive(Default)]
 struct Lists {
+    // Identifies the rows already displayed, independently of a pending sort/filter change.
+    album_query: Option<(AlbumOrder, bool, LibraryFilter)>,
     albums: Vec<nori_core::Album>,
     artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
@@ -1386,7 +1423,7 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
     words::bind(bar.global::<crate::L10n>());
     bar.on_go(to_main_with(ui, |m, v| m.invoke_go(v)));
     bar.on_open_library(to_main(ui, |m| m.invoke_open_library()));
-    bar.on_back(to_main(ui, |m| m.invoke_back()));
+    bar.on_back(to_main(ui, |m| m.invoke_back_step()));
     bar.on_open_profiles(to_main(ui, |m| m.invoke_show_profiles()));
     bar.on_search_edited(to_main_with(ui, |m, text| m.invoke_search_edited(text)));
     bar.on_search_step(to_main_with(ui, |m, by| m.invoke_search_step(by)));
@@ -1417,20 +1454,27 @@ struct RowView {
     pages: Paged<u32>,
 }
 
-fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: AlbumSort, favorites: bool, offset: u32, page: &[nori_core::Album]) -> Option<u32> {
+/// The next offset to request and whether the visible list changed.
+fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: AlbumSort, favorites: bool, offset: u32, page: &[nori_core::Album]) -> (Option<u32>, bool) {
     let kept = &list[..list.len().min(offset as usize)];
     // A server that ignores the offset would bring the same page without end.
     let repeats = nori_core::browse::album_page_repeats(kept, page);
     let next = nori_core::browse::next_album_page(sort, favorites, offset, nori_host::pages::ALBUM_PAGE, page.len() as u32).filter(|_| !repeats);
     if !pages.answered(&offset, next) {
-        return None;
+        return (None, false);
     }
-    list.truncate(offset as usize);
-    if !repeats {
-        list.extend_from_slice(page);
+    // While refreshing an unchanged prefix, keep later pages and their
+    // scroll range in place. A shorter final answer must still trim the tail.
+    let start = offset as usize;
+    let end = start + page.len();
+    let unchanged = !repeats && (next.is_some() || end == list.len()) && list.get(start..end) == Some(page);
+    if !unchanged {
+        list.truncate(start);
+        if !repeats {
+            list.extend_from_slice(page);
+        }
     }
-    // Every page is read at once here.
-    pages.ask()
+    (pages.ask(), !unchanged)
 }
 
 fn filter_chips(f: &LibraryFilter, favorites: bool) -> ModelRc<FilterChip> {
@@ -1826,9 +1870,23 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let main = ui.as_weak();
         a.compositor.on_history(move |forward| {
             if let Some(m) = main.upgrade() {
+                if m.get_history_swipe() != 0. { m.set_history_accepted(true); }
                 if forward { m.invoke_forward_step() } else { m.invoke_back_step() }
             }
         });
+        {
+            let me = a.me.clone();
+            let drag = a.me.clone();
+            a.compositor.on_swipe(move |forward| {
+                me.0.upgrade().is_some_and(|app| app.try_borrow().is_ok_and(|a| can_swipe(&a.ui(), &a.history, forward)))
+            }, move |progress| {
+                drag.with(|a| {
+                    let ui = a.ui();
+                    if progress != 0. { ui.set_history_accepted(false); }
+                    ui.set_history_swipe(Compositor::arrow_progress(progress));
+                });
+            });
+        }
         let me = a.me.clone();
         a.compositor.on_close(move || me.with(|a| a.close_window()));
         let me = a.me.clone();
@@ -1964,7 +2022,6 @@ fn shortcut(m: &AppWindow, action: keys::Action) -> bool {
             if !go_offered(&m.get_library_tabs(), view) {
                 return false;
             }
-            m.set_full_player(false);
             m.invoke_go(view);
         }
         // The page's chips first, then the sections; past a row's ends the key is taken and nothing moves.
@@ -2330,8 +2387,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_pick_device, h, |a, id| a.pick_device(id.to_string()));
     let go = ui.global::<crate::Go>();
-    on!(go.on_artist, h, |a, id, source| a.go_to(PageAsk::Artist(id.into(), source_of(&source))));
-    on!(go.on_album, h, |a, id, source| a.go_to(PageAsk::Album(id.into(), source_of(&source))));
+    on!(go.on_artist, h, |a, id, source| a.open_page(PageAsk::Artist(id.into(), source_of(&source))));
+    on!(go.on_album, h, |a, id, source| a.open_page(PageAsk::Album(id.into(), source_of(&source))));
     on!(ui.on_jam_play, h, |a, kind, id, source, mixed| {
         let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
         a.on_session(|s| {
@@ -2481,7 +2538,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.find = t.to_string();
         a.narrowed();
     });
-    on!(ui.on_choose_artist, h, |a, id, source| a.choose_artist(id.to_string(), source_of(&source)));
+    on!(ui.on_choose_artist, h, |a, id, source| {
+        let source = source_of(&source);
+        // Initial selection when the list loads is not a navigation step.
+        a.moved(Where::Artist { id: id.to_string(), source: source.clone() });
+        a.choose_artist(id.to_string(), source);
+    });
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
     on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
@@ -2539,8 +2601,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_open_accounts, h, |a| {
         let accounts = crate::settings::tabs(&a.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers));
-        a.ui().set_settings_tab(accounts.unwrap_or(0) as i32);
-        a.go(View::Settings);
+        let tab = accounts.unwrap_or(0) as i32;
+        a.moved(Where::Settings(tab));
+        a.ui().set_settings_tab(tab);
+        a.show_view(View::Settings, Spot::default());
     });
     on!(ui.on_clear_queue, h, |a| a.clear_queue());
     on!(ui.on_keep_queue, h, |a| a.keep_queue());
@@ -2578,10 +2642,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_settings_tab_chosen, h, |a, t| {
         let tab = crate::settings::tabs(&a.facts.rules.settings).get(t.max(0) as usize).copied();
-        a.ui().set_settings_tab(t);
         if tab == Some(crate::settings::Tab::Support) {
             return a.go(View::Support);
         }
+        if a.ui().get_view() == View::Settings {
+            a.moved(Where::Settings(t));
+        }
+        a.ui().set_settings_tab(t);
         a.plugins_read();
         if tab == Some(crate::settings::Tab::Plugins) {
             a.plugins_look();
@@ -2932,6 +2999,15 @@ impl App {
                 ui.set_meta_filter_open(false);
                 // The last profile's places are not this one's: Back and Forward start again.
                 self.history.clear();
+                self.compositor.end_transition();
+                self.lists.album_query = None;
+                // Reuse is local to one profile, even when two servers share IDs.
+                self.lists.albums.clear();
+                self.lists.artists.clear();
+                self.chosen_artist_source = None;
+                ui.set_artist_chosen("".into());
+                ui.set_artist_chosen_source("".into());
+                ui.set_artist_shelves(ModelRc::default());
                 // An import's matches are the last profile's songs: it ends.
                 self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (self.review, self.import_link) = (None, None);
@@ -3115,22 +3191,69 @@ impl App {
 
     /// Where the window is now.
     fn here(&self) -> Where {
-        match self.ui().get_view() {
+        let ui = self.ui();
+        match ui.get_view() {
+            View::Artists if !ui.get_artist_chosen().is_empty() => Where::Artist {
+                id: ui.get_artist_chosen().into(),
+                source: self.chosen_artist_source.clone(),
+            },
+            View::Settings => Where::Settings(ui.get_settings_tab()),
+            View::Shelf => Where::Shelf(ui.get_shown_shelf()),
             View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
             View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
             view => Where::View(view),
         }
     }
 
+    // The hand already gave the outgoing page its direction. Leave the new
+    // page at its final position so controls are clickable throughout the fade.
+    fn transition_to(&self, to: View) {
+        let ui = self.ui();
+        let from = ui.get_view();
+        let motion = ui.global::<Motion>();
+        if motion.get_reduced() || !ui.get_pages_shown() || ui.get_dialog_open() || ui.get_search_preview_shown()
+            || matches!(from, View::Import | View::Login) || matches!(to, View::Import | View::Login)
+        {
+            self.compositor.end_transition();
+            return;
+        }
+        self.compositor.transition(Duration::from_millis(motion.get_fade_in().max(0) as u64));
+    }
+
     /// `to` is about to show: where the window is goes into the history, as it was left.
     fn moved(&mut self, to: Where) {
-        let (here, at) = (self.here(), Spot::of(&self.ui()));
-        self.history.moved(here, at, &to);
+        let ui = self.ui();
+        if self.history.moved(self.here(), Spot::of(&ui), &to) {
+            self.transition_to(to.view());
+        }
+        // Links in Now Playing leave it only after we have saved its panel.
+        ui.set_full_player(false);
     }
 
     /// Shows `place` as it was left at `at`.
     fn show_where(&mut self, place: Where, at: Spot) {
+        let ui = self.ui();
+        at.restore_player(&ui);
+        self.transition_to(place.view());
         match place {
+            Where::Artist { id, source } => {
+                if ui.get_view() != View::Artists {
+                    self.show_view(View::Artists, at);
+                } else {
+                    self.start_at(at);
+                }
+                if ui.get_artist_chosen().as_str() != id || self.chosen_artist_source != source {
+                    self.choose_artist(id, source);
+                }
+            }
+            Where::Settings(tab) => {
+                ui.set_settings_tab(tab);
+                self.show_view(View::Settings, at);
+            }
+            Where::Shelf(index) => {
+                ui.set_shown_shelf(index);
+                self.show_view(View::Shelf, at);
+            }
             Where::View(view) => self.show_view(view, at),
             Where::Page(ask) => self.show_page(ask, at),
             Where::Folder((source, id)) => {
@@ -3202,11 +3325,11 @@ impl App {
             self.songs.clear();
             self.show_songs();
         }
-        self.read_view(view);
+        self.read_view(view, true);
     }
 
     /// Reads what `view` shows, where it is scrolled to and narrowed by left as they are.
-    fn read_view(&mut self, view: View) {
+    fn read_view(&mut self, view: View, reuse: bool) {
         let ui = self.ui();
         let req = match view {
             View::Home => {
@@ -3316,12 +3439,22 @@ impl App {
             _ => None,
         };
         if let Some(r) = req {
-            self.load(r);
+            // The retained list is ready immediately. Refresh in the background
+            // without replacing visible cards with a loading sketch.
+            let ready = reuse && match &r {
+                Req::Page(PageAsk::Albums { order, favorites, filter, .. }) => {
+                    self.lists.album_query.as_ref().is_some_and(|(o, f, q)| (o, f, q) == (order, favorites, filter))
+                        && !self.lists.albums.is_empty()
+                }
+                Req::Page(PageAsk::Artists) => !self.lists.artists.is_empty(),
+                _ => false,
+            };
+            if ready { self.request(r); } else { self.load(r); }
         }
     }
 
     fn load(&mut self, req: Req) {
-        let Some(s) = &self.session else { return };
+        if self.session.is_none() { return; }
         let ui = self.ui();
         let parts = sketch(&req);
         if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
@@ -3343,6 +3476,11 @@ impl App {
             ui.set_loading(true);
             ui.set_sketch(ModelRc::new(VecModel::from(parts)));
         }
+        self.request(req);
+    }
+
+    fn request(&mut self, req: Req) {
+        let Some(s) = &self.session else { return };
         if !self.want.contains(&req) {
             self.want.push(req.clone());
         }
@@ -3435,6 +3573,7 @@ impl App {
         if let Some(s) = &self.session {
             s.read_ahead(Vec::new());
         }
+        self.compositor.page_changing();
         if matches!(self.download_location_change, Some(DownloadLocationChange::Choosing(_))) {
             self.download_location_change = None;
         }
@@ -3450,7 +3589,9 @@ impl App {
 
     /// The next page or tab shown starts at `at`: a new one at the top with nothing chosen.
     fn start_at(&self, at: Spot) {
-        at.start(&self.ui());
+        let ui = self.ui();
+        ui.global::<Motion>().set_history_arriving(self.compositor.transitioning());
+        at.start(&ui);
     }
 
     /// Shows page `ask` as it was left at `at`, the way back already kept ([`History`]).
@@ -3547,12 +3688,6 @@ impl App {
     fn show_known(&mut self, c: &Card) {
         known_head(&self.ui(), c);
         self.set_page_art(Some(c.art.to_string()).filter(|a| !a.is_empty()));
-    }
-
-    /// Opens a page from a name that links to it, leaving Now Playing for it.
-    fn go_to(&mut self, ask: PageAsk) {
-        self.ui().set_full_player(false);
-        self.open_page(ask);
     }
 
     /// The cover lends the page its colors.
@@ -3783,12 +3918,25 @@ impl App {
             Data::Page(PageGot::Albums(v)) => {
                 // Pages of the list, each asked for once the one before came full.
                 let Req::Page(PageAsk::Albums { order, offset, favorites, filter }) = req else { return };
-                if let Some(next) = albums_paged(&mut self.lists.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v) {
+                if offset == 0 {
+                    let query = (order, favorites, filter.clone());
+                    if self.lists.album_query.as_ref() != Some(&query) {
+                        self.lists.album_query = Some(query);
+                        self.lists.albums.clear();
+                    }
+                }
+                let (next, changed) = albums_paged(&mut self.lists.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v);
+                if let Some(next) = next {
                     self.on_session(|s| s.load(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })));
                 }
-                self.narrowed();
+                if changed || self.lists.albums.is_empty() {
+                    self.narrowed();
+                }
             }
             Data::Page(PageGot::Artists(v)) => {
+                if self.lists.artists == v && !ui.get_artist_chosen().is_empty() {
+                    return;
+                }
                 self.lists.artists = v;
                 let ordered = self.ordered_artists();
                 self.narrowed();
@@ -7494,7 +7642,7 @@ impl App {
         // Read again where the list is scrolled to and narrowed by kept.
         let view = self.ui().get_view();
         if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Favorites) {
-            self.read_view(view);
+            self.read_view(view, false);
         }
     }
 
@@ -8231,7 +8379,7 @@ impl App {
         if let Some(t) = &self.top {
             t.set_view(ui.get_view());
             t.set_tab(self.history.lit(ui.get_view()));
-            t.set_can_back(!self.history.back.is_empty() || up_from(ui.get_view()).is_some());
+            t.set_can_back(self.history.can_back(ui.get_view()));
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
         }
@@ -8552,8 +8700,10 @@ impl App {
         use crate::macos_widgets::WidgetRoute;
         self.compositor.remote().show(None);
         let ui = self.ui();
-        // Pages and the inspector would otherwise open behind the full player.
-        ui.set_full_player(matches!(route, WidgetRoute::Player));
+        // Page navigation records the player before closing it.
+        if matches!(route, WidgetRoute::Player | WidgetRoute::Queue | WidgetRoute::Devices) {
+            ui.set_full_player(matches!(route, WidgetRoute::Player));
+        }
         match route {
             WidgetRoute::Player => {}
             WidgetRoute::Queue => ui.set_inspector(Panel::Queue),
@@ -8562,7 +8712,7 @@ impl App {
             WidgetRoute::History => self.go(View::History),
             WidgetRoute::Library => self.go(View::Home),
             WidgetRoute::Settings => self.go(View::Settings),
-            WidgetRoute::Album { id, source } => self.go_to(PageAsk::Album(id, source)),
+            WidgetRoute::Album { id, source } => self.open_page(PageAsk::Album(id, source)),
         }
     }
 
@@ -9519,19 +9669,21 @@ impl App {
         if view == View::Settings && !self.plugged.stack.is_empty() {
             return self.plugin_act(crate::settings::PluginAct::Back);
         }
+        if !self.history.can_back(view) { return; }
         let (here, at) = (self.here(), Spot::of(&self.ui()));
         match self.history.back(here.clone(), at) {
             Some((place, was)) => self.show_where(place, was),
             None => {
                 let Some(up) = up_from(view) else { return };
                 self.history.up(here, at);
-                self.show_view(up, Spot::default());
+                self.show_where(Where::View(up), Spot::default());
             }
         }
     }
 
     /// Forward: the place Back last left, as it was left.
     fn forward(&mut self) {
+        if self.history.ahead.is_empty() { return; }
         let (here, at) = (self.here(), Spot::of(&self.ui()));
         if let Some((place, was)) = self.history.forward(here, at) {
             self.show_where(place, was);
@@ -11252,6 +11404,16 @@ pub(crate) mod tests {
         for (what, show, step) in shown {
             let ui = AppWindow::new().unwrap();
             show(&ui);
+            {
+                let mut history = History::default();
+                assert!(can_swipe(&ui, &history, false), "{what}");
+                assert!(!can_swipe(&ui, &history, true), "nothing ahead");
+                history.up(Where::View(View::Songs), Spot::default());
+                assert_eq!(can_swipe(&ui, &history, true), step == "back", "{what}");
+                ui.set_ask_open(true);
+                assert!(!can_swipe(&ui, &history, false) && !can_swipe(&ui, &history, true), "dialog over {what}");
+                ui.set_ask_open(false);
+            }
             let did = Rc::new(RefCell::new(Vec::<String>::new()));
             let seen = did.clone();
             ui.on_back(move || seen.borrow_mut().push("back".into()));
@@ -11429,13 +11591,64 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn back_from_an_album_retraces_the_artist_then_now_playing() {
+        let ui = testing_window();
+        ui.set_view(View::Albums);
+        ui.set_has_song(true);
+        ui.set_full_panel(Panel::Queue);
+        ui.set_full_player(true);
+        let albums = Where::View(View::Albums);
+        let artist = Where::Page(PageAsk::Artist("ar".into(), None));
+        let album = Where::Page(PageAsk::Album("al".into(), None));
+        let mut history = History::default();
+        history.moved(albums.clone(), Spot::of(&ui), &artist);
+        ui.set_full_player(false);
+        ui.set_full_panel(Panel::Lyrics);
+        history.moved(artist.clone(), Spot::of(&ui), &album);
+        let (page, spot) = history.back(album, Spot::of(&ui)).unwrap();
+        assert_eq!(page, artist);
+        assert_eq!(spot.player, None);
+        let (page, spot) = history.back(artist.clone(), spot).unwrap();
+        assert_eq!(page, albums);
+        spot.restore_player(&ui);
+        assert!(ui.get_full_player());
+        assert_eq!(ui.get_full_panel(), Panel::Queue);
+        ui.invoke_back_step();
+        assert!(!ui.get_full_player());
+        assert_eq!(history.forward(albums, Spot::of(&ui)).unwrap().0, artist);
+        ui.set_has_song(false);
+        spot.restore_player(&ui);
+        assert!(!ui.get_full_player(), "the queue was cleared");
+    }
+
+    #[test]
+    fn back_keeps_distinct_selections_in_the_same_view() {
+        let artist = |id: &str| Where::Artist { id: id.into(), source: None };
+        for (one, two) in [
+            (artist("a"), artist("b")),
+            (Where::Settings(1), Where::Settings(2)),
+            (Where::Shelf(0), Where::Shelf(1)),
+        ] {
+            let mut history = History::default();
+            let top = Spot::default();
+            assert!(history.moved(one.clone(), top, &two));
+            assert!(!history.moved(two.clone(), top, &two));
+            assert_eq!(history.back(two.clone(), top), Some((one.clone(), top)));
+            assert_eq!(history.forward(one, top), Some((two.clone(), top)));
+            let player = Spot { player: Some(Panel::Lyrics), ..top };
+            assert!(history.moved(two.clone(), player, &two));
+            assert_eq!(history.back(two.clone(), top), Some((two, player)));
+        }
+    }
+
     /// Back retraces every place gone to, views, pages and folders alike, each as it was left, and Forward the
     /// places Back left; going somewhere new forgets those ahead. The sign-in and an import are not returned to.
     #[test]
     fn back_retraces_every_place_gone_to() {
         let (artist, album) = (Where::Page(PageAsk::Artist("ar".into(), None)), Where::Page(PageAsk::Album("al".into(), None)));
         let folder = |id: &str| Where::Folder((None, id.into()));
-        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen, section: 0 };
+        let at = |scroll: f32, chosen: Option<usize>| Spot { scroll, chosen, ..Spot::default() };
         let top = Spot::default();
         let mut history = History::default();
         history.moved(Where::View(View::Genres), at(300.0, Some(7)), &Where::View(View::Albums));
@@ -11946,14 +12159,20 @@ pub(crate) mod tests {
             (Vec::new(), pages)
         };
         let (mut list, mut pages) = fresh();
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)), Some(full as u32));
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)), None, "the server's copy of the first page");
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(full, 100)), None, "the last page");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)), (Some(full as u32), true));
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)).0, None, "the server's copy of the first page");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(full, 100)).0, None, "the last page");
         assert_eq!(list.len(), full + 100);
         assert_eq!(list.last().map(|c| c.id.to_string()), Some((full + 99).to_string()));
+        pages.reset();
+        pages.ask();
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)), (Some(full as u32), false));
+        assert_eq!(list.len(), full + 100, "returning to the grid keeps the scrolled-to row");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(full, 30)), (None, true));
+        assert_eq!(list.len(), full + 30);
         let (mut list, mut pages) = fresh();
         albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full));
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(0, full)), None, "a server that ignores the offset");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(0, full)).0, None, "a server that ignores the offset");
         assert_eq!(list.len(), full);
         assert!(!pages.more());
         let (mut list, mut pages) = fresh();
@@ -11961,9 +12180,9 @@ pub(crate) mod tests {
         pages.failed(&(full as u32));
         assert_eq!(pages.ask(), Some(full as u32), "a page that failed is asked again");
         let (mut list, mut pages) = fresh();
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::Random, false, 0, &page(0, full)), None, "a random order is one page");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::Random, false, 0, &page(0, full)).0, None, "a random order is one page");
         let (mut list, mut pages) = fresh();
-        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, true, 0, &page(0, full)), None, "the favorites come whole");
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, true, 0, &page(0, full)).0, None, "the favorites come whole");
     }
 
     #[test]
@@ -14859,6 +15078,56 @@ pub(crate) mod tests {
             assert!(midway.as_slice() != done.as_slice(), "{view:?}: it moves");
             assert!(step(500).as_slice() == done.as_slice(), "{view:?}: and stands once the time is up");
         }
+    }
+
+    #[test]
+    fn swipe_arrow_tracks_the_hand_and_retracts_only_on_cancel() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        ui.set_view(View::Settings);
+        ui.show().unwrap();
+        settled(&ui);
+        let at = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            let page = ElementHandle::find_by_element_type_name(&ui, "Fade").next().unwrap();
+            let x = page.absolute_position().x;
+            if ui.global::<Motion>().get_reduced() || ui.get_history_accepted() {
+                assert_eq!(x, 0.);
+            } else if ui.get_history_swipe() != 0. {
+                let shift = ui.get_history_swipe() * ui.global::<Motion>().get_page_shift() * 0.375;
+                assert!((x - shift).abs() <= 0.5, "the current page follows the pull, got {x} for {shift}");
+            }
+            ElementHandle::find_by_element_type_name(&ui, "HistoryArrow").next().map(|a| a.absolute_position().x)
+        };
+        assert_eq!(at(0), None);
+        for direction in [1., -1.] {
+            ui.set_history_accepted(false);
+            ui.set_history_swipe(direction * 0.4);
+            let near = at(0).unwrap();
+            ui.set_history_swipe(direction);
+            let far = at(0).unwrap();
+            assert!((far - near) * direction > 0.);
+            ui.set_history_swipe(0.);
+            assert_eq!(at(0), Some(far));
+            assert!((far - at(60).unwrap()) * direction > 0.);
+            assert_eq!(at(160), None);
+
+            ui.set_history_swipe(direction);
+            assert_eq!(at(0), Some(far));
+            ui.set_history_accepted(true);
+            ui.set_history_swipe(0.);
+            assert_eq!(at(0), None, "the outgoing layer already has the arrow");
+        }
+        ui.global::<Motion>().set_reduced(true);
+        ui.set_history_accepted(false);
+        ui.set_history_swipe(0.3);
+        let still = at(0).unwrap();
+        ui.set_history_swipe(1.);
+        assert_eq!(at(0), Some(still));
+        ui.set_history_swipe(0.);
+        assert_eq!(at(0), None);
     }
 
     #[test]

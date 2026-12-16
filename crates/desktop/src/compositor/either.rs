@@ -89,6 +89,13 @@ impl Gpu {
 }
 
 impl LayerGpu {
+    pub(super) fn take_picture(&self) -> Option<swipe::Picture> {
+        match self {
+            LayerGpu::Wgpu(l) => l.take_picture(),
+            LayerGpu::Gl(l) => l.take_picture(),
+        }
+    }
+
     pub(super) fn renderer(&self) -> &dyn slint::platform::Renderer {
         match self {
             LayerGpu::Wgpu(l) => l.renderer(),

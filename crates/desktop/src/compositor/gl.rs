@@ -47,6 +47,10 @@ pub(super) struct LayerGpu {
 }
 
 impl LayerGpu {
+    pub(super) fn take_picture(&self) -> Option<swipe::Picture> {
+        self.texture.take().map(swipe::Picture::Gl)
+    }
+
     pub(super) fn renderer(&self) -> &dyn slint::platform::Renderer {
         &self.renderer
     }
@@ -744,11 +748,18 @@ impl Draw {
             self.tint_page(page, Tint { page: shared.page_colour.get(), light: shared.pill_light.get(), scale });
         }
         let pyramid = self.pyramid.as_ref().map_or(page, |p| p.texture);
+        let mut transition = shared.transition.borrow_mut();
+        let (textures, shape) = match swipe::Transition::frame(&mut transition, shared, scale) {
+            Some((swipe::Picture::Gl(previous), shape)) => ([page, previous.texture], shape),
+            _ => ([page, pyramid], [0.; 4]),
+        };
+        drop(transition);
+        let [r, g, b] = shared.page_colour.get();
         let full = uniforms(
             [0.0, 0.0, w, h],
             [w, h, w, h],
-            [0.0; 4],
-            [0.0; 4],
+            shape,
+            [r, g, b, 0.0],
             [0.0; 4],
             [0.0; 4],
         );
@@ -756,7 +767,7 @@ impl Draw {
             (None, [w as i32, h as i32]),
             &self.opaque,
             &full,
-            [page, pyramid],
+            textures,
             false,
             false,
         );

@@ -16,6 +16,10 @@ pub(super) struct LayerGpu {
 }
 
 impl LayerGpu {
+    pub(super) fn take_picture(&self) -> Option<swipe::Picture> {
+        self.texture.take().map(|(_, view)| swipe::Picture::Wgpu(view))
+    }
+
     pub(super) fn renderer(&self) -> &dyn slint::platform::Renderer {
         &self.renderer
     }
@@ -428,7 +432,17 @@ impl Draw {
             g.tint_page(&mut enc, &page, Tint { page: s.page_colour.get(), light: s.pill_light.get(), scale });
         }
         // One pass for the whole composite: every draw reads the layers and the pyramid, never the target.
-        let mut draws = vec![g.copy_draw(&page, pyramid.as_ref().unwrap_or(&page), [w, h])];
+        let mut transition = s.transition.borrow_mut();
+        let copy = match swipe::Transition::frame(&mut transition, s, scale) {
+            Some((swipe::Picture::Wgpu(previous), shape)) => {
+                let [red, green, blue] = s.page_colour.get();
+                let u = uniforms([0., 0., w, h], [w, h, w, h], shape, [red, green, blue, 0.], [0.; 4], [0.; 4]);
+                (&g.copy, g.group(&u, &page, previous))
+            }
+            _ => g.copy_draw(&page, pyramid.as_ref().unwrap_or(&page), [w, h]),
+        };
+        drop(transition);
+        let mut draws = vec![copy];
         if let (Some(f), Some(py)) = (&focus, &pyramid) {
             draws.push(g.focus_draw(f, &page, py, [w, h], scale));
         }
