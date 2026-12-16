@@ -76,6 +76,8 @@ pub struct Features {
     pub voice: Vec<f32>,
     /// The voice band's loudness, dBFS, at the same frames.
     pub voice_loudness: Vec<f32>,
+    /// A strong lead with too few shared pitch bends to assume singing.
+    pub instrumental: bool,
     /// The frame's spectrum in [`EDGE_HZ`]'s eight bands, in [`Features::band_db`] steps: its timbre.
     pub timbre: Vec<[u8; EDGE_BANDS]>,
     /// The file's first and last [`EDGE_FRAMES`] whole frames (about 200 ms); None for a shorter file.
@@ -335,6 +337,7 @@ impl Analyzer {
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
+                instrumental: false,
                 head: None,
                 tail: None,
             },
@@ -682,10 +685,12 @@ impl Analyzer {
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
+                instrumental: false,
                 head: None,
                 tail: None,
             },
         );
+        f.instrumental = self.voice.instrumental();
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
         f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);

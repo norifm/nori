@@ -112,8 +112,8 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 29 also measures isolated vocal pickups and replies at the ends of a song.
-pub const ANALYSIS_VERSION: i32 = 29;
+/// Version 30 checks for shared pitch bends before treating a lead as singing.
+pub const ANALYSIS_VERSION: i32 = 30;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
@@ -611,7 +611,7 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
     // Where to leave: a closing breakdown, or the gap before a hidden track.
     let exit = if silent { None } else { structure::breakdown(&t, &db, f, music, song.1, grid_ok) }.or(leave.map(|(g0, _)| g0 as f64 / 1000.0));
     let stop = if silent { None } else { loudness::cold_stop(&f.blocks_raw, (song.1 * 1000.0).round() as i64) };
-    let vocal = if silent { None } else { vocal_span(f, if bar_s >= 1.0 { bar_s } else { 2.0 }, (music.0, song.1)) };
+    let vocal = if silent || f.instrumental { None } else { vocal_span(f, if bar_s >= 1.0 { bar_s } else { 2.0 }, (music.0, song.1)) };
 
     // How far each end holds its level, in bars from the first bar line (two-second blocks without a grid).
     let steady_intro = if silent {
