@@ -616,6 +616,16 @@ impl MixSpan {
     }
 }
 
+/// One extra move of a deck's fader, in dB. The outgoing deck moves
+/// from unity to the cut. The incoming deck releases it back to unity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FaderRide {
+    pub outgoing: bool,
+    pub window: Window,
+    pub db: f32,
+}
+
 /// A transition between two tracks. "Relative" fields count from the transition's start.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -650,6 +660,9 @@ pub struct TransitionPlan {
     pub out_gain_db: f32,
     /// Trim on the incoming deck; the mixer glides it back to 0 dB by the end of the overlap.
     pub in_gain_db: f32,
+    /// Local to the handoff, independent of track loudness matching.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fader_ride: Option<FaderRide>,
     /// Relative.
     pub bass_swap: Option<BassSwap>,
     /// Relative.
@@ -734,7 +747,12 @@ impl TransitionPlan {
             at(&mut d.until_ms);
             at(&mut d.release_ms);
         }
-        let windows = [self.mid_dip.as_mut().map(|d| &mut d.window), self.reverb.as_mut().map(|r| &mut r.send), self.echo.as_mut().and_then(|e| e.send.as_mut())];
+        let windows = [
+            self.fader_ride.as_mut().map(|g| &mut g.window),
+            self.mid_dip.as_mut().map(|d| &mut d.window),
+            self.reverb.as_mut().map(|r| &mut r.send),
+            self.echo.as_mut().and_then(|e| e.send.as_mut()),
+        ];
         for w in windows.into_iter().flatten() {
             at(&mut w.start_ms);
             at(&mut w.end_ms);
@@ -795,6 +813,7 @@ impl TransitionPlan {
             out_tail,
             out_gain_db,
             in_gain_db,
+            fader_ride,
             bass_swap,
             highs_in,
             low_pass,
@@ -818,6 +837,7 @@ impl TransitionPlan {
         (*out_start_ms, *in_start_ms, *duration_ms, *tempo_ramp_ms, *out_fade_start_ms, *out_fade_end_ms, *in_fade_start_ms, *in_fade_end_ms, *out_loop)
             == (o.out_start_ms, o.in_start_ms, o.duration_ms, o.tempo_ramp_ms, o.out_fade_start_ms, o.out_fade_end_ms, o.in_fade_start_ms, o.in_fade_end_ms, o.out_loop)
             && (*tempo_ratio, *keep_pitch, *fade_curve, *out_gain_db, *in_gain_db) == (o.tempo_ratio, o.keep_pitch, o.fade_curve, o.out_gain_db, o.in_gain_db)
+            && *fader_ride == o.fader_ride
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
             && (*in_loop, *bend, *highs_in) == (o.in_loop, o.bend, o.highs_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)

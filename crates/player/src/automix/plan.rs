@@ -76,6 +76,7 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         out_tail: None,
         out_gain_db: 0.0,
         in_gain_db: 0.0,
+        fader_ride: None,
         bass_swap: None,
         highs_in: None,
         low_pass: None,

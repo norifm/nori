@@ -1144,10 +1144,16 @@ pub(super) fn stop(p: &Pair) -> Vec<Move> {
         let ms = |t: f64| t.round() as i64;
         let mut m = dry.clone();
         m.kind = TransitionKind::ReverbWash;
-        (m.out_start_ms, m.duration_ms, m.in_delay_ms) = (dry.out_start_ms - ms(lead), dry.duration_ms + ms(lead), ms(lead));
-        (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(lead), ms(lead + super::bar_ms(p.a)).min(m.duration_ms));
-        (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(lead), ms(lead) + dry.in_fade_end_ms);
-        m.reverb = Some(glow_room(Window { start_ms: 0, end_ms: ms(2.0 * lead) }, p.b, m.in_start_ms));
+        let at = dry.out_start_ms - ms(lead);
+        let spare = (p.room.max_len - dry.duration_ms - ms(lead)).max(0);
+        let pre = p.b.and_then(|b| bridge::stop_preroll(p.a, b, at, dry.in_start_ms)).unwrap_or(0).min(spare);
+        let delay = ms(lead) + pre;
+        m.out_start_ms = dry.out_start_ms - delay;
+        m.duration_ms = dry.duration_ms + delay;
+        m.in_delay_ms = delay;
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (delay, (ms(lead + super::bar_ms(p.a)) + pre).min(m.duration_ms));
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (delay, delay + dry.in_fade_end_ms);
+        m.reverb = Some(glow_room(Window { start_ms: 0, end_ms: ms(2.0 * lead) + pre }, p.b, m.in_start_ms));
         ring_room(&mut m, p.room);
         m.reason = format!("on its stop, its last hit glowing under the next song{}", tail(p.why_not));
         Move { plan: m, worth: if rings { STOP_GLOW_WORTH } else { CUT_STOP_GLOW_WORTH } }

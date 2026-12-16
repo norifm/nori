@@ -73,6 +73,14 @@ open together within the first bar. A beatless coda can start with the
 decay of a much louder chord. Start the mix under the chord if there is
 room and the last line has finished.
 
+A track's average loudness can hide a big change at the cue. Compare
+adjacent seconds of the two decks together, following each deck's
+playback speed and fader. Ease a sudden entrance back to full level
+over the next few seconds. Leave room for a final hit from the outgoing
+track and for a second accent in the intro. If the next song is very
+quiet and the mix is too short to let the last chord ring out, start
+lowering the outgoing fader earlier. Limit either move over a vocal.
+
 If either recording might drop out, the mixer can feed both decks to
 one high-passed reverb. It measures each deck separately so phase
 cancellation cannot open the return. When both phrases have level
@@ -80,6 +88,9 @@ measurements, the quieter one sets the reference. The mixer can carry
 more of a sustained chord through a rest. As the handoff approaches,
 the ceiling on that extra power falls by 6 dB per second toward the
 incoming level. That lets the tail settle before a quiet entrance.
+If the band comes in much louder than the preceding phrase, hold
+more of the chord as the beat approaches. Limit that support to the
+level the mixer actually heard.
 Without both measurements, the return opens below 70% of the recent
 RMS. In either case it closes quickly on a new attack.
 
