@@ -16681,19 +16681,6 @@ pub(crate) mod tests {
             let edge = ui.window().size().width as f32 - ui.get_dock_w() - ui.get_gutter_to();
             let delete = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Delete playlist").next().unwrap();
             assert!(delete.absolute_position().x + delete.size().width <= edge, "the last action fits beside {panel:?}");
-            if panel == Panel::Queue {
-                use i_slint_backend_testing::ElementHandle;
-                let primary = ElementHandle::find_by_element_type_name(&ui, "PageActions").next().unwrap();
-                let mut centers: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton")
-                    .filter(|button| button.absolute_position().y == delete.absolute_position().y)
-                    .map(|button| button.absolute_position().x + button.size().width / 2.0)
-                    .collect();
-                centers.sort_by(f32::total_cmp);
-                assert_eq!(centers.len(), 5);
-                let play = primary.absolute_position().x + primary.size().width / 2.0;
-                assert!((centers[2] - play).abs() < 1.0, "Share sits under Play: {centers:?}");
-                assert!(centers.windows(2).all(|pair| (44.0..=48.0).contains(&(pair[1] - pair[0]))), "compact spacing: {centers:?}");
-            }
             click(&ui, "Edit playlist");
             assert!(ui.get_rename_open());
             ui.set_rename_open(false);

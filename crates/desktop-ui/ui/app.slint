@@ -9894,8 +9894,7 @@ component PageActions inherits HorizontalLayout {
         enabled: root.on;
         clicked => { root.play(true); }
     }
-    out property <length> play-center: play-pill.x + play-pill.width / 2;
-    play-pill := Rectangle {
+    Rectangle {
         y: (parent.height - self.height) / 2;
         height: 46px;
         width: max(180px, pl.preferred-width + 48px);
@@ -14554,9 +14553,7 @@ export component AppWindow inherits Window {
                                             // actions together when the available buttons no longer fit.
                                             toolbar := Rectangle {
                                                 property <bool> wrap-actions: primary.preferred-width + 4px + secondary.preferred-width > self.width;
-                                                property <color> action-ink: self.wrap-actions ? Theme.dim : Theme.idle-icon;
-                                                property <length> action-icon: self.wrap-actions ? 22px : 24px;
-                                                height: primary.height + (self.wrap-actions ? 4px + secondary.height : 0px);
+                                                height: primary.height + (self.wrap-actions ? secondary.height : 0px);
                                                 primary := PageActions {
                                                     x: 0;
                                                     y: 0;
@@ -14573,9 +14570,8 @@ export component AppWindow inherits Window {
                                                     save => { root.page-save(); }
                                                 }
                                                 secondary := HorizontalLayout {
-                                                    // Keep the actions together under Play, even when only two are available.
-                                                    x: toolbar.wrap-actions ? primary.play-center - self.width / 2 : parent.width - self.width;
-                                                    y: toolbar.wrap-actions ? parent.height - self.height : (primary.height - self.height) / 2;
+                                                    x: toolbar.wrap-actions ? 0px : parent.width - self.width;
+                                                    y: toolbar.wrap-actions ? primary.height : (primary.height - self.height) / 2;
                                                     width: self.preferred-width;
                                                     height: 44px;
                                                     spacing: 2px;
@@ -14588,9 +14584,9 @@ export component AppWindow inherits Window {
                                                         }
                                                         if a != 9: IconButton {
                                                             glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
-                                                            ink: toolbar.action-ink;
+                                                            quiet: true;
                                                             size: 44px;
-                                                            icon: toolbar.action-icon;
+                                                            icon: 24px;
                                                             clicked => { root.page-act(a); }
                                                         }
                                                     }
@@ -14599,9 +14595,9 @@ export component AppWindow inherits Window {
                                                         accessible-role: button;
                                                         accessible-label: L10n.t("Edit playlist");
                                                         glyph: Icons.edit-pencil;
-                                                        ink: toolbar.action-ink;
+                                                        quiet: true;
                                                         size: 44px;
-                                                        icon: toolbar.action-icon;
+                                                        icon: 24px;
                                                         clicked => {
                                                             root.edit-playlist(root.page-card);
                                                         }
@@ -14611,9 +14607,9 @@ export component AppWindow inherits Window {
                                                         accessible-role: button;
                                                         accessible-label: L10n.t("Delete playlist");
                                                         glyph: Icons.trash;
-                                                        ink: toolbar.action-ink;
+                                                        quiet: true;
                                                         size: 44px;
-                                                        icon: toolbar.action-icon;
+                                                        icon: 24px;
                                                         clicked => {
                                                             root.confirm-delete(root.page-card);
                                                         }
