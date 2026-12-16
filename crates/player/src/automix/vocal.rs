@@ -83,7 +83,9 @@ pub struct Tracker {
     side_pow: Vec<f32>,
     /// The average's weight on what it was the frame before.
     keep: f32,
-    bends: Bends,
+    /// Boundary between lower and upper harmonics in fractional bins.
+    upper_bin: f32,
+    articulation: Articulation,
     acc: f32,
     n: usize,
     curve: Vec<f32>,
@@ -117,29 +119,70 @@ struct Peak {
     cents: Option<f32>,
 }
 
-/// A plucked or sequenced lead can pulse as strongly as syllables. In
-/// singing, several harmonics often bend together between those attacks.
-/// Use this only to rule out a voice on tracks with very little such motion.
+/// Power in this frame's peaks and in the strongest harmonic series.
 #[derive(Default)]
-struct Bends {
-    recent: u8,
-    frames: usize,
-    moving: usize,
-    in_phrase: usize,
-    peak: usize,
+struct Lead {
+    peaks: f32,
+    series: f32,
+    upper: f32,
+    steady: f32,
+    strongest: f32,
+    dominant_bin: f32,
 }
 
-impl Bends {
-    // At the analyzer's 11.6 ms hop, four seconds per phrase.
-    const PHRASE: usize = 344;
+/// A lead can pulse as strongly as syllables. Look for independent evidence
+/// of singing before using those pulses to veto a transition.
+#[derive(Default)]
+struct Articulation {
+    recent_bends: u8,
+    recent_vowels: u8,
+    frames: usize,
+    moving: usize,
+    upper_bends: usize,
+    in_phrase: usize,
+    peak: usize,
+    active: usize,
+    stationary: usize,
+    changes: usize,
+    // Fundamental and dominant peak about a syllable ago (20 × 11.6 ms).
+    history: [Option<(f32, f32)>; 20],
+}
 
-    fn push(&mut self, bent: bool) {
-        // Four of six frames reject a single noisy attack.
-        self.recent = ((self.recent << 1) | u8::from(bent)) & 0x3f;
-        let moving = usize::from(self.recent.count_ones() >= 4);
-        self.moving += moving;
-        self.in_phrase += moving;
+fn sustained(recent: &mut u8, present: bool) -> bool {
+    // Four of six frames reject a single noisy attack.
+    *recent = ((*recent << 1) | u8::from(present)) & 0x3f;
+    recent.count_ones() >= 4
+}
+
+impl Articulation {
+    const PHRASE: usize = 344; // Four seconds at the analyzer's 11.6 ms hop.
+
+    fn push(&mut self, bent: bool, f0: Option<f32>, lead: Lead) {
+        let moving = sustained(&mut self.recent_bends, bent);
+        self.moving += usize::from(moving);
+        self.upper_bends += usize::from(moving && lead.upper > 0.1 * lead.series);
+        self.in_phrase += usize::from(moving);
         self.peak = self.peak.max(self.in_phrase);
+
+        // Look for energy on both sides of 1 kHz. Requiring one dominant
+        // series makes chord changes less likely to mimic a vowel change.
+        let active = lead.series > 64.0; // About -42 dBFS at GAMMA.
+        let clear = active && lead.series > 0.95 * lead.peaks;
+        let vowel = sustained(
+            &mut self.recent_vowels,
+            clear && lead.upper > 0.08 * lead.series && lead.upper < 0.92 * lead.series,
+        );
+        self.active += usize::from(active);
+        self.stationary += usize::from(active && !vowel && lead.steady > 0.7 * lead.series);
+        let slot = self.frames % self.history.len();
+        let now = f0.filter(|_| clear).map(|f| (f, lead.dominant_bin));
+        if let (Some((f, peak)), Some((prev_f, prev_peak))) = (now, self.history[slot]) {
+            // The strongest partial changed, but the note moved less than
+            // about half a semitone. A volume pulse alone cannot do this.
+            let same_note = (f - prev_f).abs() < 0.035 * f;
+            self.changes += usize::from(vowel && same_note && (peak - prev_peak).abs() > 0.25 * peak);
+        }
+        self.history[slot] = now;
         self.frames += 1;
         if self.frames.is_multiple_of(Self::PHRASE) {
             self.in_phrase = 0;
@@ -147,8 +190,26 @@ impl Bends {
     }
 
     fn instrumental(&self) -> bool {
-        // Leave short clips and isolated sung passages to the word detector.
-        self.frames >= 2 * Self::PHRASE && self.moving < self.frames / 32 && self.peak < Self::PHRASE / 8
+        if self.frames < 2 * Self::PHRASE {
+            return false;
+        }
+        // Unbroken vibrato provides no evidence of separate syllables.
+        if self.moving * 8 > self.frames * 7 {
+            return true;
+        }
+        // Pitch correction can leave changing vowel resonances intact.
+        if self.changes >= Self::PHRASE / 8 && self.changes * 16 >= self.active {
+            return false;
+        }
+        // Allow weaker bends in mixes without a persistent fixed-pitch
+        // backing. Low harmonics alone often trace a bass solo.
+        let required = if self.stationary * 4 < self.active {
+            self.frames / 64
+        } else {
+            self.frames / 32
+        };
+        let enough = self.moving >= required || self.peak >= Self::PHRASE / 8;
+        !enough || self.upper_bends * 8 < self.moving
     }
 }
 
@@ -180,7 +241,8 @@ impl Tracker {
             mid_pow: vec![0.0; w + 6],
             side_pow: vec![0.0; w + 6],
             keep: (-(hop as f64) / sr / CENTRE_SMOOTH_S).exp() as f32,
-            bends: Bends::default(),
+            upper_bin: (1000.0 / bin_hz) as f32,
+            articulation: Articulation::default(),
             acc: 0.0,
             n: 0,
             curve: Vec::with_capacity(frames / CURVE_EVERY + 2),
@@ -253,7 +315,24 @@ impl Tracker {
         let mut total = 0.0;
         let mut weight = [0.0; 2];
         let mut count = [0; 2];
-        for p in self.peaks.iter().filter(|p| f0.is_some_and(|f0| harmonic(f0, p.at))) {
+        let mut lead = Lead::default();
+        for p in &self.peaks {
+            let power = p.linear * p.linear;
+            lead.peaks += power;
+            if !f0.is_some_and(|f| harmonic(f, p.at)) {
+                continue;
+            }
+            lead.series += power;
+            if p.at >= self.upper_bin {
+                lead.upper += power;
+            }
+            if p.cents.is_some_and(|d| d.abs() < 4.0) {
+                lead.steady += power;
+            }
+            if power > lead.strongest {
+                lead.strongest = power;
+                lead.dominant_bin = p.at;
+            }
             let cents = p.cents.unwrap_or(0.0);
             moved += p.level_move + MOVE_WEIGHT * p.amp * (cents.abs() / MOVE_FULL_CENTS).min(1.0);
             if p.cents.is_some() {
@@ -267,7 +346,7 @@ impl Tracker {
             }
         }
         let together = (0..2).any(|i| count[i] >= 2 && weight[i] >= 0.55 * total);
-        self.bends.push(moved >= super::SUNG_FLOOR && together);
+        self.articulation.push(moved >= super::SUNG_FLOOR && together, f0, lead);
         self.before.swap(0, 1);
         self.before[0].clear();
         self.before[0].extend(self.peaks.iter().map(|p| p.at));
@@ -334,7 +413,7 @@ impl Tracker {
     }
 
     pub(super) fn instrumental(&self) -> bool {
-        self.bends.instrumental()
+        self.articulation.instrumental()
     }
 
     /// The curve so far and the loudness at its frames, one value each per [`CURVE_EVERY`] analysis frames;
@@ -346,7 +425,7 @@ impl Tracker {
     }
 
     pub(super) fn reset(&mut self) {
-        self.bends = Bends::default();
+        self.articulation = Articulation::default();
         self.prev.fill(0.0);
         self.before.iter_mut().for_each(Vec::clear);
         self.mid_pow.fill(0.0);

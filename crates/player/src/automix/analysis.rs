@@ -76,7 +76,7 @@ pub struct Features {
     pub voice: Vec<f32>,
     /// The voice band's loudness, dBFS, at the same frames.
     pub voice_loudness: Vec<f32>,
-    /// A strong lead with too few shared pitch bends to assume singing.
+    /// The lead lacks the pitch and timbre changes expected of singing.
     pub instrumental: bool,
     /// The frame's spectrum in [`EDGE_HZ`]'s eight bands, in [`Features::band_db`] steps: its timbre.
     pub timbre: Vec<[u8; EDGE_BANDS]>,
