@@ -114,6 +114,12 @@ fn date_of(day: u32) -> (u32, u32) {
 
 /// The UTC month and day of a time in seconds since 1970, for a client with no time zone to hand.
 pub fn utc_date(unix_s: i64) -> (u32, u32) {
+    let (_, month, day) = utc_calendar(unix_s);
+    (month, day)
+}
+
+/// Calendar year, month and day of a time in seconds since 1970.
+pub fn utc_calendar(unix_s: i64) -> (i64, u32, u32) {
     // Howard Hinnant's days-to-civil.
     let z = unix_s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -123,7 +129,8 @@ pub fn utc_date(unix_s: i64) -> (u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (month as u32, day as u32)
+    let year = era * 400 + yoe + i64::from(month <= 2);
+    (year, month as u32, day as u32)
 }
 
 /// Where the calendar is on a date: the season, and the next one with the date it starts on.
@@ -598,6 +605,10 @@ mod tests {
         assert_eq!(utc_date(1_792_281_600), (10, 18)); // 2026-10-18
         assert_eq!(utc_date(1_709_164_800), (2, 29)); // 2024-02-29
         assert_eq!(utc_date(-1), (12, 31));
+        assert_eq!(utc_calendar(-1), (1969, 12, 31));
+        assert_eq!(utc_calendar(0), (1970, 1, 1));
+        assert_eq!(utc_calendar(1_709_164_800), (2024, 2, 29));
+        assert_eq!(utc_calendar(1_792_281_600), (2026, 10, 18));
     }
 
     #[test]

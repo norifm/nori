@@ -110,6 +110,14 @@ fn page_of(colour: u32) -> u32 {
     if hsl[2] - color_to_hsl(darker)[2] <= color_to_hsl(lighter)[2] - hsl[2] { darker } else { lighter }
 }
 
+/// A panoramic photograph meets the title at its side. Use the same
+/// contrast rules as an album, sampling that side instead of the foot.
+pub fn artist_paper(edge: u32, accent: u32) -> (u32, u32, u32) {
+    let background = page_of(edge);
+    let on = text_on(background);
+    (background, on, text_either_way(accent, background, on))
+}
+
 /// How much of a colour's HSL saturation is its own rather than noise, by its Oklab `chroma`: none under
 /// 0.006, all from 0.016, so JPEG noise or a scanner cast tints nothing while real creams stay.
 pub(crate) fn own_tint(chroma: f32) -> f32 {
