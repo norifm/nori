@@ -1052,6 +1052,37 @@ pub(super) fn stop(p: &Pair) -> Vec<Move> {
 /// How far before a stop off any musical tempo its glow starts, ms.
 const STOP_LEAD_MS: f64 = 500.0;
 
+/// Keep a busy instrumental hook out of a singer's way. The bar still
+/// carries its measured lead even when pitch motion ruled out singing.
+/// The mixer has one smooth mid cut, so use the longest shared passage.
+pub(super) fn clear_lead(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings) {
+    let incoming = b.vocal_end_ms == 0;
+    if !s.filter_effects || incoming == (a.vocal_end_ms == 0) {
+        return;
+    }
+    let from = m.in_heard_ms().max(m.vocal_duck.map_or(0, |d| d.until_ms));
+    let to = m.out_fade_end_ms.min(m.out_heard_until_ms() as i64);
+    let mut start = from;
+    let mut best = Window { start_ms: from, end_ms: from };
+    let mut at = from;
+    while at < to {
+        let next = (at + 50).min(to);
+        let t = (at + next) as f64 * 0.5;
+        let x = m.out_start_ms as f64 + m.out_heard_ms(t);
+        let y = m.in_start_ms as f64 + m.in_song_ms(t);
+        let singing = if incoming { sings_after(a, x) } else { sings_before(b, y) };
+        if !singing || !lead_at(a, &a.outro_bars, x) || !lead_at(b, &b.intro_bars, y) {
+            start = next;
+        } else if next - start > best.end_ms - best.start_ms {
+            best = Window { start_ms: start, end_ms: next };
+        }
+        at = next;
+    }
+    if best.end_ms - best.start_ms >= 2 * MIN_FADE_MS {
+        m.mid_dip = Some(MidDip { window: best, db: MID_DIP_DB, hz: MID_DIP_HZ, outgoing: !incoming, incoming });
+    }
+}
+
 /// The mids dipped on both decks, where two songs' bodies would crowd each other (the three-band blend's mid cut).
 pub(super) fn dip_mids(m: &mut TransitionPlan, s: &AutoMixSettings) {
     // A delayed deck contributes nothing yet. While its voice is ducked,

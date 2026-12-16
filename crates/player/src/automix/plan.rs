@@ -747,6 +747,15 @@ fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> 
     if sings_before(b, restored) || restored > duration as f64 {
         return false;
     }
+    // A synth can play in the matched key, but a slow bend back to
+    // concert pitch is exposed if its lead continues past the handoff.
+    let return_at = p.in_start_ms as f64 + p.in_song_ms(p.duration_ms as f64);
+    if b.vocal_end_ms == 0 && b.intro_bars.iter().any(|bar| {
+        let start = bar.start_ms as f64;
+        start < restored && start + bar_ms(b) > return_at && moves::lead_voice(&b.intro_bars, start)
+    }) {
+        return false;
+    }
     p.in_key = Some(KeyShift { semitones: st as f32, ramp_ms });
     p.reason += &format!(", in key: {st:+} semitone{}", if st.abs() == 1 { "" } else { "s" });
     true
@@ -905,10 +914,11 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
             );
         } else {
             match matched_pair(a, b, room, s, short_cause, by_beats) {
-                Ok(p) => {
+                Ok(mut p) => {
                     let cut = sung_cut_s(&p, a);
                     let overlap = moves::lead_overlap(&p, a, b);
                     if cut <= 0.0 && overlap <= 0.0 && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
+                        moves::clear_lead(&mut p, a, b, s);
                         return p;
                     }
                     why_not = format!("beat match loses {cut:.1} s of singing, overlaps {overlap:.1} s of lead vocals");
@@ -971,6 +981,9 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
         if let Some(b) = b.filter(|_| matches!(p.kind, TransitionKind::FilterRide | TransitionKind::FilterOut | TransitionKind::ReverbWash)) {
             voice_faders(&mut p, a, b, s);
         }
+    }
+    if let Some((a, b)) = a.zip(b) {
+        moves::clear_lead(&mut p, a, b, s);
     }
     p
 }
@@ -3175,6 +3188,18 @@ mod tests {
     }
 
     #[test]
+    fn a_key_change_cannot_slide_through_a_synth_hook() {
+        let mut p = blank(TransitionKind::BeatMatched, 230_000, 120, 8_000, String::new());
+        let hook = |at| profiled(track(120.0), |i| BarProfile { voice: if i == at { 0.8 } else { 0.0 }, ..band(i) });
+        // The pitch returns over bars 4 through 11. The lead can play
+        // before or after that return at a steady pitch.
+        assert!(!in_key(&mut p, 1, &hook(4), 240_000));
+        assert!(p.in_key.is_none());
+        assert!(in_key(&mut p, 1, &hook(3), 240_000));
+        assert!(in_key(&mut p, 1, &hook(12), 240_000));
+    }
+
+    #[test]
     fn the_bass_waits_for_the_incoming_kick() {
         let a = profiled(track(120.0), band);
         let b = profiled(TrackAnalysis { steady_intro_ms: 2120, ..track(120.0) }, |i| if i < 3 { BarProfile { low_db: -30.0, pulse: 0.1, ..band(i) } } else { band(i) });
@@ -3293,6 +3318,32 @@ mod tests {
         assert_eq!(fade_end(&a), a.stop_ms + MIN_FADE_MS);
         a.mixramp_end_ms = a.stop_ms;
         assert_eq!(fade_end(&a), a.stop_ms);
+    }
+
+    #[test]
+    fn only_the_instrumental_hook_steps_back_under_a_singer() {
+        use crate::types::{VocalSpan, Window};
+        let hook = profiled(track(120.0), |i| BarProfile { voice: 0.8, ..band(i) });
+        let mut singer = track(120.0);
+        singer.apply_vocals(crate::automix::VocalPhrases::Timed(vec![
+            VocalSpan { start_ms: 1_120, end_ms: 3_120 },
+            VocalSpan { start_ms: 231_000, end_ms: 231_700 },
+            VocalSpan { start_ms: 233_000, end_ms: 235_000 },
+        ]));
+        let mut p = blank(TransitionKind::BeatMatched, 230_000, 120, 6_000, String::new());
+        p.in_delay_ms = 1_000;
+        moves::clear_lead(&mut p, &singer, &hook, &dj());
+        let d = p.mid_dip.take().unwrap();
+        assert!(d.incoming && !d.outgoing);
+        assert_eq!(d.window, Window { start_ms: 3_000, end_ms: 5_000 });
+        moves::clear_lead(&mut p, &hook, &singer, &dj());
+        let d = p.mid_dip.take().unwrap();
+        assert!(d.outgoing && !d.incoming);
+        assert_eq!(d.window, Window { start_ms: 2_000, end_ms: 4_000 });
+        moves::clear_lead(&mut p, &hook, &singer, &AutoMixSettings { filter_effects: false, ..dj() });
+        assert!(p.mid_dip.is_none());
+        moves::clear_lead(&mut p, &profiled(track(120.0), band), &singer, &dj());
+        assert!(p.mid_dip.is_none());
     }
 
     #[test]
