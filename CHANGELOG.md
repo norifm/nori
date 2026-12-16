@@ -5,6 +5,58 @@ of change. [How release notes are prepared](docs/developers/building.md#short-re
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-16
+
+### Highlights
+
+- **Browse folders.** Find Folders in Library for supported profiles, including local files and Subsonic servers.
+- **Filter Home recommendations.** Choose a mood or activity under Listen now when a provider offers filters; All restores the usual feed.
+- **Auto-accept song requests.** Hosts can enable Auto-accept song requests for each Jam; requests already waiting still need approval.
+- **Stream higher-quality audio.** When allowed by network settings, a higher-quality server version can play instead of a lower-quality download.
+- **Manage long queues.** Opening or editing large queues no longer freezes desktop, Android or web.
+
+**Plus 15 more bug fixes and performance improvements.**
+
+### Added
+
+- Unify downloads queue panel and allow cancelling from pages (#334)
+- Unify desktop and web navigation around Library hub (#336)
+- **android:** Align Decades list with Genres and Folders (#341)
+- Add Folders section to Library (#337)
+- Add Songs and Name sort options to Genres (#342)
+- Add a per-user Windows desktop installer alongside the ZIP (#355)
+- Stream higher-quality server version over lower-quality downloads (#349)
+- Keyboard navigation on the desktop and the web (#350)
+- Align desktop Listening and page headers with Android (#360)
+- Let listeners filter Home recommendations by mood or activity (#366)
+- Show what each folder holds before it is opened (#364)
+- Let jam hosts auto-accept song requests (#367)
+- Swipe back and forward on desktop without interrupting scrolling (#370)
+- Fit the desktop app in narrow windows (#379)
+- Show the Library's All page as a shelf per section (#372)
+
+### Fixed
+
+- **desktop:** Enter macOS widget extension through _NSExtensionMain (#333)
+- Protect audio playback under load on Windows, macOS and iPod (#344)
+- Keep Android playback in sync across track changes and Opus seeks (#347)
+- Retry queued listens when a connection returns (#354)
+- Keep the playing song visible on idle Android TVs (#351)
+- Make listening stats readable on Android (#352)
+- Deliver macOS widget actions on ad hoc builds (#356)
+- Keep Windows audio buffered when the device period is unknown (#363)
+- Stop long queues from freezing desktop, Android and the web (#373)
+- Remember the desktop window size, position and mode on relaunch (#375)
+- Keep search visible in narrow desktop windows (#376)
+- Keep desktop controls in reach with the queue open (#377)
+- Handle touchscreen taps and scrolling in the desktop client (#380)
+
+### Performance
+
+- Speed up multi-source library merges and search (#359)
+- Fill the Library's Genres, Artists and Albums pages sooner (#357)
+- Reuse local mirrors and speed up large library imports (#361)
+
 ## [1.3.5] - 2026-12-14
 
 ### Highlights

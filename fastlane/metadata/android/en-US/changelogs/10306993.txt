@@ -1,0 +1,3 @@
+- Browse folders. Find Folders in Library for supported profiles, including local files and Subsonic servers.
+- Filter Home recommendations. Choose a mood or activity under Listen now when a provider offers filters; All restores the usual feed.
+- Auto-accept song requests. Hosts can enable Auto-accept song requests for each Jam; requests already waiting still need approval.
