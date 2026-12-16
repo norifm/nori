@@ -159,6 +159,28 @@ fn a_pairing_screen_opens_on_the_side_the_device_can_take() {
 }
 
 #[test]
+fn paired_devices_use_the_self_hosted_relay_for_invites_unless_they_chose_another() {
+    let hub = Hub::new(NOW);
+    let phone = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let browser = Device::new(&hub, Reach::Computer, vec![]);
+    let relay = "https://listen.example";
+    browser.settings.change(|p| StoredPrefs { sync_server: Some(relay.into()), ..p.clone() });
+    pair(&phone, &browser);
+    assert_eq!(phone.settings.current().unwrap().sync_server.as_deref(), Some(relay));
+
+    let laptop = Device::new(&hub, Reach::Computer, vec![]);
+    phone.told.events.lock().unwrap().clear();
+    pair(&phone, &laptop);
+    assert_eq!(laptop.settings.current().unwrap().sync_server.as_deref(), Some(relay));
+
+    let other = Device::new(&hub, Reach::Computer, vec![]);
+    other.settings.change(|p| StoredPrefs { sync_server: Some("https://other.example".into()), ..p.clone() });
+    phone.told.events.lock().unwrap().clear();
+    pair(&phone, &other);
+    assert_eq!(other.settings.current().unwrap().sync_server.as_deref(), Some("https://other.example"));
+}
+
+#[test]
 fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

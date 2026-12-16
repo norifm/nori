@@ -428,7 +428,7 @@ impl Welcomed {
         let mut list = servers.to_vec();
         let changed = book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
         let session = Session::with(Kept { group: self.group, book, observed_off: None, prior_off: Vec::new() }, store, true);
-        session.save();
+        session.save_pairing();
         (session, changed.then_some(list))
     }
 }
@@ -683,7 +683,7 @@ impl Admitting {
         let new = self.send(relay, &group, book.state(), now_ms)?;
         group.saw(&new, &self.code.name, now_ms);
         let session = Session::with(Kept { group, book, observed_off: None, prior_off: Vec::new() }, store, false);
-        session.save();
+        session.save_pairing();
         Ok(session)
     }
 }

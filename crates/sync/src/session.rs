@@ -263,6 +263,19 @@ impl Session {
         self.kept.save(&self.store);
     }
 
+    /// Only a completed pairing can supply a default for future invitations. A device
+    /// that already chose a relay keeps it, even when joining a group elsewhere.
+    pub(crate) fn save_pairing(&self) {
+        self.save();
+        if self.server() != crate::NORI_SERVER && crate::wire::server_url(self.server()).is_some() {
+            self.store.change(|p| {
+                let mut next = p.clone();
+                next.sync_server.get_or_insert_with(|| self.server().to_string());
+                next
+            });
+        }
+    }
+
     pub(crate) fn group(&self) -> &Group {
         &self.kept.group
     }
