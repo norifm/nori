@@ -629,7 +629,7 @@ pub(super) fn melt(p: &Pair) -> Option<Move> {
     }
     // The outgoing singing done before its low-pass closes far, the incoming one not yet started.
     let start = x.at - len;
-    if start < a.silence_start_ms as f64 || sings_after(a, start + MELT_SUNG_SHARE * len) || sings_before(b, music + 0.5 * len) {
+    if start < a.silence_start_ms as f64 || vocal_release(a) as f64 > start + MELT_SUNG_SHARE * len || sings_before(b, music + 0.5 * len) {
         return None;
     }
     let mut m = blank(TransitionKind::FilterRide, start.round() as i64, music.round() as i64, len.round() as i64, String::new());
@@ -748,6 +748,14 @@ pub(super) fn afterglow(p: &Pair) -> Option<Move> {
     let x = crossing(a, p.room.out_dur, beat, on_grid)?;
     let (_, at) = entry(Some(b), p.room.in_dur);
     let (mut m, send) = centred(p, TransitionKind::ReverbWash, &x, beat, at)?;
+    // If the drums leave a reply exposed, let the reverb catch the
+    // pickup beat alone and cross the two voices on the downbeat.
+    if !x.word && vocal_release(a) as f64 > x.at && sings_before(b, at + 2.0 * beat) {
+        let downbeat = m.in_delay_ms + beat.round() as i64;
+        m.out_fade_start_ms = downbeat;
+        m.in_delay_ms = downbeat;
+        m.in_fade_start_ms = downbeat;
+    }
     m.reverb = Some(glow_room(send, Some(b), m.in_start_ms));
     ring_room(&mut m, p.room);
     m.reason = format!("afterglow into the next song{}{}", x.reason(), tail(p.why_not));
@@ -952,7 +960,15 @@ fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
 
 /// Seconds of simultaneous lead parts on the two decks' playback clocks.
 pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
-    if !sings_after(a, m.out_start_ms as f64) || !sings_before(b, m.in_start_ms as f64 + m.in_song_ms(m.duration_ms as f64)) {
+    // A transient alone can trigger the pickup detector. Look for
+    // voice in the opening bar before treating the whole line as sung.
+    let closing = a.vocals.is_empty() && b.vocals.is_empty() && sung_ending(a)
+        && b.intro_bars.iter().any(|bar| (bar.start_ms - b.vocal_start_ms).abs() <= bar_ms(b) as i64 && bar.voice > 0.0);
+    // A long breakdown can carry a quiet reply after the detector
+    // loses the lead. Keep the same margin as a plain fade there.
+    let exposed = closing && a.stop_ms == 0 && a.exit_ms > 0 && a.mixramp_end_ms - a.exit_ms > 2 * bar_ms(a) as i64;
+    let release = if exposed { vocal_release(a) } else { a.vocal_end_ms };
+    if release <= m.out_start_ms || !sings_before(b, m.in_start_ms as f64 + m.in_song_ms(m.duration_ms as f64)) {
         return 0.0;
     }
     let end = m.out_heard_until_ms().min(m.out_fade_end_ms as f64);
@@ -964,10 +980,24 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         let mid = t + step * 0.5;
         let x = m.out_start_ms as f64 + m.out_heard_ms(mid);
         let y = m.in_start_ms as f64 + m.in_song_ms(mid);
-        if sings_after(a, x) && sings_before(b, y) && lead_at(a, &a.outro_bars, x) && lead_at(b, &b.intro_bars, y) {
+        // If only one deck has checked words, count the other one's
+        // detected pickup or release even in a mostly empty bar.
+        let last = a.vocals.is_empty() && !b.vocals.is_empty() && x >= a.vocal_end_ms as f64 - bar_ms(a);
+        let first = b.vocals.is_empty() && !a.vocals.is_empty() && y < b.vocal_start_ms as f64 + bar_ms(b);
+        if sings_after(a, x) && sings_before(b, y) && (last || lead_at(a, &a.outro_bars, x)) && (first || lead_at(b, &b.intro_bars, y)) {
             both += step;
         }
         t += step;
+    }
+    // A partial bar on either side of a sung stop rarely reaches
+    // 50% coverage. Count the crossing of the two detected lines too.
+    if closing {
+        let off = m.wall_of_out_heard((release - m.out_start_ms) as f64);
+        let on = m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64).max(m.in_delay_ms as f64);
+        // A pickup over the exposed tail can lead the detected
+        // downbeat. Keep one incoming beat clear for it.
+        let margin = if exposed { bar_ms(b) / bar_beats(b) as f64 } else { 0.0 };
+        both = both.max(off.min(end) - (on - margin).max(m.in_heard_ms() as f64));
     }
     both / 1000.0
 }

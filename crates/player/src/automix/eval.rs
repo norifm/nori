@@ -1154,7 +1154,7 @@ pub fn mix_pairs() -> Vec<(&'static str, &'static str)> {
 
 /// The level of one deck's voice band through a transition, every 50 ms of wall time: the real mixer run with
 /// three tones across the band (500 Hz, 1 kHz, 2 kHz, equal power) on that deck and nothing on the other.
-fn deck_level(plan: &crate::types::TransitionPlan, outgoing: bool) -> Vec<f64> {
+pub(super) fn deck_level(plan: &crate::types::TransitionPlan, outgoing: bool) -> Vec<f64> {
     const RATE: u32 = 16_000;
     let mut m = mixer::Mixer::new(RATE, 1);
     m.configure(plan);

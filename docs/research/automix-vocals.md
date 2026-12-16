@@ -166,28 +166,41 @@ shifted lyrics do not predict the size of the change for a music library.
 The 22 songs give 462 ordered pairs. Each pass covers 924 transitions across
 the DJ and Smooth styles, with the word timings held back for scoring.
 The first two runs used the original rebase of
-[#152](https://github.com/norifm/nori/pull/152) and `eb1ce09e5`. The last
-two compare the planner before and after it began leaving room for quiet
-replies at the end of a phrase.
+[#152](https://github.com/norifm/nori/pull/152) and `eb1ce09e5`. The quiet
+reply planner at `ec27dfe64` left extra time around a drum exit. The current
+planner also adjusts the faders and filters on the two playback clocks.
 
-| Measure | Original rebase | First pass | Before | After |
+| Measure | Original rebase | First pass | Quiet replies | Current |
 | --- | ---: | ---: | ---: | ---: |
-| Time with competing vocals | 109.25 s | 56.30 s | 24.65 s | 3.75 s |
-| Transitions with competing vocals | 84 | 52 | 31 | 10 |
+| Time with competing vocals | 109.25 s | 56.30 s | 3.75 s | 0 s |
+| Transitions with competing vocals | 84 | 52 | 10 | 0 |
 | Starts over 250 ms past the first word | 2 | 0 | 0 | 0 |
-| Ends over 250 ms before the last word ends | 99 | 85 | 41 | 8 |
+| Ends over 250 ms before the last word ends | 99 | 85 | 8 | 0 |
 | Pitch still changing at the first word | 18 | 0 | 0 | 0 |
-| Beat matches, including layered mixes | 140 | 129 | 129 | 136 |
+| Beat matches, including layered mixes | 140 | 129 | 136 | 122 |
 
-Competing time fell in 22 transitions, rose in four and held steady in 898.
-The largest increase was 200 ms. Excluding all pairs involving any one song
-still left at least 13.60 seconds less competition. The early ending count
-is sensitive to one song. Its last loud hit came 261 ms before the end of
-the annotated word, accounting for 31 of the 41 earlier misses.
+The change trades some beat matches for a cleaner handoff. For example,
+when a short pickup would overlap a sung stop, DJ can bring up the next
+song's instrumental intro or let the last hit ring under the new voice.
+With the reference words supplied directly, both recent versions kept
+the voices apart by this measure. Beat matches went from 133 to 141.
 
-With the reference word intervals supplied directly, both versions kept the
-voices apart by this measure. One transition had ended 308 ms early. The
-new planner let that line finish. Beat matches went from 134 to 133.
+A separate check sent tones through each deck alone with echo and reverb
+off. It measured the last 200 ms leading up to the annotated vocal ending
+and the first 200 ms after the opening word began. At `ec27dfe64`, 66
+endings and nine openings were more than 12 dB below the input. None
+crossed that threshold in the new run. These levels describe what the
+mixer does to the voice band. They cannot tell whether the accompaniment
+masks a singer.
+
+We repeated the audio-only pass with the bundled Beat This! tracker.
+We read both ends of each recording through `beats::window`, `beats::read`
+and `beats::merge`, then gave the same grids to both planners. The model
+supplied 32 of 44 grids. The planner used the classical grid on the other
+ends. Competing time fell from 16.90 s to 0 s, and endings over 250 ms
+early fell from 12 to zero. Beat matches fell from 140 to 101. This set
+includes songs used to adjust the planner, so a zero here says little
+about the chance of a clash in another library.
 
 ### What changes when the app checks the lyrics
 
@@ -197,11 +210,11 @@ We scored against the original words throughout. Each cell gives the total
 time with competing vocals. A song whose timing the app could not confirm
 kept its audio estimate.
 
-| Supplied timing | Original | All lyrics 1.2 s late |
-| --- | ---: | ---: |
-| Line starts | 10.00 s | 12.75 s |
-| Lines with ends | 1.80 s | 12.35 s |
-| Words | 2.45 s | 9.00 s |
+| Supplied timing | Original at `ec27dfe64` | Original now | 1.2 s late at `ec27dfe64` | 1.2 s late now |
+| --- | ---: | ---: | ---: | ---: |
+| Line starts | 10.00 s | 0.05 s | 12.75 s | 0.35 s |
+| Lines with ends | 1.80 s | 0 s | 12.35 s | 9.60 s |
+| Words | 2.45 s | 0 s | 9.00 s | 8.75 s |
 
 An uncertain offset can leave two singers together even with word times.
 These are estimates of overlap at the mixer. Listening tests on other songs
