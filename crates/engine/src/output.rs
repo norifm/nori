@@ -386,7 +386,8 @@ impl Feed {
                 (Kept::Unflushed, false, b) => Kept::Before(b),
             };
         }
-        let at = r.read.load(Ordering::Acquire).max(r.discard.load(Ordering::Acquire));
+        let discard = r.discard.load(Ordering::Acquire);
+        let at = r.read.load(Ordering::Acquire).max(discard);
         let n = w.saturating_sub(at).min(limit.saturating_sub(at));
         let gen = r.ramp_gen.load(Ordering::Acquire);
         if gen != self.gen {
@@ -434,7 +435,9 @@ impl Feed {
         r.limit.store(at + n, Ordering::Release);
         r.taken.fetch_add(n, Ordering::Release);
         r.pulling.store(false, Ordering::Release);
-        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > 0 {
+        // A seek discards the old audio. As at startup, playback can run dry only
+        // after the first frames of the new stream have been written.
+        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > discard {
             r.underruns.fetch_add(1, Ordering::Relaxed);
         }
         // At the low mark: wake the engine for the next burst, once. `waiting` is read first so `low` is the value stored before it.
@@ -1854,9 +1857,15 @@ mod tests {
         assert_eq!(f.pull(&mut out), 0);
         assert_eq!(t.take_warning(), None);
         assert_eq!(t.underruns(), 2);
+        t.flush();
+        assert_eq!(f.pull(&mut out), 0);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(t.underruns(), 2, "a seek is waiting for its first write");
         t.write(&pcm(&[8192; 100]), 100.0);
         assert_eq!(f.pull(&mut out), 100);
         assert!(out.iter().all(|&s| s == 0.25));
+        assert_eq!(f.pull(&mut out), 0);
+        assert_eq!(t.underruns(), 3, "a dry pull after the new music counts");
     }
 
     #[test]
