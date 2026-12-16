@@ -88,6 +88,14 @@ impl TrackAnalysis {
             if let Some(last) = spans.last_mut() {
                 if (1..=5_000).contains(&self.vocal_end_ms.saturating_sub(last.end_ms)) {
                     last.end_ms = self.vocal_end_ms;
+                    // A long last line can outlive both the fixed LRC
+                    // ending and the measured voice. Leave room for its
+                    // release when the backing drops away a bar later.
+                    let exit = self.exit_ms;
+                    if (1..=4_000).contains(&exit.saturating_sub(last.end_ms)) {
+                        let release = exit.saturating_add(500).min(self.mixramp_end_ms);
+                        last.end_ms = last.end_ms.max(release);
+                    }
                 }
             }
         }

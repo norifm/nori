@@ -412,6 +412,22 @@ fn singing_ends_on_its_last_word() {
 }
 
 #[test]
+fn a_held_line_can_outlast_the_estimated_lyric_ending() {
+    let measured = TrackAnalysis {
+        duration_ms: 180_000, vocal_start_ms: 10_000, vocal_end_ms: 151_000,
+        exit_ms: 154_000, mixramp_end_ms: 158_000, ..Default::default()
+    };
+    let lines = vec![VocalSpan { start_ms: 10_000, end_ms: 12_000 }, VocalSpan { start_ms: 144_000, end_ms: 149_000 }];
+    let mut a = measured.clone();
+    a.apply_vocals(VocalPhrases::LineStarts(lines.clone()));
+    assert!(a.vocal_end_ms > a.exit_ms && a.vocal_end_ms <= a.mixramp_end_ms);
+    assert_eq!(a.vocals.last().unwrap().end_ms, a.vocal_end_ms);
+    let mut timed = measured;
+    timed.apply_vocals(VocalPhrases::Timed(lines));
+    assert_eq!(timed.vocal_end_ms, 149_000);
+}
+
+#[test]
 fn short_words_on_successive_bars_extend_the_vocal_span() {
     // At ten frames a second, each quiet line has two 600 ms words a bar apart.
     let mut voice = vec![1.0; 600];

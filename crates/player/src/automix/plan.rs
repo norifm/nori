@@ -582,7 +582,7 @@ fn vocal_release(a: &TrackAnalysis) -> i64 {
         return last;
     }
     let bar = bar_ms(a).round() as i64;
-    let release = if (last..=last + 2 * bar).contains(&a.exit_ms) {
+    let release = if a.exit_ms > 0 && (last - MIN_FADE_MS..=last + 2 * bar).contains(&a.exit_ms) {
         a.exit_ms + 2 * bar
     } else if a.silence_end_ms - last <= 4 * bar {
         last + bar
@@ -636,13 +636,18 @@ fn hold_through_line(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, s: &Auto
 fn shape_fade(mut p: TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, s: &AutoMixSettings, sung_both: bool, max_len: i64) -> TransitionPlan {
     separate_in_fade(&mut p, s, sung_both);
     let pickup = b.filter(|b| b.vocal_end_ms > 0).map(|b| (b.vocal_start_ms - p.in_start_ms).max(0));
-    let release = a.map_or(0, |a| if pickup.is_some_and(|t| t < p.duration_ms) { vocal_release(a) } else { a.vocal_end_ms });
+    let release = a.map_or(0, |a| {
+        let near_exit = a.exit_ms > 0 && (a.exit_ms - a.vocal_end_ms).abs() <= 2 * bar_ms(a) as i64;
+        if near_exit || pickup.is_some_and(|t| t < p.duration_ms) { vocal_release(a) } else { a.vocal_end_ms }
+    });
     hold_through_line(&mut p, a, s, max_len, release);
     // Keep the instrumental part of the opening under the last line. Delay the deck itself
     // so the first word still plays, even with the filters switched off.
     if let Some(pickup) = pickup.filter(|_| release > 0) {
         let until = release - p.out_start_ms;
-        let delay = (until - pickup).min(p.out_fade_start_ms);
+        // An audio-only pickup can begin just before the detected onset.
+        let margin = if b.is_some_and(|b| b.vocals.is_empty() && !b.intro_bars.is_empty()) { MIN_FADE_MS / 2 } else { 0 };
+        let delay = (until + margin - pickup).min(p.out_fade_start_ms);
         if delay > 0 {
             p.in_delay_ms = delay;
             p.in_fade_start_ms = delay;
@@ -747,10 +752,89 @@ fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> 
     true
 }
 
+/// Reserve a little room for the line after a matched drum exit. The
+/// outgoing tempo glide plays alone and costs no overlap. Do this before
+/// the pitch check so a longer tail cannot put a retune under a word.
+fn finish_line(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
+    if p.out_loop.is_some() || a.vocal_end_ms <= p.out_start_ms || (a.stop_ms > 0 && a.vocals.is_empty() && !sung_ending(a)) {
+        return;
+    }
+    let mut limit = room.slows.unwrap_or(room.out_dur as f64).min(a.silence_end_ms as f64);
+    if a.gap_ms > p.out_start_ms {
+        limit = limit.min(a.gap_ms as f64);
+    }
+    let release = (vocal_release(a) + MIN_FADE_MS) as f64;
+    let end = p.wall_of_out_heard(release.min(limit) - p.out_start_ms as f64).round() as i64;
+    let to = end.min(p.in_delay_ms + room.max_len);
+    if to > p.out_fade_end_ms && to - p.out_fade_end_ms <= 2 * bar_ms(a) as i64
+        && (b.vocals.is_empty() || !sings_before(b, p.in_start_ms as f64 + p.in_song_ms(to as f64)))
+    {
+        p.lengthen(to);
+        p.out_fade_end_ms = to;
+    }
+}
+
+/// A sine-squared fade is already 17 dB down a quarter of the way
+/// from its quiet end. Keep the line in the loud part of the curve,
+/// using the finished deck clocks without moving the bass exchange.
+fn voice_faders(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings) {
+    let end = p.out_fade_end_ms;
+    let last = p.wall_of_out_heard((vocal_release(a) - p.out_start_ms) as f64).round() as i64;
+    let first = if b.vocal_end_ms > 0 {
+        let pickup = (b.vocal_start_ms - p.in_start_ms) as f64;
+        (p.wall_of_in_song(pickup).round() as i64).max(p.in_delay_ms)
+    } else {
+        p.duration_ms
+    };
+
+    let measured = !a.vocals.is_empty() || (!a.outro_bars.is_empty() && (a.stop_ms <= 0 || sung_ending(a)));
+    if measured && last > 0 && last <= end + MIN_FADE_MS && (last <= first || (p.kind.beat_matched() && b.vocals.is_empty())) {
+        // Keep at least two thirds of the fade after the word. At a
+        // sung stop allow for the voice ringing past the last hit.
+        let stop = a.stop_ms > 0 && (a.stop_ms - a.vocal_end_ms).abs() <= MIN_FADE_MS && end - last <= 2 * MIN_FADE_MS;
+        let hold = if stop { end - MIN_FADE_MS } else { (last - (end - last) / 2).min(end - MIN_FADE_MS) };
+        if hold > p.out_fade_start_ms {
+            p.out_fade_start_ms = hold;
+            // Where both faders now stay up, give the singer space
+            // in the incoming midrange while its drums keep playing.
+            let beat = (bar_ms(a) / bar_beats(a) as f64).round() as i64;
+            if s.filter_effects && p.vocal_duck.is_none() && first >= last && hold - p.in_fade_end_ms >= beat {
+                p.vocal_duck = Some(VocalDuck { until_ms: hold, release_ms: beat.min(hold), db: -6.0, hz: VOCAL_DUCK_HZ });
+            }
+            if let Some(lp) = &mut p.low_pass {
+                lp.start_ms = lp.start_ms.max(hold);
+                lp.end_ms = lp.end_ms.max(end);
+            }
+            // Leave room for the incoming kick without filtering the
+            // entire voice out of the departing record.
+            if let Some(hp) = p.high_pass.as_mut().filter(|hp| hp.start_ms < hold) {
+                hp.to_hz = hp.to_hz.min(300.0);
+            }
+        }
+    }
+
+    let from = p.in_heard_ms();
+    if first < last || first < from || first >= p.duration_ms || (b.vocals.is_empty() && b.intro_bars.is_empty()) {
+        return;
+    }
+    let up = first.max(from + MIN_FADE_MS);
+    p.in_fade_end_ms = p.in_fade_end_ms.min(up);
+    if let Some(hp) = p.in_high_pass.as_mut().filter(|hp| hp.end_ms > up) {
+        hp.start_ms = hp.start_ms.min((from + up) / 2);
+        hp.end_ms = up;
+    }
+    if let Some(duck) = &mut p.vocal_duck {
+        duck.until_ms = duck.until_ms.min(first);
+        duck.release_ms = duck.release_ms.min(duck.until_ms);
+    }
+}
+
 fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<TransitionPlan, String> {
     let matched = |song: &TrackAnalysis, cause: &str| {
         let mut p = beat_matched(a, song, room, s, cause, by_beats)?;
+        finish_line(&mut p, a, b, room);
         play_out(&mut p, a, room, s);
+        voice_faders(&mut p, a, b, s);
         Ok(p)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
@@ -884,6 +968,9 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
     let (_, mut p) = best.expect("a fade is always a candidate");
     if let Some(a) = a.filter(|_| !p.kind.beat_matched()) {
         play_out(&mut p, a, room, s);
+        if let Some(b) = b.filter(|_| matches!(p.kind, TransitionKind::FilterRide | TransitionKind::FilterOut | TransitionKind::ReverbWash)) {
+            voice_faders(&mut p, a, b, s);
+        }
     }
     p
 }
@@ -892,11 +979,41 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
 /// go than they do.
 const LOCKED_WORTH: f64 = 3.2;
 
+/// Short words at a drum exit or during a fade can occupy less than
+/// half a bar on both decks. Keep the two measured endpoints in play.
+fn sung_ending(a: &TrackAnalysis) -> bool {
+    if a.vocal_end_ms <= 0 || a.outro_bars.is_empty() {
+        return false;
+    }
+    let bar = bar_ms(a);
+    let beats = bar_beats(a);
+    let near = |t: i64, bars: i64| t > 0 && (t - a.vocal_end_ms).abs() <= bars * bar as i64;
+    // A synth attack can trip the endpoint detector at the drop.
+    // Require a beat's worth of voice in a closing bar. During a fade
+    // the last syllable can trail into a much quieter bar.
+    let at = a.vocal_end_ms as f64 - bar / beats as f64;
+    let sung = |t| moves::bar_at(&a.outro_bars, t).is_some_and(|b| b.voice * beats as f32 >= 1.0);
+    if a.stop_ms > 0 {
+        near(a.stop_ms, 2) && (sung(at) || moves::lead_voice(&a.outro_bars, at - bar))
+    } else {
+        (near(a.exit_ms, 2) || near(a.mixramp_end_ms, 1)) && (sung(at) || sung(at - bar))
+    }
+}
+
 /// Losing a beat of confirmed words costs the advantage of matching beats over
 /// a plain fade. Use the same price when comparing two finished beat matches.
 fn word_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, cut: f64, overlap: f64) -> f64 {
-    let lost = if a.vocals.is_empty() { 0.0 } else { cut };
-    let clash = if a.vocals.is_empty() || b.vocals.is_empty() { 0.0 } else { overlap };
+    // A window can avoid overlap by fading out before the last line
+    // even starts. Charge for the missing line as well as a collision.
+    let ending = sung_ending(a);
+    let lost = if !a.vocals.is_empty() { cut } else if ending { cut * 0.5 } else { 0.0 };
+    let clash = if !a.vocals.is_empty() && !b.vocals.is_empty() {
+        overlap
+    } else if ending || !a.vocals.is_empty() || !b.vocals.is_empty() {
+        overlap * 0.5
+    } else {
+        0.0
+    };
     let skipped = if b.vocals.is_empty() { 0.0 } else { (p.in_start_ms - b.vocal_start_ms).max(0) as f64 / 1000.0 };
     let beat = bar_ms(a) / bar_beats(a) as f64 / 1_000.0;
     // Even part of a word is audible. Allow only the timing tolerance of a transient.
@@ -1350,6 +1467,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     // Where the outgoing singing ends and the incoming starts; a skip of singing costs the sung rate.
     let vocal_end = (a.vocal_end_ms > 0).then_some(a.vocal_end_ms as f64);
     let release = vocal_release(a) as f64;
+    let separate = k.separate && !sung_ending(a);
     let vocal_start = (b.vocal_end_ms > 0).then_some(b.vocal_start_ms as f64);
     // An instrumental opening to come in on.
     let opening = vocal_start.is_some_and(|v| v > first + 0.5 * beat_n);
@@ -1514,8 +1632,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                             score += PHRASE_WORTH;
                         }
                         // Both songs singing at once, heard from the start of the mix: the outgoing song until its
-                        // singing ends (none under a loop of unsung bars), the incoming from where it starts. The
-                        // voice filters halve the cost.
+                        // singing ends (none under a loop of unsung bars), the incoming from where it starts. A filtered
+                        // voice still stands out against a cold stop.
                         // Under a loop its own bars before the slice are heard at once, what follows it after the swap.
                         let out_sung = vocal_end.map_or(0.0, |v| match out_loop > 0.0 {
                             true if v <= start + out_loop_at => (v - start).max(0.0),
@@ -1525,7 +1643,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         });
                         let in_sung = vocal_start.map_or(dur, |v| heard_at(v).clamp(0.0, dur));
                         let both_sung = (out_sung - in_sung).max(0.0);
-                        score -= if k.separate { 0.5 } else { 1.0 } * BOTH_SUNG_COST * both_sung / 1000.0;
+                        score -= if separate { 0.5 } else { 1.0 } * BOTH_SUNG_COST * both_sung / 1000.0;
                         // The incoming song comes in on its instrumental opening, when it has one: not already
                         // singing, and its voice, like the outgoing one, not under the run-up.
                         if opening {
@@ -1553,6 +1671,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         if let Some(v) = vocal_end.filter(|_| out_loop == 0.0) {
                             let swap_at = start + runup as f64 * bar;
                             // Prefer a tail long enough for the final reply over an earlier drop.
+                            score -= BOTH_SUNG_COST * (release - (start + max_len as f64)).max(0.0) / 1000.0;
                             score -= BOTH_SUNG_COST * (release - heard_end).max(0.0) / 1000.0;
                             score -= prof.sung_under_cost * (v.min(swap_at) - start).max(0.0) / 1000.0;
                             score -= SUNG_FADE_COST * (v.min(heard_end) - swap_at).max(0.0) / 1000.0;
@@ -1653,7 +1772,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
         }
         match finish_window(a, b, room, s, &k, w, short_cause) {
             Ok(p) => {
-                let words = if a.vocals.is_empty() && b.vocals.is_empty() {
+                let words = if a.vocals.is_empty() && b.vocals.is_empty() && !sung_ending(a) {
                     0.0
                 } else {
                     word_cost(a, b, &p, sung_cut_s(&p, a), moves::lead_overlap(&p, a, b))
@@ -3174,6 +3293,63 @@ mod tests {
         assert_eq!(fade_end(&a), a.stop_ms + MIN_FADE_MS);
         a.mixramp_end_ms = a.stop_ms;
         assert_eq!(fade_end(&a), a.stop_ms);
+    }
+
+    #[test]
+    fn both_sides_of_a_handoff_survive_the_faders_and_filters() {
+        use crate::automix::eval::deck_level;
+        use crate::types::VocalSpan;
+        let a = TrackAnalysis { vocal_end_ms: 235_000, vocals: vec![VocalSpan { start_ms: 234_000, end_ms: 235_000 }], ..track(120.0) };
+        let b = sung_bars(TrackAnalysis { vocal_start_ms: 1_150, vocal_end_ms: 200_000, ..track(126.0) });
+        let mut p = blank(TransitionKind::BeatMatched, 230_000, 100, 8_000, String::new());
+        p.tempo_ratio = 1.05;
+        p.in_delay_ms = 4_500;
+        p.in_fade_start_ms = p.in_delay_ms;
+        p.fade_curve = FadeCurve::SineSquared;
+        p.out_fade_end_ms = 5_300;
+        p.high_pass = Some(Sweep { start_ms: 0, end_ms: 5_000, from_hz: 40.0, to_hz: 2_000.0 });
+        p.in_high_pass = Some(Sweep { start_ms: 6_000, end_ms: 8_000, from_hz: 2_400.0, to_hz: 40.0 });
+        p.vocal_duck = Some(VocalDuck { until_ms: 7_000, release_ms: 500, db: VOCAL_DUCK_DB, hz: VOCAL_DUCK_HZ });
+        voice_faders(&mut p, &a, &b, &dj());
+        // Probe the last and first 200 ms at the mixer output, including
+        // the delay and tempo change. A deck merely playing can be inaudible.
+        let out = deck_level(&p, true);
+        let inc = deck_level(&p, false);
+        assert!(out[96..100].iter().all(|&g| g > 0.5), "{p:?}");
+        assert!(inc[110..114].iter().all(|&g| g > 0.5), "{p:?}");
+        assert_eq!((p.in_delay_ms, p.duration_ms), (4_500, 8_000));
+    }
+
+    #[test]
+    fn a_final_reply_uses_the_overlap_left_after_a_solo_glide() {
+        let a = sung_bars(TrackAnalysis { exit_ms: 231_000, vocal_end_ms: 231_050, ..track(120.0) });
+        let b = track(120.0);
+        let room = Room { out_dur: 240_000, in_dur: 240_000, max_len: 12_000, slows: None };
+        let mut p = blank(TransitionKind::BeatMatched, 222_000, 100, 9_500, String::new());
+        p.in_delay_ms = 3_000;
+        let mut slowing = p.clone();
+        finish_line(&mut p, &a, &b, room);
+        assert_eq!(p.out_start_ms + p.out_fade_end_ms, 235_000 + MIN_FADE_MS);
+        assert!(p.duration_ms - p.in_delay_ms <= room.max_len);
+        finish_line(&mut slowing, &a, &b, Room { slows: Some(232_000.0), ..room });
+        assert_eq!(slowing.out_start_ms + slowing.out_fade_end_ms, 232_000);
+    }
+
+    #[test]
+    fn a_partial_bar_at_a_sung_stop_can_still_cover_a_pickup() {
+        let a = profiled(TrackAnalysis { stop_ms: 235_000, vocal_end_ms: 234_900, ..track(120.0) }, |i| BarProfile { voice: 0.35, ..band(i) });
+        let mut b = profiled(TrackAnalysis { vocal_start_ms: 400, vocal_end_ms: 4_000, ..track(120.0) }, |i| BarProfile { voice: 0.25, ..band(i) });
+        let mut p = blank(TransitionKind::BeatMatched, 233_000, 100, 3_000, String::new());
+        p.in_delay_ms = 1_000;
+        assert!((moves::lead_overlap(&p, &a, &b) - 0.6).abs() < 0.01);
+        b.vocals.push(crate::types::VocalSpan { start_ms: 400, end_ms: 600 });
+        assert!((moves::lead_overlap(&p, &a, &b) - 0.2).abs() < 0.01);
+        p.in_delay_ms = 1_600;
+        assert_eq!(moves::lead_overlap(&p, &a, &b), 0.0);
+        // Ending a second early also avoids overlap, at the price of the last word.
+        p.out_fade_end_ms = 900;
+        let lost = sung_cut_s(&p, &a);
+        assert!(LOCKED_WORTH - word_cost(&a, &b, &p, lost, 0.0) <= moves::FADE_WORTH);
     }
 
     #[test]
