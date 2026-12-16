@@ -11019,6 +11019,12 @@ pub(crate) mod tests {
         let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
         assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
         assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+
+        ui.window().set_size(slint::LogicalSize::new(1000.0, 820.0));
+        ui.set_inspector(Panel::Queue);
+        settled(&ui);
+        let picked = middle(&ui, "Tracks 5").expect("the selected song stays visible");
+        assert!(picked.0 > 0.0 && picked.0 < 648.0, "the only column shows the keyboard choice: {picked:?}");
     }
 
     /// Every page the keys move in answers them alike: ↓ chooses the first row and End the last, each drawn
@@ -15997,6 +16003,7 @@ pub(crate) mod tests {
             (ShelfShape::Tiles, 760.0, (32.0, 342.0, 60.0, 386.0, 72.0)),
             (ShelfShape::Tiles, 1728.0, (144.0, 278.0, 60.0, 434.0, 72.0)),
             (ShelfShape::Songs, 1280.0, (40.0, 385.0, 56.0, 447.0, 56.0)),
+            (ShelfShape::Songs, 648.0, (32.0, 584.0, 56.0, 638.0, 56.0)),
             (ShelfShape::Songs, 760.0, (32.0, 337.0, 56.0, 391.0, 56.0)),
             (ShelfShape::Songs, 1728.0, (144.0, 344.0, 56.0, 509.0, 56.0)),
         ];
@@ -16655,6 +16662,36 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn playlist_actions_stay_reachable_beside_the_queue() {
+        let ui = shown_window(1000.0, 720.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_id("road".into());
+        ui.set_page_title("Road trip".into());
+        ui.set_page_editable(true);
+        ui.set_page_can_star(true);
+        ui.set_page_pinnable(true);
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4, 8])));
+        ui.show().unwrap();
+        for panel in [Panel::Queue, Panel::None, Panel::Queue] {
+            ui.set_inspector(panel);
+            settled(&ui);
+            let edge = ui.window().size().width as f32 - ui.get_dock_w() - ui.get_gutter_to();
+            let delete = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Delete playlist").next().unwrap();
+            assert!(delete.absolute_position().x + delete.size().width <= edge, "the last action fits beside {panel:?}");
+            click(&ui, "Edit playlist");
+            assert!(ui.get_rename_open());
+            ui.set_rename_open(false);
+            settled(&ui);
+            click(&ui, "Delete playlist");
+            assert!(ui.get_delete_open());
+            ui.set_delete_open(false);
+            settled(&ui);
+        }
+    }
+
     /// A playlist page the profile may change: its list head renames it with its name filled in, and
     /// deletes it only once the sheet that asks is answered; each dialog acts on the playlist it was
     /// opened for, whatever page is shown by then, and Escape closes it.
@@ -16958,6 +16995,26 @@ pub(crate) mod tests {
         click(&ui, "Favorites");
         click(&ui, "Shuffle");
         assert_eq!(*did.borrow(), ["order 2", "filter", "off favorites", "shuffle albums=false"]);
+
+        // A long run of chips scrolls without pushing Shuffle under the queue.
+        ui.window().set_size(slint::LogicalSize::new(1000.0, 720.0));
+        ui.set_inspector(Panel::Queue);
+        ui.set_songs_filter_chips(ModelRc::new(VecModel::from(vec![
+            FilterChip { field: "favorites".into(), label: "Favorites".into() },
+            FilterChip { field: "genre".into(), label: "Alternative Rock".into() },
+            FilterChip { field: "year".into(), label: "1990–1999".into() },
+            FilterChip { field: "mood".into(), label: "Melancholy".into() },
+        ])));
+        settled(&ui);
+        did.borrow_mut().clear();
+        click(&ui, "Shuffle");
+        click(&ui, "Next");
+        click(&ui, "Melancholy");
+        click(&ui, "Previous");
+        click(&ui, "Favorites");
+        assert_eq!(*did.borrow(), ["shuffle albums=false", "off mood", "off favorites"]);
+        ui.set_inspector(Panel::None);
+        settled(&ui);
 
         did.borrow_mut().clear();
         ui.set_view(View::Albums);
@@ -17614,6 +17671,7 @@ pub(crate) mod tests {
                 assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
                 let chips: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect();
                 assert!(chips.len() >= 7, "{view:?} at {width}: section chips");
+                assert!(chips.iter().all(|c| c.0 >= 0.0 && c.2 <= width - ui.get_dock_w()), "{view:?} at {width}: section chips clear the sidebar");
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
                 let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
                 match view {
