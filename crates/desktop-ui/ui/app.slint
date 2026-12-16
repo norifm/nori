@@ -25,8 +25,8 @@ export global L10n {
 import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
-// The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
+// The main window's views. `shelf` is one of Home's shelves shown whole.
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
@@ -10401,7 +10401,7 @@ component TopContent inherits Rectangle {
             icon: Icons.home-simple;
             named: root.named;
             tight: root.tight;
-            current: root.tab == View.home || root.tab == View.shelf || root.tab == View.for-you;
+            current: root.tab == View.home || root.tab == View.shelf;
             clicked => { root.go(View.home); }
         }
         if root.has-library: TabButton {
@@ -11046,7 +11046,7 @@ export component AppWindow inherits Window {
     // Active filter labels need a row of their own.
     property <bool> album-tools-in-head: root.view == View.albums && root.album-sorts.length > 0
         && root.width - root.dock-w >= 1080px && root.albums-filter-chips.length == 0;
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12360,8 +12360,6 @@ export component AppWindow inherits Window {
                                 to-pad: root.gutter-to;
                                 from-pad: root.gutter-from;
                                 title: L10n.t("For you");
-                                more: true;
-                                show-all => { root.go(View.for-you); }
                                 count: root.picks.length;
                                 loading: !root.picks-loaded;
                                 // Let the six mixes fill a wide row. A narrower page shows whole tiles.
@@ -13162,41 +13160,6 @@ export component AppWindow inherits Window {
                     Veil {
                         scrolled: -playlists-flick.content-y;
                         solid: Frame.library-head-end;
-                    }
-                }
-
-                if root.view == View.for-you: Fade {
-                    push: true;
-                    picks-grid := Remembered {
-                        property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, 176px);
-                        property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
-                        property <length> row-step: self.side + Frame.mix-caption + Frame.gap;
-                        content-height: Frame.under-title + ceil(root.picks.length / self.columns) * self.row-step + 100px;
-                        property <int> first: max(0, floor((-self.content-y - Frame.under-title) / self.row-step) - 1) * self.columns;
-                        property <int> visible-count: max(0, min(root.picks.length - self.first, (ceil(self.height / self.row-step) + 2) * self.columns));
-                        property <int> slots;
-                        init => { self.slots = self.visible-count; }
-                        changed visible-count => { self.slots = self.visible-count; }
-                        Text {
-                            x: root.page-gutter;
-                            y: Frame.title-y;
-                            text: root.list-name;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 34px;
-                            font-weight: 700;
-                            letter-spacing: -0.5px;
-                        }
-                        for slot in self.slots: PickCard {
-                            property <int> i: picks-grid.first + slot;
-                            property <Pick> item: root.picks[self.i];
-                            x: root.page-gutter + mod(self.i, parent.columns) * (parent.side + Frame.gap);
-                            y: Frame.under-title + floor(self.i / parent.columns) * parent.row-step;
-                            side: parent.side;
-                            pick: self.item;
-                            picture: root.pick-art(self.item.covers, root.covers-rev);
-                            open => { root.open-mix(self.item.id); }
-                        }
                     }
                 }
 

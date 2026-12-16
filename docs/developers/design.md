@@ -90,7 +90,8 @@ surfaces form the season's “paper”. Derive grays from ink.
   numbers full width when there is no art. Keep ranked covers and genre sleeves intact.
 - Let the artwork separate items on a shelf. On Home, fade the bottom of a mix’s
   artwork into its paper so both rows of covers stay visible above the name. Use the
-  好 seal for Favorites.
+  好 seal for Favorites. Keep For you on one horizontal shelf. Its heading has no
+  arrow because each mix opens directly from the shelf.
 - When a wide page pairs a portrait with a name, keep the face in frame.
 - Use the square **好** seal for Favorite. Show an outline for a song the listener can add
   and fill it in when the song is in Favorites.

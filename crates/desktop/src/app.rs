@@ -10891,13 +10891,19 @@ pub(crate) mod tests {
         ui.on_home_song(move |shelf, at, how| seen.borrow_mut().push(format!("home {shelf} {at} {how}")));
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
-        ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_picks(ModelRc::new(VecModel::from((1..=8).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
         let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Recent", ShelfShape::Cards, 10), shelf("Tracks", ShelfShape::Songs, 9)])));
         ui.show().unwrap();
         settled(&ui);
         chord(&ui, &[], Key::DownArrow);
-        chord(&ui, &[], Key::RightArrow);
+        // The last mix starts outside the window. It must be reachable on the shelf itself.
+        for _ in 1..8 { chord(&ui, &[], Key::RightArrow); }
+        settled(&ui);
+        let last = middle(&ui, "Mix 8").expect("the last mix is drawn");
+        assert!(last.0 > 0.0 && last.0 < 1280.0);
+        chord(&ui, &[], Key::Return);
+        for _ in 2..8 { chord(&ui, &[], Key::LeftArrow); }
         chord(&ui, &[], Key::Return);
         chord(&ui, &[], Key::DownArrow);
         chord(&ui, &[], Key::Return);
@@ -10907,7 +10913,7 @@ pub(crate) mod tests {
         settled(&ui);
         let row = middle(&ui, "Tracks 5").expect("the songs' shelf is drawn");
         assert!(row.1 > 0.0 && row.1 < 820.0, "and in the window: {row:?}");
-        assert_eq!(*heard.borrow(), ["mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
+        assert_eq!(*heard.borrow(), ["mix m8", "mix m2", "open Recent 2", "home 1 4 5"], "the songs' second column, its second song");
     }
 
     /// Every page the keys move in answers them alike: ↓ chooses the first row and End the last, each drawn
@@ -15015,7 +15021,7 @@ pub(crate) mod tests {
         ui.set_picks_loaded(true);
         ui.show().unwrap();
         for view in [
-            View::Albums, View::Shelf, View::ForYou, View::Favorites, View::Genres, View::Decades,
+            View::Albums, View::Shelf, View::Favorites, View::Genres, View::Decades,
             View::History, View::Stats, View::Import, View::Downloads, View::Page,
         ] {
             ui.set_view(View::Home);
@@ -15201,64 +15207,54 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        for view in [View::Shelf, View::ForYou] {
-            let ui = window();
-            ui.window().set_size(slint::PhysicalSize::new(1280, 820));
-            ui.set_picks_loaded(true);
-            ui.set_show_all_text(words::show_all().into());
-    ui.set_mixing_label(words::mixing().into());
-            let shelf = cards((0..100).map(|i| Card { id: i.to_string().into(), art: i.to_string().into(), ..Default::default() }));
-            ui.set_shelf_cards(shelf.clone());
-            ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() }])));
-            if view == View::ForYou {
-                ui.set_picks(ModelRc::new(VecModel::from((0..100).map(|i| crate::Pick {
-                    id: i.to_string().into(), covers: ModelRc::new(VecModel::from(vec![i.to_string().into()])), ..Default::default()
-                }).collect::<Vec<_>>())));
-            }
-            let weak = ui.as_weak();
-            ui.on_go(move |view| weak.unwrap().set_view(view));
-            let weak = ui.as_weak();
-            ui.on_back(move || weak.unwrap().set_view(View::Home));
-            let requests = Rc::new(RefCell::new(Vec::new()));
-            let seen = requests.clone();
-            ui.on_art(move |id, _, _| { seen.borrow_mut().push(id.to_string()); Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16)) });
-            let seen = requests.clone();
-            // A slot past the last pick asks with no covers until the grid has counted its slots again.
-            ui.on_pick_art(move |ids, _| { seen.borrow_mut().extend(ids.row_data(0).map(|id| id.to_string())); Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16)) });
-            ui.show().unwrap();
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            let frame = ui.window().take_snapshot().unwrap();
-            let dim = ui.global::<crate::Theme>().get_dim().to_argb_u8();
-            let links: Vec<_> = frame.as_slice().iter().enumerate().filter(|(i, p)| i % 1280 > 1100 && (100..320).contains(&(i / 1280)) && p.r.abs_diff(dim.red) < 24 && p.g.abs_diff(dim.green) < 24 && p.b.abs_diff(dim.blue) < 24).map(|(i, _)| (i % 1280, i / 1280)).collect();
-            assert!(!links.is_empty(), "Show all is visible in the shelf header");
-            let position = slint::LogicalPosition::new(links[links.len() / 2].0 as f32, links[links.len() / 2].1 as f32);
-            for event in [
-                slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left },
-                slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left },
-            ] { ui.window().dispatch_event(event); }
-            assert_eq!(ui.get_view(), view, "the shelf's Show all link opens its collection");
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-            requests.borrow_mut().clear();
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(600.0, 400.0), delta_x: 0.0, delta_y: -3000.0,
-            });
-            ui.window().take_snapshot().unwrap();
-            assert!(requests.borrow().iter().any(|id| id.parse::<usize>().is_ok_and(|i| i > 20)), "the collection reveals later items by scrolling vertically");
-            let bar = top(&ui).unwrap();
-            bar.set_view(view);
-            bar.window().set_size(slint::LogicalSize::new(1040.0, 48.0));
-            bar.set_room(1040.0);
-            bar.show().unwrap();
-            bar.window().take_snapshot().unwrap();
-            press(bar.window(), 26.0, 24.0, slint::platform::PointerEventButton::Left);
-            assert_eq!(ui.get_view(), View::Home, "the back button returns to Home");
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-            slint::platform::update_timers_and_animations();
-            ui.window().take_snapshot().unwrap();
-        }
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_picks_loaded(true);
+        ui.set_show_all_text(words::show_all().into());
+        ui.set_mixing_label(words::mixing().into());
+        let shelf = cards((0..100).map(|i| Card { id: i.to_string().into(), art: i.to_string().into(), ..Default::default() }));
+        ui.set_shelf_cards(shelf.clone());
+        ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() }])));
+        let weak = ui.as_weak();
+        ui.on_go(move |view| weak.unwrap().set_view(view));
+        let weak = ui.as_weak();
+        ui.on_back(move || weak.unwrap().set_view(View::Home));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        ui.on_art(move |id, _, _| { seen.borrow_mut().push(id.to_string()); Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(16, 16)) });
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        let frame = ui.window().take_snapshot().unwrap();
+        let dim = ui.global::<crate::Theme>().get_dim().to_argb_u8();
+        let links: Vec<_> = frame.as_slice().iter().enumerate().filter(|(i, p)| i % 1280 > 1100 && (100..320).contains(&(i / 1280)) && p.r.abs_diff(dim.red) < 24 && p.g.abs_diff(dim.green) < 24 && p.b.abs_diff(dim.blue) < 24).map(|(i, _)| (i % 1280, i / 1280)).collect();
+        assert!(!links.is_empty(), "Show all is visible in the shelf header");
+        let position = slint::LogicalPosition::new(links[links.len() / 2].0 as f32, links[links.len() / 2].1 as f32);
+        for event in [
+            slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left },
+            slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left },
+        ] { ui.window().dispatch_event(event); }
+        assert_eq!(ui.get_view(), View::Shelf, "the shelf's Show all link opens its collection");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        requests.borrow_mut().clear();
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(600.0, 400.0), delta_x: 0.0, delta_y: -3000.0,
+        });
+        ui.window().take_snapshot().unwrap();
+        assert!(requests.borrow().iter().any(|id| id.parse::<usize>().is_ok_and(|i| i > 20)), "the collection reveals later items by scrolling vertically");
+        let bar = top(&ui).unwrap();
+        bar.set_view(View::Shelf);
+        bar.window().set_size(slint::LogicalSize::new(1040.0, 48.0));
+        bar.set_room(1040.0);
+        bar.show().unwrap();
+        bar.window().take_snapshot().unwrap();
+        press(bar.window(), 26.0, 24.0, slint::platform::PointerEventButton::Left);
+        assert_eq!(ui.get_view(), View::Home, "the back button returns to Home");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
     }
 
     /// Home's shelves are at most 1440 px wide, in the middle of the window, with cards from 150 px: a wide

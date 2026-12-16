@@ -145,7 +145,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             if (mixes && ui.selected == null) {
                 val first = firstSection
                 firstSection = false
-                item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, onMore = { nav.homeRow(MIXES_ROW) }, first = first); MixTiles() } }
+                item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, first = first); MixTiles() } }
             }
             // A source's own shelves (`ProfileRules.feed`), titled as it titles them; each kind drawn as the
             // library's shelves of that kind are.
@@ -410,9 +410,6 @@ private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(Ra
 /** An album, playlist or song print on a shelf. */
 internal val PRINT = 136.dp
 
-/** The home row key of the mix cards (the library rows' are their [HomeRow] names). */
-internal const val MIXES_ROW = "mixes"
-
 /** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
 private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty()
 
@@ -469,12 +466,6 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
 
 private val CONTINUE_HEIGHT = 120.dp
 
-/** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
-@Composable
-fun HomeRowScreen(key: String, actions: ActionsViewModel) {
-    if (key == MIXES_ROW) MixesFull() else RowFull(key, actions)
-}
-
 /** Use the same columns as Library. Ask for the next page as the last row nears. */
 @Composable
 internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
@@ -492,22 +483,9 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
     )
 }
 
+/** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
 @Composable
-private fun MixesFull(vm: dev.nori.music.app.vm.MixesViewModel = viewModel()) {
-    val cards by vm.cards.collectAsStateWithLifecycle()
-    val nav = LocalNav.current
-    Column {
-        LargeTitle(say.forYou)
-        PrintGrid(onEnd = {}) {
-            gridItems(cards, key = { it.id }, contentType = { "mix" }) { c ->
-                MixCardView(c, Modifier.fillMaxWidth(), fill = true) { nav.mix(c.id) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
+fun HomeRowScreen(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
     val openedShelf = LocalNav.current.filteredShelf
     LaunchedEffect(key) { vm.open(key, openedShelf) }
     val entries by vm.entries.collectAsStateWithLifecycle()

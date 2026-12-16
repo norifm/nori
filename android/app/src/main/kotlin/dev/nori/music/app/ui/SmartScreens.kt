@@ -141,13 +141,8 @@ private val MIX_FADE = Brush.verticalGradient(
 
 /** The mix and the page it opens use the same cover colors. */
 @Composable
-internal fun MixCardView(card: MixCard, modifier: Modifier = Modifier, fill: Boolean = false, onClick: () -> Unit) {
-    if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { MixCardBody(card, maxWidth, Modifier, onClick) }
-    else MixCardBody(card, MIX_CARD_WIDTH, modifier, onClick)
-}
-
-@Composable
-private fun MixCardBody(card: MixCard, width: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
+private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) {
+    val width = MIX_CARD_WIDTH
     val papers = LocalPapers.current
     val seal = card.favourites
     val tint = if (seal) null else rememberCoverPalette(card.covers.firstOrNull())

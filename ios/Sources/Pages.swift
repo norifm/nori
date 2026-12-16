@@ -551,11 +551,7 @@ final class PairCell: UITableViewCell {
 
     static func width(in row: CGFloat) -> CGFloat { (row - Space.gutter * 2 - Space.row) / 2 }
 
-    /// The row's height: a print and its words, or a mix's card.
-    static func height(in row: CGFloat, mixes: Bool) -> CGFloat {
-        let side = width(in: row)
-        return (mixes ? MixCard.height(side) : side + 44) + Space.row
-    }
+    static func height(in row: CGFloat) -> CGFloat { width(in: row) + 44 + Space.row }
 
     func show(_ a: Item, _ b: Item?, in row: CGFloat, look: PageLook) {
         let side = PairCell.width(in: row)
@@ -603,7 +599,7 @@ final class CardButton: UIControl {
         self.item = item
         isUserInteractionEnabled = !item.disabled
         card.show(item, width: width, look: look)
-        accessibilityLabel = item.kind == "mix" ? Say.mix(item.count) : item.title
+        accessibilityLabel = item.title
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
