@@ -14790,7 +14790,7 @@ pub(crate) mod tests {
         let mut off = Vec::new();
         // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
         // named, while there is room, even while the others are not.
-        for room in [464.0f32, 559.0, 616.0, 700.0, 819.0, 820.0, 960.0, 1040.0] {
+        for room in [464.0f32, 559.0, 560.0, 616.0, 700.0, 819.0, 820.0, 960.0, 1040.0] {
             let mut preview_w = None;
             for (focused, previewing) in [(false, false), (true, false), (true, true), (false, true)] {
                 let bar = TopBar::new().unwrap();
@@ -14823,18 +14823,15 @@ pub(crate) mod tests {
                 let last_tab = ElementHandle::find_by_element_type_name(&bar, "TabButton").map(|e| span(&e).1).fold(0.0, f32::max);
                 let search = ElementHandle::find_by_element_id(&bar, "TopContent::field").next().unwrap();
                 let field = span(&search);
-                if room < 820.0 && !focused && !previewing {
+                if !focused && !previewing {
                     keep_shot(&bar.window().take_snapshot().unwrap(), &format!("compact-{room}"));
-                    let centered = |button: &ElementHandle| {
-                        let icon = button.query_descendants().match_inherits("Icon").find_first().unwrap();
-                        let (left, right) = span(button);
-                        let (start, end) = span(&icon);
-                        assert!(((start - left) - (right - end)).abs() < 0.5, "{case}: icon {start}..{end} in {left}..{right}");
-                    };
-                    centered(&search);
+                    assert_eq!(search.size().width, 180.0, "{case}: keep the full search field beside the tabs");
                     if room < 560.0 {
                         for tab in ElementHandle::find_by_element_type_name(&bar, "TabButton") {
-                            centered(&tab);
+                            let icon = tab.query_descendants().match_inherits("Icon").find_first().unwrap();
+                            let (left, right) = span(&tab);
+                            let (start, end) = span(&icon);
+                            assert!(((start - left) - (right - end)).abs() < 0.5, "{case}: icon {start}..{end} in {left}..{right}");
                         }
                     }
                 }

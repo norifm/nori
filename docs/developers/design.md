@@ -99,7 +99,8 @@ surfaces form the season's “paper”. Derive grays from ink.
 - At widths of 1000 px or more, open devices, lyrics and queue in a full-height sidebar on
   the right. Use the page background and a hairline border. Align its tabs with the top pill.
   As the panel slides in, narrow the page and recenter the pills with the same easing.
-  Collapse tab labels, search and volume first when a pill runs out of space.
+  Collapse tab labels and volume first when a pill runs out of space. Keep the search
+  field visible at every desktop app width. On the web, it can collapse to an icon.
 - In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.
   Esc closes both layouts.
 
