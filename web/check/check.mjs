@@ -237,7 +237,7 @@ const album = (name, artist) => fixture(albums, name, artist).id;
 if (!only || only.includes("browse")) {
   const counts = {};
   const firstArtist = (await read({ kind: "artists" })).artists[0]?.id;
-  for (const [h, top, sel] of [["#/library", "all", ".grid .card"], ["#/albums/alphabeticalByName", "albums", ".grid .card"], ["#/artists", "artists", ".names .name, .grid .card"], ["#/genres", "genres", ".lines li"], ["#/songs", "songs", ".songs li"], [`#/artist/${firstArtist}`, "artist", ".card, .songs li"], ["#/settings", "settings", "[data-page]"], ["#/settings/Playing", "settings", "[data-setting]"]]) {
+  for (const [h, top, sel] of [["#/library", "all", "section.shelf :is(.card, .genre, .song-shelf .title)"], ["#/albums/alphabeticalByName", "albums", ".grid .card"], ["#/artists", "artists", ".names .name, .grid .card"], ["#/genres", "genres", ".lines li"], ["#/songs", "songs", ".songs li"], [`#/artist/${firstArtist}`, "artist", ".card, .songs li"], ["#/settings", "settings", "[data-page]"], ["#/settings/Playing", "settings", "[data-setting]"]]) {
     await hash(h, top);
     counts[h] = await page.$$eval(sel, (e) => e.length);
     expect(counts[h] > 0 && !(await facts()).pageError, `${h} lists something`);
