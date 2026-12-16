@@ -260,7 +260,11 @@ impl Provider for Local {
         nori_library::merged::SourceKind::Device
     }
 
-    fn cover_address(&self, _: &Core, cover: &str, _: u32) -> String {
+    fn cover_address(&self, _core: &Core, cover: &str, _: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = super::hosted::picture_path(_core, cover) {
+            return self.own.read().cover_address(&path);
+        }
         self.own.read().cover_address(cover)
     }
 

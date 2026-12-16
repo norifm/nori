@@ -1318,6 +1318,7 @@ struct Inner {
     #[cfg(not(target_arch = "wasm32"))]
     door: Option<Door>,
     library: Vec<String>,
+    file_routes: HashMap<(String, Option<String>), i64>,
     /// What shows the mirrored device here ([`Remote::sight`]).
     sight: Sight,
     /// [`Remote::stop`] ran: nothing starts again.
@@ -3653,6 +3654,7 @@ impl Remote {
             if serving { i.door = self.open_door(); }
         }
         i.library.clear();
+        i.file_routes.clear();
         if let Some(door) = i.door.as_ref().filter(|_| serving && self.owns_files()) {
             self.share_files(door);
             i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
@@ -4495,13 +4497,22 @@ impl Remote {
         Ok(())
     }
 
+    /// Only the owner can interpret a file path. Send the library ID and opaque picture.
+    fn prepare_song(&self, song: &mut Song) {
+        song.path = None;
+        crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);
+    }
+
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
         // Foreseen as named here, sent as the device names it.
-        let sent = match self.naming() {
-            Some(n) => n.out_op(op.clone()),
-            None => op.clone(),
-        };
+        let mut sent = op.clone();
+        match &mut sent {
+            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| self.prepare_song(s)),
+            Op::Restore { song, .. } | Op::Request { song } => self.prepare_song(song),
+            _ => {}
+        }
+        if let Some(n) = self.naming() { sent = n.out_op(sent); }
         if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
             if self.refuse_other_source(&device) || self.refuse_sources_songs(&device, songs) {
                 return;
@@ -4556,7 +4567,7 @@ impl Remote {
         let mut names = Naming::of(&self.client)?;
         if let Some(sync) = &self.group {
             let members = self.client.core.others().into_iter()
-                .filter(|(_, c)| c.core.kind() != crate::settings::ServerKind::Local && c.core.rules().remote)
+                .filter(|(_, c)| c.core.rules().remote)
                 .map(|(id, _)| id);
             names.sources = sync.remote_sources(&self.profile, members);
         }
@@ -4567,6 +4578,9 @@ impl Remote {
     /// state says): they are refused here, as the device would ([`songs_refused`]).
     fn refuse_other_source(&self, id: &str) -> bool {
         let kind = speaker(&self.client).core.kind();
+        if kind == crate::settings::ServerKind::Local && self.file_route(id, None) {
+            return false;
+        }
         let mut i = self.inner.lock();
         let refused = i.state_of(id).filter(|(s, _)| s.sources.is_empty() || !self.client.core.is_group()).and_then(|(s, _)| s.source.as_deref()).and_then(|there| songs_refused(&kind, there));
         if let Some(r) = refused {
@@ -4588,7 +4602,7 @@ impl Remote {
     }
 
     fn refuse_sources_songs(&self, id: &str, songs: &[Song]) -> bool {
-        let other = !self.accepts_sources(id, songs);
+        let other = !self.accepts_sources(id, songs) || !self.files_reachable(id, songs);
         if other {
             self.inner.lock().refused.insert(id.to_string(), Refusal::OtherSource);
             self.shown.changed();
@@ -4677,12 +4691,14 @@ impl Remote {
             .iter()
             .map(|id| {
                 let mut song = session.song(id).unwrap_or_else(|| Song::only_key(id.clone()));
+                self.prepare_song(&mut song);
                 if let Some(n) = &naming {
                     n.out_song(&mut song);
                 }
                 song
             })
             .collect();
+        if to == from && !self.files_reachable(&to, &songs) { return Err(Refusal::DeviceFiles) }
         if to == from && songs.iter().filter_map(|s| s.source.as_ref()).any(|s| !s.starts_with("sync:") || !sources.contains(s)) {
             return Err(Refusal::OtherSource);
         }

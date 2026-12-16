@@ -738,6 +738,11 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
     assert!(!phone.core.rules().rescans, "an imported profile never scans this phone");
     phone.until("the computer's door", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    desk.until("paired phone", |r| r.devices().into_iter().find(|d| d.id == phone.remote.id()));
+    desk.playing(&["unreachable"], 0);
+    desk.remote.clone().hand_over(phone.remote.id());
+    assert!(desk.ops.try_recv().is_err(), "a relay connection cannot establish a local file route");
+    desk.remote.clone().played(Playing::default());
     let read = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
     let Page::Found { v } = phone.sim.run("search", phone.client.read_now(read.clone())).unwrap() else { panic!("no catalog") };
     let song = &v.songs[0];
@@ -786,8 +791,30 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     assert_eq!(song.source, member);
     let url = phone.core.cover_address(song.cover_art.clone().unwrap(), 320).unwrap();
     assert_eq!(phone.sim.run("group cover", phone.client.jam_cover(&url)).unwrap(), thumbnail);
-    let file = phone.client.file_of(&ItemKey { source: member, id: song.id.clone() }).unwrap();
+    let file = phone.client.file_of(&ItemKey { source: member.clone(), id: song.id.clone() }).unwrap();
     assert_eq!(file.open().unwrap().byte_len(), Some(bytes.len() as u64));
+    // Now play the same file on the desktop, then take it over from the phone's player.
+    let Page::Found { v } = desk.sim.run("owner search", desk.client.clone().read_now_in(Some(members[1].clone()), PageRead::Search {
+        query: "computer".into(), songs: 5, artists: 0, albums: 0,
+    })).unwrap() else { panic!("no catalog") };
+    let track = &v.songs[0];
+    assert!(track.path.is_some());
+    desk.core.session.register(v.songs.clone());
+    desk.core.session.set(vec![ItemKey { id: track.id.clone(), source: track.source.clone() }], Some(0), false, None);
+    desk.remote.clone().played(Playing { playing: true, position_ms: 3_000, ..Default::default() });
+    phone.remote.clone().watch(true);
+    let shown = phone.until("owner playback", |r| r.devices().into_iter().find(|d| d.id == desk.remote.id()).and_then(|d| d.now));
+    assert_eq!(shown.source, member);
+    let url = phone.core.cover_address(shown.cover_art.unwrap(), 320).unwrap();
+    assert_eq!(phone.sim.run("mirrored file artwork", phone.client.jam_cover(&url)).unwrap(), thumbnail);
+    phone.remote.clone().pick(Some(desk.remote.id()));
+    phone.until("mirrored library", |r| r.active());
+    phone.remote.clone().pick(None);
+    let Op::Replace { songs, play: true, .. } = phone.told() else { panic!("missing local queue") };
+    assert_eq!(songs[0].source, member);
+    assert!(songs[0].path.is_none());
+    assert!(!songs[0].cover_art.as_deref().unwrap().contains("cover.png"));
+    assert!(matches!(desk.told(), Op::Pause));
     relay.close();
 }
 

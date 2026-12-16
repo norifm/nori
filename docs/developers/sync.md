@@ -437,7 +437,9 @@ with remote control enabled on both devices. Imported local profiles browse the 
 over the local network. Folder paths stay on the owner. Requests identify indexed items and the
 owner checks the active profile and pairing. A key derived from the group key authenticates and
 encrypts the requests and responses. Playback reads seekable 256 KiB blocks directly from the owner.
-The relay never carries those audio blocks.
+The relay never carries those audio blocks. Queue handoff requires a successful direct read
+between the two devices for each local library in the queue within the last minute. Open the
+library on the receiving device first. A transfer checks reachability before pausing the sender.
 
 Local artwork uses opaque IDs. A paired device fetches a thumbnail over the same connection.
 A Jam guest can request it through the encrypted room. The host encodes at most 24 KiB per

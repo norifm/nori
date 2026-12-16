@@ -352,16 +352,21 @@ pub(crate) fn remote_art(core: &Core, source: &Option<String>, kind: crate::db::
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) fn picture_path(core: &Core, id: &str) -> Option<String> {
+    let (kind, id) = id.strip_prefix("picture-")?.split_once('-')?;
+    let kind = kind.parse::<u8>().ok().filter(|n| *n <= 2)?;
+    core.db.lock().query_row(
+        "SELECT cover_art FROM items WHERE server=sid() AND kind=?1 AND id=?2",
+        rusqlite::params![kind, id], |r| r.get(0),
+    ).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
     use std::io::Read;
     use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
 
-    let (kind, id) = id.strip_prefix("picture-")?.split_once('-')?;
-    let kind = kind.parse::<u8>().ok().filter(|n| *n <= 2)?;
-    let path: String = core.db.lock().query_row(
-        "SELECT cover_art FROM items WHERE server=sid() AND kind=?1 AND id=?2",
-        rusqlite::params![kind, id], |r| r.get(0),
-    ).ok()?;
+    let path = picture_path(core, id)?;
     // Neither paths nor original files travel. Bound input, decoded pixels and encoded output.
     const MAX_INPUT: u64 = 12 << 20;
     let bytes = if nori_local::kind_of(&path) == Some(nori_local::FileKind::Picture) {
@@ -404,7 +409,12 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
                 return Err(nowhere("jam cover"));
             }
             let key = ItemKey::from_text(&id);
-            let owner = client.in_source(&key.source)?;
+            // A group publishes its primary account without a source in its now-playing card.
+            let owner = if client.core.is_group() && key.source.is_none() {
+                client.core.remote_member().ok_or_else(|| nowhere("cover source"))?.1
+            } else {
+                client.in_source(&key.source)?
+            };
             let bytes = match owner.core.kind() {
                 #[cfg(not(target_arch = "wasm32"))]
                 ServerKind::Local if !owner.core.provider.read().hosted => local_thumbnail(&owner.core, &key.id).ok_or_else(|| nowhere("local artwork"))?,

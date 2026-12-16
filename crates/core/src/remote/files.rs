@@ -19,6 +19,8 @@ const MAX_PAGE: usize = 4 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    #[serde(default)]
+    reader: String,
     member: Option<String>,
     ask: Ask,
 }
@@ -70,31 +72,65 @@ impl Remote {
             if !host.owns_files() || !host.inner.lock().serving { return None }
             let key = host.group.as_ref()?.library_key(&host.profile)?;
             let request = STANDARD.decode(body).ok()?;
-            let reply = key.answer(&request, |plain| host.read_files(serde_json::from_slice(plain).ok()?))?;
+            let reply = key.answer(&request, |plain| {
+                let request: Request = serde_json::from_slice(plain).ok()?;
+                let response = host.read_files(&request)?;
+                host.note_file_route(&request.reader, request.member);
+                Some(response)
+            })?;
             (host.inner.lock().serving && host.owns_files()).then_some(reply)
         });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_files(&self, request: Request) -> Option<Vec<u8>> {
+    fn read_files(&self, request: &Request) -> Option<Vec<u8>> {
         let owner = self.file_owner(request.member.as_deref())?;
-        match request.ask {
+        match &request.ask {
             Ask::Page(read) => {
-                let page = block_on(crate::providers::hosted::answer_read(&owner, read)).ok()?;
+                let page = block_on(crate::providers::hosted::answer_read(&owner, read.clone())).ok()?;
                 let bytes = serde_json::to_vec(&page).ok()?;
                 (bytes.len() <= MAX_PAGE).then_some(bytes)
             }
             Ask::Audio { id, from } => {
                 // A library id is never interpreted as a path or a stream address.
-                let file = owner.core.provider().file(&owner, &id)?;
+                let file = owner.core.provider().file(&owner, id)?;
                 let mut stream = file.open().ok()?;
                 let len = stream.byte_len()?;
-                if from >= len { return None }
-                stream.seek(SeekFrom::Start(from)).ok()?;
+                if *from >= len { return None }
+                stream.seek(SeekFrom::Start(*from)).ok()?;
                 let mut bytes = len.to_le_bytes().to_vec();
                 stream.take(BLOCK).read_to_end(&mut bytes).ok()?;
                 Some(bytes)
             }
+        }
+    }
+
+    // A group connection alone says nothing about reachability of audio. A successful direct
+    // read lets either endpoint hand this particular library to the other without a probe.
+    fn note_file_route(&self, device: &str, member: Option<String>) {
+        if device.is_empty() || device.len() > 128 { return }
+        let now = self.now();
+        let mut i = self.inner.lock();
+        i.file_routes.retain(|_, until| now < *until);
+        if i.file_routes.len() < 64 {
+            i.file_routes.insert((device.to_owned(), member), now + 60_000_000);
+        }
+    }
+
+    pub(super) fn file_route(&self, device: &str, member: Option<String>) -> bool {
+        self.inner.lock().file_routes.get(&(device.to_owned(), member)).is_some_and(|until| self.now() < *until)
+    }
+
+    /// Check once per local source, regardless of the queue length. Never pause on a handoff
+    /// that would require streaming the music through the relay.
+    pub(super) fn files_reachable(&self, device: &str, songs: &[crate::Song]) -> bool {
+        use crate::settings::ServerKind;
+        match self.client.core.kind() {
+            ServerKind::Local => self.file_route(device, None),
+            ServerKind::Group => self.file_members().into_iter().all(|(_, shared)| {
+                !songs.iter().any(|song| song.source.as_ref() == Some(&shared)) || self.file_route(device, Some(shared))
+            }),
+            _ => true,
         }
     }
 
@@ -109,7 +145,7 @@ impl Remote {
         let group = self.group.as_ref()?;
         let key = group.library_key(&self.profile)?;
         let secret = group.lan_secret(&self.profile)?;
-        let request = key.request(&serde_json::to_vec(&Request { member, ask }).ok()?);
+        let request = key.request(&serde_json::to_vec(&Request { reader: self.id.clone(), member: member.clone(), ask }).ok()?);
         let body = STANDARD.encode(&request);
         let nets = (self.client.nets)();
         let endpoints = self.libraries().into_iter().filter_map(|s| s.parse::<std::net::SocketAddr>().ok())
@@ -121,6 +157,13 @@ impl Remote {
             if let Ok(r) = self.client.transport.send(exchange).await {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
                     if let Some(reply) = key.reply(&request, &r.body) {
+                        let endpoint = address.to_string();
+                        let owner = {
+                            let i = self.inner.lock();
+                            i.peers.iter().map(|p| &p.member).chain(&i.group)
+                                .find(|m| m.state.as_ref().is_some_and(|s| s.library.contains(&endpoint))).map(|m| m.id.clone())
+                        };
+                        if let Some(id) = owner { self.note_file_route(&id, member); }
                         return Some(reply);
                     }
                 }
