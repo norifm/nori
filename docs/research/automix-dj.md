@@ -63,6 +63,18 @@ New per transition (all allocation-free once configured, all off unless a plan a
 - **tempo ramp over loops**: A's and B's loops played while one master tempo moves both, so gaps of 10–40 % can be
   crossed with both grooves locked (BitChord's loop mix; split per Ishizaki so neither song strays past half the gap).
 
+A quiet section change can precede the band's entrance. On a filter ride,
+start the pickup earlier by whole bars if that puts the rise near the bass
+exchange without losing the last word. Leave an explicit drop alone.
+
+If the bars still predict a hole, send the last full bar into a high-passed
+room. The return opens only when the decks' combined power falls about
+6 dB below its recent level. It opens slowly and closes quickly on a new
+attack. Measuring the decks separately keeps phase cancellation from
+triggering the effect. The room fades away within four seconds of the send
+and never extends playback. The decay setting describes the feedback
+inside the room, not how long the listener hears it.
+
 Even when the beats line up, the two bass notes can cancel. The mixer measures how closely the low
 frequencies move together. Identical notes share gain and independent notes share power. If the notes
 move in opposite directions, the mixer spends less time near equal gain, keeping the swap on its beat.

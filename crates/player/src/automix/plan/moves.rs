@@ -522,6 +522,22 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     }
     // The outro after the exit, played out: to the end of the music, a beat to two bars.
     let outro = (ending.music_end - x.at).clamp(beat, RIDE_TAIL_BARS * bar).min(p.room.out_dur as f64 - x.at);
+    // A section marker may still be in the quiet pickup. Start that
+    // pickup earlier by whole outgoing bars so the band arrives near
+    // the exchange. Keep explicit drops, the cue and both lines intact.
+    let rise = if landed.is_some() && b.drop_ms as f64 <= music {
+        let limit = room(RIDE_BARS).min(voices(from)).min(p.room.max_len as f64 - outro);
+        let at = from + lead;
+        bar_at(&b.intro_bars, at).filter(|x| x.level_db <= EFFECT_SOURCE_DB).and_then(|x| {
+            let loud = b.intro_bars.iter().find(|y| y.start_ms as f64 > at && y.level_db >= EFFECT_SOURCE_DB && y.level_db - x.level_db >= DROP_DB)?;
+            let target = loud.start_ms as f64 - from;
+            let longer = lead + whole((target + bar * 0.5).min(limit) - lead);
+            (longer > lead && (longer - target).abs() <= bar && (p.room.in_dur as f64) - from >= 2.0 * longer).then_some(longer)
+        })
+    } else {
+        None
+    };
+    let (lead, lands) = rise.map_or((lead, lands), |len| (len, Some("the rise out of its intro")));
     // A long ride can put the incoming kick anywhere in the outgoing
     // bar. Keep an existing drop/section cue. Otherwise shorten the lead
     // to the preceding downbeat, never skipping any more of either song.
@@ -762,12 +778,41 @@ pub(super) fn afterglow(p: &Pair) -> Option<Move> {
     Some(Move { plan: m, worth: crossing_worth(suits(b, at) == Suits::Glow, &x) })
 }
 
+/// Catch the last full bar before a breakdown or an unusually quiet
+/// opening. Keep both clocks fixed. The mixer exposes this room only
+/// where both decks actually fall away.
+pub(super) fn carry_break(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings) {
+    if !s.filter_effects || m.echo.is_some() || m.brake.is_some() || m.duration_ms < 1500 {
+        return;
+    }
+    let incoming = |t: i64| bar_at(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(t as f64));
+    let outgoing = |t: i64| bar_at(&a.outro_bars, m.out_start_ms as f64 + m.out_heard_ms(t as f64));
+    let beat = (bar_ms(a) / bar_beats(a) as f64).round().clamp(250.0, 1000.0) as i64;
+    let end = m.out_fade_end_ms.min(m.duration_ms);
+    let mut t = beat;
+    while t < end {
+        let before = outgoing(t - beat);
+        let falls = before.zip(outgoing(t)).is_some_and(|(x, y)| x.level_db - y.level_db >= 6.0);
+        let closing = t + beat >= end;
+        if falls || closing {
+            let quiet = incoming(t).into_iter().chain(incoming(t + beat)).any(|x| x.level_db <= -6.0);
+            let behind = t < m.in_fade_start_ms + (m.in_fade_end_ms - m.in_fade_start_ms) / 2;
+            if (quiet || behind) && before.is_some_and(|x| x.level_db >= EFFECT_SOURCE_DB) {
+                let send = Window { start_ms: (t - bar_beats(a) * beat).max(0), end_ms: (t + beat).min(end) };
+                m.reverb = Some(Reverb { send, decay_s: 12.0, wet_db: -3.0, fill_break: true, low_cut_hz: REVERB_LOW_CUT_HZ });
+                return;
+            }
+        }
+        t += beat;
+    }
+}
+
 /// A spacious entrance has room for a long wash. Over a new lead or
 /// a strong pulse, let it decay within about one bar of the new song.
 fn glow_room(send: Window, b: Option<&TrackAnalysis>, start: i64) -> Reverb {
     let busy = b.filter(|b| sings_before(b, start as f64 + bar_ms(b)) || suits(b, start as f64) == Suits::Rise);
     let (decay_s, wet_db) = busy.map_or((4.5, -8.0), |b| ((bar_ms(b) as f32 * 0.001).clamp(1.4, 2.8), -10.0));
-    Reverb { send, decay_s, wet_db, low_cut_hz: REVERB_LOW_CUT_HZ }
+    Reverb { send, decay_s, wet_db, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ }
 }
 
 /// Rise, Smooth's way under a last line: the incoming song comes up from below, low-passed, while the outgoing song
@@ -864,7 +909,7 @@ pub(super) fn reverb_wash(p: &Pair) -> Option<Move> {
         return None;
     }
     let mut m = handover(TransitionKind::ReverbWash, x.at - bar, land, at, dur);
-    m.reverb = Some(Reverb { send: Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, low_cut_hz: REVERB_LOW_CUT_HZ });
+    m.reverb = Some(Reverb { send: Window { start_ms: (bar - 2.0 * beat).round() as i64, end_ms: (bar + 2.0 * beat).round() as i64 }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
     (m.out_fade_start_ms, m.out_fade_end_ms) = (bar.round() as i64, (bar + 2.0 * beat).round() as i64);
     (m.in_fade_start_ms, m.in_fade_end_ms) = (land.round() as i64, (land + REVERB_IN_BARS * bar).round() as i64);
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);

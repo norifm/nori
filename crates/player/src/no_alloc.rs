@@ -145,7 +145,7 @@ fn transition_effects_are_prepared_with_the_plan() {
     use crate::types::{Echo, Reverb, Window};
     let plain = short_plan();
     let echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None });
-    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, low_cut_hz: 200.0 });
+    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, fill_break: true, low_cut_hz: 200.0 });
     let effects = TransitionPlan { echo, reverb, ..plain.clone() };
     let at_start = |t: &TransitionPlan| {
         let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
@@ -183,7 +183,7 @@ fn transition_effects() {
     t.mid_dip = Some(MidDip { window: w(1_000, 7_000), db: -6.0, hz: 1_000.0, outgoing: true, incoming: true });
     let duck = Some(Duck { at_ms: 6_000, len_ms: 500, db: -12.0 });
     t.echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 5_000)), band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck });
-    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, low_cut_hz: 250.0 });
+    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, fill_break: false, low_cut_hz: 250.0 });
     t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
     let mut m = Mixer::new(RATE, 2);
     m.prepare(&t);
