@@ -16856,7 +16856,7 @@ pub(crate) mod tests {
         ui.set_page_title("Road trip".into());
         ui.set_page_editable(true);
         ui.set_page_can_star(true);
-        ui.set_page_pinnable(true);
+        ui.set_page_seals(true);
         ui.set_page_songs(song_rows(&["Glass Harbour"]));
         ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4, 8])));
         ui.show().unwrap();
