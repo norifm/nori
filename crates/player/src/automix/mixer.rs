@@ -2215,7 +2215,7 @@ mod tests {
         for (out, inc) in [(50.0, 80.0), (320.0, 300.0)] {
             let a = sine(out, 48000);
             let y = mix(&p, &a, &sine(inc, 48000));
-            for part in y.chunks_exact(4800) {
+            for part in y.as_chunks::<4800>().0 {
                 let db = 20.0 * (rms(part) / rms(&a)).log10();
                 assert!(db.abs() < 0.6, "{out} to {inc} Hz: {db:+.2} dB");
             }
