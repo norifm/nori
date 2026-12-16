@@ -17124,7 +17124,7 @@ pub(crate) mod tests {
     }
 
     /// Draws a few frames, as the window does between events.
-    fn settle(ui: &AppWindow) {
+    fn draw_frames(ui: &AppWindow) {
         for _ in 0..3 {
             ui.window().take_snapshot().unwrap();
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -17133,17 +17133,17 @@ pub(crate) mod tests {
     }
 
     fn shown(ui: &AppWindow, label: &str) -> bool {
-        settle(ui);
+        draw_frames(ui);
         i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, label).next().is_some()
     }
 
     /// Clicks the middle of the last element labeled `label`: the one drawn on top.
     fn click_last(ui: &AppWindow, label: &str) {
-        settle(ui);
+        draw_frames(ui);
         let found = i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, label).last().unwrap_or_else(|| panic!("{label} shown"));
         let (at, size) = (found.absolute_position(), found.size());
         press(ui.window(), at.x + size.width / 2.0, at.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
-        settle(ui);
+        draw_frames(ui);
     }
 
     /// The sheet's callbacks, as heard.
@@ -17398,24 +17398,24 @@ pub(crate) mod tests {
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
         pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into() });
         ui.global::<crate::PairSheet>().set_open(true);
-        settle(&ui);
+        draw_frames(&ui);
         let pane = ui.global::<crate::OverPage>().get_dialog();
         let inside = (pane.x + 6.0, pane.y + pane.height / 2.0);
         let day_sheet = pixel(&ui, inside.0, inside.1);
         assert_eq!(day_sheet, ink(ui.global::<crate::Theme>().get_ground()), "the sheet is the day's paper");
         ui.global::<crate::PairSheet>().set_open(false);
-        settle(&ui);
+        draw_frames(&ui);
         let day_row = pixel(&ui, plate.0, plate.1);
         assert_eq!(day_row, ink(ui.global::<crate::Theme>().get_panel()), "the row sits on the day's surface");
         ui.global::<crate::PairSheet>().set_open(true);
         dress(ThemeMode::Dark).paint(&ui);
-        settle(&ui);
+        draw_frames(&ui);
         shot(&ui, "pair-night");
         let night = ink(ui.global::<crate::Theme>().get_ground());
         assert_ne!(night, day_sheet);
         assert_eq!(pixel(&ui, inside.0, inside.1), night, "the open sheet takes the night's paper");
         ui.global::<crate::PairSheet>().set_open(false);
-        settle(&ui);
+        draw_frames(&ui);
         assert_eq!(pixel(&ui, plate.0, plate.1), ink(ui.global::<crate::Theme>().get_panel()), "and the page's plates the night's surface");
     }
 
