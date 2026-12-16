@@ -747,8 +747,7 @@ fn refresh_favourites(
 }
 
 /// Each Home row with its shelf's key, which the app words and opens the row's full view by.
-const SHELVES: [(HomeRow, &str); 8] = [
-    (HomeRow::Pinned, "pinned"),
+const SHELVES: [(HomeRow, &str); 7] = [
     (HomeRow::Playlists, "playlists"),
     (HomeRow::Recent, "recent"),
     (HomeRow::Newest, "newest"),
@@ -811,11 +810,7 @@ fn home_row(token: u64, client: &nori_core::client::Client, core: &nori_core::Co
             send(token, &v);
         }
         HomeShelf::Playlists { take } => pages(client, token, Read::PlaylistList, &|p| match p {
-            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, v.iter().take(take as usize).map(playlist_json).collect())] })),
-            _ => None,
-        }),
-        HomeShelf::Pinned => pages(client, token, Read::PlaylistList, &|p| match p {
-            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, nori_core::browse::sealed_playlists(v).iter().map(playlist_json).collect())] })),
+            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, core.home_playlists(v, take).iter().map(playlist_json).collect())] })),
             _ => None,
         }),
     }

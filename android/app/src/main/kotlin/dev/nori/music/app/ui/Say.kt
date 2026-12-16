@@ -1320,7 +1320,6 @@ class Say(private val r: Resources) {
 
     private val homeRows: Array<String> = HomeRow.entries.map { row ->
         when (row) {
-            HomeRow.PINNED -> r.getString(R.string.home_row_pinned)
             HomeRow.PLAYLISTS -> playlists
             HomeRow.RECENT -> r.getString(R.string.home_row_recent)
             HomeRow.NEWEST -> r.getString(R.string.home_row_newest)

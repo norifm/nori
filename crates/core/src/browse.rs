@@ -797,6 +797,19 @@ impl Core {
         Ok(artists)
     }
 
+    /// Home's playlists shelf of `playlists`: the first `take` in the Favorite order, the sealed first,
+    /// the newest seal first, then the last played. Where the plays can't be read, by seal alone.
+    pub fn home_playlists(&self, playlists: Vec<crate::Playlist>, take: u32) -> Vec<crate::Playlist> {
+        let played = self.playlists_played().unwrap_or_else(|e| {
+            crate::alog::info(&format!("home playlists: plays not read: {e}"));
+            Default::default()
+        });
+        let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
+        let mut v = crate::overview::playlists_favorite_first(playlists, false, at);
+        v.truncate(take as usize);
+        v
+    }
+
     /// Orders `playlists` by `sort` and `reversed`, reading last-listened timestamps for
     /// [`PlaylistSort::Recent`].
     pub fn playlists_in_order(&self, mut playlists: Vec<crate::Playlist>, sort: PlaylistSort, reversed: bool) -> Result<Vec<crate::Playlist>> {
@@ -1387,6 +1400,19 @@ pub(crate) mod tests {
         core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'p2', 2000)", []).unwrap();
         let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids(core.playlists_in_order(playlists, PlaylistSort::Favorite, false).unwrap()), ["p4", "p3", "p2", "p1"]);
+    }
+
+    /// Home's playlists shelf: the sealed first, then the last listened, cut to the shelf.
+    #[test]
+    fn homes_playlists_lead_with_the_sealed() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let playlist = |id: &str| crate::Playlist { id: id.into(), name: id.into(), ..Default::default() };
+        let sealed = crate::Playlist { starred: Some(true), starred_at: Some(5), ..playlist("sealed") };
+        core.db.lock().execute("INSERT INTO playlist_played(server, id, last_played_ms) VALUES(sid(), 'played', 2000)", []).unwrap();
+        let ids = |v: Vec<crate::Playlist>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let playlists = vec![playlist("newest"), playlist("played"), sealed];
+        assert_eq!(ids(core.home_playlists(playlists.clone(), 20)), ["sealed", "played", "newest"]);
+        assert_eq!(ids(core.home_playlists(playlists, 2)), ["sealed", "played"]);
     }
 
     #[test]

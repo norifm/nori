@@ -201,6 +201,8 @@ class Library(
     /** An artist page's top songs, by the core's read for them (`artist_top_songs`). */
     fun topSongs(read: Read): Flow<List<Song>> = cached(read) { (it as Page.Songs).v }
     fun playlists(): Flow<List<Playlist>> = cached(Read.PlaylistList) { (it as Page.Playlists).v }
+    /** Home's playlists shelf of [playlists]: the first [take] in the core's order for it, the sealed first (`Core::home_playlists`). */
+    suspend fun homePlaylists(playlists: List<Playlist>, take: UInt): List<Playlist> = withContext(Dispatchers.IO) { core.homePlaylists(playlists, take) }
     /** The sources' own Homes (`ProfileRules.feed`) as kept, one after another; null when none is. */
     suspend fun homeFeedKept(): List<dev.nori.music.ffi.model.FeedShelf>? = withContext(Dispatchers.IO) { lifted { client.homeFeedKept() } }
 

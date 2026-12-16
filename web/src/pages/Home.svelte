@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** One of Home's rows as the core lays it out (`home_rows`): its albums, its playlists, or its songs. */
-  export type HomeRow = { row: string; kind: "albums"; sort: string; size: number } | { row: string; kind: "playlists"; take: number } | { row: string; kind: "pinned" } | { row: string; kind: "songs" };
+  export type HomeRow = { row: string; kind: "albums"; sort: string; size: number } | { row: string; kind: "playlists"; take: number } | { row: string; kind: "songs" };
 </script>
 
 <script lang="ts">
@@ -33,13 +33,10 @@
     const rows = JSON.parse(await ask<string>("home_rows")) as HomeRow[];
     const shelves = await Promise.all(
       rows.map(async (r): Promise<Row> => {
-        if (r.kind === "pinned") {
-          const p = await read<{ sealed?: Playlist[] }>({ kind: "playlists" }).catch(() => ({ sealed: [] }));
-          return { row: r.row, albums: [], playlists: p.sealed ?? [], songs: [] };
-        }
         if (r.kind === "playlists") {
-          const p = await read<{ playlists?: Playlist[] }>({ kind: "playlists" }).catch(() => ({ playlists: [] }));
-          return { row: r.row, albums: [], playlists: (p.playlists ?? []).slice(0, r.take), songs: [] };
+          // In the core's order for Home (`home_playlists`): the sealed first, then the last played.
+          const p = await ask<string>("home_row_page", r.row, 0).then((x) => JSON.parse(x) as { playlists?: Playlist[] } | null, () => null);
+          return { row: r.row, albums: [], playlists: (p?.playlists ?? []).slice(0, r.take), songs: [] };
         }
         if (r.kind === "songs") {
           const p = await ask<string>("home_row_page", r.row, 0).then((x) => JSON.parse(x) as { songs?: Song[] } | null, () => null);

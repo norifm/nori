@@ -892,7 +892,6 @@
     <string name="top_kind_album">Album</string>
     <string name="top_kind_artist">Wykonawca</string>
     <string name="top_kind_playlist">Playlista</string>
-    <string name="home_row_pinned">Ulubione playlisty</string>
     <string name="home_row_recent">Ostatnio grane</string>
     <string name="home_row_newest">Ostatnio dodane</string>
     <string name="home_row_frequent">Najczęściej grane albumy</string>

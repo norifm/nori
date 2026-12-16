@@ -176,7 +176,6 @@ export const W = localized({
   homeRowsPage: "Home rows",
   /** Home's rows, by the core's `HomeRow`. */
   homeRows: {
-    Pinned: "Favorite playlists",
     Playlists: "Playlists",
     Recent: "Recently played",
     Newest: "Recently added",

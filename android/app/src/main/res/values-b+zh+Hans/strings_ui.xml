@@ -832,7 +832,6 @@
     <string name="top_kind_album">专辑</string>
     <string name="top_kind_artist">艺人</string>
     <string name="top_kind_playlist">歌单</string>
-    <string name="home_row_pinned">收藏的歌单</string>
     <string name="home_row_recent">最近播放</string>
     <string name="home_row_newest">最近添加</string>
     <string name="home_row_frequent">最常播放的专辑</string>

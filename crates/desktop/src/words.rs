@@ -896,7 +896,6 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
         HomeRow::Starred => tr("Favorites"),
         HomeRow::Random => tr("Random"),
         HomeRow::Playlists => tr("Playlists"),
-        HomeRow::Pinned => tr("Favorite playlists"),
         HomeRow::TopSongs => tr("Top songs"),
     }
 }

@@ -852,7 +852,6 @@
     <string name="top_kind_album">Álbum</string>
     <string name="top_kind_artist">Artista</string>
     <string name="top_kind_playlist">Playlist</string>
-    <string name="home_row_pinned">Playlists favoritas</string>
     <string name="home_row_recent">Escuchado recientemente</string>
     <string name="home_row_newest">Añadido recientemente</string>
     <string name="home_row_frequent">Álbumes más escuchados</string>

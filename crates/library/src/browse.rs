@@ -32,12 +32,11 @@ pub enum HomeShelf {
     /// `getAlbumList2` of type `sort`, `size` albums; `follows_stars`: asked again on every star, with
     /// this session's marks laid over (the favourites shelf).
     Albums { sort: AlbumSort, size: u32, follows_stars: bool },
-    /// The first `take` playlists, newest first.
+    /// The first `take` playlists in the Favorite order: the sealed first, then the last played (the
+    /// core's `home_playlists`).
     Playlists { take: u32 },
     /// A page of the offline index's songs.
     Songs { sort: String, descending: bool, limit: u32 },
-    /// The sealed playlists ([`sealed_playlists`]).
-    Pinned,
 }
 
 fn shelf(row: HomeRow) -> HomeShelf {
@@ -50,7 +49,6 @@ fn shelf(row: HomeRow) -> HomeShelf {
         HomeRow::Starred => albums(AlbumSort::Starred, true),
         HomeRow::Playlists => HomeShelf::Playlists { take: SHELF },
         HomeRow::TopSongs => HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: SHELF },
-        HomeRow::Pinned => HomeShelf::Pinned,
     }
 }
 
@@ -96,7 +94,7 @@ pub fn home_shapes(rows: Vec<HomeRow>) -> Vec<HomeShape> {
 /// shelf's own read, so the full view opens on what Home shows, in its order; the pages after it continue
 /// from where it ended. A favourites page past the first is read from the starred list at `offset` (the
 /// first, from the shelf's read, carries this session's marks). None once the row has nothing past
-/// `offset`: whole lists (playlists, pinned) are one page, and a random draw is the shelf's alone (kept
+/// `offset`: a whole list (playlists) is one page, and a random draw is the shelf's alone (kept
 /// until a refresh).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
@@ -107,7 +105,6 @@ pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
         HomeShelf::Albums { sort, follows_stars, .. } => Some(HomeShelf::Albums { sort, size: FULL_VIEW_PAGE, follows_stars }),
         HomeShelf::Songs { sort, descending, .. } => Some(HomeShelf::Songs { sort, descending, limit: FULL_VIEW_PAGE }),
         HomeShelf::Playlists { .. } => first.then_some(HomeShelf::Playlists { take: WHOLE }),
-        HomeShelf::Pinned => first.then_some(HomeShelf::Pinned),
     }
 }
 
@@ -117,7 +114,7 @@ pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
 pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
     match shelf {
         HomeShelf::Albums { size: page, .. } | HomeShelf::Songs { limit: page, .. } => got >= page,
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => false,
+        HomeShelf::Playlists { .. } => false,
     }
 }
 
@@ -126,12 +123,6 @@ pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_rows_shown(rows: Vec<HomeRow>, account: bool) -> Vec<HomeRow> {
     rows.into_iter().filter(|r| account || matches!(shelf(*r), HomeShelf::Albums { follows_stars: false, .. })).collect()
-}
-
-/// The sealed playlists of those listed, in their order: Home's row of favorite playlists.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn sealed_playlists(playlists: Vec<Playlist>) -> Vec<Playlist> {
-    playlists.into_iter().filter(|p| p.starred == Some(true)).collect()
 }
 
 /// Playlists separated into the signed-in account's own and those shared by other accounts.
@@ -328,8 +319,8 @@ pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
     }
 }
 
-/// The playlists list's orders: alphabetical, last listened, or the favorites first (the pinned, then
-/// those saved to the account, then the last listened, as the All page's Favorite).
+/// The playlists list's orders: alphabetical, last listened, or the favorites first (the sealed, the
+/// newest seal first, then the last listened, as the All page's Favorite).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PlaylistSort {
@@ -1317,8 +1308,6 @@ mod tests {
             (HomeRow::TopSongs, 20, songs),
             (HomeRow::Playlists, 0, whole),
             (HomeRow::Playlists, 60, None),
-            (HomeRow::Pinned, 0, Some(HomeShelf::Pinned)),
-            (HomeRow::Pinned, 1, None),
         ];
         for (row, offset, want) in cases {
             assert_eq!(home_row_page(row, offset), want, "{row:?} at {offset}");
@@ -1330,7 +1319,6 @@ mod tests {
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 60, true),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 3, false),
             (Some(HomeShelf::Playlists { take: 20 }), 20, false),
-            (Some(HomeShelf::Pinned), 4, false),
         ] {
             assert_eq!(home_row_more(shelf.clone().unwrap(), got), more, "{shelf:?} after {got}");
         }
@@ -1352,15 +1340,11 @@ mod tests {
 
     #[test]
     fn shelves_and_rows() {
-        let s = home_shelves(vec![HomeRow::Pinned, HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
-        assert_eq!(s[0], HomeShelf::Pinned);
-        assert_eq!(s[1], HomeShelf::Albums { sort: AlbumSort::Starred, size: 20, follows_stars: true });
-        assert_eq!(s[2], HomeShelf::Albums { sort: AlbumSort::Recent, size: 20, follows_stars: false });
-        assert_eq!(s[3], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
-        assert_eq!(s[4], HomeShelf::Playlists { take: 20 });
-        let p = |id: &str, sealed: Option<bool>| Playlist { id: id.into(), starred: sealed, ..Default::default() };
-        let sealed = sealed_playlists(vec![p("a", Some(true)), p("b", Some(false)), p("c", Some(true)), p("d", None)]);
-        assert_eq!(sealed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        let s = home_shelves(vec![HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
+        assert_eq!(s[0], HomeShelf::Albums { sort: AlbumSort::Starred, size: 20, follows_stars: true });
+        assert_eq!(s[1], HomeShelf::Albums { sort: AlbumSort::Recent, size: 20, follows_stars: false });
+        assert_eq!(s[2], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
+        assert_eq!(s[3], HomeShelf::Playlists { take: 20 });
 
         // Songs are rows and the albums played lately tiles, but two dense shelves never stand together.
         use HomeRow::{Newest as O, Recent as R, TopSongs as S};

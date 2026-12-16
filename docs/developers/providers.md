@@ -211,6 +211,10 @@ After sign-in, send new favorites to the account unless `Provider::keeps_favorit
 false for that item type. Local favorites stay out of indexing and sync. Backups include
 them, and removing the profile deletes them. See `crates/core/src/favorites.rs`.
 
+The account's own playlists are sealed here in every profile, since no Subsonic server can
+star a playlist. Such a row keeps no record: the seal marks the playlist wherever the source
+lists it, and a playlist the source no longer lists drops out.
+
 ## A group of profiles
 
 A group presents multiple libraries as one. For example, two servers may both have a song
@@ -333,8 +337,8 @@ An unnamed group uses member labels. Copy any missing scrobbling accounts to eac
 
 Persist the new settings and `db::rows_grouped` changes in one transaction. Move queue state,
 nori playlists, smart playlists, pending scrobbles, recent searches and lyric offsets to the
-group. Qualify the original profile's song and cover IDs with its source. Preserve legacy
-playlist pins in the profiles and the group.
+group. Qualify the original profile's song and cover IDs with its source. Legacy playlist
+pins become seals kept on the device in the profiles and the group.
 
 Member data stays with the members. Rebuild the mix board and autofill rotation. A group has
 no server account for server history. Leave `host.beforeJam` pointing to the original profile.
@@ -376,15 +380,16 @@ song record and its source under the current profile, outside the search index.
   songs belong to one source that can create playlists, use that source. Otherwise, save
   on the device. For an empty playlist in a group, try the first member that can create one.
 
-A server can't favorite a playlist, so nori pins it on the device instead with
-`Core::pin_playlist` in [the core](../../crates/core/src/browse.rs). The pin updates
-`pinned_playlists`. Older installations may still display `HomeRow::Pinned` on Home. New
-installations omit that row. Under the Favorite order, pinned playlists lead the playlists
-shelf of **Library › All**.
+A Subsonic server can't favorite a playlist. A seal on the account's own playlist, or on a
+device playlist, is kept on the device instead (see [Favorites kept on this device](#favorites-kept-on-this-device)).
+A seal on someone else's playlist that the account can save to its library goes to the account.
+`Client::seals_playlist_here` decides. Either way the client calls the usual favorite action,
+and the core marks listed playlists with `starred` and `starred_at`. Under the Favorite order,
+sealed playlists lead **Library › All**, the Playlists page and Home's playlists row
+(`Core::home_playlists`).
 
-Use `browse::playlist_pin` to pair the playlist ID with the owning profile. For a device
-playlist, use the open profile. Legacy playlist favorites stored only an ID, which matches
-that ID in every profile.
+Playlist pins from earlier versions move once into the favorites kept on the device, in their order,
+when the settings open or an older backup is restored (`settings::pinned_playlists`).
 
 The picker and playlist actions use `menus::playlist_editable`. The Subsonic provider reads
 `readonly` from both `getPlaylists` and `getPlaylist`. The core keeps read-only playlists available

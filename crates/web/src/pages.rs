@@ -350,7 +350,7 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
     let Some(shelf) = home_row_page(row, offset) else { return Ok(Value::Null) };
     let read = match &shelf {
         HomeShelf::Albums { sort, size, follows_stars } => shelf_albums_read(*sort, *size, *follows_stars, offset),
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => Read::PlaylistList,
+        HomeShelf::Playlists { .. } => Read::PlaylistList,
         HomeShelf::Songs { sort, descending, limit } => {
             let core = client.core();
             let v = core.browse_songs(sort.clone(), *descending, false, 0, 0, offset, *limit).map_err(|e| net_error(e.into()))?;
@@ -362,8 +362,7 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
     client.read_each(read, |p| last = Some(p)).await.map_err(net_error)?;
     let (count, got) = match (last, &shelf) {
         (Some(Page::Albums { v }), _) => (v.len(), Page::Albums { v }),
-        (Some(Page::Playlists { v }), HomeShelf::Playlists { take }) => (0, Page::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (Some(Page::Playlists { v }), _) => (0, Page::Playlists { v: nori_core::browse::sealed_playlists(v) }),
+        (Some(Page::Playlists { v }), HomeShelf::Playlists { take }) => (0, Page::Playlists { v: client.core().home_playlists(v, *take) }),
         _ => return Ok(Value::Null),
     };
     let mut v = page(client, got);
@@ -630,11 +629,7 @@ fn page(client: &Client, p: Page) -> Value {
             "releaseSongs": v.release_songs,
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
-        Page::Playlists { v } => json!({
-            "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>(),
-            // Home's row of favorite playlists.
-            "sealed": nori_core::browse::sealed_playlists(v).iter().map(|p| playlist(client, p)).collect::<Value>(),
-        }),
+        Page::Playlists { v } => json!({ "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>() }),
         Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),

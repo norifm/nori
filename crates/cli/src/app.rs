@@ -192,7 +192,6 @@ pub enum Cmd {
     DownloadFetch(Fetch),
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
-    /// Pins a playlist on this device, or lets it go.
     Setting(String, String),
     CheckDownloadLocation(Option<String>),
     SetDownloadLocation { parent: Option<String>, move_existing: bool },
@@ -3082,15 +3081,15 @@ impl App {
                     }
                 }
                 for page in &self.pages {
-                    if let Page::Row { row: Some(row @ (HomeRow::Playlists | HomeRow::Pinned)), .. } = page {
+                    if let Page::Row { row: Some(row @ HomeRow::Playlists), .. } = page {
                         self.cmds.push(Cmd::Load(Req::Row { row: *row, offset: 0 }));
                     }
                 }
                 if self.library.playlists.ready().is_some() {
                     self.cmds.push(Cmd::Load(Req::Playlists));
                 }
-                // Home's playlist rows are read with Home.
-                let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(s.row, Some(HomeRow::Playlists | HomeRow::Pinned)));
+                // Home.s playlists row is read with Home.
+                let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(s.row, Some(HomeRow::Playlists)));
                 if self.home.rows().iter().any(rows) {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }

@@ -387,8 +387,7 @@ impl Handle {
                     Ok(songs) => Ok(PageGot::Songs { exhausted: !home_row_more(shelf, songs.len() as u32), songs }),
                     Err(e) => Err(PageFailed::Stored(e)),
                 }),
-                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v.into_iter().take(take as usize).collect())) } else { None }),
-                Some((_, HomeShelf::Pinned)) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(nori_core::browse::sealed_playlists(v))) } else { None }),
+                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.home_playlists(v, take))) } else { None }),
             },
             PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
                 Ok(_) => match self.core.mix_page(id) {
@@ -489,7 +488,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
         // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
         let Some(kept) = home.rows.get_mut(at) else { continue };
-        match page.and_then(|p| shelf_items(shelf, p)) {
+        match page.and_then(|p| shelf_items(shelf, p, core)) {
             Some(items) => *kept = Some(items),
             None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
             None => continue,

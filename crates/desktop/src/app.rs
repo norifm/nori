@@ -3506,7 +3506,7 @@ impl App {
         });
         ui.set_page_mix(matches!(ask, PageAsk::Mix(_)));
         ui.set_page_genre(matches!(ask, PageAsk::Genre(_)));
-        // A pin is kept here beside the account's playlists, as on Android.
+        // A playlist's seal, until it is read: kept on the account or on this device (the core's), as on Android.
         ui.set_page_seals(matches!(ask, PageAsk::Playlist(..)) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
@@ -6124,7 +6124,7 @@ impl App {
                 View::All => s.load(self.library_req()),
                 View::Home => s.load(Req::Home(self.home_rows.clone())),
                 View::Shelf => {
-                    if let Some(row @ (HomeRow::Playlists | HomeRow::Pinned)) = self.row_view.as_ref().map(|v| v.row) {
+                    if let Some(row @ HomeRow::Playlists) = self.row_view.as_ref().map(|v| v.row) {
                         s.load(Req::Page(PageAsk::HomeRow { row, offset: 0 }));
                     }
                 }

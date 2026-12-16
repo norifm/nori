@@ -733,8 +733,8 @@ mod tests {
 
     #[test]
     fn home_rows_are_a_page_look_links_to() {
-        use HomeRow::{Newest, Pinned, Recent, TopSongs};
-        let p = StoredPrefs { home_rows: vec![Newest, Pinned, Recent], ..StoredPrefs::default() };
+        use HomeRow::{Newest, Playlists, Recent, TopSongs};
+        let p = StoredPrefs { home_rows: vec![Newest, Playlists, Recent], ..StoredPrefs::default() };
         let s = state(&p, Output::default());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
@@ -751,8 +751,8 @@ mod tests {
             RowItem::HomeRow { row, on } => Some((row, on)),
             _ => None,
         }).collect();
-        assert_eq!(rows[..4], [(Newest, true), (Pinned, true), (Recent, true), (TopSongs, false)], "shown in order, then the rest");
-        assert!(rows[3..].iter().all(|(r, on)| !on && *r != Pinned));
+        assert_eq!(rows[..4], [(Newest, true), (Playlists, true), (Recent, true), (TopSongs, false)], "shown in order, then the rest");
+        assert!(rows[3..].iter().all(|(r, on)| !on && *r != Playlists));
         let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
         let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");

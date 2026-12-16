@@ -106,7 +106,6 @@ enum Say {
         case "newest": return L("Recently added")
         case "recent": return L("Recently played")
         case "frequent": return L("Most played albums")
-        case "pinned": return L("Favorite playlists")
         case "topSongs": return L("Most played songs")
         case "starred": return L("Favorite albums")
         case "random": return L("Random")
@@ -663,7 +662,6 @@ enum Say {
     /// A Home row by the name the core gives it.
     static func homeRow(_ name: String) -> String {
         switch name {
-        case "Pinned": return L("Favorite playlists")
         case "Playlists": return L("Playlists")
         case "Recent": return L("Recently played")
         case "Newest": return L("Recently added")

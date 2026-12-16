@@ -1303,7 +1303,7 @@ impl Nori {
     }
 
     /// Home's rows, in the order kept (`browse::home_rows_shown`, `home_shelves`): `[{ row, kind: "albums",
-    /// sort, size } | { row, kind: "playlists", take } | { row, kind: "pinned" } | { row, kind: "songs" }]`,
+    /// sort, size } | { row, kind: "playlists", take } | { row, kind: "songs" }]`,
     /// `row` the `HomeRow`'s name; a row of songs is read with `home_row_page`.
     pub fn home_rows(&self) -> String {
         use nori_core::browse::{home_rows_shown, home_shelves, HomeShelf};
@@ -1316,7 +1316,6 @@ impl Nori {
             .map(|(row, shelf)| match shelf {
                 HomeShelf::Albums { sort, size, .. } => json!({ "row": format!("{row:?}"), "kind": "albums", "sort": sort.name(), "size": size }),
                 HomeShelf::Playlists { take } => json!({ "row": format!("{row:?}"), "kind": "playlists", "take": take }),
-                HomeShelf::Pinned => json!({ "row": format!("{row:?}"), "kind": "pinned" }),
                 HomeShelf::Songs { .. } => json!({ "row": format!("{row:?}"), "kind": "songs" }),
             })
             .collect();

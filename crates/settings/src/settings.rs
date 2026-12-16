@@ -498,7 +498,6 @@ pub enum AutoFillBasis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum HomeRow {
-    Pinned,
     Playlists,
     Recent,
     Newest,
@@ -509,8 +508,7 @@ pub enum HomeRow {
 }
 
 impl HomeRow {
-    /// What a new install shows, in order. `Pinned` is not offered any more: it stays only where an
-    /// install already shows it.
+    /// What a new install shows, in order.
     pub const FRESH: &'static [HomeRow] = &[
         HomeRow::Recent,
         HomeRow::Newest,
@@ -1849,6 +1847,15 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     // Settings stored before Home's rows were: the rows as that install has always shown them.
     if !raw.is_empty() && !raw.contains_key("homeRows") {
         p.home_rows = HomeRow::every().to_vec();
+    }
+    // Home's row of favorite playlists (to 1.3.5): the playlists row in its place, where the sealed lead.
+    if let Some(PrefValue::Text { v }) = raw.get("homeRows") {
+        let names: Vec<&str> = v.split(',').filter(|n| *n == "PINNED" || HomeRow::named(n).is_some()).collect();
+        if let Some(at) = names.iter().position(|n| *n == "PINNED") {
+            if !p.home_rows.contains(&HomeRow::Playlists) {
+                p.home_rows.insert(at.min(p.home_rows.len()), HomeRow::Playlists);
+            }
+        }
     }
     // Old builds saved the automatic screen defaults without recording a listener's choice.
     if !raw.contains_key("dimIdle") {
@@ -3195,8 +3202,11 @@ mod tests {
         assert!(load(&raw(&[("servers", t("nope"))])).servers.is_empty());
 
         // Load home rows pins list prefs.
-        let p = load(&raw(&[("homeRows", t("RANDOM,NOPE,PINNED")), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2")), ("listPrefs", t(r#"{"x":"1","y":2}"#))]));
-        assert_eq!(p.home_rows, [HomeRow::Random, HomeRow::Pinned]);
+        let p = load(&raw(&[("homeRows", t("RANDOM,NOPE,NEWEST")), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2")), ("listPrefs", t(r#"{"x":"1","y":2}"#))]));
+        assert_eq!(p.home_rows, [HomeRow::Random, HomeRow::Newest]);
+        // Home's favorite playlists: the playlists row in its place, or as it was where it shows already.
+        assert_eq!(load(&raw(&[("homeRows", t("RANDOM,NOPE,PINNED,NEWEST"))])).home_rows, [HomeRow::Random, HomeRow::Playlists, HomeRow::Newest]);
+        assert_eq!(load(&raw(&[("homeRows", t("PINNED,RANDOM,PLAYLISTS"))])).home_rows, [HomeRow::Random, HomeRow::Playlists]);
         let pin = |id: &str, source: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
         let stored = raw(&[("servers", t(r#"[{"id":"p1"},{"id":"p2"}]"#)), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2"))]);
         assert_eq!(pinned_playlists(&stored, &load(&stored).servers), [pin("a", "p1"), pin("b", "p2")]);
@@ -3218,9 +3228,8 @@ mod tests {
         assert_eq!(home_rows_toggled(rows.clone(), B, false), [A, C]);
         assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
         assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
-        let shown = [HomeRow::Pinned, HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
+        let shown = [HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
         assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
-        assert!(!home_rows_hidden(vec![]).contains(&HomeRow::Pinned), "never offered");
         assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
         assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
         assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");

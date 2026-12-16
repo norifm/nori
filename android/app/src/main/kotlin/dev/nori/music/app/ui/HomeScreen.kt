@@ -184,11 +184,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", "$key-playlists", claimFirst())
                     }
                     is dev.nori.music.ffi.HomePlace.Row -> {
-                        val shelf = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
-                        // The favourite playlists are a selection of something the page fetches once for all of
-                        // it, so their shelf is filled from there - but it stands where the user put it in the
-                        // order.
-                        val s = if (shelf.row == dev.nori.music.ffi.settings.HomeRow.PINNED) dev.nori.music.app.vm.Shelf.Playlists(shelf.row, ui.pinned) else shelf
+                        val s = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
                         if (s.isEmpty) return@forEach
                         // Songs as rows in columns and the albums played lately as tiles, where the core shapes them so.
                         val shape = ui.shapes.getOrNull(place.at.toInt())
