@@ -9897,7 +9897,10 @@ component PageActions inherits HorizontalLayout {
     Rectangle {
         y: (parent.height - self.height) / 2;
         height: 46px;
-        width: max(180px, pl.preferred-width + 48px);
+        // A narrow column squeezes Play down to its words. The glyph buttons beside it keep their size.
+        min-width: pl.preferred-width + 36px;
+        preferred-width: max(180px, pl.preferred-width + 48px);
+        max-width: self.preferred-width;
         border-radius: self.height / 2;
         background: Theme.pill;
         opacity: !root.on ? 0.3 : pt.pressed ? 0.75 : 1;
@@ -14557,7 +14560,7 @@ export component AppWindow inherits Window {
                                                 primary := PageActions {
                                                     x: 0;
                                                     y: 0;
-                                                    width: self.preferred-width;
+                                                    width: clamp(toolbar.width, self.min-width, self.preferred-width);
                                                     alignment: start;
                                                     on: root.page-songs.length > 0;
                                                     seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-pinnable);

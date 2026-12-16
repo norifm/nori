@@ -16662,6 +16662,51 @@ pub(crate) mod tests {
         }
     }
 
+    /// A window narrower than its least width (a tiling window manager may ignore it) leaves the album's
+    /// title column too narrow for Shuffle, a 180 px Play and the seal. Play gives up width until all three fit,
+    /// and grows back when the window does. `NORI_DESKTOP_SHOTS` keeps the head at each width.
+    #[test]
+    fn a_thin_album_head_squeezes_play_to_keep_the_seal() {
+        let ui = shown_window(528.0, 900.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_title("69 Bootlegs Pack".into());
+        ui.set_page_sub("Various Artists (Compiled by Chico Sonido)".into());
+        ui.set_page_caption("2021 · 69 songs · 3:26:47 · FLAC 780 kbps".into());
+        ui.set_page_can_star(true);
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4, 8])));
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let seen = did.clone();
+        ui.on_play_page(move |shuffle| seen.borrow_mut().push(format!("play {shuffle}")));
+        let seen = did.clone();
+        ui.on_page_star(move || seen.borrow_mut().push("star".to_string()));
+        ui.show().unwrap();
+        let measure = |ui: &AppWindow| {
+            settled(ui);
+            let rect = |e: &i_slint_backend_testing::ElementHandle| {
+                let (p, s) = (e.absolute_position(), e.size());
+                (p.x, p.x + s.width)
+            };
+            let seal = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "Seal").next().expect("the seal shows");
+            let play = i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, "Play").next().expect("Play shows");
+            let edge = ui.window().size().width as f32 / ui.window().scale_factor() - ui.get_dock_w() - ui.get_gutter_to();
+            (rect(&play), rect(&seal), edge)
+        };
+        for (i, width) in [528.0, 1280.0, 528.0].into_iter().enumerate() {
+            ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+            let (play, seal, edge) = measure(&ui);
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("thin-album-head-{i}-{width}"));
+            assert!(seal.1 <= edge, "the seal stays on the page at {width}: {seal:?} past {edge}");
+            assert!(play.1 <= seal.0, "Play's words stay clear of the seal at {width}: {play:?} {seal:?}");
+        }
+        click(&ui, "Play");
+        let (_, seal, _) = measure(&ui);
+        let y = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Seal").next().map(|e| e.absolute_position().y + e.size().height / 2.0).unwrap();
+        press(ui.window(), (seal.0 + seal.1) / 2.0, y, slint::platform::PointerEventButton::Left);
+        assert_eq!(*did.borrow(), ["play false", "star"]);
+    }
+
     #[test]
     fn playlist_actions_stay_reachable_beside_the_queue() {
         let ui = shown_window(1000.0, 720.0);
