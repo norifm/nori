@@ -67,13 +67,28 @@ A quiet section change can precede the band's entrance. On a filter ride,
 start the pickup earlier by whole bars if that puts the rise near the bass
 exchange without losing the last word. Leave an explicit drop alone.
 
-If the bars still predict a hole, send the last full bar into a high-passed
-room. The return opens only when the decks' combined power falls about
-6 dB below its recent level. It opens slowly and closes quickly on a new
-attack. Measuring the decks separately keeps phase cancellation from
-triggering the effect. The room fades away within four seconds of the send
-and never extends playback. The decay setting describes the feedback
-inside the room, not how long the listener hears it.
+An ending that has already faded can leave a quiet pickup exposed.
+When the singers have room, the incoming fader, filter and bass can
+open together within the first bar. A beatless coda can start with the
+decay of a much louder chord. Start the mix under the chord if there is
+room and the last line has finished.
+
+If either recording might drop out, the mixer can feed both decks to
+one high-passed reverb. It measures each deck separately so phase
+cancellation cannot open the return. When their combined level falls
+below 70% of the recent RMS, the mixer estimates how much power the
+return can supply. It caps the gain on a dying tail and closes the
+return quickly on a new attack. A planned wash keeps its accent during
+the send. The room never extends playback.
+
+To check a handoff, render the same pair in both styles at the same
+volume settings. Measure stereo power in one-second windows centered
+every 250 ms throughout the overlap. Compare the quietest window with
+the quieter of the two seconds immediately before and the two seconds
+immediately after the overlap. Also compare adjacent one-second windows
+through two seconds after the mix. A tail can hide a dip but leave an
+abrupt change where it ends. Check the original tracks by ear as well.
+A rest in the recording can be intentional.
 
 Even when the beats line up, the two bass notes can cancel. The mixer measures how closely the low
 frequencies move together. Identical notes share gain and independent notes share power. If the notes
