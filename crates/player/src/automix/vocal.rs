@@ -125,6 +125,7 @@ struct Lead {
     peaks: f32,
     series: f32,
     upper: f32,
+    side: f32,
     steady: f32,
     strongest: f32,
     dominant_bin: f32,
@@ -139,6 +140,8 @@ struct Articulation {
     frames: usize,
     moving: usize,
     upper_bends: usize,
+    slides: usize,
+    pitches: [f32; 8],
     in_phrase: usize,
     peak: usize,
     active: usize,
@@ -157,10 +160,29 @@ fn sustained(recent: &mut u8, present: bool) -> bool {
 impl Articulation {
     const PHRASE: usize = 344; // Four seconds at the analyzer's 11.6 ms hop.
 
+    // A portamento travels through the intervening pitches. A chord
+    // change jumps between them, and vibrato usually turns back before
+    // it has covered a semitone. Reject both over roughly 90 ms.
+    fn slides_to(&self, pitch: f32) -> bool {
+        let start = self.frames % self.pitches.len();
+        let from = self.pitches[start];
+        let delta = pitch - from;
+        (0.05 * pitch..0.24 * pitch).contains(&delta.abs()) && (1..self.pitches.len()).all(|i| {
+            let at = self.pitches[(start + i) % self.pitches.len()];
+            let line = from + delta * i as f32 / self.pitches.len() as f32;
+            (at - line).abs() < 0.04 * pitch
+        })
+    }
+
     fn push(&mut self, bent: bool, f0: Option<f32>, lead: Lead) {
         let moving = sustained(&mut self.recent_bends, bent);
         self.moving += usize::from(moving);
         let bright = usize::from(moving && lead.upper > 0.1 * lead.series);
+        let pitch = f0.unwrap_or_default();
+        if bright != 0 && lead.side < 0.05 * lead.series && self.slides_to(pitch) {
+            self.slides += 1;
+        }
+        self.pitches[self.frames % self.pitches.len()] = pitch;
         self.upper_bends += bright;
         self.in_phrase += bright;
         self.peak = self.peak.max(self.in_phrase);
@@ -201,6 +223,15 @@ impl Articulation {
         // Pitch correction can leave changing vowel resonances intact.
         if self.changes >= Self::PHRASE / 8 && self.changes * 16 >= self.active {
             return false;
+        }
+        // A section of strings or horns can bend in unison for most
+        // of a song. Only discount repeated bends after a long listen,
+        // with little evidence of centered slides or changing vowels.
+        let bright = self.upper_bends;
+        if self.active >= 8 * Self::PHRASE && bright * 20 > self.active && bright * 3 > self.moving * 2
+            && self.slides * 64 < bright && self.changes * 4 < bright
+        {
+            return true;
         }
         // Allow weaker bends in mixes without a persistent fixed-pitch
         // backing. Low harmonics alone often trace a bass solo.
@@ -326,6 +357,9 @@ impl Tracker {
                 continue;
             }
             lead.series += power;
+            let k = p.at.round() as usize + 3 - self.lo;
+            let (mid, side) = (self.mid_pow[k], self.side_pow[k]);
+            lead.side += power * side / (mid + side).max(1e-20);
             if p.at >= self.upper_bin {
                 lead.upper += power;
             }
@@ -550,6 +584,25 @@ mod tests {
     fn separation(song: &Song) -> f64 {
         let (c, truth, _) = curve_of(song);
         separation_of(&c, &|t| (t >= truth.music.0 + 1.0 && t <= truth.music.1 - 1.0).then(|| truth.sung_at(t)))
+    }
+
+    #[test]
+    fn vibrato_and_note_changes_need_evidence_of_a_sung_line() {
+        let instrumental = |glide: bool, side: f32| {
+            let mut line = Articulation::default();
+            for frame in 0..10 * Articulation::PHRASE {
+                // A tone alternating between two notes, either jumping
+                // straight to the next one or slurring across the interval.
+                let t = frame % 64;
+                let pitch = if glide { 10.0 + (t.min(8) as f32 / 8.0) } else { 11.0 };
+                let lead = Lead { series: 100.0, peaks: 100.0, upper: 30.0, side, ..Lead::default() };
+                line.push(t < 12, Some(if t < 32 { pitch } else { 10.0 }), lead);
+            }
+            line.instrumental()
+        };
+        assert!(instrumental(false, 0.0));
+        assert!(instrumental(true, 20.0));
+        assert!(!instrumental(true, 0.0));
     }
 
     #[test]

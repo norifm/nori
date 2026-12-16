@@ -229,9 +229,15 @@ the same note can preserve a vocal estimate even without bends. In mixes
 with little stationary accompaniment, fewer bends suffice. A short cluster
 of bends with strong upper harmonics can establish a sung phrase. Isolated
 bright attacks across a bass solo carry less weight. Pauses between lines
-no longer count against a quiet singer. The lyrics
-check still gets the original activity curve. Checked words take
-precedence over the estimate.
+no longer count against a quiet singer.
+
+A string or brass section can produce many bright bends in unison.
+When those bends dominate over several phrases, look for a centered
+slide through intermediate pitches over about 90 ms. Vibrato usually
+turns back sooner. A jump between two notes skips the intermediate
+pitches. Evidence of changing vowels can still protect a voice with
+little pitch movement. The lyrics check gets the original activity
+curve. Checked words take precedence over the estimate.
 
 The bar profiles keep the lead in either case. When an instrumental hook
 competes with a singer, the mixer can lower the hook around 1 kHz during
