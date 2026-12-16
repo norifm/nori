@@ -1144,6 +1144,9 @@ pub struct App {
     sound_page: Option<nori_core::tuning::SoundPage>,
     lyrics: Option<crate::lyrics::SongLyrics>,
     lyrics_timer: Timer,
+    /// The side panel's width its lyrics were last broken into rows for: it covers a thin window and follows
+    /// its width.
+    lyrics_side_w: f32,
     /// Active lyric line pieces in the side panel and Now Playing, and its backing vocals', updated in
     /// place each frame.
     pieces: [Rc<VecModel<LyricPiece>>; 2],
@@ -1810,6 +1813,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             sound_page: None,
             lyrics: None,
             lyrics_timer: Timer::default(),
+            lyrics_side_w: 0.0,
             pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             backing_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             queue_rows: Rc::new(VecModel::default()),
@@ -2371,7 +2375,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_zoom_window, h, |a| a.compositor.zoom_window());
-    on!(ui.on_page_moved, h, |a| a.place_player());
+    on!(ui.on_page_moved, h, |a| {
+        a.place_player();
+        // A panel covering the window breaks its lyrics again at the window's new width.
+        if a.ui().get_sheet_w() != a.lyrics_side_w && a.ui().get_inspector() == Panel::Lyrics {
+            a.lyrics_step(true);
+        }
+    });
     on!(ui.on_player_changed, h, |a| {
         a.motion_follow();
         // Another view or the full player: no menu of the last one stays open over it.
@@ -8431,7 +8441,8 @@ impl App {
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
-        let (side_w, full_w) = (ui.global::<crate::Theme>().get_panel_w() - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        self.lyrics_side_w = ui.get_sheet_w();
+        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -16705,6 +16716,50 @@ pub(crate) mod tests {
         let y = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Seal").next().map(|e| e.absolute_position().y + e.size().height / 2.0).unwrap();
         press(ui.window(), (seal.0 + seal.1) / 2.0, y, slint::platform::PointerEventButton::Left);
         assert_eq!(*did.borrow(), ["play false", "star"]);
+    }
+
+    /// Below 760 px the panel covers the whole window instead of squeezing the page beside it: its
+    /// tabs under the top pill, its rows the window's width, and the page keeps its width under it. From there
+    /// it docks at the right again, even below the window's least width. `NORI_DESKTOP_SHOTS` keeps the queue at each width.
+    #[test]
+    fn a_thin_window_opens_the_panel_over_the_page() {
+        let ui = shown_window(528.0, 900.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_title("69 Bootlegs Pack".into());
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        let queue = (0..20).map(|i| SongRow { title: format!("Queued {i}").into(), artist: "file under uk metaplasm".into(), index: i, playing: i == 0, ..Default::default() });
+        ui.set_queue(ModelRc::new(VecModel::from(queue.collect::<Vec<_>>())));
+        ui.set_queue_playing(0);
+        ui.show().unwrap();
+        let rect = |label: &str| {
+            let e = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            let (p, s) = (e.absolute_position(), e.size());
+            (p.x, p.y, p.x + s.width, p.y + s.height)
+        };
+        let panel_w = ui.global::<crate::Theme>().get_panel_w();
+        let top_room = ui.global::<crate::Chrome>().get_top_room();
+        for (i, (width, covers)) in [(528.0, true), (1280.0, false), (759.0, true), (760.0, false), (528.0, true)].into_iter().enumerate() {
+            ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+            settled(&ui);
+            let gutter = ui.get_gutter_to();
+            ui.set_inspector(Panel::Queue);
+            settled(&ui);
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("thin-queue-{i}-{width}"));
+            let (song, tab) = (rect("Queued 1"), rect("Queue"));
+            if covers {
+                assert_eq!((ui.get_panel_covers(), ui.get_dock_w(), ui.get_sheet_w()), (true, 0.0, width), "the panel covers {width}");
+                assert_eq!(ui.get_gutter_to(), gutter, "the page under it keeps its width at {width}");
+                assert!(song.0 < width - panel_w && song.2 > width - 40.0, "a row runs across the window at {width}: {song:?}");
+                assert!(tab.1 >= top_room, "the tabs clear the top pill at {width}: {tab:?}");
+            } else {
+                assert_eq!((ui.get_panel_covers(), ui.get_dock_w(), ui.get_sheet_w()), (false, panel_w, panel_w), "docked at {width}");
+                assert!(song.0 >= width - panel_w, "the rows in the sidebar at {width}: {song:?}");
+                assert!(tab.1 < top_room, "the tabs level with the top pill at {width}: {tab:?}");
+            }
+            ui.set_inspector(Panel::None);
+            settled(&ui);
+        }
     }
 
     #[test]

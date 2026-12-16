@@ -6608,6 +6608,8 @@ component QueueView inherits Rectangle {
     callback cycle-repeat;
     // "Removed “Song”" or "Cleared 3 songs" for a few seconds after, with Undo beside it.
     in property <string> undo-text;
+    // Room under the list for a pill over its foot.
+    in property <length> foot;
     pure callback art(string, int, int) -> image;
     callback jump(int);
     // A right press on a row, where in the window it was.
@@ -6788,7 +6790,7 @@ component QueueView inherits Rectangle {
                     property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                     property <length> caption-h: self.caption == "" ? 0 : 34px;
                     // Room under the last song to keep it clear of the fade and the undo button.
-                    property <length> foot: i == root.queue.length - 1 ? 60px : 0;
+                    property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
                     height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
                     opacity: s.leaving || !self.opened ? 0 : 1;
                     animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
@@ -7016,7 +7018,7 @@ component QueueView inherits Rectangle {
     // The undo of a song taken out, as a pill over the foot of the list.
     if root.undo-text != "": Rectangle {
         x: 12px + (parent.width - 24px - self.width) / 2;
-        y: parent.height - self.height - 12px;
+        y: parent.height - self.height - 12px - root.foot;
         width: min(parent.width - 24px, ut.preferred-width + ua.preferred-width + 40px);
         height: 34px;
         border-radius: 17px;
@@ -8294,12 +8296,15 @@ component DevicesView inherits Rectangle {
     callback open-jam();
     callback join-jam();
     callback show-pairing();
+    // Room under the list for a pill over its foot.
+    in property <length> foot;
     Flickable {
         content-width: self.width;
         VerticalLayout {
             alignment: start;
             padding-left: 10px;
             padding-right: 10px;
+            padding-bottom: root.foot;
             spacing: 2px;
             if root.controls.length > 0: VerticalLayout {
                 padding-bottom: 10px;
@@ -10888,15 +10893,22 @@ export component AppWindow inherits Window {
     // the page (the compositor's `set_sidebar`). Now Playing fades in over the page as it stands: the page
     // keeps its column under it, so nothing moves as it opens or closes.
     property <bool> docked: self.inspector != Panel.none;
-    out property <length> dock-w: self.docked ? Theme.panel-w : 0px;
-    property <length> page-w: self.width - Theme.panel-w * self.panel-in;
+    // A window narrower than its least width (a tiling window manager may ignore it) still docks the panel down to
+    // 760 px, where the page keeps about 400 px. Narrower still, the panel covers the whole window, under both
+    // pills, and the page keeps its width.
+    out property <bool> panel-covers: self.width < 760px;
+    // The panel's width, and how much of it it takes from the page.
+    out property <length> sheet-w: self.panel-covers ? self.width : Theme.panel-w;
+    property <length> dock-span: self.panel-covers ? 0px : Theme.panel-w;
+    out property <length> dock-w: self.docked ? self.dock-span : 0px;
+    property <length> page-w: self.width - self.dock-span * self.panel-in;
     // How much wider the page is now than it will be once the sidebar is in or out, and whether it is sliding:
     // bindings, so a grid sees both the moment the sidebar is opened or closed.
-    property <length> page-lag: root.dock-w - Theme.panel-w * self.panel-in;
+    property <length> page-lag: root.dock-w - self.dock-span * self.panel-in;
     // How far through its slide the sidebar is, 0 as it starts to 1 once it is still, and how much wider the page
     // was before it than it will be after (narrower as it closes).
     property <float> slide-flow: self.inspector != Panel.none ? self.panel-in : 1 - self.panel-in;
-    property <length> slide-swing: self.inspector != Panel.none ? Theme.panel-w : -Theme.panel-w;
+    property <length> slide-swing: self.inspector != Panel.none ? self.dock-span : -self.dock-span;
     changed dock-w => { root.page-moved(); }
     // How far the sidebar is in, as the web's (`cubicOut`) and the pills' slide.
     property <float> panel-in: self.inspector != Panel.none ? 1 : 0;
@@ -15342,7 +15354,7 @@ export component AppWindow inherits Window {
             // It wears the page's own colour, as the player pill does, never the song's colours, a hairline its
             // edge, and slides in from the window's edge.
             sheet := Rectangle {
-                width: Theme.panel-w;
+                width: root.sheet-w;
                 x: parent.width - self.width * root.panel-in;
                 y: 0;
                 height: parent.height;
@@ -15351,8 +15363,10 @@ export component AppWindow inherits Window {
                 clip: true;
                 // Its tabs, level with the top pill's, or under the caption buttons where nori draws them; and
                 // where what they show starts.
-                property <length> tabs-y: root.caption-buttons ? Chrome.top-room - 8px : 18px;
+                // Covering the window, its tabs go under the top pill and what it shows runs on under the player pill.
+                property <length> tabs-y: root.panel-covers ? Chrome.top-room : root.caption-buttons ? Chrome.top-room - 8px : 18px;
                 property <length> content-y: self.tabs-y + 46px;
+                property <length> foot: root.panel-covers ? Chrome.bottom-room : 0px;
                 // Presses and scrolls on the sidebar's own ground stay on it, rather than reaching the page under it.
                 TouchArea {
                     scroll-event(e) => { accept }
@@ -15542,6 +15556,7 @@ export component AppWindow inherits Window {
                 if root.shown-panel == Panel.devices: DevicesView {
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
+                    foot: sheet.foot;
                     devices: root.devices;
                     pairing-link: root.pairing-link;
                     paired: root.paired;
@@ -15565,6 +15580,7 @@ export component AppWindow inherits Window {
                 if root.shown-panel == Panel.queue && root.panel-in > 0: QueueView {
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
+                    foot: sheet.foot;
                     queue: root.queue;
                     playing-row: root.queue-playing;
                     from: root.queue-from;
