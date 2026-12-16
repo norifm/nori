@@ -439,6 +439,9 @@ pub struct Reverb {
     pub decay_s: f32,
     pub wet_db: f32,
     pub low_cut_hz: f32,
+    /// Bring the return up only when both decks fall away.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill_break: bool,
 }
 
 /// Relative. The outgoing track's tempo, alone of the two: its speed goes from 1 to `to` linearly over `window`

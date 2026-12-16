@@ -919,6 +919,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
                     let overlap = moves::lead_overlap(&p, a, b);
                     if cut <= 0.0 && overlap <= 0.0 && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
                         moves::clear_lead(&mut p, a, b, s);
+                        moves::carry_break(&mut p, a, b, s);
                         return p;
                     }
                     why_not = format!("beat match loses {cut:.1} s of singing, overlaps {overlap:.1} s of lead vocals");
@@ -984,6 +985,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
     }
     if let Some((a, b)) = a.zip(b) {
         moves::clear_lead(&mut p, a, b, s);
+        moves::carry_break(&mut p, a, b, s);
     }
     p
 }
@@ -3157,6 +3159,37 @@ mod tests {
     }
 
     #[test]
+    fn a_break_before_the_pickup_keeps_the_cues_and_catches_the_last_full_bar() {
+        let a = TrackAnalysis {
+            outro_bars: bars(220_000.0, 2000.0, 8, |i| BarProfile { level_db: if i < 3 { 0.0 } else { -16.0 }, ..band(i) }),
+            ..track(120.0)
+        };
+        let b = TrackAnalysis { intro_bars: bars(0.0, 2000.0, 8, band), ..track(120.0) };
+        let mut p = blank(TransitionKind::BeatMatched, 220_000, 0, 12_000, String::new());
+        p.in_delay_ms = 6000;
+        p.in_fade_start_ms = 6000;
+        p.in_fade_end_ms = 9000;
+        p.out_fade_start_ms = 9000;
+        p.out_fade_end_ms = 12_000;
+        let mut expected = p.clone();
+        moves::carry_break(&mut p, &a, &b, &AutoMixSettings { filter_effects: false, ..dj() });
+        assert_eq!(p, expected);
+        moves::carry_break(&mut p, &a, &b, &dj());
+        let room = p.reverb.unwrap();
+        assert!(room.fill_break);
+        assert_eq!((room.send.start_ms, room.send.end_ms), (4000, 6500));
+        expected.reverb = Some(room);
+        assert_eq!(p, expected);
+        // An established beat on deck B already covers the same breakdown.
+        p.reverb = None;
+        p.in_delay_ms = 0;
+        p.in_fade_start_ms = 0;
+        p.in_fade_end_ms = 2000;
+        moves::carry_break(&mut p, &a, &b, &dj());
+        assert!(p.reverb.is_none());
+    }
+
+    #[test]
     fn a_vocal_pickup_before_the_first_downbeat_stays_whole() {
         let b = sung_bars(TrackAnalysis {
             vocal_start_ms: 150, vocal_end_ms: 200_000, beat_offset_ms: 520.0, intro_beat_offset_ms: 520.0,
@@ -3433,6 +3466,29 @@ mod tests {
         let first = p.out_start_ms + p.in_delay_ms + b.vocal_start_ms - p.in_start_ms;
         assert!(first >= a.vocal_end_ms, "both sing for {} ms: {p:?}", a.vocal_end_ms - first);
         assert!(p.in_fade_end_ms > p.in_delay_ms && p.in_fade_end_ms <= p.out_fade_end_ms, "{p:?}");
+    }
+
+    #[test]
+    fn a_ride_carries_a_quiet_intro_to_the_bands_entrance() {
+        let a = profiled(track(120.0), band);
+        let b = profiled(loose(TrackAnalysis { intro_end_ms: 8120, drop_ms: 0, ..track(160.0) }), band);
+        let ride = |b: &TrackAnalysis| plan(Some(&a), Some(b), 240_000, 240_000, &dj());
+        let ordinary = ride(&b);
+        let mut quiet = b.clone();
+        for bar in &mut quiet.intro_bars {
+            if bar.start_ms < 12_120 {
+                bar.level_db = -16.0;
+                bar.low_db = -18.0;
+            }
+        }
+        let longer = ride(&quiet);
+        assert_eq!(longer.kind, TransitionKind::FilterRide, "{}", longer.reason);
+        assert_eq!(longer.in_start_ms, ordinary.in_start_ms);
+        assert_eq!(ordinary.out_start_ms - longer.out_start_ms, 4000, "{}", longer.reason);
+        assert_eq!(longer.out_start_ms + longer.in_fade_end_ms, ordinary.out_start_ms + ordinary.in_fade_end_ms);
+        // An explicit drop is a better cue, even on a quiet bar.
+        quiet.drop_ms = 8120;
+        assert_eq!(ride(&quiet).out_start_ms, ordinary.out_start_ms);
     }
 
     #[test]
