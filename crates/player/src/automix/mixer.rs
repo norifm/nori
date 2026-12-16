@@ -65,10 +65,8 @@ pub(super) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ 
     let gap = trim(glide.1 - glide.0, p.in_gain_db as f64);
     let progress = |(start, end): (f64, f64), t: f64| if t <= start { 0.0 } else if t >= end { 1.0 } else { (t - start) / (end - start) };
     move |t| {
-        let (trim_out, trim_in) = trims(gap, progress(glide, t));
-        let (trim_out, trim_in) = ride.map_or((trim_out, trim_in), |(span, db, out)| {
-            ride_trims(trim_out, trim_in, db, out, progress(span, t))
-        });
+        let base = trims(gap, progress(glide, t));
+        let (trim_out, trim_in) = ride.map_or(base, |r| r.trims(base, |span| progress(span, t)));
         let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
         let g_in = fade(p.fade_curve, progress(in_fade, t), false) * db_to_gain(trim_in);
         (g_out, g_in)
@@ -85,16 +83,43 @@ fn window_ms(a: i64, b: i64, len: f64) -> (f64, f64) {
     ((a.max(0) as f64).min(len), (b.max(0) as f64).min(len))
 }
 
-/// Use the same window for the planner and the live mixer. A late
-/// transition can be squeezed until the release no longer fits.
-fn fader_ride(p: &TransitionPlan) -> Option<((f64, f64), f64, bool)> {
-    let g = p.fader_ride?;
-    let span = window_ms(g.window.start_ms, g.window.end_ms, p.duration_ms.max(0) as f64);
-    (span.1 > span.0 && (-12.0..0.0).contains(&g.db)).then_some((span, g.db as f64, g.outgoing))
+#[derive(Clone, Copy)]
+struct Ride<S> {
+    window: S,
+    approach: Option<S>,
+    db: f64,
+    outgoing: bool,
 }
 
-fn ride_trims(out: f64, inc: f64, db: f64, outgoing: bool, progress: f64) -> (f64, f64) {
-    if outgoing { (out + db * progress, inc) } else { (out, inc + db * (1.0 - progress)) }
+impl<S: Copy> Ride<S> {
+    fn trims(self, (out, inc): (f64, f64), progress: impl Fn(S) -> f64) -> (f64, f64) {
+        let t = progress(self.window);
+        if self.outgoing {
+            (out + self.db * t, inc)
+        } else {
+            (out, inc + self.db * (self.approach.map_or(1.0, progress) - t))
+        }
+    }
+}
+
+/// Validate in milliseconds so the planner and the live mixer agree
+/// even after a late start squeezes the plan.
+fn fader_ride(p: &TransitionPlan) -> Option<Ride<(f64, f64)>> {
+    let g = p.fader_ride?;
+    let window = window_ms(g.window.start_ms, g.window.end_ms, p.duration_ms.max(0) as f64);
+    if window.1 <= window.0 || !(-12.0..0.0).contains(&g.db) {
+        return None;
+    }
+    let approach = if let Some(w) = g.approach {
+        let span = window_ms(w.start_ms, w.end_ms, window.0);
+        if span.1 <= span.0 || g.outgoing {
+            return None;
+        }
+        Some(span)
+    } else {
+        None
+    };
+    Some(Ride { window, approach, db: g.db as f64, outgoing: g.outgoing })
 }
 
 /// Where the loudness match glides, ms: from where the incoming song is first heard to the transition's end. Before
@@ -580,7 +605,9 @@ impl BreakFill {
             let goal = (0.55 * self.phrase * scale).max(carry.min(ceiling * scale));
             // As a much louder phrase approaches, hold more of the
             // last chord. Never swell beyond what actually played.
-            let goal = goal.max((arrival * scale).min(self.reference));
+            let rising = self.landing > 4.0 * self.phrase;
+            let body = if rising { (self.phrase * scale * 2.5).min(self.reference * 0.8) } else { 0.0 };
+            let goal = goal.max(body).max((arrival * scale).min(self.reference));
             (goal - self.power / self.observed, 8.0)
         } else {
             (0.49 * self.reference - self.power, 5.0)
@@ -919,7 +946,7 @@ pub struct Mixer {
     /// The loudness gap the two songs meet across ([`trim`]), and where.
     gap_db: f64,
     trim_span: Span,
-    ride: Option<(Span, f64, bool)>,
+    ride: Option<Ride<Span>>,
     swap: Option<Span>,
     bass: Option<BassCorrelation>,
     low_shelf: Shelf,
@@ -1069,7 +1096,9 @@ impl Mixer {
         self.out_gain = db_to_gain((p.out_gain_db as f64).clamp(-24.0, 12.0));
         let glide = trim_span(p);
         self.gap_db = trim(glide.1 - glide.0, p.in_gain_db as f64);
-        self.ride = fader_ride(p).map(|(span, db, out)| (ms_to_span(span), db, out));
+        self.ride = fader_ride(p).map(|r| Ride {
+            window: ms_to_span(r.window), approach: r.approach.map(ms_to_span), db: r.db, outgoing: r.outgoing,
+        });
         self.trim_span = Span { start: frames(glide.0), end: frames(glide.1) };
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
@@ -1456,10 +1485,8 @@ impl Mixer {
         let (out, inc) = (out_level(self.curve, self.out_fade.progress(p), tail), fade(self.curve, self.in_fade.progress(p), false));
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
         let held = 1.0 / (out * out * heard_out + inc * inc * heard_in).sqrt().max(1.0);
-        let (trim_out, trim_in) = trims(self.gap_db, self.trim_span.progress(p));
-        let (trim_out, trim_in) = self.ride.map_or((trim_out, trim_in), |(span, db, out)| {
-            ride_trims(trim_out, trim_in, db, out, span.progress(p))
-        });
+        let base = trims(self.gap_db, self.trim_span.progress(p));
+        let (trim_out, trim_in) = self.ride.map_or(base, |r| r.trims(base, |span| span.progress(p)));
         // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
             let correlation = self.bass.as_ref().map_or(0.0, BassCorrelation::correlation);
@@ -1513,7 +1540,7 @@ impl Mixer {
             let ratio = (2.0 * left_s.min(12.0)).exp2();
             carry_ceiling = f.landing * ratio;
             if f.landing > 8.0 * f.phrase {
-                arrival = (0.25 * f.landing / ratio).min(2.0 * f.phrase);
+                arrival = (0.4 * f.landing / ratio).min(5.0 * f.phrase);
             }
         }
         Fades {
@@ -1547,9 +1574,10 @@ impl Mixer {
         let (rs, rt) = self.reverb.as_ref().map_or((None, none), |r| (Some(r.send), r.tail));
         let ramp = self.send_ramp;
         let ramps = |w: Option<Span>| w.map_or([0; 4], |w| [w.start, w.start + ramp, w.end.saturating_sub(ramp), w.end]);
-        let ride = self.ride.map_or(none, |(span, _, _)| span);
+        let ride = self.ride.map_or(none, |r| r.window);
+        let approach = self.ride.and_then(|r| r.approach).unwrap_or_default();
         let bends = [
-            o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, ride.start, ride.end,
+            o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, ride.start, ride.end, approach.start, approach.end,
             s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end,
         ];
         let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
@@ -2118,7 +2146,7 @@ mod tests {
         p.in_fade_end_ms = 100;
         let plain = p.clone();
         p.fader_ride = Some(crate::types::FaderRide {
-            outgoing: false, window: Window { start_ms: 400, end_ms: 800 }, db: -6.0,
+            approach: None, outgoing: false, window: Window { start_ms: 400, end_ms: 800 }, db: -6.0,
         });
         assert!(!p.sounds_same(&plain));
         p.squeeze(500);
@@ -2133,12 +2161,33 @@ mod tests {
     }
 
     #[test]
+    fn a_late_entrance_leaves_the_pickup_alone_and_recovers_before_handoff() {
+        let mut p = plan();
+        p.out_fade_end_ms = 100;
+        p.in_fade_end_ms = 100;
+        p.fader_ride = Some(crate::types::FaderRide {
+            approach: Some(Window { start_ms: 200, end_ms: 400 }),
+            outgoing: false, window: Window { start_ms: 600, end_ms: 800 }, db: -6.0,
+        });
+        p.squeeze(500);
+        let y = mix(&p, &vec![0.0; 24_000], &vec![0.25; 24_000]);
+        for (ms, db) in [(75, 0.0), (150, -3.0), (250, -6.0), (350, -3.0), (450, 0.0)] {
+            let gain = y[48 * ms] as f64 / 0.25;
+            assert!((gain - db_to_gain(db)).abs() < 1e-4);
+            assert!((gain - deck_gains(&p)(ms as f64).1).abs() < 1e-4);
+        }
+        // A reversed approach must never turn a cut into a boost.
+        p.fader_ride.as_mut().unwrap().approach = Some(Window { start_ms: 400, end_ms: 200 });
+        assert!(fader_ride(&p).is_none());
+    }
+
+    #[test]
     fn the_outgoing_ride_starts_at_unity_and_finishes_before_the_fader_closes() {
         let mut p = plan();
         p.out_fade_start_ms = 900;
         p.in_fade_start_ms = 900;
         p.fader_ride = Some(crate::types::FaderRide {
-            outgoing: true, window: Window { start_ms: 200, end_ms: 800 }, db: -6.0,
+            approach: None, outgoing: true, window: Window { start_ms: 200, end_ms: 800 }, db: -6.0,
         });
         let y = mix(&p, &vec![0.25; 48_000], &vec![0.0; 48_000]);
         for (ms, db) in [(100, 0.0), (500, -3.0), (850, -6.0)] {

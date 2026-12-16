@@ -227,7 +227,7 @@ mod tests {
         let w = |start_ms, end_ms| Window { start_ms, end_ms };
         let fx = TransitionPlan {
             kind: TransitionKind::EchoOut,
-            fader_ride: Some(FaderRide { outgoing: false, window: w(500, 2_500), db: -6.0 }),
+            fader_ride: Some(FaderRide { approach: None, outgoing: false, window: w(500, 2_500), db: -6.0 }),
             echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 4_000)), band: None, duck: Some(Duck { at_ms: 6_000, len_ms: 400, db: -12.0 }) }),
             in_high_pass: Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 }),
             in_low_pass: Some(Sweep { start_ms: 2_000, end_ms: 8_000, from_hz: 300.0, to_hz: 18_000.0 }),

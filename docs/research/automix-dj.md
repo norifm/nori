@@ -77,7 +77,11 @@ A track's average loudness can hide a big change at the cue. Compare
 adjacent seconds of the two decks together, following each deck's
 playback speed and fader. Ease a sudden entrance back to full level
 over the next few seconds. Leave room for a final hit from the outgoing
-track and for a second accent in the intro. If the next song is very
+track and for a second accent in the intro. When a band comes in
+several bars after a quiet pickup, keep the pickup at its own level.
+Lower the incoming fader just before the attack and bring it back up
+while the band plays. Skip the move if there is too little time to
+recover before a locked handoff. If the next song is very
 quiet and the mix is too short to let the last chord ring out, start
 lowering the outgoing fader earlier. Limit either move over a vocal.
 
@@ -90,7 +94,11 @@ the ceiling on that extra power falls by 6 dB per second toward the
 incoming level. That lets the tail settle before a quiet entrance.
 If the band comes in much louder than the preceding phrase, hold
 more of the chord as the beat approaches. Limit that support to the
-level the mixer actually heard.
+level the mixer actually heard. A filter sweep that starts between
+notes can feed the previous chord to the reverb while the incoming
+cue, filters and bass swap keep their timing. Check for a second rest
+after an isolated pickup before releasing the return.
+
 Without both measurements, the return opens below 70% of the recent
 RMS. In either case it closes quickly on a new attack.
 
