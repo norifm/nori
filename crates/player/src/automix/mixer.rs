@@ -60,11 +60,15 @@ pub(super) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ 
     let in_fade = span_ms(p.in_fade_start_ms, p.in_fade_end_ms, len);
     let out_gain = db_to_gain((p.out_gain_db as f64).clamp(-24.0, 12.0));
     let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
+    let ride = fader_ride(p);
     let glide = trim_span(p);
     let gap = trim(glide.1 - glide.0, p.in_gain_db as f64);
     let progress = |(start, end): (f64, f64), t: f64| if t <= start { 0.0 } else if t >= end { 1.0 } else { (t - start) / (end - start) };
     move |t| {
         let (trim_out, trim_in) = trims(gap, progress(glide, t));
+        let (trim_out, trim_in) = ride.map_or((trim_out, trim_in), |(span, db, out)| {
+            ride_trims(trim_out, trim_in, db, out, progress(span, t))
+        });
         let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
         let g_in = fade(p.fade_curve, progress(in_fade, t), false) * db_to_gain(trim_in);
         (g_out, g_in)
@@ -79,6 +83,18 @@ fn span_ms(a: i64, b: i64, len: f64) -> (f64, f64) {
 /// A window in ms clipped to the transition's `len`: one that starts before it starts at its first frame.
 fn window_ms(a: i64, b: i64, len: f64) -> (f64, f64) {
     ((a.max(0) as f64).min(len), (b.max(0) as f64).min(len))
+}
+
+/// Use the same window for the planner and the live mixer. A late
+/// transition can be squeezed until the release no longer fits.
+fn fader_ride(p: &TransitionPlan) -> Option<((f64, f64), f64, bool)> {
+    let g = p.fader_ride?;
+    let span = window_ms(g.window.start_ms, g.window.end_ms, p.duration_ms.max(0) as f64);
+    (span.1 > span.0 && (-12.0..0.0).contains(&g.db)).then_some((span, g.db as f64, g.outgoing))
+}
+
+fn ride_trims(out: f64, inc: f64, db: f64, outgoing: bool, progress: f64) -> (f64, f64) {
+    if outgoing { (out + db * progress, inc) } else { (out, inc + db * (1.0 - progress)) }
 }
 
 /// Where the loudness match glides, ms: from where the incoming song is first heard to the transition's end. Before
@@ -541,7 +557,7 @@ impl BreakFill {
         Self { replay_power: 1.0, fast: follow(0.10), slow: follow(0.25), wet_follow: follow(0.03), decay: 1.0 - follow(14.0), ..Self::default() }
     }
 
-    fn gain(&mut self, power: f64, wet: f64, full: f64, ceiling: f64) -> f64 {
+    fn gain(&mut self, power: f64, wet: f64, full: f64, ceiling: f64, arrival: f64) -> f64 {
         self.power += self.fast * (power - self.power);
         self.body += self.slow * (power - self.body);
         // The high-passed return loses power sooner than the full mix.
@@ -562,6 +578,9 @@ impl BreakFill {
             // Give the last reflection time to meet a much quieter intro.
             // At a second to go allow twice its amplitude, at the end once.
             let goal = (0.55 * self.phrase * scale).max(carry.min(ceiling * scale));
+            // As a much louder phrase approaches, hold more of the
+            // last chord. Never swell beyond what actually played.
+            let goal = goal.max((arrival * scale).min(self.reference));
             (goal - self.power / self.observed, 8.0)
         } else {
             (0.49 * self.reference - self.power, 5.0)
@@ -868,6 +887,7 @@ struct Fades {
     verb: f64,
     /// Maximum power to carry from the previous phrase, before playback gain.
     carry_ceiling: f64,
+    arrival: f64,
 }
 
 impl FadeRun {
@@ -899,6 +919,7 @@ pub struct Mixer {
     /// The loudness gap the two songs meet across ([`trim`]), and where.
     gap_db: f64,
     trim_span: Span,
+    ride: Option<(Span, f64, bool)>,
     swap: Option<Span>,
     bass: Option<BassCorrelation>,
     low_shelf: Shelf,
@@ -958,6 +979,7 @@ impl Mixer {
             out_gain: 1.0,
             gap_db: 0.0,
             trim_span: Span::default(),
+            ride: None,
             swap: None,
             bass: None,
             low_shelf: Shelf::default(),
@@ -1047,6 +1069,7 @@ impl Mixer {
         self.out_gain = db_to_gain((p.out_gain_db as f64).clamp(-24.0, 12.0));
         let glide = trim_span(p);
         self.gap_db = trim(glide.1 - glide.0, p.in_gain_db as f64);
+        self.ride = fader_ride(p).map(|(span, db, out)| (ms_to_span(span), db, out));
         self.trim_span = Span { start: frames(glide.0), end: frames(glide.1) };
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
@@ -1434,6 +1457,9 @@ impl Mixer {
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
         let held = 1.0 / (out * out * heard_out + inc * inc * heard_in).sqrt().max(1.0);
         let (trim_out, trim_in) = trims(self.gap_db, self.trim_span.progress(p));
+        let (trim_out, trim_in) = self.ride.map_or((trim_out, trim_in), |(span, db, out)| {
+            ride_trims(trim_out, trim_in, db, out, span.progress(p))
+        });
         // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
             let correlation = self.bass.as_ref().map_or(0.0, BassCorrelation::correlation);
@@ -1479,6 +1505,17 @@ impl Mixer {
             (e.send.map_or(1.0, |s| window_gain(s, self.send_ramp, p)), tail(e.tail) * ducked)
         });
         let (verb_send, verb) = self.reverb.as_ref().map_or((0.0, 0.0), |r| (window_gain(r.send, self.send_ramp, p), tail(r.tail)));
+        let mut carry_ceiling = 0.0;
+        let mut arrival = 0.0;
+        if let Some(f) = self.reverb.as_ref().and_then(|r| r.fill.as_ref()).filter(|f| f.phrase > 0.0) {
+            // Approach the landing at 6 dB per second in either direction.
+            let left_s = self.len.saturating_sub(p) as f64 / self.rate;
+            let ratio = (2.0 * left_s.min(12.0)).exp2();
+            carry_ceiling = f.landing * ratio;
+            if f.landing > 8.0 * f.phrase {
+                arrival = (0.25 * f.landing / ratio).min(2.0 * f.phrase);
+            }
+        }
         Fades {
             out: out * self.out_gain * db_to_gain(trim_out),
             inc: inc * db_to_gain(trim_in),
@@ -1493,11 +1530,8 @@ impl Mixer {
             echo,
             verb_send,
             verb,
-            carry_ceiling: self.reverb.as_ref().and_then(|r| r.fill.as_ref()).filter(|f| f.phrase > 0.0).map_or(0.0, |f| {
-                // 6 dB per second, evaluated once per fade run.
-                let left_s = self.len.saturating_sub(p) as f64 / self.rate;
-                f.landing * (2.0 * left_s.min(12.0)).exp2()
-            }),
+            carry_ceiling,
+            arrival,
         }
     }
 
@@ -1513,7 +1547,11 @@ impl Mixer {
         let (rs, rt) = self.reverb.as_ref().map_or((None, none), |r| (Some(r.send), r.tail));
         let ramp = self.send_ramp;
         let ramps = |w: Option<Span>| w.map_or([0; 4], |w| [w.start, w.start + ramp, w.end.saturating_sub(ramp), w.end]);
-        let bends = [o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end];
+        let ride = self.ride.map_or(none, |(span, _, _)| span);
+        let bends = [
+            o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, ride.start, ride.end,
+            s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end,
+        ];
         let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
         // Interpolate to the latest measurement over one run. Stepping straight
         // to it at a run boundary can click on a sharp attack.
@@ -1663,7 +1701,9 @@ impl Mixer {
             let gain = match (&mut r.fill, &self.return_duck) {
                 (Some(fill), Some(d)) => {
                     let wet = l * l * ch.div_ceil(2) as f64 + rr * rr * (ch / 2) as f64;
-                    let support = fill.gain(d.outgoing + d.incoming, wet, full, self.fades.get(t, |f| f.carry_ceiling));
+                    let ceiling = self.fades.get(t, |f| f.carry_ceiling);
+                    let arrival = self.fades.get(t, |f| f.arrival);
+                    let support = fill.gain(d.outgoing + d.incoming, wet, full, ceiling, arrival);
                     if r.wash { support.max(r.wet * return_gain * send) } else { support * r.wet }
                 }
                 _ => return_gain * r.wet,
@@ -1712,6 +1752,7 @@ mod tests {
             out_tail: None,
             out_gain_db: 0.0,
             in_gain_db: 0.0,
+            fader_ride: None,
             bass_swap: None,
             highs_in: None,
             low_pass: None,
@@ -2068,6 +2109,43 @@ mod tests {
         let (deck, quiet) = (vec![0.1f32; n], vec![0f32; n]);
         let y = if incoming { mix(&p, &quiet, &deck) } else { mix(&p, &deck, &quiet) };
         y.iter().skip(1).step_by(4800).map(|v| 20.0 * (10.0 * *v as f64).log10()).collect()
+    }
+
+    #[test]
+    fn a_loud_entrance_returns_to_unity_even_when_the_plan_is_shortened() {
+        let mut p = plan();
+        p.out_fade_end_ms = 100;
+        p.in_fade_end_ms = 100;
+        let plain = p.clone();
+        p.fader_ride = Some(crate::types::FaderRide {
+            outgoing: false, window: Window { start_ms: 400, end_ms: 800 }, db: -6.0,
+        });
+        assert!(!p.sounds_same(&plain));
+        p.squeeze(500);
+        let y = mix(&p, &vec![0.0; 24_000], &vec![0.25; 24_000]);
+        for (ms, db) in [(100, -6.0), (300, -3.0), (450, 0.0)] {
+            let gain = y[48 * ms] as f64 / 0.25;
+            assert!((gain - db_to_gain(db)).abs() < 1e-4);
+            assert!((gain - deck_gains(&p)(ms as f64).1).abs() < 1e-4);
+        }
+        p.fader_ride.as_mut().unwrap().db = f32::NAN;
+        assert!(fader_ride(&p).is_none());
+    }
+
+    #[test]
+    fn the_outgoing_ride_starts_at_unity_and_finishes_before_the_fader_closes() {
+        let mut p = plan();
+        p.out_fade_start_ms = 900;
+        p.in_fade_start_ms = 900;
+        p.fader_ride = Some(crate::types::FaderRide {
+            outgoing: true, window: Window { start_ms: 200, end_ms: 800 }, db: -6.0,
+        });
+        let y = mix(&p, &vec![0.25; 48_000], &vec![0.0; 48_000]);
+        for (ms, db) in [(100, 0.0), (500, -3.0), (850, -6.0)] {
+            let gain = y[48 * ms] as f64 / 0.25;
+            assert!((gain - db_to_gain(db)).abs() < 1e-4);
+            assert!((gain - deck_gains(&p)(ms as f64).0).abs() < 1e-4);
+        }
     }
 
     /// The two songs meet across a loudness gap: the incoming one starts turned to the outgoing one's level,
@@ -2814,6 +2892,31 @@ mod tests {
         assert!(rms(&soft[early]) > 2.0 * release, "missing the last chord");
         assert!(release < 1.6 * rms(&quiet[late.clone()]), "return still up just before the end");
         assert!(rms(&strong[late]) > 2.0 * release, "a louder entrance should keep its support");
+    }
+
+    #[test]
+    fn carry_a_quiet_chord_toward_a_loud_entry_without_swelling_above_it() {
+        let mut p = outgoing_only(4000);
+        // The chord stops one second before the downbeat.
+        let chord = burst(noise(4 * 48_000), 3000);
+        let level = rms(&chord[..48_000]);
+        let db = (20.0 * level.log10()) as f32;
+        let mut hear = |landing| {
+            p.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 10.0, wet_db: 0.0, low_cut_hz: 250.0,
+                fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
+            });
+            mix(&p, &chord, &vec![0.0; chord.len()])
+        };
+        let flat = hear(db);
+        let rising = hear(db + 10.0);
+        let before = 96_000..108_000;
+        let late = 158_400..175_200;
+        assert_eq!(flat[before.clone()], rising[before]);
+        let carried = rms(&rising[late.clone()]);
+        let ordinary = rms(&flat[late]);
+        assert!(carried > 1.1 * ordinary && carried <= level, "{ordinary} -> {carried} vs {level}");
+        assert!(rising.last().unwrap().abs() < 1e-5);
     }
 
     #[test]

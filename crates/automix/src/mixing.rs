@@ -86,6 +86,8 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     // A loop, a bend, a duck or beat-by-beat rates nori placed for its own plan don't fit another: the bend's tempo
     // change goes after it.
     t.unbend();
+    // A ride targets the audio at the original cues.
+    t.fader_ride = None;
     (t.out_loop, t.in_loop, t.vocal_duck, t.highs_in) = (None, None, None, None);
     t.in_rates.clear();
     t.out_rates.clear();
@@ -221,10 +223,11 @@ mod tests {
         let p = adopt(&warped, proposal(Proposed::Gapless, 0, 0, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert!(p.in_rates.is_empty() && p.out_rates.is_empty(), "{p:?}");
         // nori's effects keep their place in the plugin's length; the echo's delay is a beat, so it stays.
-        use nori_player::types::{Duck, Echo, MidDip, Reverb, Window};
+        use nori_player::types::{Duck, Echo, FaderRide, MidDip, Reverb, Window};
         let w = |start_ms, end_ms| Window { start_ms, end_ms };
         let fx = TransitionPlan {
             kind: TransitionKind::EchoOut,
+            fader_ride: Some(FaderRide { outgoing: false, window: w(500, 2_500), db: -6.0 }),
             echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 4_000)), band: None, duck: Some(Duck { at_ms: 6_000, len_ms: 400, db: -12.0 }) }),
             in_high_pass: Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 }),
             in_low_pass: Some(Sweep { start_ms: 2_000, end_ms: 8_000, from_hz: 300.0, to_hz: 18_000.0 }),
@@ -233,6 +236,7 @@ mod tests {
             ..nori()
         };
         let half = adopt(&fx, proposal(Proposed::EchoOut, 180_000, 4_000, 2_000, 1.0), 200_000, 200_000, 6.0).unwrap();
+        assert_eq!(half.fader_ride, None);
         let echo = half.echo.unwrap();
         assert_eq!((echo.delay_ms, echo.send, echo.duck.map(|d| (d.at_ms, d.len_ms))), (500, Some(w(1_000, 2_000)), Some((3_000, 200))));
         assert_eq!((half.in_high_pass.map(|s| s.end_ms), half.in_low_pass.map(|s| (s.start_ms, s.end_ms))), (Some(2_000), Some((1_000, 4_000))));
