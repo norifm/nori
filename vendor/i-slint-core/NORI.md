@@ -19,5 +19,9 @@ momentum rule for successive swipes. It stops at the list edge or settles at
 the endpoint when less than a quarter of a physical pixel remains. Pointer
 drags and other platforms keep Slint's physics. See [Slint #15482](https://github.com/slint-ui/slint/issues/15482).
 
+A touchscreen press can be cancelled while a Flickable is still deciding
+between a tap and a drag. In `input.rs`, an exit discards that delayed touch
+so the row cannot become pressed after the finger is gone.
+
 When upgrading Slint, run `cargo test -j4 -p nori-desktop compositor::` on
 Linux and macOS. Remove each patch when upstream passes its tests.
