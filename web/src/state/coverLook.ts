@@ -24,7 +24,7 @@ type Colors = {
 };
 
 /** The look for the cover at `src`, or null when it cannot be read or the appearance wears none. */
-export async function coverLook(src: string, portrait?: string): Promise<CoverLook | null> {
+export async function coverLook(src: string, portrait?: string, wide = true): Promise<CoverLook | null> {
   try {
     const answer = await fetch(portrait ?? src);
     if (!answer.ok) return null;
@@ -35,7 +35,9 @@ export async function coverLook(src: string, portrait?: string): Promise<CoverLo
       g.drawImage(bitmap, 0, 0, width, height);
       return new Uint8Array(g.getImageData(0, 0, width, height).data.buffer);
     };
-    const scale = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height));
+    // A phone draws the original photo. Only a small sample needs to reach
+    // the worker to match the paper beneath it to the same studio or stage.
+    const scale = Math.min(1, (wide ? 800 : 96) / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
     const rgba = pixels(SIDE, SIDE);
@@ -48,7 +50,7 @@ export async function coverLook(src: string, portrait?: string): Promise<CoverLo
     const c = JSON.parse(json) as Colors;
     const vars = `--page:${c.page};--surface:${c.surface};--ink:${c.ink};--ink2:${c.ink2};--idle:${c.idle};--outline:${c.outline};--hair:${c.hair};--accent:${c.accent};--on-accent:${c.onAccent}`;
     const image = (px: Uint8ClampedArray | null) => (px && c.washSide ? new ImageData(new Uint8ClampedArray(px), c.washSide, c.washSide) : null);
-    const panorama = banner ? new ImageData(new Uint8ClampedArray(banner), 2 * w) : undefined;
+    const panorama = wide && banner ? new ImageData(new Uint8ClampedArray(banner), 2 * w) : undefined;
     return { cover: src, vars, portrait, panorama, wash: image(wash), own: image(own), melt: c.melt };
   } catch {
     return null;

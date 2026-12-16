@@ -18,7 +18,7 @@
 
   import { MediaQuery } from "svelte/reactivity";
   const wide = new MediaQuery("(min-width: 720px)");
-  const lent = lendCover(() => cover, () => id, () => wide.current ? picture : undefined);
+  const lent = lendCover(() => cover, () => id, () => picture ? { src: picture, wide: wide.current } : undefined);
   const panorama = $derived(wide.current && lent.look?.portrait === picture ? lent.look?.panorama : undefined);
   let loaded = $state(false);
   let missing = $state(false);
@@ -211,7 +211,13 @@
   }
   @media (max-width: 719px) {
     h1 {
-      font-size: 34px;
+      font-size: clamp(29px, 8.7vw, 36px);
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+    }
+    .banner::after {
+      background: linear-gradient(transparent 46%, color-mix(in srgb, var(--page) 12%, transparent) 57%,
+        color-mix(in srgb, var(--page) 76%, transparent) 74%, var(--page) 94%);
     }
     .banner {
       --tall: max(340px, 52vh);
