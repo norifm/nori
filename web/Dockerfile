@@ -4,9 +4,22 @@
 FROM scratch AS files
 COPY dist/ /
 
+# Pin the protocol v2 relay independently of releases of the web client.
+FROM rust:1-alpine AS relay
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+ADD --checksum=sha256:1c1e2b83f67c299234a05b0fa76b3fc8fbf2b278241440edf9357d1b6597626a \
+    https://codeload.github.com/norifm/nori-sync/tar.gz/fa71642d4a696598f25ab2afc27c4de0bba9622f /tmp/relay.tar.gz
+RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
+    && cargo build --locked --release -j4 -p nori-sync-server
+
 FROM caddy:2-alpine
-RUN adduser -D -u 1000 -H -s /sbin/nologin nori \
-    && mkdir -p /srv/nori-web
+RUN apk add --no-cache bash \
+    && adduser -D -u 1000 -H -s /sbin/nologin nori \
+    && mkdir -p /srv/nori-web /var/lib/nori-sync \
+    && chown 1000:1000 /var/lib/nori-sync
+COPY --from=relay /src/target/release/nori-sync-server /usr/local/bin/
+COPY --from=relay /src/LICENSE /usr/local/share/nori-sync/LICENSE
 COPY --from=files / /srv/nori-web/
 COPY docker/entrypoint.sh /usr/local/bin/nori-entrypoint.sh
 RUN chmod 555 /usr/local/bin/nori-entrypoint.sh

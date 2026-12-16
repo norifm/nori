@@ -39,7 +39,9 @@ class Route {
   tab = $derived(LIBRARY.includes(this.from) ? "library" : this.from === "row" ? "home" : this.from === "equalizer" || this.from === "home-rows" || this.from === "support" || this.from === "devices" ? "settings" : this.from);
 
   read() {
-    const [, top = "", a = "", b = "", c = ""] = location.hash.replace(/^#\/?/, "/").split("/");
+    // A Jam key is not a route. Never save it as the previous page in history.state.
+    const hash = location.pathname === "/jam" ? "" : location.hash;
+    const [, top = "", a = "", b = "", c = ""] = hash.replace(/^#\/?/, "/").split("/");
     this.top = top || "home";
     if (this.top in LIBRARY_SECTIONS) this.librarySection = LIBRARY_SECTIONS[this.top];
     const kept = (history.state as { from?: string } | null)?.from;

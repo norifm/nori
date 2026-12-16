@@ -226,6 +226,21 @@ impl Nori {
         self.sync.settings_changed();
     }
 
+    /// Follow the web host's public address until this browser pairs or chooses its own.
+    /// A blank address after a previous default means the user switched back to nori.
+    pub fn sync_default(&self, address: String) {
+        const HOST: &str = "web_sync_default";
+        let settings = &self.app.settings;
+        if nori_core::sync::paired(settings) {
+            return;
+        }
+        let current = settings.with_prefs(|p| p.sync_server.clone()).flatten();
+        if current.as_deref() != Some(&address) && current == settings.app_value(HOST) {
+            self.sync_server(address.clone());
+            settings.keep_app_value(HOST, address);
+        }
+    }
+
     /// The sync server's address; blank for nori's own.
     pub fn sync_server(&self, address: String) {
         let kept = Some(address.trim().to_string()).filter(|a| !a.is_empty());

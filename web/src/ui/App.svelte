@@ -31,7 +31,7 @@
   import Welcome, { sourceWords } from "./Welcome.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
-  let phase = $state<"starting" | "login" | "elsewhere" | "in">("starting");
+  let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError">("starting");
   let failed = $state("");
   let busy = $state(false);
   let url = $state("");
@@ -276,6 +276,31 @@
     else void welcomeOn({ kind: "back" });
   }
 
+  /** A shared link can open a guest profile before any music account exists. Only the
+   * relay advertised by this web host may connect automatically from a URL fragment. */
+  async function openJam(server: string) {
+    const link = location.href;
+    const params = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, "", "/");
+    const [target, extra] = params.getAll("s");
+    if (extra !== undefined || target?.replace(/\/$/, "") !== server || !params.get("k") || !params.get("h")) {
+      failed = W.jamFailed({ kind: "invalidInvite" }, true);
+    } else {
+      try {
+        const result = await remote.join(link, "");
+        if (result === "joined") {
+          enter();
+          if (ui.wide) ui.side = "queue";
+          return;
+        }
+        failed = result === "own" ? W.jamOwn : W.jamEnded;
+      } catch (e) {
+        failed = W.jamFailed(e, true);
+      }
+    }
+    phase = "inviteError";
+  }
+
   async function start() {
     if (await updated()) return;
     const configReady = hostConfig.load();
@@ -296,6 +321,10 @@
     await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
     await configReady;
+    if (hostConfig.syncServer) {
+      await ask("sync_default", hostConfig.syncServer);
+      if (location.pathname === "/jam") return openJam(hostConfig.syncServer);
+    }
     let saved = false;
     if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) {
       // The profile in use did not open: why, with Try Again, in the pages' place.
@@ -427,6 +456,11 @@
     {#if failed}<p class="error">{failed}</p>{/if}
     {#if first && !hostConfig.skipWelcome}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </form>
+{:else if phase === "inviteError"}
+  <div class="gate">
+    <p class="error" role="alert">{failed}</p>
+    <a class="pill" href="/">{W.back}</a>
+  </div>
 {:else if phase === "elsewhere"}
   <div class="gate">
     <h1>{W.elsewhere}</h1>

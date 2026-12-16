@@ -5,6 +5,10 @@
 //   python3 web/serve.py --port 8081 --server http://localhost:4533
 //   node web/check/jam.mjs http://localhost:8081/ SYNC_SERVER_ADDRESS [playon,jam]
 //
+// For the web image with NORI_SYNC=true and the fixture proxied, open the exact invitation in a
+// clean browser, without entering a server address or signing the guest in:
+//   node web/check/jam.mjs http://localhost:8080/ http://localhost:8080 embedded
+//
 // Play On: the browsers pair into one group of devices; the first plays and moves the music to the second
 // from its devices pane; the second plays it on from there and the first shows it playing there; then it
 // is moved back.
@@ -18,10 +22,11 @@ import { signIn } from "./signin.mjs";
 
 const [url, server] = process.argv.slice(2);
 if (!url || !server) {
-  console.error("usage: node web/check/jam.mjs URL SYNC_SERVER_ADDRESS [playon,jam]");
+  console.error("usage: node web/check/jam.mjs URL SYNC_SERVER_ADDRESS [playon,jam|embedded]");
   process.exit(2);
 }
 const only = process.argv[4]?.split(",");
+const embedded = process.argv[4] === "embedded";
 const browser = await puppeteer.launch({
   executablePath: chrome(),
   headless: "new",
@@ -49,11 +54,14 @@ async function open(name, rate) {
   await page.setViewport({ width: 1280, height: 800 });
   page.on("pageerror", (e) => logs.push(`${name} pageerror: ${e}`));
   page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && logs.push(`${name} console: ${m.text()}`));
+  if (embedded && name === "guest") return page;
   await page.goto(url, { waitUntil: "load" });
   await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 60000 });
   await signIn(page, 60000);
   await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
-  await page.evaluate((s) => window.ask("sync_server", s), server);
+  if (embedded) {
+    if ((await syncState(page)).server !== server) throw new Error("the web host did not select its own relay");
+  } else await page.evaluate((s) => window.ask("sync_server", s), server);
   return page;
 }
 
@@ -158,21 +166,29 @@ if (!only || only.includes("playon")) {
   expect(!!left.device && report.playOnBack.guestHeardS < 0.2, "the other browser shows it playing here and plays nothing");
 }
 
-if (!only || only.includes("jam")) {
+if (embedded || !only || only.includes("jam")) {
   const link = await ask(host, "jam_open", false, true, false);
   await until(host, async () => JSON.parse(await window.ask("jam")).hosting);
   report.host = { link: !!link, jam: await json(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");
 
-  // The guest joins with the link from its devices pane.
   await guest.bringToFront();
-  await pane(guest, "devices");
-  await guest.click("#jam-join-open");
-  await guest.waitForSelector("#jam-link");
-  await guest.type("#jam-link", link);
-  await guest.keyboard.press("Enter");
+  if (embedded) {
+    if (!link.startsWith(server + "/jam#")) throw new Error("the invite points outside the web host");
+    await guest.goto(link, { waitUntil: "load" });
+    await guest.waitForFunction(() => window.nori?.page === "home", { timeout: 60000 });
+  } else {
+    await pane(guest, "devices");
+    await guest.click("#jam-join-open");
+    await guest.waitForSelector("#jam-link");
+    await guest.type("#jam-link", link);
+    await guest.keyboard.press("Enter");
+  }
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
   await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
+  if (embedded) {
+    expect(await guest.evaluate(() => location.pathname === "/" && !location.hash.includes("k=") && !JSON.stringify(history.state).includes("k=")), "the guest invitation is removed from browser history");
+  }
   const seen = await json(guest, "now");
   const hostNow = await json(host, "now");
   report.guest = { jam: await json(guest, "jam"), song: seen.song?.title, hostSong: hostNow.song?.title, jamFlag: seen.jam };
@@ -191,7 +207,7 @@ if (!only || only.includes("jam")) {
   await pane(host, "queue");
   await host.waitForSelector("#jam .request .solid");
   const request = (await json(host, "jam")).pending[0];
-  await host.click("#jam .request .solid");
+  await host.locator("#jam .request .solid").click();
   await until(host, async (id) => JSON.parse(await window.ask("now")).queue.some((s) => s.id === id), pick.id);
   report.request = { title: request.song.title, from: request.from, accepted: true };
 
@@ -202,7 +218,7 @@ if (!only || only.includes("jam")) {
   await guest.evaluate(() => (location.hash = "#/"));
   await pane(guest, "queue");
   await guest.waitForSelector("#jam-listen", { timeout: 30000 });
-  await guest.click("#jam-listen");
+  await guest.locator("#jam-listen").click();
   await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
   await until(guest, async () => ((await window.nori.heard?.())?.seconds ?? 0) > 2, null, 30000).catch(() => {});
   const along = await guest.evaluate(() => window.nori.heard?.());
@@ -211,13 +227,29 @@ if (!only || only.includes("jam")) {
 
   // The host ends the jam; the guest leaves its guest profile.
   await ask(host, "jam_close");
-  await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
+  if (embedded) {
+    // With no previous profile, leaving reloads the app without starting a player.
+    await guest.waitForSelector("#welcome", { timeout: 60000 });
+
+    // A link on this host cannot silently direct a guest to a different relay.
+    const tampered = new URL(link);
+    const params = new URLSearchParams(tampered.hash.slice(1));
+    params.set("s", "https://other.invalid");
+    tampered.hash = params.toString();
+    await guest.goto(tampered.href);
+    await guest.waitForSelector(".gate [role=alert]");
+    expect(!new URL(guest.url()).hash, "a rejected invitation leaves no key in the address");
+    await guest.click(".gate a");
+    await guest.waitForSelector("#welcome");
+  } else {
+    await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
+    expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
+  }
   report.ended = { guestProfile: (await json(guest, "profiles")).list.find((p) => p.on) ?? null };
-  expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
 }
 
 // Nothing left playing.
-for (const page of [host, guest]) {
+for (const page of embedded ? [host] : [host, guest]) {
   if ((await json(page, "now")).state === "Playing") await ask(page, "pause");
   await until(page, async () => JSON.parse(await window.ask("now")).state !== "Playing", null, 15000);
 }
