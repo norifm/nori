@@ -83,18 +83,23 @@ each recording before using it. Keep the recordings outside the repository.
 2. Make a text file with one song per line. Put its PCM path first, then one
    `start-end` pair per word in milliseconds. Separate fields with spaces.
    A line can look like `/tmp/song.s16 1040-1200 1280-1450 2300-2810`.
-3. Run both passes from the repository root.
+3. Run the comparisons from the repository root.
 
 ```sh
 cargo run -j2 -p nori-player --example automix_words < songs.txt > measured.tsv
 cargo run -j2 -p nori-player --example automix_words -- --lyrics < songs.txt > timed.tsv
+cargo run -j2 -p nori-player --example automix_words -- --crossfade < songs.txt > crossfade.tsv
 ```
 
-The example plans every ordered pair in both styles at each style's tempo and
-length limits. It uses the classical beat tracker. The first pass keeps every word
+The first two runs plan every ordered pair in both styles at each style's tempo and
+length limits using the classical beat tracker. The first pass keeps every word
 time out of the planner. The second gives it every word interval directly.
 Both passes score against the same word times. The second pass bypasses the
 timing check and shows what the planner can do with precise annotations.
+
+The last run gives the planner only the durations. It plays an eight-second
+equal-power crossfade at the file boundaries. This fallback is the same in
+both styles, so compare its results with one style at a time.
 
 | Column | Meaning |
 | --- | --- |
@@ -179,6 +184,11 @@ planner also adjusts the faders and filters on the two playback clocks.
 | Pitch still changing at the first word | 18 | 0 | 0 | 0 |
 | Beat matches, including layered mixes | 140 | 129 | 136 | 122 |
 
+The eight-second crossfade had 7.80 seconds of competing vocals over
+11 of the 462 pairs. DJ and Smooth each had zero on the same pairs.
+This compares vocal timing with a simple baseline. It cannot establish
+a preference for either sound or rank AutoMix against other DJ systems.
+
 The change trades some beat matches for a cleaner handoff. For example,
 when a short pickup would overlap a sung stop, DJ can bring up the next
 song's instrumental intro or let the last hit ring under the new voice.
@@ -216,7 +226,10 @@ evidence of syllables. Conversely, a tuned voice can change vowels on
 a single pitch. When one harmonic series dominates, compare its strongest
 peak with the one about a syllable earlier. A new dominant harmonic on
 the same note can preserve a vocal estimate even without bends. In mixes
-with little stationary accompaniment, fewer bends suffice. The lyrics
+with little stationary accompaniment, fewer bends suffice. A short cluster
+of bends with strong upper harmonics can establish a sung phrase. Isolated
+bright attacks across a bass solo carry less weight. Pauses between lines
+no longer count against a quiet singer. The lyrics
 check still gets the original activity curve. Checked words take
 precedence over the estimate.
 
@@ -237,11 +250,11 @@ processing was only for the test.
 | --- | ---: | ---: |
 | Original mix | 21/22 | 22/22 |
 | Mix with pitch correction | 19/22 | 22/22 |
-| Isolated voice forced to 220 Hz on voiced frames | 15/22 | 20/22 |
+| Isolated voice forced to 220 Hz on voiced frames | 15/22 | 21/22 |
 
 These development checks count whether a passage got a vocal span.
 They do not measure word timing or generalization to other music.
-Two isolated voices still went undetected. A brass section or a distorted
+One isolated voice still went undetected. A brass section or a distorted
 solo can still sound enough like a singer to shorten an overlap.
 
 ### What changes when the app checks the lyrics
