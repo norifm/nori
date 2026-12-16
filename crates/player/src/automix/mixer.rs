@@ -7,7 +7,7 @@
 //! [`Mixer::prepare`]; mixing allocates nothing.
 
 use crate::pcm::Encoding;
-use crate::stage::ceiling;
+use crate::stage::CEILING_KNEE;
 use crate::types::{FadeCurve, TransitionPlan, BRAKE_POWER};
 use std::f64::consts::PI;
 
@@ -712,7 +712,16 @@ fn window_gain(span: Span, ramp: u64, p: u64) -> f64 {
 /// Preserve the full precision of a quiet mix until conversion to the output format.
 #[inline]
 fn limit(x: f64, full: f64, per_full: f64) -> f64 {
-    if x.abs() <= full * crate::stage::CEILING_KNEE as f64 { x } else { full * ceiling((x * per_full) as f32) as f64 }
+    let knee = CEILING_KNEE as f64;
+    if x.abs() <= full * knee {
+        return x;
+    }
+    // The usual tanh ceiling rounds coincident peaks to the same PCM16
+    // value from 1.4 times full scale. This curve joins at unit slope
+    // and approaches the ceiling slowly enough to preserve the crest.
+    let over = x.abs() * per_full - knee;
+    let scaled = over / (1.0 - knee);
+    full * (knee + over / (1.0 + scaled * scaled).sqrt()).copysign(x)
 }
 
 /// A sample type the mixer reads and writes.
@@ -1420,7 +1429,7 @@ impl Mixer {
     }
 
     /// Mixes one frame: outgoing `o` and incoming `i` in, the mix out in `o`, rounded off under `full` scale
-    /// ([`ceiling`]; `per_full` is one over it): two loud songs at once sum past it.
+    /// ([`limit`]; `per_full` is one over it): two loud songs at once sum past it.
     #[inline]
     fn mix_frame(&mut self, o: &mut [f64; MAX_CHANNELS], i: &mut [f64; MAX_CHANNELS], full: f64, per_full: f64) {
         let (ch, p) = (self.ch, self.pos);
@@ -1613,6 +1622,17 @@ mod tests {
         let mut y = out.to_vec();
         m.process(&mut y, inc);
         y
+    }
+
+    #[test]
+    fn coincident_attacks_keep_their_shape_in_pcm16() {
+        // The two records can sum to twice full scale. A limiter that
+        // rounds the entire crest to one sample value clips the attack.
+        let pcm = |x: f64| i16::from_f64(limit(x * i16::FULL, i16::FULL, 1.0 / i16::FULL));
+        for sign in [1.0, -1.0] {
+            let peaks = [1.4, 1.6, 1.8, 2.0].map(|x| pcm(sign * x).unsigned_abs());
+            assert!(peaks.windows(2).all(|p| p[0] < p[1]) && peaks[3] < 32_767, "{peaks:?}");
+        }
     }
 
     /// Two loud songs in phase, both up at the middle of a fade: their sum is rounded off under full scale, in either
