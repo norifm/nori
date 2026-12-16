@@ -4720,8 +4720,9 @@ impl nori_core::providers::ResolveStream for Visitors {
         Some(Ok(format!("{address}?visitor={}", *self.0.lock() + 1)))
     }
 
-    fn refused(&self, _: &str) {
+    fn refused(&self, _: &str) -> bool {
         *self.0.lock() += 1;
+        false
     }
 }
 
