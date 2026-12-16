@@ -1029,16 +1029,16 @@ fn guests_follow_seeks_pauses_and_skips() {
     // A seek just after joining reaches both guests while their outputs still settle.
     jam.run(700);
     jam.host.engine.seek(45_000);
-    in_step(&mut jam, 800, 1_000, 2.5, 5.0);
+    in_step(&mut jam, 800, 1_000, 1.0, 2.0);
     jam.host.engine.seek(30_000);
-    in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+    in_step(&mut jam, 1_500, 3_000, 1.0, 2.0);
     jam.host.engine.pause();
     jam.run(2_000);
     for g in &jam.guests {
         assert_eq!(g.rig.engine.status().state, nori_engine::State::Paused, "the guests pause with the host");
     }
     jam.host.engine.play();
-    in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+    in_step(&mut jam, 1_500, 3_000, 1.0, 2.0);
     jam.host.engine.next();
     in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
     assert!(jam.guests.iter().all(|g| g.rig.engine.status().index == Some(1)), "on b");

@@ -528,7 +528,10 @@ local port, with two members to a group room. It then drives headless `nori-cli 
 - An unpaired guest joins a jam without a music account. It can fetch audio only from the fixture's
   public Navidrome share. The check reads the guest's own output as the host changes songs and
   pauses. It checks the guest's displayed position after the host fades out and compares both
-  outputs after a seek and after a relay restart. The share must disappear when the jam ends.
+  outputs after a seek and after a relay restart. Each comparison starts when both outputs report
+  the new audio. All 12 consecutive samples must be within 15 ms, accounting for the time between
+  reads. These silent devices measure playback position on one machine. Use separate hardware to
+  measure acoustic delay. The share must disappear when the jam ends.
   The check also kills a test host during a second jam. Reopening the profile must remove both
   the share and the playlist.
 

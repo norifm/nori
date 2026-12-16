@@ -957,6 +957,19 @@ impl RingTrack {
         self.open_card().map_or(0, |o| (o.ring.unread() as i128 * 1_000_000 / o.device.rate as i128) as i64)
     }
 
+    /// The guest woke a little late for a scheduled start. Skip only the expired prefix of
+    /// the primed audio before releasing the output. The frame map still includes that time.
+    pub(crate) fn trim_start(&mut self, late_us: i64) {
+        if self.playing || late_us <= 0 { return }
+        let Some(o) = self.open_card() else { return };
+        let r = &o.ring;
+        let frames = (late_us as u64 * r.rate as u64 + 500_000) / 1_000_000;
+        if frames == 0 || r.read_at() != self.base || frames >= r.filled() { return }
+        r.discard.store(self.base + frames, Ordering::Release);
+        // As in flush, the writer can now reuse the bytes before discard.
+        r.quiet();
+    }
+
     pub(crate) fn latency_us(&self) -> i64 {
         self.output.latency_us() as i64
     }
@@ -1547,6 +1560,22 @@ mod tests {
 
     fn pcm(v: &[i16]) -> Vec<u8> {
         v.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_late_start_skips_only_expired_frames_of_unheard_music() {
+        let (mut t, mut f, _) = by_hand();
+        t.write(&pcm(&[1, 2, 3, 4, 5, 6]), 12.0);
+        t.trim_start(6_000);
+        assert_eq!(f.available(), 6, "a short ending is never discarded");
+        t.trim_start(2_000);
+        assert_eq!(t.played_media(), 4.0, "two frame periods at twice normal speed");
+        t.play();
+        t.trim_start(1_000);
+        let mut out = [0; 4];
+        assert_eq!(f.pull_i16(&mut out), 4);
+        assert_eq!(out, [3, 4, 5, 6]);
+        assert_eq!(t.played_media(), 12.0);
     }
 
     #[test]

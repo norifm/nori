@@ -245,6 +245,21 @@ impl Following {
         };
         if !new.playing || jumped {
             self.starting = None;
+        } else if let Some(start) = &mut self.starting {
+            // The first report can precede the host's first audible frame. Keep the decoded
+            // samples and move their deadline to when the host will actually play them.
+            if old.playing && old.index == new.index && old.rate == new.rate && new.rate > 0.0 && self.mix_place.is_none() {
+                let error_ms = old.place_at(start.at_us) - new.place_at(start.at_us);
+                let shift = (error_ms * 1000.0 / new.rate).round() as i64;
+                let deadline = start.at_us.saturating_add(shift);
+                if shift.unsigned_abs() <= STRAY_MS as u64 * 1000 && deadline >= now_us - super::START_LATE_US {
+                    start.at_us = deadline;
+                    self.started_at = deadline;
+                } else {
+                    self.starting = None;
+                    self.leapt = true;
+                }
+            }
         }
         self.leapt |= jumped;
         // Another pace there moves the gap once, as each side hears it (a change of speed writes the
@@ -540,6 +555,26 @@ mod tests {
             let step = f.step(delay, here(Some((2, 2_000.0 + delay as f64 / 1000.0 * 1.25))));
             assert_eq!(step, Step::Start { index, ms: ms + 375.0, at_us: delay + START_LEAD_US });
         }
+    }
+
+    #[test]
+    fn a_fresh_clock_reading_moves_the_deadline_without_reopening_the_song() {
+        let mut f = Following::new(led(2_000.0, 0));
+        let Step::Start { at_us, ms, .. } = f.step(0, here(None)) else { panic!() };
+        f.starting = Some(Starting { at_us, jump: None });
+        // The host spent 40 ms fading and opening the song at 1.25x.
+        f.lead(led(2_075.0, 100_000), 100_000);
+        let deadline = f.starting.unwrap().at_us;
+        assert_eq!(deadline, at_us + 40_000);
+        assert_eq!(f.led.place_at(deadline), ms);
+        assert_eq!(f.step(100_000, here(None)), Step::Stay);
+        // A subsequent clock refinement leaves the original audio intact too.
+        f.lead(Led { at_us: 195_000, ..led(2_200.0, 200_000) }, 200_000);
+        assert_eq!(f.starting.unwrap().at_us, deadline - 5_000);
+        // A correction that would put the start in the past needs fresh audio.
+        f.lead(led(2_400.0, 300_000), 320_000);
+        assert!(f.starting.is_none());
+        assert!(matches!(f.step(320_000, here(None)), Step::Start { .. }));
     }
 
     #[test]

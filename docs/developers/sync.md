@@ -566,7 +566,10 @@ The host and listening guests measure the room clock on entry and every three mi
 Reconnecting starts those measurements again. A guest that lost a reply during startup can begin listening as soon as its clock settles.
 The guest's queue and player use the same timestamp, even when a seek arrives late.
 If the host skips or seeks by more than half a second while the guest prepares audio, the guest
-replaces the pending start. Smaller corrections can wait for the output to settle.
+replaces the pending start. When the host first hears the new audio, it sends a fresh position.
+For small corrections on the same song at the same speed, the guest moves the start time
+without reopening the stream. If the guest wakes a few milliseconds late, it skips the expired
+frames before fading in. The player reports playback only once the output clock advances.
 During a crossfade the guest keeps mixing while the host plays either entry. A skip to a third
 entry ends the mix on the guest too.
 

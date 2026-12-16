@@ -1983,10 +1983,14 @@ impl Remote {
     /// [`Self::played`], with the playback `read` under the remote's lock: reports from several threads
     /// apply in the order they were read, so an older one never overwrites a newer one.
     pub fn played_read(self: Arc<Self>, read: impl FnOnce() -> Playing) {
-        // The report belongs to call entry, before waiting for the session lock.
-        let now = self.now();
+        self.report_playback(None, read);
+    }
+
+    fn report_playback(self: Arc<Self>, sampled_at: Option<i64>, read: impl FnOnce() -> Playing) {
         let (publish, started, shown, cancelled, playing, stopped) = {
             let mut i = self.inner.lock();
+            // The engine projects its position when read, after any wait for this lock.
+            let now = sampled_at.unwrap_or_else(|| self.now());
             let playing = read();
             let started = playing.playing && !i.playing.playing;
             let stopped = !playing.playing && i.playing.playing;
@@ -2127,7 +2131,8 @@ impl Remote {
     /// The platform's playback changed (play, pause, seek, another song, the queue, the volume). Music
     /// starting here makes this the active device again.
     pub fn played(self: Arc<Self>, playing: Playing) {
-        self.played_read(|| playing);
+        let now = self.now();
+        self.report_playback(Some(now), || playing);
     }
 
     /// The device is on a network again: a poll that failed is asked again now, not after its wait.

@@ -157,23 +157,25 @@ class Device:
         playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true "
         gaps = []
 
-        def aligned():
-            leading = re.match(playing, host.ask("output"))
-            following = re.match(playing, self.ask("output"))
-            if not leading or not following or int(leading[1]) < after_ms:
-                gaps.clear()
-                return False
-            gap = int(following[1]) - int(leading[1])
-            if abs(gap) > 100:
-                gaps.clear()
-                return False
-            gaps.append(gap)
-            if len(gaps) == 3:
-                print(f"     (guest minus host {gaps} ms)")
-                return True
-            return False
+        def sample(device):
+            before = time.monotonic_ns()
+            reply = device.ask("output")
+            return re.match(playing, reply), (before + time.monotonic_ns()) // 2
 
-        return wait_until(f"{self.name} to follow {host.name}", 15, aligned)
+        def measured():
+            leading, at_host = sample(host)
+            following, at_guest = sample(self)
+            if not leading or int(leading[1]) < after_ms or not following or int(following[1]) < after_ms:
+                # Once playback starts, a dropout also fails the measurement.
+                return bool(gaps)
+            # Project both positions to the same instant at normal playback speed.
+            gaps.append(round(int(following[1]) - int(leading[1]) - (at_guest - at_host) / 1e6))
+            return len(gaps) == 12
+
+        complete = wait_until(f"{self.name} to follow {host.name}", 15, measured)
+        worst = max(map(abs, gaps), default=0)
+        print(f"     (guest minus host {gaps} ms, worst {worst} ms)")
+        return complete and len(gaps) == 12 and worst <= 15
 
     def quit(self):
         if self.proc.poll() is not None:
@@ -429,7 +431,7 @@ def check_jam(cli, address, work, devices, remote):
         gus.ask("jam listen on")
         check("the guest plays Long Track 04 from the public share", gus.heard(first))
         host.ask("seek 45000")
-        check("after a seek the guest plays within 100 ms of the host", gus.follows(host, first, 45000))
+        check("after a seek the guest plays within 15 ms of the host", gus.follows(host, first, 45000))
         host.ask("next")
         check("the guest follows the host to Long Track 05", gus.heard(second))
         host.ask("pause")

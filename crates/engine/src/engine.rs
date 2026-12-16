@@ -976,6 +976,8 @@ struct Told {
     waited: Option<(i64, bool)>,
     /// Music was heard playing at the last report, through any jump since.
     audible: bool,
+    /// Followers need the first output clock reading after the host jumps.
+    awaiting_audio: bool,
     placed: bool,
     seek_landed: bool,
     /// The jumps made by the last [`Event::Position`].
@@ -1042,7 +1044,7 @@ const PLACE_NEAR_MS: i64 = 100;
 const READY_US: i64 = 100_000;
 /// After a start, how far its place is from the leader's is looked at this much later, µs.
 const LOOK_AFTER_START_US: i64 = 500_000;
-/// A start this late (the thread woke late) still plays, its gap slipped away; later, it starts again, µs.
+/// Trim up to this much from a primed start when the thread wakes late. Beyond it, start again, µs.
 const START_LATE_US: i64 = 15_000;
 /// A start's fades, ms.
 const START_FADE_MS: i64 = 10;
@@ -2236,8 +2238,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 f.starting = None;
                 f.started();
                 f.look_at = Some(now_us + LOOK_AFTER_START_US);
-                self.go_on();
+                self.p.sink.track.trim_start(now_us - st.at_us);
                 self.ramp(Some(0.0), 1.0, START_FADE_MS);
+                self.go_on();
                 self.set_state(State::Playing);
                 return;
             }
@@ -3215,7 +3218,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let track = &self.p.sink.track;
         // A start from silence is loading until its first sample is heard; a jump while music plays is not.
-        let unheard = self.p.unheard() && !self.told.audible;
+        let awaiting = self.p.unheard() && self.p.app.listened_along() && self.state() == State::Playing;
+        self.told.placed |= self.told.awaiting_audio && !self.p.unheard() && self.state() == State::Playing;
+        self.told.awaiting_audio = awaiting;
+        // A guest may already have the new song decoded while waiting for its start deadline.
+        let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some());
         let stalled = self.state() == State::Playing && ((self.p.starved() && track.filled_us() < STALL_US && track.latency_us() < STALL_US) || unheard);
         self.told.audible = self.state() == State::Playing && !stalled && (self.told.audible || !self.p.unheard());
         if self.told.audible {
@@ -3544,7 +3551,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             at(200);
         }
         // A start is said once its first sample is heard, the output's latency after it was written.
-        if self.p.unheard() && !self.told.audible {
+        if self.p.unheard() && (!self.told.audible || self.told.awaiting_audio) {
             at((track.latency_us() / 1000).max(START_HEARD_MS));
         }
         if let Some((since, false)) = self.told.waited {
