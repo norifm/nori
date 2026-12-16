@@ -455,8 +455,46 @@ struct MidDip {
     decks: [bool; 2],
 }
 
+/// Leave room for the incoming attacks, then let the room bloom between
+/// them. Follow the actual dry mix, so a quiet pickup keeps the full tail.
+/// Only the return changes: the delay and the room still decay naturally.
+#[derive(Default)]
+struct ReturnDuck {
+    attack: f64,
+    release: f64,
+    outgoing: f64,
+    reference: f64,
+    incoming: f64,
+    reduction: f64,
+}
+
+impl ReturnDuck {
+    fn new(rate: f64) -> Self {
+        Self { attack: 1.0 - (-1.0 / (0.008 * rate)).exp(), release: 1.0 - (-1.0 / (0.14 * rate)).exp(), ..Self::default() }
+    }
+
+    fn gain(&mut self, sent: &[f64], mix: &[f64]) -> f64 {
+        let (mut out, mut inc) = (0.0, 0.0);
+        for (&x, &sum) in sent.iter().zip(mix) {
+            out += x * x;
+            inc += (sum - x) * (sum - x);
+        }
+        self.outgoing += self.attack * (out - self.outgoing);
+        self.reference = self.reference.max(self.outgoing);
+        self.incoming += self.attack * (inc - self.incoming);
+        // Up to 6 dB down. Key on relative power so a change of playback
+        // level or sample format leaves the movement alone.
+        let total = self.reference + self.incoming;
+        let target = if total > 0.0 { 0.5 * self.incoming / total } else { 0.0 };
+        let speed = if target > self.reduction { self.attack } else { self.release };
+        self.reduction += speed * (target - self.reduction);
+        1.0 - self.reduction
+    }
+}
+
 /// The echo on the outgoing deck's post-fader send.
 struct EchoFx {
+    bounce: bool,
     delay: usize,
     feedback: f64,
     wet: f64,
@@ -805,6 +843,7 @@ pub struct Mixer {
     /// [deck][channel].
     dip_state: [[[f64; 2]; MAX_CHANNELS]; 2],
     send_ramp: u64,
+    return_duck: Option<ReturnDuck>,
     echo: Option<EchoFx>,
     echo_buf: Vec<f64>,
     echo_pos: usize,
@@ -856,6 +895,7 @@ impl Mixer {
             mid_dip: None,
             dip_state: [[[0.0; 2]; MAX_CHANNELS]; 2],
             send_ramp: 1,
+            return_duck: None,
             echo: None,
             echo_buf: Vec::new(),
             echo_pos: 0,
@@ -958,11 +998,15 @@ impl Mixer {
         self.send_ramp = frames(SEND_RAMP_MS).max(1);
         self.echo = p.echo.and_then(|e| {
             let delay = self.echo_delay(e.delay_ms)?;
+            // One isolated accent can travel across the stereo field.
+            // Longer sends overlap their repeats and keep the original image.
+            let send = e.send.map(|w| window(w.start_ms, w.end_ms));
             Some(EchoFx {
+                bounce: self.ch == 2 && send.is_some_and(|s| s.end.saturating_sub(s.start) <= delay as u64),
                 delay,
                 feedback: (e.feedback as f64).clamp(0.0, 0.9),
                 wet: db_to_gain((e.wet_db as f64).clamp(-24.0, 0.0)),
-                send: e.send.map(|w| window(w.start_ms, w.end_ms)),
+                send,
                 duck: e.duck.filter(|d| d.db < 0.0).map(|d| (from(d.at_ms, d.len_ms), db_to_gain((d.db as f64).clamp(-48.0, 0.0)))),
                 band: e.band.map(|b| (Coef::pass(rate, b.low_hz as f64, false), Coef::pass(rate, b.high_hz as f64, true))),
                 tail: Span { start: len.saturating_sub(delay as u64), end: len },
@@ -998,6 +1042,7 @@ impl Mixer {
                 low_cut: Coef::pass(rate, r.low_cut_hz as f64, false),
             }
         });
+        self.return_duck = (self.echo.is_some() || self.reverb.is_some()).then(|| ReturnDuck::new(rate));
         if self.reverb.is_some() {
             self.room.clear();
         }
@@ -1455,10 +1500,21 @@ impl Mixer {
                 }
             };
         }
+        let return_gain = self.return_duck.as_mut().map_or(1.0, |d| d.gain(&sent[..ch], &o[..ch]));
         // Until the send opens the delay line holds silence, so it need not run.
         if let Some(e) = self.echo.as_ref().filter(|e| p >= e.send.map_or(0, |s| s.start)) {
-            let (send, level) = (self.fades.get(t, |f| f.echo_send), self.fades.get(t, |f| f.echo) * e.wet);
+            let (send, level) = (self.fades.get(t, |f| f.echo_send), self.fades.get(t, |f| f.echo) * e.wet * return_gain);
             let line = &mut self.echo_buf[self.echo_pos * ch..(self.echo_pos + 1) * ch];
+            if e.bounce {
+                // Bias the first tap left, then swap only the feedback.
+                // Both operations keep L + R, including on a mono speaker.
+                let mid = 0.5 * (sent[0] + sent[1]);
+                sent[0] = 0.5 * sent[0] + mid;
+                sent[1] *= 0.5;
+                o[0] += line[0] * level;
+                o[1] += line[1] * level;
+                line.swap(0, 1);
+            }
             for (c, (fed, x)) in line.iter_mut().zip(&mut o[..ch]).enumerate() {
                 let rep = *fed;
                 *fed = sent[c] * send + rep * e.feedback;
@@ -1466,14 +1522,16 @@ impl Mixer {
                     let [high, low] = &mut self.echo_band_state;
                     *fed = lp.run(&mut low[c], hp.run(&mut high[c], *fed));
                 }
-                *x += rep * level;
+                if !e.bounce {
+                    *x += rep * level;
+                }
             }
             self.echo_pos = (self.echo_pos + 1) % e.delay;
         }
         if let Some(r) = self.reverb.as_ref().filter(|r| p >= r.send.start) {
             let send = self.fades.get(t, |f| f.verb_send) / ch as f64;
             let (l, rr) = self.room.run(r, sent[..ch].iter().sum::<f64>() * send);
-            let level = self.fades.get(t, |f| f.verb) * r.wet;
+            let level = self.fades.get(t, |f| f.verb) * r.wet * return_gain;
             for (c, x) in o[..ch].iter_mut().enumerate() {
                 *x += level * if c % 2 == 0 { l } else { rr };
             }
@@ -2423,6 +2481,47 @@ mod tests {
         let kept = |x: &[f32]| rms(&mix(&swapped, x, &zeros)[28800..43200]) / rms(&mix(&unswapped, x, &zeros)[28800..43200]);
         assert!(kept(&bass) < 0.05, "{} of the outgoing bass repeated", kept(&bass));
         assert!(kept(&sine(1_000.0, 96000)) > 0.9, "{} of the outgoing mids repeated", kept(&sine(1_000.0, 96000)));
+    }
+
+    #[test]
+    fn one_hit_bounces_in_stereo_and_folds_back_to_the_mono_echo() {
+        let mut p = outgoing_only(1500);
+        p.echo = echo(Some(Window { start_ms: 0, end_ms: 150 }), None, None);
+        let delay = p.echo.unwrap().delay_ms as usize * 48;
+        let x = burst(sine(1_000.0, 72_000), 100);
+        let mono = mix(&p, &x, &vec![0.0; x.len()]);
+        let mut stereo: Vec<_> = x.iter().flat_map(|&v| [v, v]).collect();
+        let mut m = Mixer::new(RATE as u32, 2);
+        m.configure(&p);
+        for block in stereo.chunks_mut(254) {
+            m.process(block, &[0.0; 254]);
+        }
+        let frames = stereo.as_chunks::<2>().0;
+        for (frame, sample) in frames.iter().zip(mono) {
+            assert!((0.5 * (frame[0] + frame[1]) - sample).abs() < 1e-6);
+        }
+        for (k, side) in [(1, 0), (2, 1)] {
+            let tap = &frames[k * delay..k * delay + 4800];
+            let peak = |c: usize| tap.iter().map(|f| f[c].abs()).fold(0.0, f32::max);
+            assert!(peak(side) > 2.0 * peak(1 - side));
+        }
+    }
+
+    #[test]
+    fn a_reverb_makes_room_for_the_new_song_then_recovers_between_phrases() {
+        let mut p = outgoing_only(3000);
+        (p.in_fade_start_ms, p.in_fade_end_ms) = (0, 0);
+        p.reverb = reverb(Window { start_ms: 0, end_ms: 300 }, 4.0);
+        let x = burst(sine(900.0, 144_000), 300);
+        let mut incoming = vec![0.0; x.len()];
+        incoming[24_000..48_000].copy_from_slice(&sine(330.0, 24_000));
+        let tail = mix(&p, &x, &vec![0.0; x.len()]);
+        let dry = mix(&p, &vec![0.0; x.len()], &incoming);
+        let wet: Vec<_> = mix(&p, &x, &incoming).iter().zip(dry).map(|(a, b)| a - b).collect();
+        let ratio = |a: usize, b: usize| rms(&wet[a..b]) / rms(&tail[a..b]);
+        assert!((ratio(16_000, 24_000) - 1.0).abs() < 0.001);
+        assert!(ratio(30_000, 48_000) < 0.8);
+        assert!(ratio(78_000, 90_000) > 0.98);
     }
 
     fn reverb(send: Window, decay_s: f32) -> Option<Reverb> {
