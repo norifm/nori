@@ -392,16 +392,19 @@ impl Draw {
                 let v = t.create_view(&Default::default());
                 *own.texture.borrow_mut() = Some((t, v));
             }
-            if fresh || layer.dirty.get() {
-                layer.dirty.set(false);
-                if role == Role::Page {
-                    self.glass.blurred = None;
-                }
+            let asked = layer.dirty.replace(false) || fresh;
+            if paints(asked, &layer.window) {
+                let mut drew = true;
                 if let Some((t, _)) = own.texture.borrow().as_ref() {
                     prepare_layer(&gpu, t, fresh);
-                    if let Err(e) = own.renderer.render_to_texture_kept(t, !fresh) {
-                        nori_core::alog::info(&format!("a layer was not drawn: {e}"));
+                    match own.renderer.render_to_texture_kept(t, !fresh) {
+                        Ok(share) => drew = share > 0.0,
+                        Err(e) => nori_core::alog::info(&format!("a layer was not drawn: {e}")),
                     }
+                }
+                // Painted only as it animates, the page keeps its blur unless something on it changed.
+                if role == Role::Page && (asked || drew) {
+                    self.glass.blurred = None;
                 }
             }
         }

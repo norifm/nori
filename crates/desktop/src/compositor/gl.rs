@@ -714,17 +714,20 @@ impl Draw {
             if fresh {
                 *own.texture.borrow_mut() = Some(Texture::new(native.clone(), context, size)?);
             }
-            if fresh || layer.dirty.get() {
-                layer.dirty.set(false);
-                if role == Role::Page {
-                    self.blurred = None;
-                }
+            let asked = layer.dirty.replace(false) || fresh;
+            if paints(asked, &layer.window) {
                 let mut texture = own.texture.borrow_mut();
+                let mut drew = true;
                 if let Some(texture) = texture.as_mut() {
                     context.reset(None);
-                    own.renderer
+                    let damage = own.renderer
                         .render_to_surface(texture.surface.as_mut().unwrap(), context, !fresh)
                         .map_err(|e| e.to_string())?;
+                    drew = damage.is_none_or(|d| d.iter().next().is_some());
+                }
+                // Painted only as it animates, the page keeps its blur unless something on it changed.
+                if role == Role::Page && (asked || drew) {
+                    self.blurred = None;
                 }
             }
         }
@@ -1819,5 +1822,150 @@ mod tests {
                 }
             })
             .unwrap();
+    }
+
+
+    /// A layer that, as the compositor, is drawn only once its window asks for it.
+    struct RedrawLayer {
+        window: slint::Window,
+        renderer: SkiaRenderer,
+        size: Cell<PhysicalSize>,
+        asked: Cell<bool>,
+    }
+
+    impl WindowAdapter for RedrawLayer {
+        fn window(&self) -> &slint::Window {
+            &self.window
+        }
+        fn renderer(&self) -> &dyn slint::platform::Renderer {
+            &self.renderer
+        }
+        fn size(&self) -> PhysicalSize {
+            self.size.get()
+        }
+        fn request_redraw(&self) {
+            self.asked.set(true);
+        }
+    }
+
+    struct RedrawPlatform {
+        gpu: Rc<Gpu>,
+        layer: Rc<RefCell<Option<Rc<RedrawLayer>>>>,
+        clock: Rc<Cell<Duration>>,
+    }
+
+    impl slint::platform::Platform for RedrawPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            let layer = Rc::new_cyclic(|me: &Weak<RedrawLayer>| RedrawLayer {
+                window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>),
+                renderer: self.gpu.layer().unwrap().renderer,
+                size: Cell::new(PhysicalSize::new(1280, 820)),
+                asked: Cell::new(true),
+            });
+            *self.layer.borrow_mut() = Some(layer.clone());
+            Ok(layer)
+        }
+        fn duration_since_start(&self) -> Duration {
+            self.clock.get()
+        }
+    }
+
+    /// A swipe's glide on the queue redraws it on every frame, and leaves it drawn where it stopped. The queue's
+    /// rows have a `z`, and Slint draws such a ListView without its window asking to be drawn again as it
+    /// glides: the compositor painted only layers that asked, so the queue stood still until the next touch,
+    /// then jumped to where the glide had got.
+    #[test]
+    #[ignore = "requires X11 and OpenGL; run with --ignored"]
+    #[allow(deprecated)]
+    fn a_queue_glide_redraws_every_frame() {
+        use i_slint_core::input::TouchPhase::{Ended, Moved, Started};
+        use slint::ComponentHandle;
+        use winit::platform::x11::{EventLoopBuilderExtX11, WindowAttributesExtX11};
+        let event_loop = EventLoop::<Wake>::with_user_event().with_x11().with_any_thread(true).build().unwrap();
+        let size = PhysicalSize::new(1280, 820);
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    window_attributes(
+                        &event_loop,
+                        WindowAttributes::default()
+                            .with_override_redirect(true)
+                            .with_position(winit::dpi::PhysicalPosition::new(-4096, -4096))
+                            .with_inner_size(winit::dpi::PhysicalSize::new(size.width, size.height)),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+        );
+        let gpu = Rc::new(Gpu::new().unwrap());
+        let proxy = event_loop.create_proxy();
+        let draw = Draw::new(&gpu, window.clone(), &proxy).unwrap();
+        let made = Rc::new(RefCell::new(None));
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(RedrawPlatform { gpu: gpu.clone(), layer: made.clone(), clock: clock.clone() })).unwrap();
+        let ui = crate::app::tests::window();
+        let layer = made.borrow().clone().unwrap();
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_inspector(crate::Panel::Queue);
+        let row = |i: i32| crate::SongRow { title: format!("Song {i}").into(), artist: "Artist".into(), album: "Album".into(), index: i, playing: i == 0, ..Default::default() };
+        ui.set_queue(slint::ModelRc::new(slint::VecModel::from((0..1_000).map(row).collect::<Vec<_>>())));
+        ui.set_queue_playing(0);
+        ui.show().unwrap();
+        layer.window.dispatch_event(WindowEvent::Resized { size: LogicalSize::new(size.width as f32, size.height as f32) });
+        let native = draw.native.clone();
+        native
+            .surface
+            .with_context(&mut |context| {
+                let mut texture = Texture::new(native.clone(), context, size).unwrap();
+                // A frame as the compositor draws it: the layer when it [`paints`], over what it drew before.
+                let mut frame = |retained: bool| {
+                    clock.set(clock.get() + Duration::from_millis(16));
+                    slint::platform::update_timers_and_animations();
+                    let painted = paints(layer.asked.replace(false), &layer.window);
+                    if painted {
+                        context.reset(None);
+                        layer.renderer.render_to_surface(texture.surface.as_mut().unwrap(), context, retained).unwrap();
+                    }
+                    painted
+                };
+                for _ in 0..30 {
+                    frame(false);
+                }
+                let at = i_slint_core::lengths::logical_point_from_api(slint::LogicalPosition::new(1100.0, 400.0));
+                let wheel = |dy: f32, phase| {
+                    layer.window.dispatch_event(WindowEvent::internal(i_slint_core::input::BackendMouseEvent::Wheel {
+                        position: at,
+                        delta_x: 0.0,
+                        delta_y: dy,
+                        phase,
+                        event_time: Some(i_slint_core::animations::current_tick()),
+                    }))
+                };
+                wheel(0.0, Started);
+                for _ in 0..6 {
+                    frame(true);
+                    wheel(-60.0, Moved);
+                }
+                frame(true);
+                wheel(0.0, Ended);
+                let mut glide = 0;
+                while layer.window.has_active_animations() {
+                    glide += 1;
+                    assert!(frame(true), "frame {glide} of the glide was not redrawn");
+                    assert!(glide < 600, "the glide never stops");
+                }
+                assert!(glide > 30, "a swipe glides on: {glide} frames");
+                for _ in 0..10 {
+                    frame(true);
+                }
+                let kept = read(&mut texture, size);
+                let mut fresh = Texture::new(native.clone(), context, size).unwrap();
+                context.reset(None);
+                layer.renderer.render_to_surface(fresh.surface.as_mut().unwrap(), context, false).unwrap();
+                assert!(kept == read(&mut fresh, size), "the queue is drawn where the glide stopped");
+            })
+            .unwrap();
+        ui.hide().unwrap();
     }
 }

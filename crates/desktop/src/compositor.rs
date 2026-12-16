@@ -1305,6 +1305,14 @@ impl Runner {
     }
 }
 
+/// Whether a layer is painted this frame: when its window asked, and on every frame it animates, as Slint's
+/// own backends redraw an animating window whether or not it asked. A window can animate without asking: the
+/// queue's rows, a ListView's with a `z` binding, asked for nothing while a swipe's glide moved them, and the
+/// queue stood still on screen until the next touch.
+fn paints(asked: bool, window: &slint::Window) -> bool {
+    asked || window.has_active_animations()
+}
+
 /// How far a wheel notch scrolls a window `height` logical pixels high: GTK's step on Linux, the page to
 /// the power 2/3 (about 90 for a window 850 high), so nori moves as the desktop's other apps do; 60 elsewhere.
 fn notch_step(height: f32) -> f32 {

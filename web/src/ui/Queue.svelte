@@ -70,9 +70,30 @@
     });
     return out;
   });
-  /** Rows glide to their new places, except while a dropped row lands where it was drawn already. */
-  const moved = (node: Element, places: { from: DOMRect; to: DOMRect }) =>
-    flip(node, places, { duration: still() || node.closest(".landing") ? 0 : GLIDE_MS, easing: cubicOut });
+  /** More rows than this coming or going at once (a clear, its undo, another queue) draw the list anew,
+   * as a new play order does: a row that leaves is measured and pinned for the others to glide past it,
+   * and the browser lays out the whole list for each, so clearing 10,000 songs froze the page for minutes. */
+  const MANY = 50;
+  let drawn = new Set<string>();
+  let redrawn = 0;
+  const whole = $derived.by(() => {
+    const keys = new Set(items.map((item) => item.key));
+    let changed = 0;
+    for (const k of keys) if (!drawn.has(k)) changed++;
+    for (const k of drawn) if (!keys.has(k)) changed++;
+    if (changed > MANY) redrawn++;
+    drawn = keys;
+    return redrawn;
+  });
+  /** Rows glide to their new places, except while a dropped row lands where it was drawn already, and rows
+   * nowhere near sight, which move at once: each glide starts a row at a time, and the browser lays out the
+   * whole list again for each, so taking one song out of 10,000 froze the page for most of a minute. */
+  const moved = (node: Element, places: { from: DOMRect; to: DOMRect }) => {
+    const seen = list?.getBoundingClientRect();
+    const near = (r: DOMRect) => !!seen && r.bottom > seen.top - seen.height && r.top < seen.bottom + seen.height;
+    if (still() || node.closest(".landing") || !(near(places.from) || near(places.to))) return { duration: 0 };
+    return flip(node, places, { duration: GLIDE_MS, easing: cubicOut });
+  };
   // The song heard is the list's first row, what played above it: when the list opens, and when the next
   // song takes over while the list rests on the one before. Scrolled somewhere else, it stays where it
   // was put; a song clicked in it is followed wherever the list was.
@@ -143,8 +164,9 @@
   </div>
 {/if}
 <ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
-  <!-- A new play order replaces the rows in place, without a move animation for every song. -->
-  {#key shuffled}
+  <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
+       for every song. -->
+  {#key shuffled}{#key whole}
     {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
       {@const q = item.q}
       {@const at = item.at}
@@ -186,7 +208,7 @@
     {:else}
       <li class="none">{W.nothingPlaying}</li>
     {/each}
-  {/key}
+  {/key}{/key}
 </ol>
 {#if ui.undo}
   <!-- What was just taken out, while the core still puts it back. -->

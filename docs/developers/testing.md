@@ -562,9 +562,11 @@ The rendering tests need a GPU:
 ```sh
 cargo test -p nori-desktop compositor::tests:: -- --nocapture                         # macOS, Metal
 DISPLAY=:0 cargo test -p nori-desktop layers_resize_without_losing_pixels_or_blur -- --ignored  # Linux
+DISPLAY=:0 cargo test -p nori-desktop a_queue_glide_redraws_every_frame -- --ignored          # Linux
 ```
 
-On Linux, run it on the native driver, because VirtualGL can leave enlarged regions empty.
+On Linux, run each by name, because winit allows one event loop per process. Run them on the
+native driver, because VirtualGL can leave enlarged regions empty.
 
 Run the desktop window checks on Linux with Xvfb, xdotool, Sway, swaymsg, swaybar with tray
 support, busctl, dbus-run-session and Python 3 installed. On Ubuntu, install

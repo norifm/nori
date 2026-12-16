@@ -978,14 +978,14 @@ class PlaybackService : MediaLibraryService() {
         }
         /** Everything after the song playing in play order leaves (the core's `playlist_clear_upcoming`), and the player's same songs. */
         fun clearUpcoming() {
-            for (i in nori.session.playlistClearUpcoming()) super.removeMediaItem(i.toInt())
+            player.removeAll(nori.session.playlistClearUpcoming().map { it.toInt() })
         }
 
         /** The undo of the last removal: its songs back where they were (the core's `playlist_restore_all`). */
         fun restoreAll() {
             val back = nori.session.playlistRestoreAll()
             if (back.isEmpty()) return
-            for ((b, item) in back.zip(items(back.map { it.song }))) super.addMediaItem(b.at.toInt(), item)
+            player.putBack(back.map { it.at.toInt() }.zip(items(back.map { it.song })))
             if (playbackState == Player.STATE_IDLE) prepare()
         }
 
