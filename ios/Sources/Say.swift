@@ -723,8 +723,14 @@ enum Say {
     static func statsChoice(_ name: String) -> String {
         ["Week": L("Week"), "Month": L("Month"), "Year": L("Year"), "AllTime": L("All time"), "Device": L("This device"), "ServerAccount": L("All devices")][name] ?? name
     }
-    /// Under the play count: the time listened; the server knows none.
-    static func statsHeadline(server: Bool, ms: Int) -> String { server ? L("plays on your server account") : LF("plays · %@ listened", Fmt.clock(ms: ms)) }
+    static func statsPlays(_ n: Int) -> String {
+        let count = NumberFormatter()
+        count.locale = Locale(identifier: lang)
+        count.numberStyle = .decimal
+        let formatted = count.string(from: NSNumber(value: n)) ?? String(n)
+        return LP("stats_plays", n, "%d play", "%d plays").replacingOccurrences(of: String(n), with: formatted)
+    }
+    static func statsTime(_ ms: Int) -> String { L("%1$s listened").replacingOccurrences(of: "%1$s", with: Fmt.clock(ms: ms)) }
     /// What the server account's figures are, or why they are missing or old (the core's `ServerHistory`).
     static func statsServerNote(_ h: String?) -> String {
         switch h {
@@ -733,15 +739,23 @@ enum Say {
         default: return L("Navidrome counts plays from when it was updated to 0.59, without skips or time listened.")
         }
     }
-    /// "Most around 21:00, mostly on Fridays".
-    static func statsHabit(hour: Int, weekday: Int?) -> String {
+    static func statsHour(_ hour: Int) -> String { LF("Most around %lld:00", hour) }
+    static func statsDay(_ weekday: Int?) -> String? {
         let days = [L("Mondays"), L("Tuesdays"), L("Wednesdays"), L("Thursdays"), L("Fridays"), L("Saturdays"), L("Sundays")]
-        guard let d = weekday, days.indices.contains(d) else { return LF("Most around %lld:00", hour) }
-        return LF("Most around %lld:00, mostly on %@", hour, days[d])
+        guard let d = weekday, days.indices.contains(d) else { return nil }
+        return L("Most plays on %1$s").replacingOccurrences(of: "%1$s", with: days[d])
     }
     /// What a number of the listening stats counts, by the core's `StatKind`.
-    static func statKind(_ kind: String) -> String {
-        ["Songs": L("songs"), "Artists": L("artists"), "Albums": L("albums"), "Skips": L("skips"), "ActiveDays": L("active days"), "DayStreak": L("day streak")][kind] ?? kind
+    static func statsCount(_ kind: String, _ n: Int) -> String {
+        switch kind {
+        case "Songs": return songs(n)
+        case "Artists": return LP("stat_artists", n, "%d artist", "%d artists")
+        case "Albums": return albums(n)
+        case "Skips": return LP("stat_skips", n, "%d skip", "%d skips")
+        case "ActiveDays": return LP("stat_active_days", n, "%d active day", "%d active days")
+        case "DayStreak": return LP("stat_day_streak", n, "%d-day streak", "%d-day streak")
+        default: return "\(n) \(kind)"
+        }
     }
 
     // The queue, from Android's strings.xml.

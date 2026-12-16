@@ -531,7 +531,7 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>other</key>
-      <string>播放 %s 次</string>
+      <string>播放 %d 次</string>
     </dict>
   </dict>
   <key>stop_all_text</key>

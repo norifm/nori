@@ -753,13 +753,13 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%s odtworzenie</string>
+      <string>%d odtworzenie</string>
       <key>few</key>
-      <string>%s odtworzenia</string>
+      <string>%d odtworzenia</string>
       <key>many</key>
-      <string>%s odtworzeń</string>
+      <string>%d odtworzeń</string>
       <key>other</key>
-      <string>%s odtworzenia</string>
+      <string>%d odtworzenia</string>
     </dict>
   </dict>
   <key>stop_all_text</key>

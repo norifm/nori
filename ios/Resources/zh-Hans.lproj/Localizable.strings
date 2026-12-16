@@ -3,6 +3,7 @@
 "  %@ dB" = "  %@ dB";
 "%.1f kHz" = "%.1f kHz";
 "%1$@ Some of it was lost: %2$@." = "%1$@部分数据已丢失：%2$@。";
+"%1$s listened" = "已听 %1$s";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@需要 %@，耗电较多，最好在充电时进行。否则会在播放时逐首分析。";
 "%@ didn't answer in time." = "%@ 未及时响应。";
@@ -307,10 +308,10 @@
 "Monthly support" = "每月支持";
 "More" = "更多";
 "Most around %lld:00" = "最常在 %lld:00 左右";
-"Most around %lld:00, mostly on %@" = "最常在 %lld:00 左右，多在%@";
 "Most played" = "最常播放";
 "Most played albums" = "最常播放的专辑";
 "Most played songs" = "最常播放的歌曲";
+"Most plays on %1$s" = "%1$s听歌最多";
 "Move down" = "下移";
 "Move to group" = "移到群组";
 "Move up" = "上移";
@@ -640,13 +641,9 @@
 "about %lld h" = "约 %lld 小时";
 "about %lld h %lld min" = "约 %lld 小时 %lld 分钟";
 "about %lld min" = "约 %lld 分钟";
-"active days" = "活跃天数";
 "album %@ dB" = "专辑 %@ dB";
-"albums" = "专辑";
-"artists" = "艺人";
 "can’t reach it" = "无法连接";
 "changes not yet sent" = "尚未发送的更改";
-"day streak" = "连续天数";
 "device" = "设备";
 "disc %lld" = "碟 %lld";
 "downloads" = "下载";
@@ -666,13 +663,9 @@
 "peak %@" = "峰值 %@";
 "play history" = "播放历史";
 "playlists" = "歌单";
-"plays on your server account" = "次播放（服务器账户）";
-"plays · %@ listened" = "次播放 · 收听 %@";
 "recent searches" = "最近搜索";
 "settings" = "设置";
-"skips" = "跳过";
 "slope" = "斜率";
-"songs" = "歌曲";
 "songs excluded from mixes" = "从合辑中排除的歌曲";
 "sound profiles" = "音效配置";
 "the other device" = "另一台设备";

@@ -3,6 +3,7 @@
 "  %@ dB" = "  %@ dB";
 "%.1f kHz" = "%.1f kHz";
 "%1$@ Some of it was lost: %2$@." = "%1$@ Część utracono: %2$@.";
+"%1$s listened" = "%1$s słuchania";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@ Zajmie to %@ i zużywa dużo baterii, więc najlepiej podczas ładowania. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.";
 "%@ didn't answer in time." = "%@ nie odpowiedziało na czas.";
@@ -307,10 +308,10 @@
 "Monthly support" = "Wsparcie miesięczne";
 "More" = "Więcej";
 "Most around %lld:00" = "Najczęściej około %lld:00";
-"Most around %lld:00, mostly on %@" = "Najczęściej około %lld:00, głównie %@";
 "Most played" = "Najczęściej grane";
 "Most played albums" = "Najczęściej grane albumy";
 "Most played songs" = "Najczęściej grane utwory";
+"Most plays on %1$s" = "Najwięcej słuchasz %1$s";
 "Move down" = "W dół";
 "Move to group" = "Przenieś do grupy";
 "Move up" = "W górę";
@@ -640,13 +641,9 @@
 "about %lld h" = "około %lld godz.";
 "about %lld h %lld min" = "około %lld godz. %lld min";
 "about %lld min" = "około %lld min";
-"active days" = "aktywne dni";
 "album %@ dB" = "album %@ dB";
-"albums" = "albumy";
-"artists" = "wykonawcy";
 "can’t reach it" = "brak połączenia";
 "changes not yet sent" = "jeszcze niewysłane zmiany";
-"day streak" = "dni z rzędu";
 "device" = "urządzenie";
 "disc %lld" = "płyta %lld";
 "downloads" = "pobrane";
@@ -666,13 +663,9 @@
 "peak %@" = "szczyt %@";
 "play history" = "historia odtwarzania";
 "playlists" = "playlisty";
-"plays on your server account" = "odtworzeń na koncie serwera";
-"plays · %@ listened" = "odtworzeń · %@ słuchania";
 "recent searches" = "ostatnie wyszukiwania";
 "settings" = "ustawienia";
-"skips" = "pominięcia";
 "slope" = "nachylenie";
-"songs" = "utwory";
 "songs excluded from mixes" = "utwory wykluczone z miksów";
 "sound profiles" = "profile dźwięku";
 "the other device" = "drugie urządzenie";

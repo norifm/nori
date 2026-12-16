@@ -605,9 +605,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%s reproducción</string>
+      <string>%d reproducción</string>
       <key>other</key>
-      <string>%s reproducciones</string>
+      <string>%d reproducciones</string>
     </dict>
   </dict>
   <key>stop_all_text</key>

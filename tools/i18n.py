@@ -555,7 +555,9 @@ def render_ios_stringsdict(loc: dict) -> str:
         ]
         for qty in ("one", "few", "many", "other"):
             if qty in forms:
-                val = forms[qty].replace("{n}", "%d")
+                # Apple's plural selector passes the count as an integer, even when
+                # Android supplies an already formatted number for the same key.
+                val = forms[qty].replace("{n}", "%d").replace("%s", "%d")
                 lines.append(f"      <key>{qty}</key>")
                 lines.append(f"      <string>{plist_escape(val)}</string>")
         lines += ["    </dict>", "  </dict>"]

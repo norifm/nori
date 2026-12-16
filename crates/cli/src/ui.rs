@@ -971,25 +971,28 @@ fn filter_line(f: &mut Frame, r: Rect, filter: &crate::app::Filter, t: &Theme) {
 /// the library's sections), then the plays and what else they count, the listening day as 24 bars and when
 /// it peaks, and the top lists, two across where the window is wide. All under the choices scrolls.
 fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
-    use nori_core::browse::{StatsPeriod, StatsSource};
+    use nori_core::browse::{StatKind, StatsPeriod, StatsSource};
     let body = heading(f, area, View::Stats.name(), "", t);
     let App { stats: st, hits, .. } = app;
-    // The choices, one line.
+    // Keep every period reachable when translated choices need a second line.
+    let mut row = 0;
     let mut x = body.x;
     let chosen = |on: bool| if on { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
     let sources = StatsSource::ALL.iter().enumerate().map(|(i, s)| (crate::text::stats_source(*s), *s == st.source, Button::StatsSource(i as u8)));
     let periods = StatsPeriod::ALL.iter().enumerate().map(|(i, p)| (crate::text::stats_period(*p), *p == st.period, Button::StatsPeriod(i as u8)));
     for (k, (name, on, b)) in sources.chain(periods).enumerate() {
         let w = name.width() as u16;
-        if x + w > body.x + body.width {
-            break;
+        if x != body.x && x + w > body.x + body.width {
+            row += 1;
+            x = body.x;
         }
-        let r = Rect { x, width: w, ..row_of(body, 0) };
+        if row >= body.height { break; }
+        let r = Rect { x, width: w.min(body.width), ..row_of(body, row) };
         put(f, Paragraph::new(Span::styled(name, chosen(on))), r);
         hits.push((r, Hit::Button(b)));
         x += w + if k == StatsSource::ALL.len() - 1 { 6 } else { 3 };
     }
-    let body = below(body, 2);
+    let body = below(body, row + 2);
     let page = match &st.page {
         Load::Ready(p) => p,
         Load::Failed(e) => return failed(f, body, t, e),
@@ -997,24 +1000,47 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     };
     let w = body.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(Line::from(vec![Span::styled(page.stats.plays.to_string(), bold().fg(t.ink)), Span::styled(format!(" {}", crate::text::stats_headline(page)), t.dim())]));
-    let mut tiles: Vec<Span<'static>> = Vec::new();
-    for (i, tile) in page.tiles.iter().enumerate() {
-        if i > 0 {
-            tiles.push(Span::styled("  ·  ", t.dim()));
-        }
-        tiles.push(Span::styled(tile.value.to_string(), Style::default().fg(t.ink)));
-        tiles.push(Span::styled(format!(" {}", crate::text::stat_kind(tile.kind)), t.dim()));
+    let mut headline = vec![Span::styled(crate::text::stats_plays(page.stats.plays), bold().fg(t.ink))];
+    if page.source == StatsSource::Device {
+        headline.push(Span::styled(format!(" · {}", crate::text::stats_time(page.stats.listened_ms)), t.dim()));
     }
-    lines.push(Line::from(tiles));
+    lines.push(Line::from(headline));
+    let mut music = Vec::new();
+    let mut activity = Vec::new();
+    for tile in &page.tiles {
+        let group = match tile.kind {
+            StatKind::Songs | StatKind::Artists | StatKind::Albums => &mut music,
+            StatKind::Skips | StatKind::ActiveDays | StatKind::DayStreak => &mut activity,
+        };
+        group.push(crate::text::stats_count(tile));
+    }
+    let details = |parts: &[String]| {
+        let mut rows = Vec::<String>::new();
+        for part in parts {
+            match rows.last_mut() {
+                Some(row) if row.width() + 5 + part.width() <= w => {
+                    row.push_str("  ·  ");
+                    row.push_str(part);
+                }
+                _ => rows.extend(wrapped(part, w)),
+            }
+        }
+        rows.into_iter().map(|l| Line::from(Span::styled(l, t.dim()))).collect::<Vec<_>>()
+    };
+    lines.extend(details(&music));
     if page.source == StatsSource::ServerAccount {
         lines.extend(wrapped(crate::text::stats_server_note(st.server), w).into_iter().map(|l| Line::from(Span::styled(l, t.dim()))));
     }
+    let mut day = Vec::new();
     if let Some(habit) = crate::text::stats_habit(page) {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(crate::text::when_you_listen(), bold().fg(t.ink))));
-        lines.extend(hour_bars(&page.hours, w, t));
-        lines.push(Line::from(Span::styled(habit, t.dim())));
+        day.push(Line::from(""));
+        day.push(Line::from(Span::styled(crate::text::when_you_listen(), bold().fg(t.ink))));
+        day.extend(hour_bars(&page.hours, w, t));
+        day.extend(wrapped(&habit, w).into_iter().map(|l| Line::from(Span::styled(l, t.dim()))));
+    }
+    day.extend(details(&activity));
+    if w >= 90 || page.stats.top_songs.is_empty() {
+        lines.append(&mut day);
     }
     let st_ = &page.stats;
     let server = page.source == StatsSource::ServerAccount;
@@ -1039,6 +1065,7 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }
             lines.push(Line::from(spans));
         }
+        lines.append(&mut day);
     }
     st.room = lines.len().saturating_sub(body.height as usize) + 1;
     st.sel.at = st.sel.at.min(st.room - 1);

@@ -3846,13 +3846,9 @@ component LineList inherits Remembered {
     }
 }
 
-// A section's heading, as Android's: Inter, and with `more` a quiet arrow at the row's end; the whole heading
-// then opens the section in full.
-// A genre's tile in the search's browse, as Android's: its name in Literata on the surface with its songs
-// counted, and a cover of its songs at the end running into the paper.
+// Let the edge of a sleeve peek in without moving the label.
 component GenreTile inherits Rectangle {
     in property <Card> card;
-    in property <float> softness;
     in property <image> picture;
     callback open;
     height: 80px;
@@ -3862,19 +3858,17 @@ component GenreTile inherits Rectangle {
     background: self.paper;
     animate paper { duration: Motion.reduced ? 0ms : Motion.fade-in; }
     if root.picture.width > 0: Art {
-        x: 0px;
-        y: 0px;
-        width: parent.height;
-        height: parent.height;
+        x: parent.width - self.width + 12px;
+        y: parent.height - self.height + 8px;
+        width: 56px;
+        height: self.width;
+        border-radius: 8px;
         source: root.picture;
-        border-radius: 0px;
-        softness: root.softness;
-        feather-end: true;
-        feather-color: root.paper;
+        transform-rotation: 10deg;
     }
     VerticalLayout {
-        x: root.picture.width > 0 ? parent.height + 4px : 14px;
-        width: parent.width - self.x - 14px;
+        x: 14px;
+        width: parent.width - self.x - (root.picture.width > 0 ? 52px : 14px);
         alignment: center;
         Text {
             text: root.card.title;
@@ -10048,16 +10042,7 @@ component ListeningTotals inherits HorizontalLayout {
     in property <ListeningSummary> summary;
     in property <int> rev;
     pure callback art(string, int, int) -> image;
-    spacing: 8px;
-    if root.summary.covers.length > 0: Art {
-        width: min(174px, root.width * 0.37);
-        height: self.width;
-        border-radius: 14px;
-        feather-end: true;
-        feather-color: Theme.ground;
-        softness: Feather.softness(root.summary.covers[0], 0, root.rev);
-        source: root.art(root.summary.covers[0], 0, root.rev);
-    }
+    spacing: 16px;
     VerticalLayout {
         horizontal-stretch: 1;
         alignment: center;
@@ -10082,6 +10067,27 @@ component ListeningTotals inherits HorizontalLayout {
             color: Theme.dim;
             font-size: 15px;
             wrap: word-wrap;
+        }
+    }
+    if root.summary.covers.length > 0: stack := Rectangle {
+        property <length> side: min(154px, root.width * 0.28);
+        property <length> step: self.side * 0.21;
+        width: self.side * 1.16 + self.step * (root.summary.covers.length - 1);
+        min-height: self.side * 1.16;
+        for i in root.summary.covers.length: Rectangle {
+            property <int> place: root.summary.covers.length - 1 - i;
+            x: stack.side * 0.08 + self.place * stack.step;
+            y: (stack.height - self.height) / 2;
+            width: stack.side;
+            height: self.width;
+            transform-rotation: (self.place - (root.summary.covers.length - 1) / 2) * 11deg;
+            border-radius: 14px;
+            background: Theme.ground;
+            Art {
+                width: parent.width - 4px;
+                height: self.width;
+                source: root.art(root.summary.covers[parent.place], 0, root.rev);
+            }
         }
     }
 }
@@ -12637,7 +12643,6 @@ export component AppWindow inherits Window {
                                                         y: floor(i / tiles.columns) * (80px + tiles.gap);
                                                         width: tiles.tile-w;
                                                         card: g;
-                                                        softness: Feather.softness(g.art, 0, root.covers-rev);
                                                         picture: root.art(g.art, 0, root.covers-rev);
                                                         open => { root.open-genre(g.id); }
                                                     }

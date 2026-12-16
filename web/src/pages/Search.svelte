@@ -113,7 +113,7 @@
       <div class="genres">
         {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}
           <a class="genre" href={href("genre", g.name)}>
-            {#if g.cover}<span class="art" use:feather><Cover src={g.cover} radius="0" /></span>{/if}
+            {#if g.cover}<span class="art"><Cover src={g.cover} /></span>{/if}
             <span class="words"><span class="name">{g.name}</span><span class="sub clip">{W.songCount(g.songCount)}</span></span>
           </a>
         {/each}
@@ -511,41 +511,34 @@
     .genres {
       grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
     }
-    .genre .art {
-      max-width: 38%;
-    }
   }
   .genre {
     position: relative;
     display: flex;
     align-items: center;
-    height: 72px;
+    min-height: 80px;
     border-radius: var(--r-tile);
     overflow: hidden;
     background: var(--surface);
-    padding-right: 12px;
+    padding: var(--gap-tight) 14px;
   }
   .genre:hover {
     background: color-mix(in srgb, var(--ink) 5%, var(--surface));
   }
   .genre .art {
-    flex: none;
-    width: 72px;
-    height: 72px;
-    mask-image: var(--art-fade);
-  }
-  .genre .art :global(.cover) {
-    height: 100%;
+    position: absolute;
+    width: 56px;
+    right: -12px;
+    bottom: -8px;
+    transform: rotate(10deg);
   }
   .genre .words {
-    position: relative;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding-left: 14px;
   }
-  .art + .words {
-    padding-left: 4px;
+  .genre .art + .words {
+    padding-right: 38px;
   }
   .genre .name {
     display: -webkit-box;

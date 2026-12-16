@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -439,8 +441,9 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
             val (music, activity) = remember(page) {
                 page.tiles.partition { it.kind == StatKind.SONGS || it.kind == StatKind.ARTISTS || it.kind == StatKind.ALBUMS }
             }
-            val cover = remember(page) {
-                st.topSongs.firstNotNullOfOrNull { vm.cover(it.song.coverArt, CoverSize.CARD) }
+            val covers = remember(page) {
+                st.topSongs.asSequence().mapNotNull { it.song.coverArt?.takeIf(String::isNotBlank) }
+                    .distinct().mapNotNull { vm.cover(it, CoverSize.CARD) }.take(3).toList()
             }
             val scheme = MaterialTheme.colorScheme
             val words = say
@@ -449,20 +452,16 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.section),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Space.row),
                 ) {
-                    if (cover != null) BoxWithConstraints(Modifier.weight(0.42f, fill = false)) {
-                        val side = minOf(maxWidth, 156.dp)
-                        Box(Modifier.size(side).clip(CardShape)) { BlendedCover(cover, side, scheme.background) }
-                    }
-                    Column(Modifier.weight(0.58f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             plays, style = titled(MaterialTheme.typography.headlineMedium),
                             autoSize = TextAutoSize.StepBased(20.sp, 30.sp), maxLines = 2,
                         )
                         if (!fromServer) Text(say.statsTime(page), style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(2.dp))
-                        if (cover == null) {
+                        if (covers.isEmpty()) {
                             Text(
                                 music.joinToString("  ·  ") { words.statsCount(it) },
                                 style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
@@ -471,6 +470,7 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
                             Text(say.statsCount(it), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
                         }
                     }
+                    if (covers.isNotEmpty()) Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { TopCovers(covers) }
                 }
                 Hairline(startIndent = Space.gutter, endIndent = Space.gutter)
                 Rankings(say.topSongs, st.topSongs) { t -> Rank(t.song.title, t.song.artist, t.plays, vm.cover(t.song.coverArt, CoverSize.ROW)) }
@@ -514,6 +514,25 @@ private fun ServerNote(note: String) {
         note, Modifier.padding(horizontal = Space.gutter).padding(top = Space.row),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/** Keep the most-played sleeve in front, with an edge of page showing between covers. */
+@Composable
+private fun TopCovers(urls: List<String>) {
+    val paper = MaterialTheme.colorScheme.background
+    BoxWithConstraints(Modifier.widthIn(max = 172.dp).fillMaxWidth()) {
+        val step = maxWidth * 0.13f
+        val side = maxWidth - step * urls.lastIndex - Space.tight * 2
+        Box(Modifier.fillMaxWidth().height(side + Space.section), contentAlignment = Alignment.CenterStart) {
+            for (i in urls.indices.reversed()) {
+                val tilt = (i - urls.lastIndex / 2f) * 11f
+                Box(Modifier.padding(start = Space.tight + step * i).graphicsLayer { rotationZ = tilt }
+                    .border(2.dp, paper, CardShape)) {
+                    Cover(urls[i], side, radius = Radius.card)
+                }
+            }
+        }
+    }
 }
 
 private val HOUR_TICKS = listOf(0, 6, 12, 18, 23)

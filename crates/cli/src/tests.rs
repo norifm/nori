@@ -5542,12 +5542,16 @@ fn history_opens_the_listening_stats() {
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::Device, sync: false }, Ok(Data::Stats(Box::new(stats_page(StatsSource::Device)), None))));
     let s = draw(&mut a, 120, 40);
     dump("stats", &s);
-    for want in ["Listening", "1284 plays · 77:38:00 listened", "211 skips", "When you listen", "Most around 21:00, mostly on Fridays", "Top songs", "Top artists", "10:58:00"] {
+    assert_eq!(crate::text::stats_plays(1), "1 play");
+    for want in ["Listening", "1,284 plays · 77:38:00 listened", "211 skips", "When you listen", "Most around 21:00, mostly on Fridays", "Top songs", "Top artists", "10:58:00"] {
         assert!(s.contains(want), "{want}:\n{s}");
     }
     assert!(s.lines().any(|l| l.contains("Top songs") && l.contains("Top artists")), "two across in a wide window:\n{s}");
     let s = draw(&mut a, 70, 60);
     dump("stats-narrow", &s);
+    assert!(s.contains("214 active days") && s.contains("19-day streak"), "{s}");
+    assert!(s.find("Top songs").unwrap() < s.find("When you listen").unwrap(), "{s}");
+    assert!(draw(&mut a, 48, 60).contains("All time"));
     assert!(!s.lines().any(|l| l.contains("Top songs") && l.contains("Top artists")), "one under another:\n{s}");
 
     key(&mut a, KeyCode::Char('*'));
@@ -5555,12 +5559,12 @@ fn history_opens_the_listening_stats() {
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::ServerAccount, sync: true }, Ok(Data::Stats(Box::new(stats_page(StatsSource::ServerAccount)), Some(ServerHistory::Unavailable)))));
     let s = draw(&mut a, 120, 40);
     dump("stats-server", &s);
-    assert!(s.contains("plays on your server account") && s.contains("Navidrome 0.59") && !s.contains("skips") && !s.contains("10:58:00"), "{s}");
+    assert!(s.contains("1,284 plays") && !s.contains("77:38:00") && s.contains("Navidrome 0.59") && !s.contains("skips") && !s.contains("10:58:00"), "{s}");
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.cmds.last().cloned(), asked(StatsPeriod::AllTime, StatsSource::ServerAccount, false), "asked once");
     // An answer to an earlier choice is not shown.
     a.handle(Msg::Data(Req::Stats { period: StatsPeriod::Year, source: StatsSource::Device, sync: false }, Ok(Data::Stats(Box::new(stats_page(StatsSource::Device)), None))));
-    assert!(draw(&mut a, 120, 40).contains("plays on your server account"));
+    assert!(draw(&mut a, 120, 40).contains("Navidrome 0.59"));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::History);
 }

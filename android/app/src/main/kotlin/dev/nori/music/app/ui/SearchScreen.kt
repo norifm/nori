@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -193,7 +194,10 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
         }
         layout.top?.let { t ->
             item(key = "top") {
-                Column(itemMotion().padding(top = 12.dp)) { TopResultCard(t, r, vm, actions, play, cloud) }
+                Column(itemMotion()) {
+                    SectionTitle(say.topResult, first = true)
+                    TopResultCard(t, r, vm, actions, play, cloud)
+                }
             }
         }
         layout.sections.forEachIndexed { index, section ->
@@ -353,15 +357,19 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
     )
 }
 
-/** The tile a genre is browsed from: its name in Literata on the surface, a cover of its songs running into the paper at the end. */
+/** Keep names on a common edge, even when a genre has no artwork. */
 @Composable
 private fun GenreCard(g: dev.nori.music.ffi.library.GenreTile, cover: String?, onClick: () -> Unit, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     androidx.compose.material3.Surface(onClick, modifier.height(GENRE_TILE), shape = TileShape, color = scheme.surfaceContainer, contentColor = scheme.onSurface) {
         androidx.compose.foundation.layout.Box {
-            val artWidth = if (cover != null) 60.dp else 0.dp
-            if (cover != null) BlendedCover(cover, artWidth, scheme.surfaceContainer)
-            Column(Modifier.align(Alignment.CenterStart).padding(start = if (cover != null) artWidth + 4.dp else 14.dp, end = 10.dp)) {
+            if (cover != null) {
+                Cover(
+                    cover, 56.dp, Modifier.align(Alignment.BottomEnd).offset(x = 12.dp, y = 8.dp)
+                        .graphicsLayer { rotationZ = 10f },
+                )
+            }
+            Column(Modifier.align(Alignment.CenterStart).padding(start = 14.dp, end = if (cover != null) 52.dp else 14.dp)) {
                 Text(
                     g.name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
                     maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

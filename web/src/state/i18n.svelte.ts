@@ -107,6 +107,7 @@ export function tp(key: string, n: number, fallbackOne: string, fallbackOther: s
   } else {
     tmpl = fallback;
   }
+  if (tmpl.includes("%s")) return tmpl.replaceAll("%s", n.toLocaleString(i18n.lang));
   return tmpl.replaceAll("%1$d", String(n)).replaceAll("%d", String(n)).replaceAll("{n}", String(n));
 }
 

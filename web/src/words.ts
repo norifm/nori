@@ -225,8 +225,8 @@ export const W = localized({
   /** The listening stats' choices, by the core's names (`StatsPeriod`, `StatsSource`). */
   statsPeriods: { Week: "Week", Month: "Month", Year: "Year", AllTime: "All time" } as Record<string, string>,
   statsSources: { Device: "This device", ServerAccount: "All devices" } as Record<string, string>,
-  /** Under the play count: the time listened; the server knows none. */
-  statsHeadline: (server: boolean, listenedMs: number) => (server ? t("plays on your server account") : tf("plays · %1$s listened", clock(listenedMs))),
+  statsPlays: (n: number) => tp("stats_plays", n, "%s play", "%s plays"),
+  statsTime: (ms: number) => tf("%1$s listened", clock(ms)),
   /** What the server account's figures are, or why they are missing or old (the core's `ServerHistory`). */
   statsServerNote: (h: string | null) =>
     h === "Unreached"
@@ -234,13 +234,23 @@ export const W = localized({
       : h === "Unavailable"
         ? t("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.")
         : t("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
-  /** "Most around 21:00, mostly on Fridays". */
-  statsHabit: (hour: number, weekday: number | null) => {
+  statsHour: (hour: number) => tf("Most around %1$d:00", hour),
+  statsDay: (weekday: number) => {
     const days = ta("stats_weekdays", ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]);
-    return weekday === null ? tf("Most around %1$d:00", hour) : tf("Most around %1$d:00, mostly on %2$s", hour, days[weekday]);
+    return tf("Most plays on %1$s", days[weekday]);
   },
   /** What a number of the listening stats counts, by the core's `StatKind`. */
-  statKinds: { Songs: "songs", Artists: "artists", Albums: "albums", Skips: "skips", ActiveDays: "active days", DayStreak: "day streak" } as Record<string, string>,
+  statsCount: ({ kind, value: n }: { kind: string; value: number }) => {
+    switch (kind) {
+      case "Songs": return tp("songs", n, "%d song", "%d songs");
+      case "Artists": return tp("stat_artists", n, "%d artist", "%d artists");
+      case "Albums": return tp("albums", n, "%d album", "%d albums");
+      case "Skips": return tp("stat_skips", n, "%d skip", "%d skips");
+      case "ActiveDays": return tp("stat_active_days", n, "%d active day", "%d active days");
+      case "DayStreak": return tp("stat_day_streak", n, "%d-day streak", "%d-day streak");
+      default: return n + " " + kind;
+    }
+  },
   whenYouListen: "When you listen",
   topSongs: "Top songs",
   topArtists: "Top artists",

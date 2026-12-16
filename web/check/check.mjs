@@ -776,18 +776,60 @@ if (!only || only.includes("stats")) {
   await page.evaluate(() => (window.nori.page = undefined));
   await page.click('a.text-action[href="#/stats"]');
   await page.waitForFunction(() => window.nori.page === "stats", { timeout: 30000 });
-  await page.waitForSelector(".choices-bar .chip.on");
-  const chips = () => page.$$eval(".choices-bar .chip", (c) => c.filter((x) => x.classList.contains("on")).map((x) => x.textContent.trim()));
-  const shown = () => page.evaluate(() => ({ plays: Number(document.querySelector(".plays")?.textContent), tiles: [...document.querySelectorAll(".tiles li span")].map((x) => x.textContent), note: !!document.querySelector(".note") }));
-  const device = { on: await chips(), ...(await shown()) };
+  await page.waitForSelector(".periods .chip.on");
+  const shown = () => page.evaluate(() => ({
+    source: document.querySelector(".stats-source")?.textContent.trim(),
+    period: document.querySelector(".periods .chip.on")?.textContent.trim(),
+    plays: document.querySelector(".plays")?.textContent,
+    music: document.querySelectorAll(".music span").length,
+    activity: [...document.querySelectorAll(".activity span")].map((x) => x.textContent),
+    timed: !!document.querySelector(".headline .time"),
+    note: !!document.querySelector(".note"),
+  }));
+  const device = await shown();
   await page.evaluate(() => (window.nori.page = undefined));
-  await (await page.$$(".choices-bar .chip"))[1].click();
+  await page.click(".stats-source");
+  await pickInMenu("All devices");
   await page.waitForFunction(() => window.nori.page === "stats" && !!document.querySelector(".note"), { timeout: 30000 });
-  const server = { on: await chips(), ...(await shown()) };
+  const server = await shown();
   report.stats = { device, server };
-  expect(device.on.join() === "This device,Year", "the stats open on this device's year");
-  expect(device.tiles.includes("skips") && device.tiles.length === 6, "this device's plays and six numbers, skips among them");
-  expect(server.on.join() === "All devices,Year" && server.note && !server.tiles.includes("skips") && server.tiles.length === 5, "All devices says what the server counts, and counts no skips");
+  expect(device.source === "This device" && device.period === "Year", "the stats open on this device's year");
+  expect(device.timed && device.music === 3 && (!device.activity.length || device.activity.some((v) => v.includes("skip"))), "the local summary has time and music counts, with skips on active days");
+  expect(server.source === "All devices" && server.period === "Year" && server.note && !server.timed && !server.activity.some((v) => v.includes("skip")), "All devices says what the server counts, and counts no skips");
+  // An empty server cannot exercise a populated year. Intercept just the return to
+  // This device, using the fixture's covers, including a repeat and a missing one.
+  await page.evaluate(([a, b, c]) => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m.call !== "stats" || m.args[1] !== "Device") return post.call(this, m, ...rest);
+      Worker.prototype.postMessage = post;
+      const value = JSON.stringify({
+        source: "Device", plays: 1284, listenedMs: 279480000, busiestHour: 23, busiestWeekday: 4,
+        hours: Array.from({ length: 24 }, (_, i) => i / 23),
+        tiles: [{ kind: "Songs", value: 642 }, { kind: "Artists", value: 118 }, { kind: "Albums", value: 203 },
+          { kind: "Skips", value: 211 }, { kind: "ActiveDays", value: 214 }, { kind: "DayStreak", value: 19 }],
+        songs: [a, a, null, b, c].map((cover, i) => ({ cover, name: "Glass Harbour " + i, artist: "Alpha Waves", plays: 41 - i })),
+        artists: [{ name: "Alpha Waves", plays: 81, listenedMs: 17010000 }], albums: [], genres: [],
+      });
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: { id: m.id, value } })));
+    };
+  }, [...new Set(albums.map((a) => a.cover).filter(Boolean))].slice(0, 3));
+  await page.click(".stats-source");
+  await pickInMenu("This device");
+  await page.waitForSelector(".overview .day");
+  expect((await shown()).plays === "1,284 plays" && await page.$$eval(".fan .sleeve", (s) => s.length === 3),
+    "a populated year shows grouped plays and three distinct covers");
+  await page.setViewport({ width: 320, height: 640 });
+  await page.waitForSelector(".tops > section:first-child + .day");
+  const fits = await page.evaluate(() => {
+    const box = (s) => document.querySelector(s).getBoundingClientRect();
+    const hour = box(".hour"), fan = box(".fan");
+    return hour.right <= box(".chart").right && fan.right <= innerWidth && fan.left >= box(".total").right
+      && box("li.artwork .text").left === box("li.artwork:nth-child(3) .text").left;
+  });
+  expect(fits, "at phone width, song names align and the covers and last hour fit");
+  await page.setViewport({ width: 1280, height: 800 });
+  await page.waitForSelector(".overview .day");
   expect(!(await facts()).pageError, "the stats read");
 }
 

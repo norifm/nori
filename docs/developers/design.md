@@ -85,6 +85,9 @@ surfaces form the season's “paper”. Derive grays from ink.
   the paper before the title. On phones, keep Play beside the search result name to
   leave room for songs. Continue shows the song to resume and its saved position.
   Keep upcoming songs in the player queue.
+- Listening summarizes a period. Lead with the total and fan up to three distinct top
+  song covers beside it, most played in front. Keep a single cover upright and the
+  numbers full width when there is no art. Keep ranked covers and genre sleeves intact.
 - Let the artwork separate items on a shelf. A sleeve with a record behind it identifies
   a mix. When a wide page pairs a portrait with a name, keep the face in frame.
 - Use the square **好** seal for Favorite. Show an outline for a song the listener can add

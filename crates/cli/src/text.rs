@@ -2113,12 +2113,23 @@ pub fn stats_period(p: nori_core::browse::StatsPeriod) -> &'static str {
     }
 }
 
-/// After the play count: the time listened; the server knows none.
-pub fn stats_headline(p: &nori_core::browse::StatsPage) -> String {
-    match p.source {
-        nori_core::browse::StatsSource::Device => tr("plays · {value} listened").replace("{value}", &(clock(p.stats.listened_ms)).to_string()),
-        nori_core::browse::StatsSource::ServerAccount => tr("plays on your server account").into(),
+pub fn stats_plays(plays: u32) -> String {
+    let mut digits = plays.to_string();
+    let separator = match crate::i18n_gen::language() {
+        "pl" => '\u{a0}',
+        "es" => '.',
+        _ => ',',
+    };
+    let mut at = digits.len();
+    while at > 3 {
+        at -= 3;
+        digits.insert(at, separator);
     }
+    tr_plural("stats_plays", plays.into(), "%s play", "%s plays").replace("%s", &digits)
+}
+
+pub fn stats_time(ms: i64) -> String {
+    tr("%1$s listened").replace("%1$s", &clock(ms))
 }
 
 /// What the server account's figures are, or why they are missing or old.
@@ -2142,15 +2153,16 @@ pub fn stats_habit(p: &nori_core::browse::StatsPage) -> Option<String> {
 }
 
 /// What a number of the listening stats counts.
-pub fn stat_kind(k: nori_core::browse::StatKind) -> &'static str {
+pub fn stats_count(tile: &nori_core::browse::StatTile) -> String {
     use nori_core::browse::StatKind;
-    match k {
-        StatKind::Songs => tr("songs"),
-        StatKind::Artists => tr("artists"),
-        StatKind::Albums => tr("albums"),
-        StatKind::Skips => tr("skips"),
-        StatKind::ActiveDays => tr("active days"),
-        StatKind::DayStreak => tr("day streak"),
+    let n = u64::from(tile.value);
+    match tile.kind {
+        StatKind::Songs => count(n, "song", "songs"),
+        StatKind::Artists => tr_plural("stat_artists", n, "%d artist", "%d artists"),
+        StatKind::Albums => count(n, "album", "albums"),
+        StatKind::Skips => tr_plural("stat_skips", n, "%d skip", "%d skips"),
+        StatKind::ActiveDays => tr_plural("stat_active_days", n, "%d active day", "%d active days"),
+        StatKind::DayStreak => tr_plural("stat_day_streak", n, "%d-day streak", "%d-day streak"),
     }
 }
 
