@@ -922,7 +922,9 @@ impl Remote {
                 });
             }
             JamSaid::Unreachable { why } => {
-                let first = self.inner.lock().hosted_mut().is_some_and(|h| h.unreachable.replace(why).is_none());
+                let first = self.inner.lock().hosted_mut().is_some_and(|h| {
+                    h.jam.role(nori_remote::jam::By::Member(&member)).is_some() && h.unreachable.replace(why).is_none()
+                });
                 if first {
                     self.publish();
                 }

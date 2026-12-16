@@ -2846,6 +2846,7 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     let (servers, invite) = match nori_remote::parse_invite(&link).ok_or(JamError::InvalidInvite)? {
         // The guest's profile names the jam; its remote enters the jam's room.
         Invite::Sync { server, key, host } => {
+            let server = nori_sync::sync_server(true, Some(server)).ok_or(JamError::InvalidInvite)?;
             nori_sync::JamSeal::joining(&key, &host).ok_or(JamError::InvalidInvite)?;
             let pass = JamPass { url: nori_remote::app_invite(&server, &key, &host), api_key: nori_remote::guest_key(room::GUEST), kind: crate::settings::ServerKind::Subsonic };
             return Ok(JamJoin::Joined { pass });

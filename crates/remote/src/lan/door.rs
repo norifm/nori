@@ -195,8 +195,8 @@ impl Door {
     pub fn kick(&self, member: &str) {
         let mut jam = self.shared.jam.lock();
         if let Some(jam) = jam.as_mut() {
-            let revoked: Vec<_> = jam.members.iter().filter(|(_, m)| m.id == member).map(|(key, _)| key.clone()).collect();
-            jam.revoked.extend(revoked);
+            // Admission runs unlocked. A guest can be removed before its first key is registered.
+            jam.revoked.insert(member.to_string());
             jam.members.retain(|(_, m)| m.id != member);
         }
         drop(jam);
@@ -438,7 +438,6 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         }
         let Some(nonce) = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) else { return Some(("400 Bad Request", "{}".into())) };
         let secret = super::member_secret(&joins_with(jam), nonce);
-        if jam.revoked.contains(&secret) { return Some(("401 Unauthorized", "{}".into())); }
         let reply = if member.is_some() { super::join_reply(&secret, target) } else { "{}".into() };
         if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", reply)); }
         let id = match (jam.admits.clone(), member.clone()) {
@@ -452,7 +451,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             _ => super::tag("guest", &secret),
         };
         // The jam may have closed, opened anew or sent the member out meanwhile.
-        let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&joins_with(j), nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
+        let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&joins_with(j), nonce) == secret && !j.revoked.contains(&id)) else { return Some(("401 Unauthorized", "{}".into())) };
         if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", reply)); }
         if jam.members.len() >= 32 { return Some(("401 Unauthorized", "{}".into())); }
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
@@ -1037,6 +1036,19 @@ mod tests {
         assert_eq!(asked.lock()[..2], [Ask::Read(HostRead::Song { id: "s".into() }), Ask::Source { id: "a b".into(), kbps: 160, anew: false }]);
         door.close_jam();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 401, "the jam is over");
+    }
+
+    #[test]
+    fn kicking_during_admission_cancels_the_join() {
+        let door = Arc::new(opened(Member::default(), "paired", Box::new(|_, _| {})));
+        let weak = Arc::downgrade(&door);
+        door.open_room_jam("room".into(), Box::new(move |id| {
+            weak.upgrade().unwrap().kick(id);
+            true
+        }), Box::new(|_| {}), Box::new(|_| Err(Unanswered::NotAllowed)));
+        let key = door.guest_key("ann").unwrap();
+        let join = format!("/rest/noriRemote.join?member=ann&nonce={}", "a".repeat(64));
+        assert_eq!(request(door.port(), &key, "GET", &join, "").0, 401);
     }
 
     /// A sync-server jam's guest joins its host's door as its id in the room, only while it is in the

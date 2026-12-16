@@ -2738,6 +2738,16 @@ fn a_guest_leaving_its_jam_stops_playing_along_at_once() {
     relay.close();
 }
 
+#[test]
+fn an_unusable_relay_is_rejected_before_switching_profiles() {
+    let relay = Relay::new();
+    let seal = nori_sync::JamSeal::hosting();
+    let link = nori_remote::app_invite("http://public.example", &seal.key_text(), &seal.host_text());
+    let join = jam_join(relay.clone(), nori_core::settings_store::Settings::new(), None, link, "Me".into());
+    assert!(matches!(relay.sim.run("invalid invite", join), Err(nori_core::remote::JamError::InvalidInvite)));
+    relay.close();
+}
+
 /// Its own invite, to the jam open or one it ended (also after the app started again), changes nothing
 /// and asks nothing.
 #[test]
@@ -3777,8 +3787,11 @@ fn only_guests_let_in_read_the_jams_state() {
     assert!(!silent.read().contains(r#""S1""#) && !silent.read().contains(r#""S3""#), "one that never said who it is reads nothing");
     assert!(!mallory.read().contains(r#""S3""#), "sent out, Mallory reads nothing new");
     mallory.hello(&key, "Mallory");
+    let before = host.remote.jam_view().unwrap().guests;
+    mallory.tell_as(&key, mallory.me(), serde_json::json!({"t":"unreachable", "why":"noPlugin"}));
     host.playing(&["s4"], 0);
     relay.sim.pass(Duration::from_secs(2));
+    assert_eq!(host.remote.jam_view().unwrap().guests, before);
     assert!(!mallory.read().contains(r#""S4""#), "sent out, it stays out");
     relay.close();
 }
