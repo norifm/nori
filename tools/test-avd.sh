@@ -9,6 +9,8 @@ sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$(sed -n 's/^sdk\.dir=//p' "$here/../lo
 case "$(uname -m)" in arm64|aarch64) abi=arm64-v8a ;; *) abi=x86_64 ;; esac
 image="system-images;android-36;default;$abi"
 tools="$sdk/cmdline-tools/latest/bin"
+# An SDK that names its tools by version (nix develop .#android) has them on the PATH instead.
+if [[ ! -x "$tools/avdmanager" ]] && command -v avdmanager >/dev/null; then tools="$(dirname "$(command -v avdmanager)")"; fi
 if [[ ! -s "$sdk/system-images/android-36/default/$abi/system.img" || ! -x "$sdk/emulator/emulator" ]]; then
   packages=("$image")
   if [[ ! -x "$sdk/emulator/emulator" ]]; then packages+=(emulator); fi
