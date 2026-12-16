@@ -83,6 +83,7 @@ pub struct Tracker {
     side_pow: Vec<f32>,
     /// The average's weight on what it was the frame before.
     keep: f32,
+    bends: Bends,
     acc: f32,
     n: usize,
     curve: Vec<f32>,
@@ -110,8 +111,45 @@ struct Peak {
     amp: f32,
     /// How far the log level moved around it since the frame before.
     level_move: f32,
-    /// How far its frequency moved over two frames, 0 to 1 ([`MOVE_FULL_CENTS`]); None when it does not last.
-    pitch_move: Option<f32>,
+    /// Linear amplitude at the curve's gain, for weighting harmonics.
+    linear: f32,
+    /// Signed frequency change over two frames, in cents. None for a new peak.
+    cents: Option<f32>,
+}
+
+/// A plucked or sequenced lead can pulse as strongly as syllables. In
+/// singing, several harmonics often bend together between those attacks.
+/// Use this only to rule out a voice on tracks with very little such motion.
+#[derive(Default)]
+struct Bends {
+    recent: u8,
+    frames: usize,
+    moving: usize,
+    in_phrase: usize,
+    peak: usize,
+}
+
+impl Bends {
+    // At the analyzer's 11.6 ms hop, four seconds per phrase.
+    const PHRASE: usize = 344;
+
+    fn push(&mut self, bent: bool) {
+        // Four of six frames reject a single noisy attack.
+        self.recent = ((self.recent << 1) | u8::from(bent)) & 0x3f;
+        let moving = usize::from(self.recent.count_ones() >= 4);
+        self.moving += moving;
+        self.in_phrase += moving;
+        self.peak = self.peak.max(self.in_phrase);
+        self.frames += 1;
+        if self.frames.is_multiple_of(Self::PHRASE) {
+            self.in_phrase = 0;
+        }
+    }
+
+    fn instrumental(&self) -> bool {
+        // Leave short clips and isolated sung passages to the word detector.
+        self.frames >= 2 * Self::PHRASE && self.moving < self.frames / 32 && self.peak < Self::PHRASE / 8
+    }
 }
 
 /// Whether the peak at bin `at` is a harmonic of the fundamental `f0` (bins).
@@ -142,6 +180,7 @@ impl Tracker {
             mid_pow: vec![0.0; w + 6],
             side_pow: vec![0.0; w + 6],
             keep: (-(hop as f64) / sr / CENTRE_SMOOTH_S).exp() as f32,
+            bends: Bends::default(),
             acc: 0.0,
             n: 0,
             curve: Vec::with_capacity(frames / CURVE_EVERY + 2),
@@ -202,14 +241,33 @@ impl Tracker {
                 let (a, b, c) = (self.pow[k - 1].max(1e-20).ln(), p.max(1e-20).ln(), self.pow[k + 1].max(1e-20).ln());
                 let d = a - 2.0 * b + c;
                 let at = (self.lo + j) as f32 + if d < -1e-9 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
-                let pitch_move = nearest(&self.before[0], at, LASTS_BINS)
+                let cents = nearest(&self.before[0], at, LASTS_BINS)
                     .and(nearest(&self.before[1], at, 2.0 * LASTS_BINS))
-                    .map(|d| (1200.0 / std::f32::consts::LN_2 * d.abs() / at / MOVE_FULL_CENTS).min(1.0));
-                self.peaks.push(Peak { at, amp: (1.0 + g * p.sqrt()).ln(), level_move, pitch_move });
+                    .map(|d| 1200.0 / std::f32::consts::LN_2 * d / at);
+                let linear = g * p.sqrt();
+                self.peaks.push(Peak { at, amp: (1.0 + linear).ln(), linear, level_move, cents });
             }
         }
         let f0 = self.strongest_series();
-        let moved: f32 = self.peaks.iter().filter(|p| f0.is_some_and(|f0| harmonic(f0, p.at))).map(|p| p.level_move + MOVE_WEIGHT * p.amp * p.pitch_move.unwrap_or(0.0)).sum();
+        let mut moved = 0.0;
+        let mut total = 0.0;
+        let mut weight = [0.0; 2];
+        let mut count = [0; 2];
+        for p in self.peaks.iter().filter(|p| f0.is_some_and(|f0| harmonic(f0, p.at))) {
+            let cents = p.cents.unwrap_or(0.0);
+            moved += p.level_move + MOVE_WEIGHT * p.amp * (cents.abs() / MOVE_FULL_CENTS).min(1.0);
+            if p.cents.is_some() {
+                total += p.linear;
+                // Ignore jitter, jumps between notes and peaks below about -50 dBFS.
+                if (6.0..60.0).contains(&cents.abs()) && p.linear > 3.0 {
+                    let dir = usize::from(cents > 0.0);
+                    weight[dir] += p.linear;
+                    count[dir] += 1;
+                }
+            }
+        }
+        let together = (0..2).any(|i| count[i] >= 2 && weight[i] >= 0.55 * total);
+        self.bends.push(moved >= super::SUNG_FLOOR && together);
         self.before.swap(0, 1);
         self.before[0].clear();
         self.before[0].extend(self.peaks.iter().map(|p| p.at));
@@ -231,7 +289,7 @@ impl Tracker {
         let mut top = [(0.0f32, -1.0f32); CANDIDATES];
         let mut top_len = 0usize;
         for p in &self.peaks {
-            if p.pitch_move.is_none() {
+            if p.cents.is_none() {
                 continue;
             }
             self.lasting.push((p.at, p.amp));
@@ -275,6 +333,10 @@ impl Tracker {
         best.map(|b| b.0)
     }
 
+    pub(super) fn instrumental(&self) -> bool {
+        self.bends.instrumental()
+    }
+
     /// The curve so far and the loudness at its frames, one value each per [`CURVE_EVERY`] analysis frames;
     /// the tracker starts again.
     pub fn take(&mut self) -> (Vec<f32>, Vec<f32>) {
@@ -284,6 +346,7 @@ impl Tracker {
     }
 
     pub(super) fn reset(&mut self) {
+        self.bends = Bends::default();
         self.prev.fill(0.0);
         self.before.iter_mut().for_each(Vec::clear);
         self.mid_pow.fill(0.0);

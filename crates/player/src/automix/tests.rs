@@ -369,6 +369,38 @@ fn plan_from_real_analyses() {
 }
 
 
+#[test]
+fn a_pulsing_lead_needs_shared_pitch_motion_to_count_as_singing() {
+    use std::f64::consts::TAU;
+
+    let rate = 22_050;
+    let mut analyzer = analysis::Analyzer::new(rate, 0);
+    // Same melody and envelope, with and without vibrato. Reuse the
+    // analyzer so one recording's bends cannot carry into the next.
+    for sung in [true, false] {
+        let mut phase = 0.0;
+        let mut x = Vec::new();
+        for i in 0..rate * 16 {
+            let t = i as f64 / rate as f64;
+            let freq = [196., 220., 247., 294.][(2.0 * t) as usize % 4];
+            let bend = if sung { 0.02 * (TAU * 5.5 * t).sin() } else { 0.0 };
+            phase += TAU * freq * (1.0 + bend) / rate as f64;
+            let env = (0.5 + 0.5 * (TAU * 4.0 * t).cos()).powi(2);
+            let note = (1..=10).map(|k| (k as f64 * phase).sin() / k as f64).sum::<f64>();
+            x.push((0.4 * env * note) as f32);
+        }
+        analyzer.feed(&x);
+        let f = analyzer.take_features();
+        // Both pass the original word detector. Lyrics can still use
+        // the unmodified activity curve even on a pitch-corrected lead.
+        assert!(vocal_span(&f, 2.0, (0.0, 16.0)).is_some());
+        let mut track = finish("lead", &f).track;
+        assert_eq!(track.vocal_end_ms > 0, sung);
+        track.apply_vocals(VocalPhrases::Timed(vec![VocalSpan { start_ms: 500, end_ms: 14_500 }]));
+        assert_eq!((track.vocal_start_ms, track.vocal_end_ms), (500, 14_500));
+    }
+}
+
 /// Features carrying only a voice curve, ten frames a second, for `secs`.
 fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
     analysis::Features {
@@ -391,6 +423,7 @@ fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
         duration_s: secs,
         voice,
         voice_loudness: Vec::new(),
+        instrumental: false,
         head: None,
         tail: None,
     }
