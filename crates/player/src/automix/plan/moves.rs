@@ -1018,6 +1018,13 @@ pub(super) fn beatless_blend(p: &Pair) -> Option<Move> {
         let leave = ending.leave(0.0);
         let dur = (beat_in - music).min(max);
         let start = leave - dur;
+        let start = if s.filter_effects {
+            bridge::last_note(a, b, start.round() as i64, music.round() as i64)
+                .filter(|&t| ending.skipped(t as f64 + dur) <= MAX_SKIP_MS as f64)
+                .map_or(start, |t| t as f64)
+        } else {
+            start
+        };
         // A free-time opening under a voice sounds off its beat: the outgoing song done singing early in the blend.
         let clear = !sings_after(a, start + BEATLESS_SUNG_SHARE * dur);
         if dur >= BEATLESS_MIN_MS && start >= a.silence_start_ms as f64 && clear && best.as_ref().is_none_or(|(_, d)| dur > *d) {
