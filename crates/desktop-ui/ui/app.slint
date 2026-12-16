@@ -2999,8 +2999,9 @@ component Chip inherits Rectangle {
     // Edged while not lit too: a button that does something once (a preset), not one of a choice.
     in property <bool> edged;
     callback clicked;
+    in property <bool> compact;
     // Its width where nothing else sets it.
-    out property <length> natural: cl.preferred-width + 28px;
+    out property <length> natural: cl.preferred-width + (root.compact ? 14px : 28px);
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
@@ -3010,7 +3011,7 @@ component Chip inherits Rectangle {
     cl := Text {
         text: root.text;
         color: root.lit ? Theme.text : Theme.dim;
-        font-size: 14px;
+        font-size: root.compact ? 13px : 14px;
         font-weight: 500;
     }
     ch := TouchArea {
@@ -3023,6 +3024,7 @@ component Chip inherits Rectangle {
 // otherwise, and edged either way so it reads as a control.
 component BarPill inherits Rectangle {
     in property <bool> raised;
+    in property <length> inset: 13px;
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
@@ -3031,7 +3033,7 @@ component BarPill inherits Rectangle {
     border-width: 1px;
     border-color: Theme.hairline;
     HorizontalLayout {
-        padding-left: 13px;
+        padding-left: root.inset;
         padding-right: self.padding-left;
         spacing: 6px;
         @children
@@ -3064,6 +3066,78 @@ component PlacePill inherits BarPill {
     }
 }
 
+// Keep Sort, Filter and Shuffle in reach. Only the removable chips scroll, with
+// arrows for a mouse that cannot scroll sideways.
+component FilterStrip inherits Rectangle {
+    in property <[FilterChip]> chips;
+    callback removed(string);
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    height: 34px;
+    property <length> inset: row.preferred-width > self.width ? 28px : 0px;
+    strip := Flickable {
+        x: root.inset;
+        width: max(0px, root.width - 2 * root.inset);
+        content-width: max(self.width, row.preferred-width);
+        content-height: self.height;
+        interactive: root.inset > 0px;
+        property <length> end: self.width - self.content-width;
+        changed end => { self.content-x = clamp(self.content-x, self.end, 0px); }
+        row := HorizontalLayout {
+            y: 0;
+            spacing: 8px;
+            alignment: start;
+            for chip in root.chips: BarPill {
+                raised: true;
+                inset: root.width < 400px ? 11px : 13px;
+                clicked => { root.removed(chip.field); }
+                if chip.field == "favorites": Icon {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.seal;
+                    colour: Theme.accent;
+                    width: 16px;
+                    height: 16px;
+                }
+                Text {
+                    text: chip.label;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.xmark;
+                    colour: Theme.dim;
+                    width: 13px;
+                    height: 13px;
+                }
+            }
+        }
+    }
+    if root.inset > 0px: IconButton {
+        x: 0;
+        size: root.inset;
+        icon: 16px;
+        accessible-role: button;
+        accessible-label: L10n.t("Previous");
+        glyph: Icons.nav-arrow-left;
+        enabled: strip.content-x < 0px;
+        clicked => { strip.content-x = min(0px, strip.content-x + strip.width); }
+    }
+    if root.inset > 0px: IconButton {
+        x: parent.width - self.width;
+        size: root.inset;
+        icon: 16px;
+        accessible-role: button;
+        accessible-label: L10n.t("Next");
+        glyph: Icons.nav-arrow-right;
+        enabled: strip.content-x > strip.end;
+        clicked => { strip.content-x = max(strip.end, strip.content-x - strip.width); }
+    }
+}
+
 // A long list's bar, as Android's: the order it is in and which way that runs (`ways`, each order's: 1 up,
 // -1 down, 0 shuffled), which opens the others; the Filter (the favorites alone and the metadata) with a
 // removable chip for each filter on; and with `shuffle`, Shuffle at its end.
@@ -3084,7 +3158,7 @@ component ListBar inherits HorizontalLayout {
     height: 34px;
     spacing: 8px;
     // The pills keep their own width; the room left goes before Shuffle.
-    alignment: root.shuffle ? stretch : start;
+    alignment: root.shuffle || root.meta-chips.length > 0 ? stretch : start;
     order-pill := BarPill {
         raised: true;
         clicked => { orders-menu.show(); }
@@ -3147,30 +3221,9 @@ component ListBar inherits HorizontalLayout {
             vertical-alignment: center;
         }
     }
-    for chip in root.meta-chips: BarPill {
-        raised: true;
-        clicked => { root.meta-removed(chip.field); }
-        if chip.field == "favorites": Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.seal;
-            colour: Theme.accent;
-            width: 16px;
-            height: 16px;
-        }
-        Text {
-            text: chip.label;
-            color: Theme.text;
-            font-size: 13px;
-            font-weight: 500;
-            vertical-alignment: center;
-        }
-        Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.xmark;
-            colour: Theme.dim;
-            width: 13px;
-            height: 13px;
-        }
+    if root.meta-chips.length > 0: FilterStrip {
+        chips: root.meta-chips;
+        removed(field) => { root.meta-removed(field); }
     }
     if root.action != "": BarPill {
         clicked => { root.acted(); }
@@ -3189,7 +3242,7 @@ component ListBar inherits HorizontalLayout {
             vertical-alignment: center;
         }
     }
-    if root.shuffle: Rectangle {
+    if root.shuffle && root.meta-chips.length == 0: Rectangle {
         horizontal-stretch: 1;
     }
     if root.shuffle: IconButton {
@@ -3629,7 +3682,7 @@ component FolderTreeLine inherits Rectangle {
                 menu(x, y) => { root.menu(x, y); }
             }
             HorizontalLayout {
-                padding-left: 6px + min(root.node.depth, 6) * 16px;
+                padding-left: 6px + min(root.node.depth, 6) * clamp((root.width - 144px) / 6, 8px, 16px);
                 padding-right: 10px;
                 spacing: 4px;
                 Rectangle {
@@ -4007,8 +4060,11 @@ component ShelfView inherits VerticalLayout {
     // The side room of the width it goes to and of the one it comes from, while `pad` goes between them.
     in property <length> to-pad: root.pad;
     in property <length> from-pad: root.pad;
-    property <int> columns: max(2, floor((root.room - root.to-pad * 2 + root.gap) / (root.narrowest + root.gap)));
-    property <int> was-columns: max(2, floor((root.was-room - root.from-pad * 2 + root.gap) / (root.narrowest + root.gap)));
+    pure function across(room: length) -> int {
+        return max(1, floor((room + root.gap) / (root.narrowest + root.gap)));
+    }
+    property <int> columns: self.across(root.room - root.to-pad * 2);
+    property <int> was-columns: self.across(root.was-room - root.from-pad * 2);
     property <length> new-side: (root.room - root.to-pad * 2 - (root.columns - 1) * root.gap) / root.columns;
     property <length> was-side: (root.was-room - root.from-pad * 2 - (root.was-columns - 1) * root.gap) / root.was-columns;
     out property <length> side: root.flow < 1 ? root.was-side + (root.new-side - root.was-side) * root.flow : root.new-side;
@@ -4024,8 +4080,8 @@ component ShelfView inherits VerticalLayout {
     // none: a card made mid-slide costs a frame. `n-*`: the page with a sidebar more, `w-*`: with one less.
     property <length> n-room: max(0px, root.room - Theme.panel-w);
     property <length> w-room: root.room + Theme.panel-w;
-    property <int> n-columns: max(2, floor((root.n-room - root.to-pad * 2 + root.gap) / (root.narrowest + root.gap)));
-    property <int> w-columns: max(2, floor((root.w-room - root.to-pad * 2 + root.gap) / (root.narrowest + root.gap)));
+    property <int> n-columns: self.across(root.n-room - root.to-pad * 2);
+    property <int> w-columns: self.across(root.w-room - root.to-pad * 2);
     property <length> n-step: (root.n-room - root.to-pad * 2 - (root.n-columns - 1) * root.gap) / root.n-columns + root.gap;
     property <length> w-step: (root.w-room - root.to-pad * 2 - (root.w-columns - 1) * root.gap) / root.w-columns + root.gap;
     property <int> n-count: ceil((root.n-room - 2 * (root.to-pad - root.gap)) / max(1px, root.n-step)) + 2;
@@ -4035,7 +4091,7 @@ component ShelfView inherits VerticalLayout {
     // The cards drawn, held at the count as Grid's are.
     out property <int> slots;
     function hold() { root.slots = root.live ? max(root.visible-count, root.sliding-count) : 0; }
-    init => { root.hold(); }
+    init => { root.hold(); self.previous-step = self.step; }
     changed visible-count => { root.hold(); }
     changed sliding-count => { root.hold(); }
     changed live => { root.hold(); }
@@ -4048,14 +4104,27 @@ component ShelfView inherits VerticalLayout {
     // The item the keys chose (`KeyPick`, -1 for none): the row scrolls sideways, as an arrow's page does, for its
     // column to show whole.
     in property <int> picked: -1;
-    changed picked => {
+    // A song column can become the only visible one. Keep the keyboard choice in
+    // view, or retain the leading column if the listener paged with the mouse.
+    property <length> previous-step;
+    changed step => {
+        if root.shape == ShelfShape.songs && self.previous-step > 0px {
+            let at = floor(-flick.content-x / self.previous-step + 0.5);
+            root.paging = false;
+            flick.content-x = clamp(-at * root.step, root.end, 0px);
+            root.reveal-picked(false);
+        }
+        self.previous-step = self.step;
+    }
+    changed picked => { root.reveal-picked(true); }
+    function reveal-picked(animate-page: bool) {
         if root.picked >= 0 {
             let left = root.gap + floor(root.picked / root.rows) * root.step;
             let x = left + flick.content-x < root.gap ? root.gap - left : left + root.side + flick.content-x > root.seen - root.gap ? root.seen - root.gap - left - root.side : flick.content-x;
             if x != flick.content-x {
-                root.paging = true;
+                root.paging = animate-page;
                 flick.content-x = max(root.end, min(0, x));
-                settle.running = true;
+                settle.running = animate-page;
             }
         }
     }
@@ -4595,8 +4664,9 @@ component SongLine inherits ResultFace {
         }
         VerticalLayout {
             alignment: center;
-            horizontal-stretch: 2;
-            preferred-width: 0;
+            // Match SongHeads so a long title leaves the full gap before Artist.
+            horizontal-stretch: root.table ? 0 : 2;
+            preferred-width: root.table ? root.cols * 0.4 : 0px;
             Text {
                 text: root.song.title;
                 color: root.song.playing ? Theme.accent : Theme.text;
@@ -10948,6 +11018,13 @@ export component AppWindow inherits Window {
     // lays out for the room between the gutters it goes to and comes from.
     property <length> inner-lag: self.page-lag - 2 * (self.page-gutter - self.gutter-to);
     property <length> inner-swing: self.slide-swing - 2 * (self.gutter-from - self.gutter-to);
+    // The browser and its detail grid must use the same two widths throughout a sidebar slide.
+    pure function browser-width(room: length) -> length {
+        return clamp(room * 0.35, 208px, 300px);
+    }
+    property <length> browser-to: self.browser-width(self.width - self.dock-w - 2 * self.gutter-to);
+    property <length> browser-from: self.browser-width(self.width - self.dock-w + self.slide-swing - 2 * self.gutter-from);
+    property <length> browser-w: self.browser-from + (self.browser-to - self.browser-from) * self.slide-flow;
     // A page-wide shelf's card side, between the gutters: while the sidebar slides, from the one of the width
     // the page comes from to the one it goes to, bound to the slide, never one of a width in between.
     property <length> shelf-side-to: Frame.side(self.width - self.dock-w - 2 * self.gutter-to, Frame.least);
@@ -13086,7 +13163,7 @@ export component AppWindow inherits Window {
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
                         y: Frame.library-bar-y + 44px;
-                        width: 300px;
+                        width: root.browser-w;
                         pad: 20px;
                         parts: root.sketch;
                         fill: parent.height - self.y;
@@ -13095,7 +13172,7 @@ export component AppWindow inherits Window {
                     artists-list := ListView {
                         x: parent.list-x;
                         y: Frame.library-bar-y + 44px;
-                        width: 300px;
+                        width: root.browser-w;
                         height: parent.height - self.y;
                         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -13179,7 +13256,7 @@ export component AppWindow inherits Window {
                         scrolled: -artists-list.content-y;
                     }
                     SlimScrollBar {
-                        x: artists-list.x + 300px - self.width;
+                        x: artists-list.x + artists-list.width - self.width;
                         y: artists-list.y;
                         height: max(0px, artists-list.height - Chrome.bottom-room);
                         content-height: artists-list.content-height;
@@ -13187,7 +13264,7 @@ export component AppWindow inherits Window {
                         content-y <=> artists-list.content-y;
                     }
                     Rectangle {
-                        x: artists-list.x + 300px;
+                        x: artists-list.x + artists-list.width;
                         y: Frame.library-bar-y;
                         height: parent.height - self.y;
                         width: 1px;
@@ -13196,7 +13273,7 @@ export component AppWindow inherits Window {
                     // Its words end at the frame's margin.
                     chosen-flick := Flickable {
                         content-width: self.width;
-                        x: artists-list.x + 301px;
+                        x: artists-list.x + artists-list.width + 1px;
                         y: Frame.library-bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
@@ -13242,6 +13319,7 @@ export component AppWindow inherits Window {
                             }
                             if root.artist-chosen != "": Text {
                                 text: root.artist-caption;
+                                overflow: elide;
                                 color: Theme.dim;
                                 font-size: 12px;
                                 font-weight: 600;
@@ -13262,8 +13340,8 @@ export component AppWindow inherits Window {
                             if root.artist-chosen != "": ReleaseShelves {
                                 opacity: artist-wait.answer;
                                 flow: root.slide-flow;
-                                lag: root.inner-lag;
-                                swing: root.inner-swing;
+                                lag: root.inner-lag - (root.browser-w - root.browser-to);
+                                swing: root.inner-swing - (root.browser-from - root.browser-to);
                                 shelves: root.artist-shelves;
                                 // The keys' regions after the artists' column.
                                 keyed: true;
@@ -13582,7 +13660,7 @@ export component AppWindow inherits Window {
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
                         y: Frame.library-bar-y;
-                        width: 300px;
+                        width: root.browser-w;
                         pad: 20px;
                         parts: root.sketch;
                         fill: parent.height - self.y;
@@ -13591,7 +13669,7 @@ export component AppWindow inherits Window {
                     folders-list := Flickable {
                         x: parent.list-x;
                         y: Frame.library-bar-y;
-                        width: 300px;
+                        width: root.browser-w;
                         height: parent.height - self.y;
                         content-width: self.width;
                         content-height: tree-rows.preferred-height;
@@ -13627,7 +13705,7 @@ export component AppWindow inherits Window {
                         scrolled: -folders-list.content-y;
                     }
                     SlimScrollBar {
-                        x: folders-list.x + 300px - self.width;
+                        x: folders-list.x + folders-list.width - self.width;
                         y: folders-list.y;
                         height: max(0px, folders-list.height - Chrome.bottom-room);
                         content-height: folders-list.content-height;
@@ -13635,7 +13713,7 @@ export component AppWindow inherits Window {
                         content-y <=> folders-list.content-y;
                     }
                     if root.folder-tree.length > 0: Rectangle {
-                        x: folders-list.x + 300px;
+                        x: folders-list.x + folders-list.width;
                         y: Frame.library-bar-y;
                         height: parent.height - self.y;
                         width: 1px;
@@ -13643,7 +13721,7 @@ export component AppWindow inherits Window {
                     }
                     folder-flick := Flickable {
                         content-width: self.width;
-                        x: folders-list.x + 301px;
+                        x: folders-list.x + folders-list.width + 1px;
                         y: Frame.library-bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
@@ -13706,6 +13784,7 @@ export component AppWindow inherits Window {
                             }
                             if root.folder-chosen != "" && root.folder-caption != "": Text {
                                 text: root.folder-caption;
+                                overflow: elide;
                                 color: Theme.dim;
                                 font-size: 12px;
                                 font-weight: 600;
@@ -13746,12 +13825,14 @@ export component AppWindow inherits Window {
                             }
                             if root.folder-chosen != "" && root.folder-songs.length > 0: folder-song-rows := Rectangle {
                                 opacity: folder-wait.answer;
-                                property <length> head: 28px;
+                                // Use the two-line song row when three columns would crowd the names.
+                                property <bool> table: self.width >= 540px;
+                                property <length> head: self.table ? 28px : 0px;
                                 property <length> top-gap: root.folder-children.length > 0 ? 8px : 0px;
                                 property <length> seen-from: -folder-flick.content-y - self.y - self.top-gap - self.head - 400px;
                                 property <length> seen-to: -folder-flick.content-y - self.y - self.top-gap - self.head + folder-flick.height + 400px;
                                 height: self.top-gap + self.head + root.folder-songs.length * 56px;
-                                SongHeads {
+                                if folder-song-rows.table: SongHeads {
                                     x: -8px;
                                     width: parent.width + 16px;
                                     y: folder-song-rows.top-gap;
@@ -13772,8 +13853,8 @@ export component AppWindow inherits Window {
                                         width: parent.width;
                                         song: s;
                                         number: s.index + 1;
-                                        table: true;
-                                        show-album: true;
+                                        table: folder-song-rows.table;
+                                        show-album: folder-song-rows.table;
                                         thumb: true;
                                         picked: parent.picked;
                                         picture: root.art(s.art, 0, root.covers-rev);
@@ -14410,8 +14491,9 @@ export component AppWindow inherits Window {
                                         spacing: 28px;
                                         // A right press on the artwork or the title opens the page's own menu, as its card's.
                                         head-art := Art {
-                                            width: 240px;
-                                            height: 240px;
+                                            // Keep 428 px for the transport and three actions while the cover can shrink.
+                                            width: clamp(detail.width - detail.padding-left - detail.padding-right - parent.spacing - 428px, 184px, 240px);
+                                            height: self.width;
                                             border-radius: 8px;
                                             source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
                                             RightPress {
@@ -14467,9 +14549,15 @@ export component AppWindow inherits Window {
                                             Rectangle {
                                                 height: 14px;
                                             }
-                                            HorizontalLayout {
-                                                spacing: 2px;
-                                                PageActions {
+                                            // Keep the entire toolbar beside the cover. Wrap the secondary
+                                            // actions together when the available buttons no longer fit.
+                                            toolbar := Rectangle {
+                                                property <bool> wrap-actions: primary.preferred-width + 4px + secondary.preferred-width > self.width;
+                                                height: primary.height + (self.wrap-actions ? secondary.height : 0px);
+                                                primary := PageActions {
+                                                    x: 0;
+                                                    y: 0;
+                                                    width: self.preferred-width;
                                                     alignment: start;
                                                     on: root.page-songs.length > 0;
                                                     seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-pinnable);
@@ -14481,42 +14569,50 @@ export component AppWindow inherits Window {
                                                     star => { root.page-star(); }
                                                     save => { root.page-save(); }
                                                 }
-                                                Rectangle {
-                                                    horizontal-stretch: 1;
-                                                }
-                                                for a in root.page-acts: Rectangle {
-                                                    width: 44px;
+                                                secondary := HorizontalLayout {
+                                                    x: toolbar.wrap-actions ? 0px : parent.width - self.width;
+                                                    y: toolbar.wrap-actions ? primary.height : (primary.height - self.height) / 2;
+                                                    width: self.preferred-width;
                                                     height: 44px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    if a == 9: PageStopButton {
-                                                        clicked => { root.page-act(a); }
+                                                    spacing: 2px;
+                                                    for a in root.page-acts: Rectangle {
+                                                        width: 44px;
+                                                        height: 44px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        if a == 9: PageStopButton {
+                                                            clicked => { root.page-act(a); }
+                                                        }
+                                                        if a != 9: IconButton {
+                                                            glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                                            quiet: true;
+                                                            size: 44px;
+                                                            icon: 24px;
+                                                            clicked => { root.page-act(a); }
+                                                        }
                                                     }
-                                                    if a != 9: IconButton {
-                                                        glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                                    if root.page-editable: IconButton {
+                                                        y: (parent.height - self.height) / 2;
+                                                        accessible-role: button;
+                                                        accessible-label: L10n.t("Edit playlist");
+                                                        glyph: Icons.edit-pencil;
                                                         quiet: true;
                                                         size: 44px;
                                                         icon: 24px;
-                                                        clicked => { root.page-act(a); }
+                                                        clicked => {
+                                                            root.edit-playlist(root.page-card);
+                                                        }
                                                     }
-                                                }
-                                                if root.page-editable: IconButton {
-                                                    y: (parent.height - self.height) / 2;
-                                                    glyph: Icons.edit-pencil;
-                                                    quiet: true;
-                                                    size: 44px;
-                                                    icon: 24px;
-                                                    clicked => {
-                                                        root.edit-playlist(root.page-card);
-                                                    }
-                                                }
-                                                if root.page-editable: IconButton {
-                                                    y: (parent.height - self.height) / 2;
-                                                    glyph: Icons.trash;
-                                                    quiet: true;
-                                                    size: 44px;
-                                                    icon: 24px;
-                                                    clicked => {
-                                                        root.confirm-delete(root.page-card);
+                                                    if root.page-editable: IconButton {
+                                                        y: (parent.height - self.height) / 2;
+                                                        accessible-role: button;
+                                                        accessible-label: L10n.t("Delete playlist");
+                                                        glyph: Icons.trash;
+                                                        quiet: true;
+                                                        size: 44px;
+                                                        icon: 24px;
+                                                        clicked => {
+                                                            root.confirm-delete(root.page-card);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -15009,8 +15105,8 @@ export component AppWindow inherits Window {
                 // A list that came back empty, or that the filter left nothing of.
                 if !root.loading && root.failed == "" && root.list-empty: EmptyNote {
                     opacity: waiting.answer;
-                    x: root.view == View.artists ? 300px + (parent.width - 300px) * 0.15 : parent.width * 0.2;
-                    width: root.view == View.artists ? (parent.width - 300px) * 0.7 : parent.width * 0.6;
+                    x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
+                    width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
                     icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
                     title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
@@ -15076,7 +15172,8 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library: Flickable {
+                if root.in-library: sections := Flickable {
+                    property <bool> compact: self.width < 740px;
                     x: root.page-gutter;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * root.page-gutter;
@@ -15087,44 +15184,52 @@ export component AppWindow inherits Window {
                     library-chips := HorizontalLayout {
                         y: 0;
                         height: 34px;
-                        spacing: 6px;
+                        spacing: sections.compact ? 2px : 6px;
                         alignment: start;
                         if root.library-tabs.all: Chip {
+                            compact: sections.compact;
                             text: L10n.t("All");
                             lit: root.view == View.all;
                             clicked => { root.go(View.all); }
                         }
                         if root.library-tabs.albums: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Albums");
                             lit: root.view == View.albums;
                             clicked => { root.go(View.albums); }
                         }
                         if root.library-tabs.artists: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Artists");
                             lit: root.view == View.artists;
                             clicked => { root.go(View.artists); }
                         }
                         if root.library-tabs.songs: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Songs");
                             lit: root.view == View.songs;
                             clicked => { root.go(View.songs); }
                         }
                         if root.library-tabs.playlists: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Playlists");
                             lit: root.view == View.playlists;
                             clicked => { root.go(View.playlists); }
                         }
                         if root.library-tabs.genres: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Genres");
                             lit: root.view == View.genres;
                             clicked => { root.go(View.genres); }
                         }
                         if root.library-tabs.decades: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Decades");
                             lit: root.view == View.decades;
                             clicked => { root.go(View.decades); }
                         }
                         if root.library-tabs.folders: Chip {
+                            compact: sections.compact;
                             text: L10n.t("Folders");
                             lit: root.view == View.folders;
                             clicked => { root.go(View.folders); }
