@@ -160,8 +160,9 @@ impl Articulation {
     fn push(&mut self, bent: bool, f0: Option<f32>, lead: Lead) {
         let moving = sustained(&mut self.recent_bends, bent);
         self.moving += usize::from(moving);
-        self.upper_bends += usize::from(moving && lead.upper > 0.1 * lead.series);
-        self.in_phrase += usize::from(moving);
+        let bright = usize::from(moving && lead.upper > 0.1 * lead.series);
+        self.upper_bends += bright;
+        self.in_phrase += bright;
         self.peak = self.peak.max(self.in_phrase);
 
         // Look for energy on both sides of 1 kHz. Requiring one dominant
@@ -203,13 +204,15 @@ impl Articulation {
         }
         // Allow weaker bends in mixes without a persistent fixed-pitch
         // backing. Low harmonics alone often trace a bass solo.
-        let required = if self.stationary * 4 < self.active {
-            self.frames / 64
-        } else {
-            self.frames / 32
-        };
-        let enough = self.moving >= required || self.peak >= Self::PHRASE / 8;
-        !enough || self.upper_bends * 8 < self.moving
+        // Long pauses between lines should not dilute the evidence.
+        // Keep a minimum of two phrases for a very sparse recording.
+        let active = self.active.max(2 * Self::PHRASE);
+        let required = if self.stationary * 4 < self.active { active / 64 } else { active / 32 };
+        // A third of a second of bright bends in one phrase can stand
+        // on its own. Otherwise look for upper harmonics or vowel changes
+        // across the song. Scattered attacks often come from a bass solo.
+        let supported = self.upper_bends + self.changes;
+        self.peak < Self::PHRASE / 12 && (self.moving < required || supported * 5 < self.moving * 2)
     }
 }
 
@@ -547,6 +550,23 @@ mod tests {
     fn separation(song: &Song) -> f64 {
         let (c, truth, _) = curve_of(song);
         separation_of(&c, &|t| (t >= truth.music.0 + 1.0 && t <= truth.music.1 - 1.0).then(|| truth.sung_at(t)))
+    }
+
+    #[test]
+    fn a_sung_phrase_stands_out_over_scattered_bass_harmonics() {
+        // The same number of bright bends, either in one phrase or
+        // spread across the solo. Each block has eight moving frames.
+        let solo = |grouped: bool| {
+            let mut lead = Articulation::default();
+            for frame in 0..(8 * Articulation::PHRASE) {
+                let bright = if grouped { frame < Articulation::PHRASE } else { frame % 8 == 0 };
+                let upper = if bright { 30.0 } else { 0.0 };
+                lead.push(frame % 16 < 8, Some(8.0), Lead { series: 100.0, peaks: 100.0, upper, ..Lead::default() });
+            }
+            lead.instrumental()
+        };
+        assert!(solo(false));
+        assert!(!solo(true));
     }
 
     #[test]

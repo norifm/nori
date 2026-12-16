@@ -112,8 +112,8 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 31 also checks vowel changes and distinguishes sustained vibrato from syllables.
-pub const ANALYSIS_VERSION: i32 = 31;
+/// Version 32 checks upper harmonics over sung phrases and excludes pauses from the activity estimate.
+pub const ANALYSIS_VERSION: i32 = 32;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
