@@ -30,7 +30,7 @@ use either::{Draw, Gpu, LayerGpu};
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
 use nori_host::desktop::instance::Ask;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, NamedKey};
 use winit::window::{Window as WinitWindow, WindowAttributes, WindowId};
@@ -583,7 +583,7 @@ impl slint::platform::Platform for Platform {
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
         let placement = placement::Placement::load(&self.shared.window_file);
-        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
+        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, touch: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -1151,6 +1151,8 @@ struct Runner {
     pointer: LogicalPosition,
     /// Layer under the pointer.
     over: Option<Role>,
+    /// Only the first finger drives Slint's single pointer, until it lifts or is cancelled.
+    touch: Option<(DeviceId, u64)>,
     wheel: WheelGesture,
     #[cfg(not(target_os = "macos"))]
     swipe: swipe::Wheel,
@@ -1190,12 +1192,73 @@ impl Runner {
         LogicalPosition::new(at.x - o.x, at.y - o.y)
     }
 
+    fn logical_position(&self, position: winit::dpi::PhysicalPosition<f64>) -> LogicalPosition {
+        let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor());
+        let p = position.to_logical::<f32>(scale);
+        LogicalPosition::new(p.x, p.y)
+    }
+
+    fn begin_press(&self, at: LogicalPosition) -> bool {
+        let on = self.under(at);
+        if close_menus(&self.shared, Some(on)) {
+            return false;
+        }
+        if on != Role::Top && self.shared.typing.get() {
+            let away = self.shared.on_press_away.borrow().clone();
+            if let Some(f) = away { f(); }
+        }
+        self.shared.held.set(Some(on));
+        true
+    }
+
+    fn touch(&mut self, touch: Touch) {
+        use TouchPhase::*;
+        let id = (touch.device_id, touch.id);
+        let at = self.logical_position(touch.location);
+        if touch.phase == Started {
+            if self.shared.held.get().is_some() || self.swallowed {
+                return;
+            }
+            self.cancel_wheel();
+            if !self.begin_press(at) {
+                return;
+            }
+            self.leave_layer();
+            self.touch = Some(id);
+        } else if self.touch != Some(id) {
+            return;
+        }
+        if let Some(role) = self.shared.held.get() {
+            if let Some(layer) = self.layer(role) {
+                dispatch_touch(&layer.window, self.local(role, at), touch.phase);
+            }
+        }
+        if matches!(touch.phase, Ended | Cancelled) {
+            self.touch = None;
+            self.shared.held.set(None);
+        }
+    }
+
+    fn cancel_press(&mut self) {
+        if self.touch.take().is_some() {
+            if let Some(layer) = self.shared.held.get().and_then(|r| self.layer(r)) {
+                layer.window.dispatch_event(WindowEvent::PointerExited);
+            }
+        }
+        self.shared.held.set(None);
+        self.swallowed = false;
+    }
+
+    fn leave_layer(&mut self) {
+        if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
+            old.window.dispatch_event(WindowEvent::PointerExited);
+        }
+    }
+
     fn pointer(&mut self, event: impl Fn(LogicalPosition) -> WindowEvent) {
         let to = self.shared.held.get().unwrap_or_else(|| self.under(self.pointer));
         if self.over != Some(to) {
-            if let Some(old) = self.over.and_then(|r| self.layer(r)) {
-                old.window.dispatch_event(WindowEvent::PointerExited);
-            }
+            self.leave_layer();
             self.over = Some(to);
         }
         if let Some(l) = self.layer(to) {
@@ -1273,9 +1336,7 @@ impl Runner {
         }
         self.edge = edge;
         if edge.is_some() {
-            if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
-                old.window.dispatch_event(WindowEvent::PointerExited);
-            }
+            self.leave_layer();
         }
         if let Some(w) = self.shared.window.borrow().as_ref() {
             w.set_cursor(edge.map_or(winit::window::CursorIcon::Default, Into::into));
@@ -1389,6 +1450,25 @@ impl WheelGesture {
     fn hold(&self) -> impl Iterator<Item = winit::event::TouchPhase> + use<> {
         use winit::event::TouchPhase::*;
         self.start.is_none().then_some([Started, Ended]).into_iter().flatten()
+    }
+}
+
+fn dispatch_touch(window: &slint::Window, at: LogicalPosition, phase: TouchPhase) {
+    use i_slint_core::input::BackendMouseEvent;
+    let position = i_slint_core::lengths::logical_point_from_api(at);
+    let button = PointerEventButton::Left;
+    // Slint reserves zero for the mouse. A finger can pan lists where mouse drags reorder rows.
+    let touch_finger_id = 1;
+    let event = match phase {
+        TouchPhase::Started => BackendMouseEvent::Pressed { position, button, click_count: 0, touch_finger_id },
+        TouchPhase::Moved => BackendMouseEvent::Moved { position, touch_finger_id },
+        TouchPhase::Ended => BackendMouseEvent::Released { position, button, click_count: 0, touch_finger_id },
+        // A release at the last position would click the item under the finger.
+        TouchPhase::Cancelled => BackendMouseEvent::Exit,
+    };
+    window.dispatch_event(WindowEvent::internal(event));
+    if phase == TouchPhase::Ended {
+        window.dispatch_event(WindowEvent::PointerExited);
     }
 }
 
@@ -1665,7 +1745,7 @@ impl Runner {
         // Nothing is drawn while hidden, and the window's thread is not stuck.
         self.first_frame = None;
         self.over = None;
-        self.shared.held.set(None);
+        self.cancel_press();
         self.cancel_wheel();
         self.edge = None;
         set_occluded(&self.shared, true);
@@ -1773,7 +1853,7 @@ impl ApplicationHandler<Wake> for Runner {
             E::Focused(on) => {
                 self.focused = on;
                 if !on {
-                    self.shared.held.set(None);
+                    self.cancel_press();
                     self.cancel_wheel();
                 }
                 for role in [Role::Page, Role::Top] {
@@ -1786,10 +1866,11 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::ThemeChanged(_) => wake(&self.shared),
+            E::Touch(touch) => self.touch(touch),
+            E::MouseInput { .. } | E::MouseWheel { .. } if self.touch.is_some() => {}
             E::CursorMoved { position, .. } => {
-                let scale = self.shared.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor());
-                let p = position.to_logical::<f32>(scale);
-                self.pointer = LogicalPosition::new(p.x, p.y);
+                self.pointer = self.logical_position(position);
+                if self.touch.is_some() { return; }
                 self.find_edge();
                 if self.edge.is_none() {
                     self.pointer(|position| WindowEvent::PointerMoved { position });
@@ -1797,9 +1878,7 @@ impl ApplicationHandler<Wake> for Runner {
             }
             E::CursorLeft { .. } => {
                 self.edge = None;
-                if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
-                    old.window.dispatch_event(WindowEvent::PointerExited);
-                }
+                self.leave_layer();
             }
             E::MouseInput { state: ElementState::Pressed, button: button @ (MouseButton::Back | MouseButton::Forward), .. } => {
                 self.shared.navigate(button == MouseButton::Forward);
@@ -1820,16 +1899,10 @@ impl ApplicationHandler<Wake> for Runner {
                     }
                     ElementState::Released if self.edge.is_some() && self.shared.held.get().is_none() => {}
                     ElementState::Pressed => {
-                        let on = self.under(self.pointer);
-                        if close_menus(&self.shared, Some(on)) {
+                        if !self.begin_press(self.pointer) {
                             self.swallowed = true;
                             return;
                         }
-                        if on != Role::Top && self.shared.typing.get() {
-                            let away = self.shared.on_press_away.borrow().clone();
-                            if let Some(f) = away { f(); }
-                        }
-                        self.shared.held.set(Some(on));
                         self.pointer(|position| WindowEvent::PointerPressed { position, button });
                     }
                     ElementState::Released if std::mem::take(&mut self.swallowed) => {}
@@ -2534,7 +2607,10 @@ mod tests {
             out property <bool> hovered: tile.has-hover;
             in property <length> shelf-width: 1000px;
             out property <int> clicks;
-            Flickable {
+            out property <length> scroll-y: page.content-y;
+            in property <bool> mouse-pan: true;
+            page := Flickable {
+                mouse-drag-pan-enabled: root.mouse-pan;
                 content-height: 1000px;
                 Flickable {
                     y: 0;
@@ -2544,6 +2620,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn touchscreen_taps_and_drags_on_a_shelf() {
+        use slint::ComponentHandle;
+        use TouchPhase::*;
+        testing_platform();
+        let ui = ShelfWindow::new().unwrap();
+        ui.set_mouse_pan(false);
+        ui.show().unwrap();
+        let finger = |phase, y| {
+            tick(16);
+            dispatch_touch(ui.window(), LogicalPosition::new(20., y), phase);
+        };
+        finger(Started, 30.);
+        finger(Cancelled, 30.);
+        tick(300);
+        assert!(!ui.get_hovered(), "a cancelled tap must not reach the tile later");
+        finger(Started, 30.);
+        finger(Ended, 30.);
+        assert_eq!(ui.get_clicks(), 1);
+        assert!(!ui.get_hovered());
+        finger(Started, 40.);
+        finger(Moved, 25.);
+        finger(Moved, 10.);
+        assert!(ui.get_scroll_y() < 0., "the page follows the finger even when mouse dragging is disabled");
+        finger(Ended, 10.);
+        assert_eq!(ui.get_clicks(), 1, "scrolling does not also open the tile");
     }
 
     #[test]

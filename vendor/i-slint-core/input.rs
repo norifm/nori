@@ -1836,7 +1836,11 @@ pub fn process_mouse_input(
     let accepted_by_other_item = Option::zip(result.item_stack.last(), delaying_item)
         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
     let delaying_item_still_undecided = is_move && !result.grabbed;
+    // NORI: a finger leaving cancels its pending press. A mouse can leave and return while held.
+    let touch_cancelled = matches!(mouse_event, MouseEvent::Exit)
+        && mouse_input_state.delayed.as_ref().is_some_and(|press| press.original_event.is_from_touch());
     if mouse_input_state.delayed.is_some()
+        && !touch_cancelled
         && !moved_outside_delaying_item
         && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
     {
