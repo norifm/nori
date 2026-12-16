@@ -10345,7 +10345,7 @@ component TopContent inherits Rectangle {
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
         // under it.
         field := Rectangle {
-            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.has-focus ? (root.named ? 280px : 220px) : root.named ? 180px : 36px;
+            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.has-focus ? (root.named ? 280px : 220px) : 180px;
             animate wanted { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
             y: (parent.height - self.height) / 2;
             min-width: 36px;
@@ -10359,10 +10359,10 @@ component TopContent inherits Rectangle {
             border-width: 1px;
             border-color: input.has-focus || root.previewing ? Theme.accent : Theme.hairline;
             HorizontalLayout {
-                padding-left: min(10px, (field.wanted - search-icon.width) / 2);
+                padding-left: 10px;
                 padding-right: 12px;
                 spacing: 7px;
-                search-icon := Icon {
+                Icon {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.search;
                     colour: input.has-focus || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
@@ -10404,8 +10404,6 @@ component TopContent inherits Rectangle {
                     }
                     if root.search-text == "": Text {
                         x: 0;
-                        opacity: root.named || input.has-focus ? 1 : 0;
-                        animate opacity { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
                         text: input.has-focus ? L10n.t("Artists, albums and songs") : L10n.t("Search");
                         color: input.has-focus ? Theme.faint : Theme.dim;
                         vertical-alignment: center;
