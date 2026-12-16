@@ -42,6 +42,9 @@
       <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
     </div>
     <p class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</p>
+    {#if remote.nativeInvite}
+      <button class="text-action" id="jam-native" onclick={() => (location.href = remote.nativeInvite)}>{W.openInNori}</button>
+    {/if}
     {#if j.listening === "Watching" && j.along}<p class="sub">{W.jamWatching}</p>{/if}
     {#if j.listening === "HostOff"}<p class="sub">{W.jamHostOff}</p>{/if}
     {#if j.listening === "Refused"}<p class="sub">{W.jamRefused}</p>{/if}

@@ -462,6 +462,17 @@ requiring the full Navidrome UI. Keep automatic sign-in off. The container rejec
 `NORI_DANGEROUS_AUTO_LOGIN` with sync because visitors could read those credentials.
 For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 
+### Publish the public web player
+
+Build with `web/build.sh`, then run `npx wrangler deploy` in `web/cloudflare` with access to the
+norifm.com zone. The build hook stages the static client and the Android app associations.
+Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
+keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
+contains no key before the fragment and that an invite for another relay is rejected.
+
+Deploy the matching relay from the nori-sync checkout. A new web build is independent of the
+relay deployment. Both have to speak the same version of the protocol.
+
 ### Web setup on the first visit
 
 `web/src/ui/App.svelte` resumes the active profile first. The following options apply only when the

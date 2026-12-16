@@ -241,7 +241,9 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: s.cover ? [{ src: s.cover, sizes: "300x300" }] : [] });
+      // Internal Jam cover addresses are resolved by the app. MediaMetadata only accepts web URLs.
+      const artwork = s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? [{ src: s.cover, sizes: "300x300" }] : [];
+      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork });
     }
   }
 

@@ -35,7 +35,10 @@ pub fn is_guest_key(api_key: &str) -> bool {
 /// The app's own invite link, which Android opens nori with; the invite page hands the invite over as one.
 const APP_INVITE: &str = "nori://jam";
 
-/// The path, under a sync server's address, of its invite page, which hands the invite to the app.
+/// The public service hosts the player and the relay at separate origins.
+pub const NORI_SERVER: &str = "https://sync.norifm.com";
+const NORI_APP: &str = "https://app.norifm.com";
+
 const INVITE_PAGE: &str = "/jam";
 
 
@@ -80,7 +83,9 @@ pub enum Invite {
 /// server, the jam's key and the host's public key in the fragment, which a browser keeps out of
 /// requests and so out of access logs.
 pub fn invite_link(server: &str, key: &str, host: &str) -> String {
-    format!("{}{INVITE_PAGE}#s={}&k={}&h={}", server.trim_end_matches('/'), encode(server), encode(key), encode(host))
+    let origin = server.trim_end_matches('/');
+    let page = if origin == NORI_SERVER { NORI_APP } else { origin };
+    format!("{page}{INVITE_PAGE}#s={}&k={}&h={}", encode(server), encode(key), encode(host))
 }
 
 /// The same invite as the app's own link, which opens nori where the page cannot.
@@ -241,9 +246,14 @@ mod tests {
 
     #[test]
     fn invites_read_back() {
-        for server in ["https://sync.norifm.com", "https://example.com/nori/sync/", "http://10.0.2.2:8080"] {
+        for (server, page) in [
+            ("https://sync.norifm.com", "https://app.norifm.com"),
+            ("https://sync.norifm.com/", "https://app.norifm.com"),
+            ("https://example.com/nori/sync/", "https://example.com/nori/sync"),
+            ("http://10.0.2.2:8080", "http://10.0.2.2:8080"),
+        ] {
             let link = invite_link(server, "k3y_-", "h0st");
-            assert!(link.starts_with(&format!("{}/jam#s=", server.trim_end_matches('/'))), "{link}");
+            assert!(link.starts_with(&format!("{page}/jam#s=")), "{link}");
             let sync = Some(Invite::Sync { server: server.into(), key: "k3y_-".into(), host: "h0st".into() });
             assert_eq!(parse_invite(&link), sync, "{link}");
             assert_eq!(parse_invite(&app_invite(server, "k3y_-", "h0st")), sync, "the app's form");

@@ -10,8 +10,23 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
+  import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
+
+  let { launch, pasteJam }: { launch?: (to: "jam" | "source") => void; pasteJam?: (link: string) => void } = $props();
+  function pasted(e: ClipboardEvent) {
+    if (!pasteJam || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (v?.pairing !== "Code" && v?.pairing !== "Refused") return;
+    const link = e.clipboardData?.getData("text/plain").trim();
+    if (!link || !/^https?:\/\/[^\s#]+\/jam#/.test(link)) return;
+    e.preventDefault();
+    pasteJam(link);
+  }
 
   const v = $derived(sync.view);
+  async function switchTo(to: "jam" | "source") {
+    await sync.act("sync_cancel");
+    launch?.(to);
+  }
   let side = $state<"Show" | "Take">("Show");
   let link = $state("");
   let keep = $state(true);
@@ -45,6 +60,11 @@
   }
 
   function close() {
+    if (launch) {
+      if (v?.pairing === "Join" || v?.pairing === "Waiting" || v?.pairing === "Confirm")
+        void sync.act("sync_cancel").then(open);
+      return;
+    }
     sync.pairing = false;
     void sync.act("sync_cancel");
   }
@@ -73,12 +93,13 @@
   };
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
+<svelte:window onpaste={pasted} onkeydown={(e) => e.key === "Escape" && close()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="sheet tinted" id="pair-device" role="dialog" aria-modal="true" aria-label={W.syncPair}>
+<div class="scrim" class:landing={!!launch} onclick={(e) => e.target === e.currentTarget && close()}>
+  <div class="sheet tinted" id="pair-device" role={launch ? "main" : "dialog"} aria-modal={launch ? undefined : true} aria-label={W.syncPair}>
     <div class="body">
+      {#if launch}<div class="brand">{@html wordmark}</div>{/if}
       <h2>{W.syncPair}</h2>
       {#if v?.pairing === "Confirm" && v.confirm}
         {@const c = v.confirm}
@@ -122,7 +143,7 @@
               <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={path(qr)} fill="black" /></svg>
             {/if}
             {#if waitsOn}<p class="error">{refused}</p>{/if}
-            <p class="sub">{W.syncCodeLasts}</p>
+            <p class="sub">{#if launch}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{W.syncCodeLasts}</p>
             <button class="pill" id="copy-link" onclick={() => void navigator.clipboard?.writeText(shown ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
           {:else if v?.pairing === "Refused"}
             <p class="error" id="pair-refused">{refused}</p>
@@ -146,11 +167,27 @@
           </form>
         {/if}
       {/if}
+      {#if launch && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
+        <button class="pill quiet" id="entry-jam" onclick={() => void switchTo("jam")}><Icon name="community" />{W.jamJoin}</button>
+        <button class="text-action" id="entry-source" onclick={() => void switchTo("source")}>{W.addProfile}</button>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
+  .scrim.landing {
+    background: var(--page);
+    padding: var(--gap-section) var(--gutter);
+  }
+  .landing .sheet { width: min(360px, 100%); margin: auto; }
+  .landing .body { border: 0; padding: 0; gap: var(--gap-row); }
+  .landing h2 { font-size: 22px; line-height: 28px; margin-bottom: var(--gap-tight); }
+  .brand { --logo-ink: var(--ink); --logo-rice: var(--page); margin: 0 auto var(--gap-section); }
+  .brand :global(svg) { display: block; width: 90px; }
+  .landing .qr { width: min(240px, 62vw, 37dvh); }
+  .landing .sub { margin: var(--gap-tight) 0; }
+  .landing .text-action { align-self: center; }
   .scrim {
     position: fixed;
     inset: 0;

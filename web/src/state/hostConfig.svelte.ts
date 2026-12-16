@@ -6,6 +6,10 @@ import { route } from "./route.svelte";
 import type { Profiles } from "./types";
 import { W } from "../words";
 
+// Only Nori's hosted player skips server discovery. The same files can be self-hosted.
+export const publicApp = location.origin === "https://app.norifm.com";
+export const publicRelay = "https://sync.norifm.com";
+
 export type AutoLogin = {
   url?: string;
   user: string;
@@ -45,6 +49,7 @@ class HostConfig {
   private loaded: Promise<void> | null = null;
 
   load(): Promise<void> {
+    if (publicApp) return Promise.resolve();
     if (this.loaded) return this.loaded;
     this.loaded = (async () => {
       try {

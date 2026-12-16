@@ -1233,7 +1233,7 @@ fn a_jam_takes_requests_through_its_host() {
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     host.playing(&["s1", "s2"], 0);
     let link = opened(&host);
-    assert!(link.starts_with("https://sync.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=") && link.contains("&h="), "{link}");
+    assert!(link.starts_with("https://app.norifm.com/jam#s=https%3A%2F%2Fsync.norifm.com&k=") && link.contains("&h="), "{link}");
     assert_eq!(host.remote.jam_start(), JamStart::Hosting);
     assert_eq!(host.sim.run("started again", host.remote.clone().jam_open()).unwrap(), None, "one jam at a time");
 

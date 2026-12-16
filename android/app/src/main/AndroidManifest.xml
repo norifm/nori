@@ -37,12 +37,12 @@
                 <data android:scheme="nori" android:host="jam" />
                 <data android:scheme="nori" android:host="pair" />
             </intent-filter>
-            <!-- A jam invite on the public sync server's page opens here directly: the server's assetlinks.json names
-              this app's signing key. Other servers' invites open their page, whose Open in nori leads to nori://jam. -->
+            <!-- Verify the web player's invitations and older links shared through the relay. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.norifm.com" android:path="/jam" />
                 <data android:scheme="https" android:host="sync.norifm.com" android:path="/jam" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />

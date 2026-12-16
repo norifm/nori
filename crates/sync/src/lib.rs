@@ -39,8 +39,7 @@ pub use room::{Asked, Heard, Member, Refusal, Relay, RoomKind, To};
 pub use session::{Elsewhere, Outcome, RemoteHeard, Session, SyncEvent};
 pub use syncing::{pair_side, ActiveProfile, InRoom, PairSide, PairingView, ProfilesSynced, RemoteRoom, SyncClient, SyncState, Syncing};
 
-/// nori's own sync server, used unless the settings name another.
-pub const NORI_SERVER: &str = "https://sync.norifm.com";
+pub use nori_remote::NORI_SERVER;
 
 /// The sync server the settings choose; None when sync is off or its address is unusable.
 #[cfg_attr(feature = "ffi", uniffi::export)]

@@ -532,6 +532,7 @@ export const W = localized({
   scrobblerHelp: (kind: string) => (kind === "lastfm" ? t("Get an API key") : t("Get your token")),
   scrobblerContinue: (kind: string) => tf("Continue on %1$s", W.scrobbler(kind)),
   openInBrowser: "Open in browser",
+  openInNori: "Open in nori",
   signInBrowserFailed: "Couldn’t open the browser. Copy the link to open it yourself.",
   copyLinkFailed: "Couldn’t copy the link",
   linkCopied: "Link copied",

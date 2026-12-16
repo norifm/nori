@@ -9,7 +9,7 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
-  import { hostConfig } from "../state/hostConfig.svelte";
+  import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
   import { drawn, library, syncImports } from "../state/library.svelte";
@@ -19,6 +19,7 @@
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
   import { sync } from "../state/sync.svelte";
+  import JoinJam from "./JoinJam.svelte";
   import PairDevice from "./PairDevice.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
@@ -31,6 +32,7 @@
   import Welcome, { sourceWords } from "./Welcome.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
+  let entry = $state<"pair" | "jam" | "source">("pair");
   let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError">("starting");
   let failed = $state("");
   let busy = $state(false);
@@ -276,23 +278,25 @@
     else void welcomeOn({ kind: "back" });
   }
 
-  /** A shared link can open a guest profile before any music account exists. Only the
-   * relay advertised by this web host may connect automatically from a URL fragment. */
-  async function openJam(server: string) {
-    const link = location.href;
-    const params = new URLSearchParams(location.hash.slice(1));
-    history.replaceState(null, "", "/");
+  function showGuest() {
+    enter();
+    ui.show("queue");
+  }
+
+  /** Only the relay advertised by this web host may connect automatically from a link. */
+  async function openJam(link: string, server: string) {
+    if (phase === "login") {
+      phase = "starting";
+      await sync.act("sync_cancel");
+    }
+    const params = new URLSearchParams(link.slice(link.indexOf("#") + 1));
     const [target, extra] = params.getAll("s");
     if (extra !== undefined || target?.replace(/\/$/, "") !== server || !params.get("k") || !params.get("h")) {
       failed = W.jamFailed({ kind: "invalidInvite" }, true);
     } else {
       try {
         const result = await remote.join(link, "");
-        if (result === "joined") {
-          enter();
-          if (ui.wide) ui.side = "queue";
-          return;
-        }
+        if (result === "joined") return showGuest();
         failed = result === "own" ? W.jamOwn : W.jamEnded;
       } catch (e) {
         failed = W.jamFailed(e, true);
@@ -316,20 +320,31 @@
       phase = "elsewhere";
       return;
     }
+    const invitation = location.pathname === "/jam" ? location.href : null;
+    if (invitation) history.replaceState(null, "", "/");
+    if (publicApp && await ask<boolean>("first_run")) {
+      let remembered = false;
+      try {
+        remembered = !!localStorage.getItem("nori-theme");
+      } catch {
+        // A private window may have no persistent storage.
+      }
+      if (!remembered) await ask("setting", "theme", "DARK");
+    }
     void refreshTheme();
     // Before any page: a count's words take the language's plural rule, and what moves the core's timings.
     await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
     await configReady;
-    if (hostConfig.syncServer) {
-      await ask("sync_default", hostConfig.syncServer);
-      if (location.pathname === "/jam") return openJam(hostConfig.syncServer);
-    }
+    if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
+    const relay = publicApp ? publicRelay : hostConfig.syncServer;
+    if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
     if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) {
       // The profile in use did not open: why, with Try Again, in the pages' place.
       phase = "in";
     } else if (saved) enter();
+    else if (publicApp) phase = "login";
     else {
       if (hostConfig.server) url = hostConfig.server;
       else if (await isServer(location.origin)) url = location.origin;
@@ -421,6 +436,14 @@
 {:else if phase === "in"}
   <Shell />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
+{:else if phase === "login" && publicApp}
+  {#if entry === "jam"}
+    <JoinJam close={() => (entry = "pair")} joined={showGuest} />
+  {:else if entry === "source"}
+    <AddProfile close={() => (entry = "pair")} added={enter} />
+  {:else}
+    <PairDevice launch={(to) => (entry = to)} pasteJam={(link) => void openJam(link, publicRelay)} />
+  {/if}
 {:else if phase === "login" && first && welcome.page === "picking"}
   <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} pair={() => (sync.pairing = true)} />
 {:else if phase === "login" && several && connecting === null}
