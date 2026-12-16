@@ -643,8 +643,9 @@ export global Chrome {
     // The top pill's and the player pill's places in the window (app.rs fills them from the compositor).
     in property <length> top-x;
     in property <length> top-w;
-    in property <length> wide-top: self.top-w;
-    in property <length> narrow-top: self.top-w;
+    // The player pill's width with the sidebar shut and open: the column of a page narrower than the window.
+    in property <length> wide-column: self.top-w;
+    in property <length> narrow-column: self.top-w;
     // The top pill's search field: how far its right edge is from the pill's, and its width (app.rs fills them
     // from the top pill).
     in property <length> search-end;
@@ -702,14 +703,14 @@ export global Frame {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
     // A page narrower than the window (Settings, the equalizer, an album, the decades, the search's browse)
-    // stands in one column centered in it: the top pill's and the player pill's, edge to edge with them,
-    // while the pills are wide enough for it; between the gutters otherwise.
+    // stands in one column centered in it: the player pill's, edge to edge with it and with the top pill's open
+    // side, while the pills are wide enough for it; between the gutters otherwise.
     pure function span(width: length, pill: length) -> length {
         return pill >= 600px ? pill : width - 2 * root.gutter(width);
     }
     // Resolve breakpoints at the two ends of the slide, then follow the page on every frame.
-    out property <length> wide: root.span(Chrome.window-width, Chrome.wide-top);
-    out property <length> narrow: root.span(Chrome.window-width - Theme.panel-w, Chrome.narrow-top);
+    out property <length> wide: root.span(Chrome.window-width, Chrome.wide-column);
+    out property <length> narrow: root.span(Chrome.window-width - Theme.panel-w, Chrome.narrow-column);
     public pure function column-w(width: length) -> length {
         let amount = clamp((Chrome.window-width - width) / Theme.panel-w, 0, 1);
         return root.wide + (root.narrow - root.wide) * amount;
@@ -5258,7 +5259,8 @@ component OutputLine inherits Rectangle {
 // seek bar and both times under them; on the right, together at its end, the noise control and the seal, as
 // Android's mini player has them, then the speaker (the devices; the jam in its place), lyrics, the queue and the
 // volume. A narrow pill gives way in turn: the volume slider, the transport's place in the middle,
-// the song's words (its cover stays), the seek bar's length, and last lyrics and the queue, but never an open one.
+// the song's words (its cover stays), the seek bar's length, and last the devices, lyrics and the queue fold into
+// one button for the panel shown last.
 component PlayerControls inherits Rectangle {
     // The seek bar's width, which paces its steps.
     out property <length> seek-width;
@@ -5332,20 +5334,26 @@ component PlayerControls inherits Rectangle {
     property <length> cover-w: 52px;
     // The song's words with the gap before them, below which they say too little to keep.
     property <length> words-least: 106px;
-    // The right's buttons, each with its gap: those it always shows, lyrics and the queue (an open one is always
-    // shown), and the volume.
+    // The panel a narrow pill's one panel button opens: the one shown last, while it can open.
+    in property <Panel> last-panel: Panel.queue;
+    property <Panel> toggled: root.last-panel == Panel.devices && !root.devices-on ? Panel.queue : root.last-panel;
+    // The right's buttons, each with its gap: those it always shows, the devices, lyrics and the queue (or one
+    // button for whichever panel was last), and the volume.
     property <bool> sealed: root.has-song && !root.guest;
-    property <bool> panel-open: root.inspector == Panel.lyrics || root.inspector == Panel.queue;
     // The closed noise control keeps its gap.
-    property <length> right-least: 2px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0) + (root.devices-on ? 44px : 0) + (root.panel-open ? 36px : 0);
-    property <length> panels-w: root.panel-open ? 36px : 72px;
+    property <length> right-base: 2px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
+    // Each button with its gap. A hidden one still keeps its gap in the row: the one panel button's beside the three,
+    // and theirs beside it.
+    property <length> panels-w: 2px + (root.devices-on ? 44px : 0) + 72px;
+    property <length> panel-w: 36px + (root.devices-on ? 2px : 0) + 4px;
     property <length> volume-w: 122px;
     // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
     // the buttons their room.
     property <length> even-side: (root.fill - root.transport-most) / 2;
-    property <bool> panels-shown: root.fill - root.cover-w - root.transport-least >= root.right-least + root.panels-w;
-    property <bool> volume-shown: !root.guest && root.even-side >= root.right-least + root.panels-w + root.volume-w;
-    property <length> right-need: root.right-least + (root.panels-shown ? root.panels-w : 0) + (root.volume-shown ? root.volume-w : 0);
+    property <bool> panels-shown: root.fill - root.cover-w - root.transport-least >= root.right-base + root.panels-w;
+    property <length> right-least: root.right-base + (root.panels-shown ? root.panels-w : root.panel-w);
+    property <bool> volume-shown: !root.guest && root.even-side >= root.right-least + root.volume-w;
+    property <length> right-need: root.right-least + (root.volume-shown ? root.volume-w : 0);
     property <bool> even: root.even-side >= root.right-need;
     property <length> right-w: root.even ? root.even-side : root.right-need;
     property <bool> worded: root.fill - root.transport-most - root.right-w >= root.cover-w + root.words-least;
@@ -5579,18 +5587,39 @@ component PlayerControls inherits Rectangle {
                 accessible-label: L10n.t("Favorite");
                 clicked => { root.star(); }
             }
-            if root.devices-on: OutputLine {
-                y: (parent.height - self.height) / 2;
-                height: 34px;
-                icon: 20px;
-                idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
-                accessible-role: button;
-                accessible-label: root.playing-on != "" ? root.playing-on : L10n.t("Devices");
-                clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
-            }
-            // Lyrics, the queue and the volume come and go with the pill's room, sliding rather than popping.
+            // The devices, lyrics, the queue and the volume come and go with the pill's room, sliding rather than
+            // popping. Too narrow for the three panels' buttons, one opens and closes the panel shown last.
             Reveal {
-                shown: root.panels-shown || root.inspector == Panel.lyrics;
+                shown: !root.panels-shown;
+                full: 34px;
+                IconButton {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    accessible-role: button;
+                    accessible-label: root.toggled == Panel.devices ? L10n.t("Devices") : root.toggled == Panel.lyrics ? L10n.t("Lyrics") : L10n.t("Queue");
+                    glyph: root.toggled == Panel.devices ? Output.shown : root.toggled == Panel.lyrics ? Icons.quote-message : Icons.playlist;
+                    lit: root.inspector != Panel.none;
+                    quiet: true;
+                    size: 34px;
+                    clicked => { root.set-inspector(root.inspector != Panel.none ? Panel.none : root.toggled); }
+                }
+            }
+            if root.devices-on: Reveal {
+                shown: root.panels-shown;
+                full: 44px;
+                OutputLine {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    height: 34px;
+                    icon: 20px;
+                    idle: root.inspector == Panel.devices ? Theme.accent : Theme.idle-icon;
+                    accessible-role: button;
+                    accessible-label: root.playing-on != "" ? root.playing-on : L10n.t("Devices");
+                    clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
+                }
+            }
+            Reveal {
+                shown: root.panels-shown;
                 full: 34px;
                 IconButton {
                     x: 0;
@@ -5605,7 +5634,7 @@ component PlayerControls inherits Rectangle {
                 }
             }
             Reveal {
-                shown: root.panels-shown || root.inspector == Panel.queue;
+                shown: root.panels-shown;
                 full: 34px;
                 IconButton {
                     x: 0;
@@ -6608,6 +6637,8 @@ component QueueView inherits Rectangle {
     callback cycle-repeat;
     // "Removed “Song”" or "Cleared 3 songs" for a few seconds after, with Undo beside it.
     in property <string> undo-text;
+    // Room under the list for a pill over its foot.
+    in property <length> foot;
     pure callback art(string, int, int) -> image;
     callback jump(int);
     // A right press on a row, where in the window it was.
@@ -6788,7 +6819,7 @@ component QueueView inherits Rectangle {
                     property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                     property <length> caption-h: self.caption == "" ? 0 : 34px;
                     // Room under the last song to keep it clear of the fade and the undo button.
-                    property <length> foot: i == root.queue.length - 1 ? 60px : 0;
+                    property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
                     height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
                     opacity: s.leaving || !self.opened ? 0 : 1;
                     animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
@@ -7016,7 +7047,7 @@ component QueueView inherits Rectangle {
     // The undo of a song taken out, as a pill over the foot of the list.
     if root.undo-text != "": Rectangle {
         x: 12px + (parent.width - 24px - self.width) / 2;
-        y: parent.height - self.height - 12px;
+        y: parent.height - self.height - 12px - root.foot;
         width: min(parent.width - 24px, ut.preferred-width + ua.preferred-width + 40px);
         height: 34px;
         border-radius: 17px;
@@ -8294,12 +8325,15 @@ component DevicesView inherits Rectangle {
     callback open-jam();
     callback join-jam();
     callback show-pairing();
+    // Room under the list for a pill over its foot.
+    in property <length> foot;
     Flickable {
         content-width: self.width;
         VerticalLayout {
             alignment: start;
             padding-left: 10px;
             padding-right: 10px;
+            padding-bottom: root.foot;
             spacing: 2px;
             if root.controls.length > 0: VerticalLayout {
                 padding-bottom: 10px;
@@ -9897,7 +9931,10 @@ component PageActions inherits HorizontalLayout {
     Rectangle {
         y: (parent.height - self.height) / 2;
         height: 46px;
-        width: max(180px, pl.preferred-width + 48px);
+        // A narrow column squeezes Play down to its words. The glyph buttons beside it keep their size.
+        min-width: pl.preferred-width + 36px;
+        preferred-width: max(180px, pl.preferred-width + 48px);
+        max-width: self.preferred-width;
         border-radius: self.height / 2;
         background: Theme.pill;
         opacity: !root.on ? 0.3 : pt.pressed ? 0.75 : 1;
@@ -10539,7 +10576,7 @@ export component AppWindow inherits Window {
     icon: @image-url("assets/logo.png");
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 1000px;
+    min-width: 500px;
     min-height: 560px;
     background: Theme.ground;
     default-font-size: 13px;
@@ -10885,15 +10922,21 @@ export component AppWindow inherits Window {
     // the page (the compositor's `set_sidebar`). Now Playing fades in over the page as it stands: the page
     // keeps its column under it, so nothing moves as it opens or closes.
     property <bool> docked: self.inspector != Panel.none;
-    out property <length> dock-w: self.docked ? Theme.panel-w : 0px;
-    property <length> page-w: self.width - Theme.panel-w * self.panel-in;
+    // The panel docks down to a 760 px window, where the page keeps about 400 px. Narrower, it covers the whole
+    // window, under both pills, and the page keeps its width.
+    out property <bool> panel-covers: self.width < 760px;
+    // The panel's width, and how much of it it takes from the page.
+    out property <length> sheet-w: self.panel-covers ? self.width : Theme.panel-w;
+    property <length> dock-span: self.panel-covers ? 0px : Theme.panel-w;
+    out property <length> dock-w: self.docked ? self.dock-span : 0px;
+    property <length> page-w: self.width - self.dock-span * self.panel-in;
     // How much wider the page is now than it will be once the sidebar is in or out, and whether it is sliding:
     // bindings, so a grid sees both the moment the sidebar is opened or closed.
-    property <length> page-lag: root.dock-w - Theme.panel-w * self.panel-in;
+    property <length> page-lag: root.dock-w - self.dock-span * self.panel-in;
     // How far through its slide the sidebar is, 0 as it starts to 1 once it is still, and how much wider the page
     // was before it than it will be after (narrower as it closes).
     property <float> slide-flow: self.inspector != Panel.none ? self.panel-in : 1 - self.panel-in;
-    property <length> slide-swing: self.inspector != Panel.none ? Theme.panel-w : -Theme.panel-w;
+    property <length> slide-swing: self.inspector != Panel.none ? self.dock-span : -self.dock-span;
     changed dock-w => { root.page-moved(); }
     // How far the sidebar is in, as the web's (`cubicOut`) and the pills' slide.
     property <float> panel-in: self.inspector != Panel.none ? 1 : 0;
@@ -10921,7 +10964,8 @@ export component AppWindow inherits Window {
     callback forget-device(string);
     // "Playing on <device>" while another device plays: the player shows and controls it.
     in property <string> playing-on;
-    property <Panel> shown-panel: Panel.queue;
+    // The panel shown last, which a narrow player pill's one panel button opens again.
+    out property <Panel> shown-panel: Panel.queue;
     changed inspector => {
         if self.inspector != Panel.none {
             self.shown-panel = self.inspector;
@@ -14492,7 +14536,10 @@ export component AppWindow inherits Window {
                                         // A right press on the artwork or the title opens the page's own menu, as its card's.
                                         head-art := Art {
                                             // Keep 428 px for the transport and three actions while the cover can shrink.
-                                            width: clamp(detail.width - detail.padding-left - detail.padding-right - parent.spacing - 428px, 184px, 240px);
+                                            // Beside the sidebar in a narrow window, it shrinks further to keep the
+                                            // transport at its least beside it.
+                                            property <length> room: detail.width - detail.padding-left - detail.padding-right - parent.spacing;
+                                            width: clamp(self.room - 428px, min(184px, self.room - primary.min-width), 240px);
                                             height: self.width;
                                             border-radius: 8px;
                                             source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
@@ -14557,7 +14604,7 @@ export component AppWindow inherits Window {
                                                 primary := PageActions {
                                                     x: 0;
                                                     y: 0;
-                                                    width: self.preferred-width;
+                                                    width: clamp(toolbar.width, self.min-width, self.preferred-width);
                                                     alignment: start;
                                                     on: root.page-songs.length > 0;
                                                     seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-pinnable);
@@ -15181,6 +15228,17 @@ export component AppWindow inherits Window {
                     content-width: max(self.width, library-chips.preferred-width);
                     content-height: self.height;
                     interactive: library-chips.preferred-width > self.width;
+                    // A mouse's wheel turns them too, where they run past a narrow page.
+                    TouchArea {
+                        width: sections.content-width;
+                        scroll-event(e) => {
+                            if !sections.interactive || e.delta-y == 0 {
+                                return reject;
+                            }
+                            sections.content-x = clamp(sections.content-x + e.delta-y, sections.width - sections.content-width, 0px);
+                            accept
+                        }
+                    }
                     library-chips := HorizontalLayout {
                         y: 0;
                         height: 34px;
@@ -15339,7 +15397,7 @@ export component AppWindow inherits Window {
             // It wears the page's own colour, as the player pill does, never the song's colours, a hairline its
             // edge, and slides in from the window's edge.
             sheet := Rectangle {
-                width: Theme.panel-w;
+                width: root.sheet-w;
                 x: parent.width - self.width * root.panel-in;
                 y: 0;
                 height: parent.height;
@@ -15348,8 +15406,10 @@ export component AppWindow inherits Window {
                 clip: true;
                 // Its tabs, level with the top pill's, or under the caption buttons where nori draws them; and
                 // where what they show starts.
-                property <length> tabs-y: root.caption-buttons ? Chrome.top-room - 8px : 18px;
+                // Covering the window, its tabs go under the top pill and what it shows runs on under the player pill.
+                property <length> tabs-y: root.panel-covers ? Chrome.top-room : root.caption-buttons ? Chrome.top-room - 8px : 18px;
                 property <length> content-y: self.tabs-y + 46px;
+                property <length> foot: root.panel-covers ? Chrome.bottom-room : 0px;
                 // Presses and scrolls on the sidebar's own ground stay on it, rather than reaching the page under it.
                 TouchArea {
                     scroll-event(e) => { accept }
@@ -15539,6 +15599,7 @@ export component AppWindow inherits Window {
                 if root.shown-panel == Panel.devices: DevicesView {
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
+                    foot: sheet.foot;
                     devices: root.devices;
                     pairing-link: root.pairing-link;
                     paired: root.paired;
@@ -15562,6 +15623,7 @@ export component AppWindow inherits Window {
                 if root.shown-panel == Panel.queue && root.panel-in > 0: QueueView {
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
+                    foot: sheet.foot;
                     queue: root.queue;
                     playing-row: root.queue-playing;
                     from: root.queue-from;
@@ -18795,6 +18857,7 @@ export component PlayerBar inherits Window {
     in property <int> repeat;
     in property <float> volume: 1;
     in property <Panel> inspector;
+    in property <Panel> last-panel: Panel.queue;
     in property <int> covers-rev;
     in property <bool> devices-on;
     in property <string> jam;
@@ -18855,6 +18918,7 @@ export component PlayerBar inherits Window {
         repeat: root.repeat;
         volume: root.volume;
         inspector: root.inspector;
+        last-panel: root.last-panel;
         covers-rev: root.covers-rev;
         devices-on: root.devices-on;
         jam: root.jam;

@@ -788,10 +788,10 @@ impl Compositor {
             LogicalSize::new(l.width, l.height)
         });
         let (corner, sidebar) = (self.0.corner(), self.0.sidebar.get().to);
-        let wide = pill_rect(Role::Top, size, corner, 0.0);
-        let narrow = pill_rect(Role::Top, size, corner, panel);
-        let top = if sidebar > 0.0 { narrow } else { wide };
+        let top = pill_rect(Role::Top, size, corner, sidebar);
         let player = pill_rect(Role::Player, size, corner, sidebar);
+        // A page's column lines up with the player pill, whose edges the top pill shares on its open side.
+        let (wide, narrow) = (pill_rect(Role::Player, size, corner, 0.0), pill_rect(Role::Player, size, corner, panel));
         PillLayout { top: (top.x, top.w), player: (player.x, player.w), wide: wide.w, narrow: narrow.w }
     }
 
@@ -1001,12 +1001,18 @@ impl Rect {
 /// buttons; the caption buttons stand over the sidebar as it comes in, while macOS's traffic lights stay.
 fn pill_rect(role: Role, window: LogicalSize, corner: f32, sidebar: f32) -> Rect {
     let page = window.width - sidebar;
-    let (side, h, y) = match role {
-        Role::Top => (if cfg!(target_os = "macos") { corner } else { (corner - sidebar).max(SIDE) }, TOP_H, TOP_Y),
-        _ => (SIDE, PLAYER_H, window.height - PLAYER_H - PLAYER_BOTTOM),
-    };
-    let w = (page - 2.0 * side).clamp(200.0, PILL_MAX_W);
-    Rect { x: (page - w) / 2.0, y, w, h }
+    let w = (page - 2.0 * SIDE).clamp(200.0, PILL_MAX_W);
+    let player = Rect { x: (page - w) / 2.0, y: window.height - PLAYER_H - PLAYER_BOTTOM, w, h: PLAYER_H };
+    if role != Role::Top {
+        return player;
+    }
+    // The top pill shares the player pill's edges, except where it would run under the window's controls: the
+    // traffic lights at the left, or nori's caption buttons in the right corner (over the sidebar once it is
+    // wider than them). The other side reaches as far as the player pill.
+    let (left, right) = if cfg!(target_os = "macos") { (corner, SIDE) } else { (SIDE, (corner - sidebar).max(SIDE)) };
+    let x = player.x.max(left);
+    let end = (player.x + player.w).min(page - right);
+    Rect { x, y: TOP_Y, w: (end - x).max(200.0), h: TOP_H }
 }
 
 fn pill_radius(role: Role) -> f32 {
@@ -1448,7 +1454,7 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
 const TITLE: &str = "nori";
 
 /// The smallest window, logical px.
-const MIN_SIZE: (f64, f64) = (1000.0, 560.0);
+const MIN_SIZE: (f64, f64) = (500.0, 560.0);
 
 /// The window's first size, logical px: 1280 by 820, made smaller to fit a smaller screen (`screen`, where
 /// the system says) with room for its taskbar and the window's frame, never under [`MIN_SIZE`].
@@ -2035,7 +2041,8 @@ mod tests {
             (Some((1920.0, 1080.0)), (1280.0, 820.0)),
             // A 1366 by 768 laptop at 100 %: the player stays above the taskbar.
             (Some((1366.0, 768.0)), (1256.72, 652.8)),
-            (Some((800.0, 600.0)), MIN_SIZE),
+            // An 800 by 600 screen: narrower than the old 1000 px least width, it now fits.
+            (Some((800.0, 600.0)), (736.0, MIN_SIZE.1)),
         ] {
             let (w, h) = first_size(screen);
             assert_eq!(((w * 100.0).round() / 100.0, (h * 100.0).round() / 100.0), size, "{screen:?}");
@@ -2050,11 +2057,13 @@ mod tests {
         let narrow = pill_rect(Role::Player, LogicalSize::new(900.0, 600.0), SIDE, 0.0);
         assert_eq!((narrow.x, narrow.w), (SIDE, 900.0 - 2.0 * SIDE));
         let corner = CAPTION_W + CAPTION_GAP;
-        let top = pill_rect(Role::Top, LogicalSize::new(1280.0, 800.0), corner, 0.0);
-        assert_eq!((top.x + top.w / 2.0, top.y, top.h), (640.0, TOP_Y, TOP_H));
+        let top = pill_rect(Role::Top, LogicalSize::new(1600.0, 800.0), corner, 0.0);
+        assert_eq!((top.x, top.y, top.w, top.h), ((1600.0 - PILL_MAX_W) / 2.0, TOP_Y, PILL_MAX_W, TOP_H), "the player's edges where the corners are clear");
         let tight = pill_rect(Role::Top, LogicalSize::new(860.0, 600.0), corner, 0.0);
         let caption = layer_rect(Role::Caption, LogicalSize::new(860.0, 600.0), corner, 0.0);
-        assert!(tight.x >= corner && tight.x + tight.w + CAPTION_GAP <= caption.x, "clear of the corners");
+        if !cfg!(target_os = "macos") {
+            assert!(tight.x + tight.w + CAPTION_GAP <= caption.x, "clear of the caption buttons");
+        }
     }
 
     #[test]
@@ -2067,7 +2076,25 @@ mod tests {
         let corner = CAPTION_W + CAPTION_GAP;
         let top = pill_rect(Role::Top, window, corner, 352.0);
         let clear = if cfg!(target_os = "macos") { corner } else { SIDE };
-        assert_eq!((top.x, top.w), (clear, 648.0 - 2.0 * clear), "the caption buttons stand over the sidebar");
+        assert_eq!((top.x, top.x + top.w), (clear, 648.0 - SIDE), "the caption buttons stand over the sidebar");
+    }
+
+    /// The top pill keeps clear of the window's controls only on their side: on the other, it reaches as far as
+    /// the player pill, so a narrow window's top pill keeps the room for its tabs and search.
+    #[test]
+    fn the_top_pill_gives_way_only_beside_the_window_controls() {
+        let corner = CAPTION_W + CAPTION_GAP;
+        for width in [528.0, 860.0, 1280.0] {
+            let window = LogicalSize::new(width, 800.0);
+            let (top, player) = (pill_rect(Role::Top, window, corner, 0.0), pill_rect(Role::Player, window, corner, 0.0));
+            let (open, walled) = if cfg!(target_os = "macos") {
+                ((top.x + top.w, player.x + player.w), (top.x, corner.max(player.x)))
+            } else {
+                ((top.x, player.x), (top.x + top.w, (width - corner).min(player.x + player.w)))
+            };
+            assert_eq!(open.0, open.1, "the open side lines up with the player at {width}");
+            assert_eq!(walled.0, walled.1, "clear of the controls at {width}");
+        }
     }
 
     #[cfg(target_os = "macos")]

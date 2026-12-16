@@ -1144,6 +1144,9 @@ pub struct App {
     sound_page: Option<nori_core::tuning::SoundPage>,
     lyrics: Option<crate::lyrics::SongLyrics>,
     lyrics_timer: Timer,
+    /// The side panel's width its lyrics were last broken into rows for: it covers a thin window and follows
+    /// its width.
+    lyrics_side_w: f32,
     /// Active lyric line pieces in the side panel and Now Playing, and its backing vocals', updated in
     /// place each frame.
     pieces: [Rc<VecModel<LyricPiece>>; 2],
@@ -1810,6 +1813,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             sound_page: None,
             lyrics: None,
             lyrics_timer: Timer::default(),
+            lyrics_side_w: 0.0,
             pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             backing_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             queue_rows: Rc::new(VecModel::default()),
@@ -2371,7 +2375,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_zoom_window, h, |a| a.compositor.zoom_window());
-    on!(ui.on_page_moved, h, |a| a.place_player());
+    on!(ui.on_page_moved, h, |a| {
+        a.place_player();
+        // A panel covering the window breaks its lyrics again at the window's new width.
+        if a.ui().get_sheet_w() != a.lyrics_side_w && a.ui().get_inspector() == Panel::Lyrics {
+            a.lyrics_step(true);
+        }
+    });
     on!(ui.on_player_changed, h, |a| {
         a.motion_follow();
         // Another view or the full player: no menu of the last one stays open over it.
@@ -3232,11 +3242,21 @@ impl App {
         }
         // Links in Now Playing leave it only after we have saved its panel.
         ui.set_full_player(false);
+        self.uncover();
+    }
+
+    /// A panel covering the window (a narrow one) gives way wherever the window goes, so what it goes to shows.
+    fn uncover(&self) {
+        let ui = self.ui();
+        if ui.get_panel_covers() && ui.get_inspector() != Panel::None {
+            ui.set_inspector(Panel::None);
+        }
     }
 
     /// Shows `place` as it was left at `at`.
     fn show_where(&mut self, place: Where, at: Spot) {
         let ui = self.ui();
+        self.uncover();
         at.restore_player(&ui);
         self.transition_to(place.view());
         match place {
@@ -8371,6 +8391,7 @@ impl App {
             p.set_repeat(ui.get_repeat());
             p.set_volume(ui.get_volume());
             p.set_inspector(ui.get_inspector());
+            p.set_last_panel(ui.get_shown_panel());
             p.set_covers_rev(ui.get_covers_rev());
             p.set_devices_on(ui.get_devices_on());
             p.set_jam(ui.global::<crate::Jam>().get_strip());
@@ -8398,8 +8419,8 @@ impl App {
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
         let crate::compositor::PillLayout { top, player, wide, narrow } = self.compositor.pills(ui.global::<crate::Theme>().get_panel_w());
-        chrome.set_wide_top(wide);
-        chrome.set_narrow_top(narrow);
+        chrome.set_wide_column(wide);
+        chrome.set_narrow_column(narrow);
         chrome.set_top_x(top.0);
         chrome.set_top_w(top.1);
         chrome.set_player_x(player.0);
@@ -8431,7 +8452,8 @@ impl App {
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
-        let (side_w, full_w) = (ui.global::<crate::Theme>().get_panel_w() - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        self.lyrics_side_w = ui.get_sheet_w();
+        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -14637,14 +14659,14 @@ pub(crate) mod tests {
     }
 
     /// However narrow the pill, its buttons stay in it and clear of the seek bar: the song's words go before
-    /// them, and lyrics and the queue go last, an open one never.
+    /// them, and last the devices, lyrics and the queue fold into one button for the panel shown last.
     #[test]
     fn the_pills_buttons_fit_however_narrow() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() },
         ))).unwrap();
         let mut seen = Vec::new();
-        for room in [440.0f32, 540.0, 620.0, 1200.0] {
+        for room in [376.0f32, 440.0, 540.0, 620.0, 1200.0] {
             for open in [Panel::None, Panel::Queue] {
                 let bar = pill();
                 bar.window().set_size(slint::LogicalSize::new(room, 64.0));
@@ -14673,9 +14695,55 @@ pub(crate) mod tests {
             }
         }
         let panels = |o: Panel| seen.iter().filter(|s| s.1 == o).map(|s| (s.0, s.2, s.3.len())).collect::<Vec<_>>();
-        // (room, the song's words shown, buttons shown): the words go first, then lyrics and the queue but an open one.
-        assert_eq!(panels(Panel::None), [(440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
-        assert_eq!(panels(Panel::Queue), [(440.0, false, 3), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+        // (room, the song's words shown, buttons shown): the words go first, then the three panels' buttons fold
+        // into one, open or not.
+        assert_eq!(panels(Panel::None), [(376.0, false, 2), (440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+        assert_eq!(panels(Panel::Queue), [(376.0, false, 2), (440.0, false, 2), (540.0, false, 4), (620.0, true, 4), (1200.0, true, 4)]);
+    }
+
+    /// A pill too narrow for the devices', lyrics' and queue's buttons keeps one: it is named after the panel shown
+    /// last, opens it and closes whichever is open. The devices' panel, once remote control is off, gives way to
+    /// the queue.
+    #[test]
+    fn a_narrow_pill_keeps_one_button_for_the_last_panel() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, ..Default::default() },
+        ))).unwrap();
+        // The narrowest pill: beside the sidebar in the narrowest window that docks it.
+        for (last, devices, name, opens) in [
+            (Panel::Lyrics, true, "Lyrics", Panel::Lyrics),
+            (Panel::Devices, true, "Devices", Panel::Devices),
+            (Panel::Queue, true, "Queue", Panel::Queue),
+            (Panel::Devices, false, "Queue", Panel::Queue),
+        ] {
+            let bar = pill();
+            bar.window().set_size(slint::LogicalSize::new(376.0, 64.0));
+            bar.set_room(376.0);
+            bar.set_has_song(true);
+            bar.set_devices_on(devices);
+            bar.set_last_panel(last);
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let seen = asked.clone();
+            bar.on_set_inspector(move |p| seen.borrow_mut().push(p));
+            bar.show().unwrap();
+            let settle = || {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+                slint::platform::update_timers_and_animations();
+            };
+            settle();
+            let shown = |label: &str| {
+                i_slint_backend_testing::ElementHandle::find_by_accessible_label(&bar, label).find(|e| e.is_valid() && e.computed_opacity() > 0.99)
+            };
+            let panels: Vec<_> = ["Devices", "Lyrics", "Queue"].into_iter().filter(|l| shown(l).is_some()).collect();
+            assert_eq!(panels, [name], "{last:?}, devices {devices}: one button");
+            let button = shown(name).unwrap();
+            let (p, size) = (button.absolute_position(), button.size());
+            press(bar.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+            bar.set_inspector(opens);
+            settle();
+            press(bar.window(), p.x + size.width / 2.0, p.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+            assert_eq!(*asked.borrow(), [opens, Panel::None], "{last:?}, devices {devices}: it opens the panel, then closes it");
+        }
     }
 
     #[test]
@@ -16515,8 +16583,8 @@ pub(crate) mod tests {
         ])));
         ui.set_view(View::Settings);
         let chrome = ui.global::<crate::Chrome>();
-        chrome.set_wide_top(1040.0);
-        chrome.set_narrow_top(744.0);
+        chrome.set_wide_column(1040.0);
+        chrome.set_narrow_column(744.0);
         chrome.set_top_x(120.0);
         chrome.set_top_w(1040.0);
         ui.show().unwrap();
@@ -16659,6 +16727,100 @@ pub(crate) mod tests {
             chosen.set(-1);
             press(ui.window(), third.0, third.1, slint::platform::PointerEventButton::Left);
             assert_eq!(chosen.get(), 2, "Sound chosen at {width}");
+        }
+    }
+
+    /// A narrow window leaves the album's title column too narrow for Shuffle, a 180 px Play and the seal. Play
+    /// gives up width until all three fit, and grows back when the window does. Beside the sidebar the cover
+    /// shrinks too. `NORI_DESKTOP_SHOTS` keeps the head at each width.
+    #[test]
+    fn a_thin_album_head_squeezes_play_to_keep_the_seal() {
+        let ui = shown_window(528.0, 900.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_title("69 Bootlegs Pack".into());
+        ui.set_page_sub("Various Artists (Compiled by Chico Sonido)".into());
+        ui.set_page_caption("2021 · 69 songs · 3:26:47 · FLAC 780 kbps".into());
+        ui.set_page_can_star(true);
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4, 8])));
+        let did = Rc::new(RefCell::new(Vec::new()));
+        let seen = did.clone();
+        ui.on_play_page(move |shuffle| seen.borrow_mut().push(format!("play {shuffle}")));
+        let seen = did.clone();
+        ui.on_page_star(move || seen.borrow_mut().push("star".to_string()));
+        ui.show().unwrap();
+        let measure = |ui: &AppWindow| {
+            settled(ui);
+            let rect = |e: &i_slint_backend_testing::ElementHandle| {
+                let (p, s) = (e.absolute_position(), e.size());
+                (p.x, p.x + s.width)
+            };
+            let seal = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "Seal").next().expect("the seal shows");
+            let play = i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, "Play").next().expect("Play shows");
+            let edge = ui.window().size().width as f32 / ui.window().scale_factor() - ui.get_dock_w() - ui.get_gutter_to();
+            (rect(&play), rect(&seal), edge)
+        };
+        // The last: the narrowest window that docks the sidebar, whose page is narrower still.
+        for (i, (width, panel)) in [(528.0, Panel::None), (1280.0, Panel::None), (528.0, Panel::None), (760.0, Panel::Queue)].into_iter().enumerate() {
+            ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+            ui.set_inspector(panel);
+            let (play, seal, edge) = measure(&ui);
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("thin-album-head-{i}-{width}"));
+            assert!(seal.1 <= edge, "the seal stays on the page at {width}: {seal:?} past {edge}");
+            assert!(play.1 <= seal.0, "Play's words stay clear of the seal at {width}: {play:?} {seal:?}");
+        }
+        ui.set_inspector(Panel::None);
+        ui.window().set_size(slint::LogicalSize::new(528.0, 900.0));
+        settled(&ui);
+        click(&ui, "Play");
+        let (_, seal, _) = measure(&ui);
+        let y = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Seal").next().map(|e| e.absolute_position().y + e.size().height / 2.0).unwrap();
+        press(ui.window(), (seal.0 + seal.1) / 2.0, y, slint::platform::PointerEventButton::Left);
+        assert_eq!(*did.borrow(), ["play false", "star"]);
+    }
+
+    /// Below 760 px the panel covers the whole window instead of squeezing the page beside it: its
+    /// tabs under the top pill, its rows the window's width, and the page keeps its width under it. From there
+    /// it docks at the right again. `NORI_DESKTOP_SHOTS` keeps the queue at each width.
+    #[test]
+    fn a_thin_window_opens_the_panel_over_the_page() {
+        let ui = shown_window(528.0, 900.0);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_title("69 Bootlegs Pack".into());
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        let queue = (0..20).map(|i| SongRow { title: format!("Queued {i}").into(), artist: "file under uk metaplasm".into(), index: i, playing: i == 0, ..Default::default() });
+        ui.set_queue(ModelRc::new(VecModel::from(queue.collect::<Vec<_>>())));
+        ui.set_queue_playing(0);
+        ui.show().unwrap();
+        let rect = |label: &str| {
+            let e = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            let (p, s) = (e.absolute_position(), e.size());
+            (p.x, p.y, p.x + s.width, p.y + s.height)
+        };
+        let panel_w = ui.global::<crate::Theme>().get_panel_w();
+        let top_room = ui.global::<crate::Chrome>().get_top_room();
+        for (i, (width, covers)) in [(528.0, true), (1280.0, false), (759.0, true), (760.0, false), (528.0, true)].into_iter().enumerate() {
+            ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+            settled(&ui);
+            let gutter = ui.get_gutter_to();
+            ui.set_inspector(Panel::Queue);
+            settled(&ui);
+            keep_shot(&ui.window().take_snapshot().unwrap(), &format!("thin-queue-{i}-{width}"));
+            let (song, tab) = (rect("Queued 1"), rect("Queue"));
+            if covers {
+                assert_eq!((ui.get_panel_covers(), ui.get_dock_w(), ui.get_sheet_w()), (true, 0.0, width), "the panel covers {width}");
+                assert_eq!(ui.get_gutter_to(), gutter, "the page under it keeps its width at {width}");
+                assert!(song.0 < width - panel_w && song.2 > width - 40.0, "a row runs across the window at {width}: {song:?}");
+                assert!(tab.1 >= top_room, "the tabs clear the top pill at {width}: {tab:?}");
+            } else {
+                assert_eq!((ui.get_panel_covers(), ui.get_dock_w(), ui.get_sheet_w()), (false, panel_w, panel_w), "docked at {width}");
+                assert!(song.0 >= width - panel_w, "the rows in the sidebar at {width}: {song:?}");
+                assert!(tab.1 < top_room, "the tabs level with the top pill at {width}: {tab:?}");
+            }
+            ui.set_inspector(Panel::None);
+            settled(&ui);
         }
     }
 
@@ -17627,8 +17789,9 @@ pub(crate) mod tests {
         };
         let meet = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
-        // The least page: the window's least width (AppWindow's min-width) with the sidebar open; then a wide one.
-        let ui = shown_window(1000.0, 820.0);
+        // The least pages: the narrowest window that docks the sidebar, the window's least width (AppWindow's
+        // min-width) with nothing beside the page; then a wide one.
+        let ui = shown_window(760.0, 820.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
@@ -17651,7 +17814,7 @@ pub(crate) mod tests {
         ui.set_folder_caption(words::folder_caption(1, 2, 430).into());
         ui.set_folder_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
         ui.show().unwrap();
-        for (width, sidebar) in [(1000.0, Panel::Queue), (2400.0, Panel::None)] {
+        for (width, sidebar) in [(760.0, Panel::Queue), (500.0, Panel::None), (2400.0, Panel::None)] {
             ui.window().set_size(slint::LogicalSize::new(width, 820.0));
             ui.set_inspector(sidebar);
             for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders] {
@@ -17669,9 +17832,22 @@ pub(crate) mod tests {
                 });
                 let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
                 assert!(line.windows(2).all(|pair| pair[0].2 <= pair[1].0), "{view:?} at {width}: {line:?}");
-                let chips: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect();
-                assert!(chips.len() >= 7, "{view:?} at {width}: section chips");
-                assert!(chips.iter().all(|c| c.0 >= 0.0 && c.2 <= width - ui.get_dock_w()), "{view:?} at {width}: section chips clear the sidebar");
+                let chips = || ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect::<Vec<_>>();
+                let edge = width - ui.get_dock_w() - ui.get_gutter_to();
+                let shown = chips();
+                assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
+                assert!(shown[0].0 >= 0.0, "{view:?} at {width}: the first section chip in the page: {shown:?}");
+                // Where they run past the page they scroll: a turn of the wheel over them brings the last into view.
+                if shown.last().unwrap().2 > edge {
+                    let at = slint::LogicalPosition::new(shown[0].0 + 10.0, (shown[0].1 + shown[0].3) / 2.0);
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -400.0 });
+                    settled(&ui);
+                    let last = *chips().last().unwrap();
+                    assert!(last.2 <= edge + 0.5, "{view:?} at {width}: the wheel brings the last section chip clear of the sidebar: {last:?} past {edge}");
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 400.0 });
+                    settled(&ui);
+                }
+                let chips = chips();
                 let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
                 let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
                 match view {
