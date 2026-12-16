@@ -846,7 +846,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
         candidates.extend(moves::last_line(&pair));
         candidates.extend(moves::beatless_blend(&pair));
         match s.style {
-            MixStyle::Dj => candidates.extend([moves::loop_ramp(&pair), moves::filter_ride(&pair), moves::echo_out(&pair), moves::filter_out(&pair), moves::brake(&pair), moves::reverb_wash(&pair), moves::rise(&pair)].into_iter().flatten()),
+            MixStyle::Dj => candidates.extend([moves::loop_ramp(&pair), moves::echo_bridge(&pair), moves::filter_ride(&pair), moves::echo_out(&pair), moves::filter_out(&pair), moves::brake(&pair), moves::reverb_wash(&pair), moves::rise(&pair)].into_iter().flatten()),
             MixStyle::Smooth => candidates.extend([moves::melt(&pair), moves::afterglow(&pair), moves::rise(&pair)].into_iter().flatten()),
         }
     }
@@ -942,7 +942,7 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, room: Room, s: &AutoMixSe
         let release = if near_word && a.mixramp_end_ms > a.stop_ms { MIN_FADE_MS } else { 0 };
         p.out_fade_end_ms = p.out_fade_end_ms.min(at + release);
     }
-    if !profile(s.style).play_out || p.echo.is_some() || p.reverb.is_some() {
+    if !profile(s.style).play_out || (p.echo.is_some() && !p.kind.beat_matched()) || p.reverb.is_some() {
         return;
     }
     let (fade_end, gone) = faded_out(p);
@@ -1713,6 +1713,11 @@ fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSe
     if let Some(pct) = stretched_singing(&p, a) {
         return Err(format!("its singing would be stretched {pct:.1} %"));
     }
+    let build = w.landing == Landing::Drop && !w.double && !w.runup_sung && p.high_pass.is_some_and(|h| h.end_ms == p.out_fade_start_ms);
+    if build && s.style == MixStyle::Dj && s.filter_effects && !matches!(s.previous, Some(TransitionKind::BeatMatched | TransitionKind::EchoOut))
+    {
+        moves::drop_fill(&mut p, a, b, k.beat);
+    }
     Ok(p)
 }
 
@@ -2347,6 +2352,46 @@ mod tests {
         assert_eq!(smooth.high_pass, None, "{}", smooth.reason);
         let off = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: false, ..dj() });
         assert_eq!(off.high_pass, None, "filters off: {}", off.reason);
+    }
+
+    #[test]
+    fn the_fill_ends_on_the_drop_and_leaves_the_singer_alone() {
+        let beat = 60_000.0 / 128.0;
+        let b = TrackAnalysis { drop_ms: (120.0 + 64.0 * beat) as i64, ..track(128.0) };
+        let mut a = profiled(track(128.0), band);
+        let build = |a: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(&b), 240_000, 240_000, s);
+        let dry = build(&a, &dj());
+        assert!(dry.echo.is_none());
+        let hit = dry.out_start_ms + dry.out_heard_ms(dry.out_fade_start_ms as f64 - 2.0 * beat).round() as i64;
+        a.outro_beats = (381..=510).map(|k| crate::types::Beat {
+            at_ms: (120.0 + k as f64 * beat).round() as i64, downbeat: k % 4 == 0, sure: true,
+        }).collect();
+        let p = build(&a, &dj());
+        let echo = p.echo.expect(&p.reason);
+        let send = echo.send.unwrap();
+        assert_eq!(p.out_start_ms + send.start_ms + 25, hit);
+        let duck = echo.duck.unwrap();
+        assert_eq!(duck.at_ms + duck.len_ms, swap_at(&p));
+        assert!((send.start_ms + 25 + 4 * echo.delay_ms - swap_at(&p)).abs() <= 2);
+        assert!(build(&a, &after(TransitionKind::BeatMatched)).echo.is_none());
+        a.vocal_end_ms = hit + 150;
+        a.vocal_start_ms = hit - 300;
+        assert!(build(&a, &dj()).echo.is_none());
+    }
+
+    #[test]
+    fn the_glow_clears_for_an_opening_voice_or_kick() {
+        let a = TrackAnalysis { exit_ms: 234_000, ..track(128.0) };
+        let reverb = |b: &TrackAnalysis| {
+            let p = plan(Some(&a), Some(b), 240_000, 240_000, &AutoMixSettings { beat_match: false, ..Default::default() });
+            p.reverb.expect(&p.reason)
+        };
+        let open = reverb(&track(120.0));
+        for busy in [profiled(track(120.0), band), TrackAnalysis { vocal_start_ms: 350, vocal_end_ms: 220_000, ..track(120.0) }] {
+            let short = reverb(&busy);
+            assert_eq!(short.decay_s, 2.0);
+            assert!(short.decay_s < open.decay_s && short.wet_db < open.wet_db);
+        }
     }
 
     /// A track whose singing ends `bars_left` bars before its music does, with nothing after the music.
@@ -3375,6 +3420,38 @@ mod tests {
         assert_eq!((p.in_fade_start_ms, p.in_fade_end_ms), (p.out_fade_start_ms, p.out_fade_end_ms), "one crossing");
         assert!(p.reverb.is_some() && p.out_start_ms as f64 + p.out_held_ms() <= 240_000.0, "{p:?}");
         check_skip(&p, &a, &track(170.0), 240_000);
+    }
+
+    #[test]
+    fn a_tempo_change_throws_one_accent_onto_the_new_rhythm() {
+        let beats = |bpm: f64, shift: f64| (0..600).map(|i| crate::types::Beat {
+            at_ms: (120.0 + shift + i as f64 * 60_000.0 / bpm).round() as i64, downbeat: i % 4 == 0, sure: true,
+        }).collect();
+        let a = profiled(TrackAnalysis { outro_beats: beats(105.0, -12.0), ..track(105.0) }, band);
+        let b = profiled(TrackAnalysis { intro_beats: beats(150.0, 9.0), ..track(150.0) }, band);
+        let make = |a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(b), 240_000, 240_000, s);
+        let p = make(&a, &b, &dj());
+        assert_eq!(p.kind, TransitionKind::EchoOut, "{}", p.reason);
+        check_skip(&p, &a, &b, 240_000);
+        let at = p.in_fade_end_ms;
+        assert!(a.outro_beats.iter().any(|x| x.downbeat && x.at_ms == p.out_start_ms + at));
+        assert!(b.intro_beats.iter().any(|x| x.downbeat && x.at_ms == p.in_start_ms + at));
+        assert_eq!(p.tempo_ratio, 1.0);
+        let swap = p.bass_swap.unwrap();
+        assert_eq!(swap.at_ms + swap.len_ms, at);
+        let echo = p.echo.unwrap();
+        assert_eq!(echo.delay_ms, 300);
+        let send = echo.send.unwrap();
+        assert!(send.start_ms < at && at < send.end_ms && send.end_ms - send.start_ms < echo.delay_ms);
+        assert!(echo.duck.unwrap().at_ms + echo.duck.unwrap().len_ms <= p.duration_ms);
+        for s in [after(TransitionKind::EchoOut), AutoMixSettings { filter_effects: false, ..dj() }, AutoMixSettings::default()] {
+            assert!(!make(&a, &b, &s).reason.contains("echo bridge"));
+        }
+        let sung = TrackAnalysis { vocal_start_ms: 0, vocal_end_ms: 239_000, ..a.clone() };
+        assert!(make(&sung, &b, &dj()).echo.is_none());
+        let rest = TrackAnalysis { outro_beats: Vec::new(), ..a.clone() };
+        assert!(!make(&rest, &b, &dj()).reason.contains("echo bridge"));
+        assert!(!make(&a, &loose(b), &dj()).reason.contains("echo bridge"));
     }
 
     /// Both songs carrying a kick where the bass changes hands, the incoming grid too short to loop together: the bass hand-off,
