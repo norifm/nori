@@ -176,7 +176,7 @@ fn transition_effects() {
     let w = |start_ms, end_ms| Window { start_ms, end_ms };
     t.duration_ms = 8_000;
     (t.out_fade_start_ms, t.out_fade_end_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (0, 8_000, 0, 8_000);
-    t.fader_ride = Some(FaderRide { outgoing: false, window: w(500, 2_500), db: -6.0 });
+    t.fader_ride = Some(FaderRide { approach: Some(w(100, 400)), outgoing: false, window: w(500, 2_500), db: -6.0 });
     t.bass_swap = Some(BassSwap { at_ms: 4_000, len_ms: 500, cut_hz: 200.0 });
     t.low_pass = Some(Sweep { start_ms: 0, end_ms: 6_000, from_hz: 7_000.0, to_hz: 300.0 });
     t.in_high_pass = Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 });

@@ -622,6 +622,10 @@ impl MixSpan {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FaderRide {
     pub outgoing: bool,
+    /// Lower the incoming deck just before a later entrance. Without
+    /// this ramp the incoming deck starts with the cut already applied.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub approach: Option<Window>,
     pub window: Window,
     pub db: f32,
 }
@@ -747,8 +751,10 @@ impl TransitionPlan {
             at(&mut d.until_ms);
             at(&mut d.release_ms);
         }
+        let (ride, approach) = self.fader_ride.as_mut().map_or((None, None), |g| (Some(&mut g.window), g.approach.as_mut()));
         let windows = [
-            self.fader_ride.as_mut().map(|g| &mut g.window),
+            ride,
+            approach,
             self.mid_dip.as_mut().map(|d| &mut d.window),
             self.reverb.as_mut().map(|r| &mut r.send),
             self.echo.as_mut().and_then(|e| e.send.as_mut()),
