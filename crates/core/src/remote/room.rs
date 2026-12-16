@@ -128,6 +128,9 @@ pub(super) struct RoomJam {
     /// What this guest joins the host's door with, as the host told it alone.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser reaches no door"))]
     door_key: Option<String>,
+    /// Reconnecting and parallel song opens join as the same member of this room.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    door_nonce: Option<String>,
     /// How this guest reaches the host's door, by the key it joined with.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser reaches no door"))]
     door: Option<(String, DoorWay)>,
@@ -162,7 +165,7 @@ impl RoomJam {
 
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), guests: HashMap::new(), signed_by: HashMap::new(), gone: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door: None, given: HashMap::new(), refused: HashMap::new() }
+        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), guests: HashMap::new(), signed_by: HashMap::new(), gone: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
     }
 
     /// `said`, then `tail`'s bytes, as this device says it in the room to member `to` or everyone: the
@@ -247,12 +250,35 @@ fn fewer_entries(state: &mut DeviceState) {
     }
 }
 
-/// What a guest is told of a song of the share.
-fn shared(song: &crate::jam_share::SharedSong) -> Shared {
+/// A server base is visible to admitted guests. Keep profile credentials out of it.
+fn server_base(address: &str) -> Option<String> {
+    let base = crate::api::normalize(address);
+    let parsed = url::Url::parse(&base).ok()?;
+    (matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
+        && parsed.username().is_empty() && parsed.password().is_none()
+        && parsed.query().is_none() && parsed.fragment().is_none()
+        && !base.contains(['@', '\\']) && !base.chars().any(char::is_control))
+        .then_some(base)
+}
+
+/// Only a public share path can move between a profile's two addresses. Both can have
+/// different reverse proxy prefixes. Keep the signed path and query byte for byte.
+fn share_at(address: &str, from: &str, to: &str) -> Option<String> {
+    let path = address.strip_prefix(from)?.strip_prefix("/share/")?;
+    Some(format!("{to}/share/{path}"))
+}
+
+/// What a guest is told of a song of the share. The host can fetch through its LAN address
+/// even when the guest needs the profile's public HTTPS address.
+fn shared(song: &crate::jam_share::SharedSong, local: &str, server: Option<&str>) -> Shared {
     use crate::jam_share::SharedSong as S;
+    let publish = |url: &str| share_at(url, local, server?);
     match song {
         S::Preparing => Shared::Preparing,
-        S::Ready { address, cover } => Shared::Ready { url: address.clone(), cover: cover.clone(), parts: None },
+        S::Ready { address, cover } => match publish(address) {
+            Some(url) => Shared::Ready { url, cover: cover.as_deref().and_then(publish), parts: None },
+            None => Shared::Skipped,
+        },
         S::Skipped { .. } => Shared::Skipped,
     }
 }
@@ -267,13 +293,31 @@ fn share_for<'a>(st: &'a DeviceState, id: &str) -> Option<&'a Shared> {
 }
 
 impl Way {
-    fn address(state: Option<&Shared>) -> Option<Way> {
-        let Shared::Ready { url, .. } = state? else { return None };
-        Some(Way::Address(url.clone()))
+    fn addresses(music: &JamMusic, state: Option<&Shared>) -> impl Iterator<Item = Way> {
+        let url = match state {
+            Some(Shared::Ready { url, .. }) => Some(url),
+            _ => None,
+        };
+        let fallback = url.and_then(|url| {
+            let base = server_base(music.alternate.as_deref()?)?;
+            share_at(url, music.server.as_deref()?, &base)
+        });
+        url.cloned().into_iter().chain(fallback).map(Way::Address)
     }
 }
 
 impl super::Inner {
+    /// A network change or a deliberate new listen can make a previously failed route work.
+    pub(super) fn retry_jam_streams(&mut self) -> bool {
+        let Some(r) = self.room_jam.as_mut().filter(|r| !r.hosts()) else { return false };
+        r.door = None;
+        r.refused.clear();
+        r.told_unreachable = false;
+        let retry = !self.unplayable.is_empty();
+        self.unplayable.clear();
+        retry
+    }
+
     /// A guest that had no stream can start as soon as the current entry has a usable address.
     pub(super) fn shared_addresses(&mut self, st: &DeviceState) {
         let Some(r) = &self.room_jam else { return };
@@ -283,13 +327,28 @@ impl super::Inner {
             if !self.unplayable.contains(&entry.id) {
                 continue;
             }
-            if let Some(way) = Way::address(share_for(st, &entry.id)) {
-                if r.allows(&entry.id, &way) {
-                    self.unplayable.remove(&entry.id);
-                }
+            if Way::addresses(music, share_for(st, &entry.id)).any(|way| r.allows(&entry.id, &way)) {
+                self.unplayable.remove(&entry.id);
             }
         }
     }
+}
+
+/// Some encrypted tunnels assign a single /32 to each peer. Only try another shared-space
+/// address if the OS actually routes to it via our point-to-point interface. Connecting this
+/// UDP socket selects a source address without sending a datagram.
+#[cfg(not(target_arch = "wasm32"))]
+fn tunnel_route(to: std::net::SocketAddr, interfaces: &[if_addrs::Interface]) -> bool {
+    use std::net::{IpAddr, UdpSocket};
+    let IpAddr::V4(ip) = to.ip() else { return false };
+    if !nori_remote::lan::shared_space(ip) { return false }
+    let Ok(source) = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
+        s.connect(to)?;
+        s.local_addr()
+    }) else { return false };
+    let IpAddr::V4(local) = source.ip() else { return false };
+    local != ip && nori_remote::lan::shared_space(local)
+        && interfaces.iter().any(|i| i.is_oper_up() && i.is_p2p() && i.ip() == source.ip())
 }
 
 /// How this guest reaches the host's door on its network, for the door the host last said.
@@ -513,14 +572,23 @@ impl Remote {
             return None;
         }
         let session = &self.client.core.session;
+        let profile = self.client.profile.read();
+        let local = crate::api::normalize(&profile.url);
+        let mut server = if self.client.core.kind() == ServerKind::Subsonic { server_base(&local) } else { None };
+        let mut alternate = server_base(&profile.alt_url).filter(|url| {
+            url.starts_with("https://") && server.as_ref().is_some_and(|s| s != url)
+        });
+        drop(profile);
+        if server.as_deref().is_some_and(nori_remote::is_home_only) && alternate.as_deref().is_some_and(|url| !nori_remote::is_home_only(url)) {
+            std::mem::swap(&mut server, &mut alternate);
+        }
         let shared = session.playlist(|p| {
             h.sharing.iter().filter_map(|seq| {
-                let state = h.shared.get(seq).map(shared).or_else(|| h.addressed.get(seq).cloned()).unwrap_or(Shared::Preparing);
+                let state = h.shared.get(seq).map(|s| shared(s, &local, server.as_deref())).or_else(|| h.addressed.get(seq).cloned()).unwrap_or(Shared::Preparing);
                 Some(SharedSong { index: p.index_of(*seq)? as u32, state })
             }).collect()
         });
-        let server = (self.client.core.kind() == ServerKind::Subsonic).then(|| self.client.profile.read().url.clone());
-        Some(JamMusic { server, shared, whole_from_start: h.whole_from_start, unreachable: h.unreachable.or(h.unshared), door: h.door.clone(), plugin: h.plugin.clone() })
+        Some(JamMusic { server, alternate, shared, whole_from_start: h.whole_from_start, unreachable: h.unreachable.or(h.unshared), door: h.door.clone(), plugin: h.plugin.clone() })
     }
 
     /// Keeps the songs guests are sent to the song playing and the next: each that comes in added to the
@@ -997,8 +1065,16 @@ impl Remote {
                 }
             }
             JamSaid::Door { to, key } if to == me => {
-                if let Some(r) = self.inner.lock().room_jam.as_mut() {
+                let retry = {
+                    let mut i = self.inner.lock();
+                    let Some(r) = i.room_jam.as_mut() else { return };
+                    if r.door_key.as_ref() == Some(&key) { return }
                     r.door_key = Some(key);
+                    i.retry_jam_streams()
+                };
+                if retry {
+                    self.follow_lead();
+                    self.shown.changed();
                 }
             }
             JamSaid::Out { member } if member == me => self.jam_over(),
@@ -1058,7 +1134,7 @@ impl Remote {
         for way in self.ways(id, &music, state.as_ref()) {
             let source = match &way {
                 Way::Door => music.door.as_ref().and_then(|door| self.through_host(door, id, kbps)),
-                Way::Own(profile) => music.server.as_deref().and_then(|server| self.own_stream(server, profile, id, kbps)).map(|url| HostSource { url, parts: None }),
+                Way::Own(profile) => self.own_stream(&music, profile, id, kbps).map(|url| HostSource { url, parts: None }),
                 Way::Address(url) => match &state {
                     Some(Shared::Ready { parts, .. }) => Some(HostSource { url: url.clone(), parts: *parts }),
                     _ => None,
@@ -1100,13 +1176,27 @@ impl Remote {
 
     /// The ways song `id` may stream here, in order, those refused for it left out.
     fn ways(&self, id: &str, music: &JamMusic, state: Option<&Shared>) -> Vec<Way> {
-        let own = music.server.as_deref().map(|server| self.own_accounts(server, |p| Some(Way::Own(p.id.clone())))).unwrap_or_default();
+        let own = self.own_accounts(music, |p| Some(Way::Own(p.id.clone())));
         let lookup = music.plugin.as_ref().is_some_and(|p| matches!(p.streams.source(false, self.plugin_runs(&p.id)), GuestSource::Lookup | GuestSource::HostAddress { then_lookup: true }));
         let i = self.inner.lock();
         let Some(r) = i.room_jam.as_ref() else { return Vec::new() };
         let gone = r.door.as_ref().is_some_and(|(with, way)| Some(with) == r.door_key.as_ref() && matches!(way, DoorWay::Out));
         let at_door = music.door.is_some() && r.door_key.is_some() && !gone;
-        at_door.then_some(Way::Door).into_iter().chain(own).chain(Way::address(state)).chain(lookup.then_some(Way::Lookup)).filter(|way| r.allows(id, way)).collect()
+        at_door.then_some(Way::Door).into_iter().chain(own).chain(Way::addresses(music, state)).chain(lookup.then_some(Way::Lookup)).filter(|way| r.allows(id, way)).collect()
+    }
+
+    /// A timeout can be temporary. Leave the last route available for normal loader retries.
+    pub(crate) fn address_unavailable(&self, id: &str) -> bool {
+        let Some((music, state)) = self.jam_song(id) else { return false };
+        let ways = self.ways(id, &music, state.as_ref());
+        let mut i = self.inner.lock();
+        let Some(r) = i.room_jam.as_mut() else { return false };
+        let Some(given) = r.given.get(id) else { return false };
+        if !ways.iter().any(|w| w != given && r.allows(id, w)) {
+            return false;
+        }
+        let way = r.given.remove(id).expect("just checked");
+        r.refused.entry(id.to_string()).or_default().insert(way)
     }
 
     /// The source song `id` was last given by refused it here: true when another way is left to try;
@@ -1142,18 +1232,24 @@ impl Remote {
     #[cfg(not(target_arch = "wasm32"))]
     fn through_host(&self, door: &wire::JamDoor, id: &str, kbps: u32) -> Option<HostSource> {
         use crate::transport::block_on;
-        let (with, known) = {
-            let i = self.inner.lock();
-            let r = i.room_jam.as_ref()?;
+        let (with, nonce, known) = {
+            let mut i = self.inner.lock();
+            let r = i.room_jam.as_mut()?;
             let with = r.door_key.clone()?;
+            if r.door_nonce.is_none() {
+                r.door_nonce = nori_remote::lan::new_secret().ok();
+            }
+            let nonce = r.door_nonce.clone()?;
             let known = r.door.clone().filter(|(joined, _)| *joined == with).map(|(_, way)| way);
-            (with, known)
+            (with, nonce, known)
         };
         let way = match known {
             Some(way) => way,
             None => {
-                let way = self.join_door(door, &with);
-                self.inner.lock().room_jam.as_mut()?.door = Some((with.clone(), way.clone()));
+                let way = self.join_door(door, &with, &nonce);
+                let mut i = self.inner.lock();
+                let r = i.room_jam.as_mut().filter(|r| r.door_key.as_ref() == Some(&with))?;
+                r.door = Some((with.clone(), way.clone()));
                 way
             }
         };
@@ -1189,19 +1285,25 @@ impl Remote {
     /// Joins the host's door with `with` at the first of its addresses on this device's networks that
     /// answers.
     #[cfg(not(target_arch = "wasm32"))]
-    fn join_door(&self, door: &wire::JamDoor, with: &str) -> DoorWay {
+    fn join_door(&self, door: &wire::JamDoor, with: &str, nonce: &str) -> DoorWay {
         use nori_remote::lan;
         let nets = super::own_nets();
         let addresses = door.addresses.iter().filter_map(|a| a.strip_prefix("http://")?.parse().ok());
-        let near = lan::door_order(addresses, &nets).into_iter().filter(|a| nets.iter().any(|n| n.holds(a.ip())));
-        let Ok(nonce) = lan::new_secret() else { return DoorWay::Out };
-        let join = lan::target("noriRemote.join", &[("name".into(), self.me.name.clone()), ("member".into(), self.id.clone()), ("nonce".into(), nonce.clone())]);
-        for address in near {
+        let mut interfaces = None;
+        let doors = lan::door_order(addresses, &nets);
+        let join = lan::target("noriRemote.join", &[("name".into(), self.me.name.clone()), ("member".into(), self.id.clone()), ("nonce".into(), nonce.into())]);
+        let key = lan::member_secret(with, nonce);
+        for address in doors {
+            let local = nets.iter().any(|n| n.holds(address.ip()));
+            if !local && !tunnel_route(address, interfaces.get_or_insert_with(|| if_addrs::get_if_addrs().unwrap_or_default())) {
+                continue;
+            }
             let target = lan::signed(with, "GET", &join, b"", self.tasks.unix_ms());
             let base = format!("http://{address}");
             if let Ok(r) = crate::transport::block_on(self.client.transport.get(format!("{base}{target}"), JOIN_WAIT_MS)) {
-                if (200..300).contains(&r.status) {
-                    return DoorWay::In { base, key: lan::member_secret(with, &nonce) };
+                // Older hosts answered {} on the LAN. Never extend that to a routed peer.
+                if (200..300).contains(&r.status) && (lan::joined(&key, &target, &r.body) || (local && r.body == b"{}")) {
+                    return DoorWay::In { base, key };
                 }
             }
         }
@@ -1209,16 +1311,18 @@ impl Remote {
     }
 
     /// Only match a local profile's own server. The host never supplies a destination for credentials.
-    fn own_accounts<T>(&self, server: &str, mut select: impl FnMut(&crate::settings::SavedServer) -> Option<T>) -> Vec<T> {
-        let server = crate::api::normalize(server);
+    fn own_accounts<T>(&self, music: &JamMusic, mut select: impl FnMut(&crate::settings::SavedServer) -> Option<T>) -> Vec<T> {
+        let Some(server) = music.server.as_deref().and_then(server_base) else { return Vec::new() };
+        let alternate = music.alternate.as_deref().and_then(server_base);
+        let matches = |url: &str| server_base(url).is_some_and(|own| own == server || Some(&own) == alternate.as_ref());
         self.client.core.session.settings.prefs(|p| {
             p.servers.iter().filter(|s| s.kind == ServerKind::Subsonic && !s.url.is_empty() && (!s.user.is_empty() || !s.api_key.is_empty())
-                && !nori_remote::is_guest_key(&s.api_key) && crate::api::normalize(&s.url) == server).filter_map(&mut select).collect()
+                && !nori_remote::is_guest_key(&s.api_key) && (matches(&s.url) || matches(&s.alt_url))).filter_map(&mut select).collect()
         })
     }
 
-    fn own_stream(&self, server: &str, profile: &str, id: &str, kbps: u32) -> Option<String> {
-        self.own_accounts(server, |p| (p.id == profile).then(|| crate::providers::subsonic::own_stream_url(p, id.to_string(), kbps))).into_iter().next()
+    fn own_stream(&self, music: &JamMusic, profile: &str, id: &str, kbps: u32) -> Option<String> {
+        self.own_accounts(music, |p| (p.id == profile).then(|| crate::providers::subsonic::own_stream_url(p, id.to_string(), kbps))).into_iter().next()
     }
 
     /// A share can arrive while a door or plugin is answering. Check under the same lock
@@ -1226,15 +1330,18 @@ impl Remote {
     fn share_or_skip(self: &Arc<Self>, id: &str, why: Option<wire::Unreachable>) -> Option<HostSource> {
         let tell = {
             let mut i = self.inner.lock();
-            let state = i.joined().and_then(|(_, host)| share_for(host?.state.as_ref()?, id));
-            if let Some(Shared::Ready { url, parts, .. }) = state {
-                let source = HostSource { url: url.clone(), parts: *parts };
-                let way = Way::Address(url.clone());
-                let r = i.room_jam.as_mut()?;
-                if r.allows(id, &way) {
-                    r.given.insert(id.to_string(), way);
-                    return Some(source);
-                }
+            let ready = i.joined().and_then(|(_, host)| {
+                let st = host?.state.as_ref()?;
+                let music = st.jam.as_ref()?.music.as_ref()?;
+                let state = share_for(st, id)?;
+                let Shared::Ready { parts, .. } = state else { return None };
+                let room = i.room_jam.as_ref()?;
+                let Way::Address(url) = Way::addresses(music, Some(state)).find(|w| room.allows(id, w))? else { return None };
+                Some(HostSource { url, parts: *parts })
+            });
+            if let Some(source) = ready {
+                i.room_jam.as_mut()?.given.insert(id.to_string(), Way::Address(source.url.clone()));
+                return Some(source);
             }
             i.unplayable.insert(id.to_string());
             let host = i.room_jam.as_ref().and_then(|r| r.host);
@@ -1263,6 +1370,18 @@ mod tests {
 
     impl JamRoom for Deaf {
         fn heard(&self, _: JamHeard) {}
+    }
+
+    #[test]
+    fn only_a_share_moves_between_clean_server_bases() {
+        for unsafe_base in ["https://user:secret@example.com", "https://host/path?apiKey=k", "https://host/#private", "file:///tmp", "https://bad\\@evil", ""] {
+            assert!(server_base(unsafe_base).is_none());
+        }
+        let local = "http://nas/music";
+        let public = "https://example.net/navi";
+        assert_eq!(share_at("http://nas/music/share/a%2Fb?sig=A%2B", local, public).unwrap(), "https://example.net/navi/share/a%2Fb?sig=A%2B");
+        assert!(share_at("http://nas/music/rest/stream?apiKey=x", local, public).is_none());
+        assert!(share_at("http://nas/music2/share/x", local, public).is_none());
     }
 
     #[test]

@@ -1089,6 +1089,10 @@ impl ResolveStream for Resolvers {
         self.0.iter().fold(false, |left, r| r.refused(address) | left)
     }
 
+    fn unavailable(&self, address: &str) -> bool {
+        self.0.iter().any(|r| r.unavailable(address))
+    }
+
     fn live(&self, address: &str) -> Option<Box<dyn std::io::Read + Send>> {
         self.0.iter().find_map(|r| r.live(address))
     }

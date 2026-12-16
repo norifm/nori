@@ -282,6 +282,11 @@ pub trait ResolveStream: Send + Sync {
     /// song's.
     fn refused(&self, address: &str) -> bool;
 
+    /// A temporary connection failure. Switch only if a different route is ready.
+    fn unavailable(&self, _address: &str) -> bool {
+        false
+    }
+
     /// Live stream `address` as one endless body, read on the reading thread; None when `address` is no
     /// live stream of the provider's.
     fn live(&self, _address: &str) -> Option<Box<dyn std::io::Read + Send>> {

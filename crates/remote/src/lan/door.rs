@@ -433,13 +433,14 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             None => None,
         };
         let joins_with = |jam: &LanJam| member.as_ref().map_or_else(|| jam.invite.clone(), |id| super::door_key(&jam.invite, id));
-        if !s.signed_with(&joins_with(jam), method, target, body) || jam.members.len() >= 32 {
+        if !s.signed_with(&joins_with(jam), method, target, body) {
             return Some(("401 Unauthorized", "{}".into()));
         }
         let Some(nonce) = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) else { return Some(("400 Bad Request", "{}".into())) };
         let secret = super::member_secret(&joins_with(jam), nonce);
         if jam.revoked.contains(&secret) { return Some(("401 Unauthorized", "{}".into())); }
-        if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", "{}".into())); }
+        let reply = if member.is_some() { super::join_reply(&secret, target) } else { "{}".into() };
+        if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", reply)); }
         let id = match (jam.admits.clone(), member.clone()) {
             (Some(admits), Some(id)) => {
                 // Asked unlocked: the host holds its own lock while it tells the door.
@@ -452,6 +453,8 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         };
         // The jam may have closed, opened anew or sent the member out meanwhile.
         let Some(jam) = jams.as_mut().filter(|j| super::member_secret(&joins_with(j), nonce) == secret && !j.revoked.contains(&secret)) else { return Some(("401 Unauthorized", "{}".into())) };
+        if jam.members.iter().any(|(key, _)| key == &secret) { return Some(("200 OK", reply)); }
+        if jam.members.len() >= 32 { return Some(("401 Unauthorized", "{}".into())); }
         let name = query(target, "name").and_then(crate::decode).unwrap_or_default();
         jam.joining.insert(secret.clone());
         jam.members.push((secret.clone(), Member { id, name, kind: crate::wire::DeviceKind::Guest, state: None }));
@@ -462,7 +465,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         if let Some(jam) = s.jam.lock().as_mut() {
             jam.joining.remove(&secret);
         }
-        return Some(("200 OK", "{}".into()));
+        return Some(("200 OK", reply));
     }
     let dev = query(target, "dev");
     let owner = dev.is_some() && s.signed_with(&s.secret.lock(), method, target, body);
@@ -1059,6 +1062,13 @@ mod tests {
         assert_eq!(at_door.lock().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["ann"], "known by its id in the room");
         let key = super::super::member_secret(&guest_key("ann"), &first);
         assert_eq!(ask(&key), 200);
+        let join_again = format!("/rest/noriRemote.join?name=Guest&member=ann&nonce={first}");
+        let (_, proof) = request(port, &guest_key("ann"), "GET", &join_again, "");
+        let target = signed(&guest_key("ann"), "GET", &join_again, b"", WALL_MS);
+        assert!(super::super::joined(&key, &target, proof.as_bytes()));
+        assert!(!super::super::joined(&key, &format!("{target}x"), proof.as_bytes()));
+        assert!(!super::super::joined(&guest_key("bob"), &target, proof.as_bytes()));
+        assert_eq!(at_door.lock().len(), 1);
         in_jam.lock().extend(["bob".to_string(), "cy".to_string()]);
         in_jam.lock().remove("ann");
         door.kick("ann");

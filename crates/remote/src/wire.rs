@@ -521,6 +521,9 @@ pub struct JamMusic {
     /// The host's server, where a guest with an account of its own on it plays the songs itself; None
     /// for a profile without one.
     pub server: Option<String>,
+    /// A second configured base for the same server and its public share paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<String>,
     /// The songs of the queue's window shared publicly (a Navidrome share), by list index.
     pub shared: Vec<SharedSong>,
     /// A shared song is fetched whole from its start: its server answers a part as the whole file.

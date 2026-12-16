@@ -2136,8 +2136,12 @@ impl Remote {
     }
 
     /// The device is on a network again: a poll that failed is asked again now, not after its wait.
-    pub fn network_back(&self) {
+    pub fn network_back(self: Arc<Self>) {
         self.retry.notify();
+        if self.inner.lock().retry_jam_streams() {
+            self.follow_lead();
+            self.shown.changed();
+        }
     }
 
     /// The device's volume moved by itself (its own keys), 0 to 100; None when it cannot be set.
@@ -2483,7 +2487,10 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             i.guest = match (&i.guest, on) {
-                (GuestJam::Watching, true) => GuestJam::Listening { listen: Box::default(), refused: false },
+                (GuestJam::Watching, true) => {
+                    i.retry_jam_streams();
+                    GuestJam::Listening { listen: Box::default(), refused: false }
+                }
                 (GuestJam::Listening { .. }, false) => GuestJam::Watching,
                 _ => return,
             };

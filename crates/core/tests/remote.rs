@@ -3965,6 +3965,33 @@ fn a_guest_can_listen_when_the_share_arrives_mid_song() {
     relay.close();
 }
 
+#[test]
+fn an_accountless_guest_tries_the_public_share_then_the_original_address() {
+    let relay = Relay::new();
+    relay.navidrome.store(true, Ordering::Relaxed);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.client.set_profile(NetProfile { url: SERVER.into(), alt_url: "https://music.example/navi/rest/".into(), ..Default::default() });
+    host.playing(&["s1"], 0);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    guest.until("the host's queue", |r| r.jam_view()?.queue);
+    let resolver = guest.client.stream_resolver().unwrap();
+    let song = "jam-song:0/s1";
+    let public = guest.until("the public address", |_| resolver.resolve(song)?.ok());
+    assert!(public.starts_with("https://music.example/navi/share/"), "{public}");
+    assert!(resolver.unavailable(song), "the LAN route is still available");
+    let direct = resolver.resolve(song).unwrap().unwrap();
+    assert_eq!(direct, public.replace("https://music.example/navi", SERVER));
+    assert!(!resolver.unavailable(song), "the last route keeps normal loader retries");
+    assert_eq!(resolver.resolve(song).unwrap().unwrap(), direct);
+    assert!(!resolver.refused(song));
+    assert_eq!(guest.remote.jam_view().unwrap().unplayable, ["s1"]);
+    guest.remote.clone().network_back();
+    assert!(guest.remote.jam_view().unwrap().unplayable.is_empty());
+    assert_eq!(resolver.resolve(song).unwrap().unwrap(), public);
+    relay.close();
+}
+
 /// A guest whose own account on the host's server is refused streams from the jam's share next.
 #[test]
 fn a_guest_whose_own_account_is_refused_streams_from_the_share() {

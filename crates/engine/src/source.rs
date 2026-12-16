@@ -73,6 +73,10 @@ impl OpenError {
         matches!(self, OpenError::Status(400..=499) | OpenError::Refused(_))
     }
 
+    pub(crate) fn unavailable(&self) -> bool {
+        matches!(self, OpenError::Failed(_) | OpenError::TimedOut | OpenError::Status(500..=599))
+    }
+
     pub fn stream_response() -> Self {
         Self::Refused("The server returned an API response in place of audio".into())
     }
@@ -687,6 +691,11 @@ pub trait ByteSource: Send + Sync {
     fn refused(&self, _url: &str) -> bool {
         false
     }
+
+    /// A pushed open failed before an answer. Keep normal retries unless another route is ready.
+    fn unavailable(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 /// Fill up to `high` bytes ahead of the reader, start again below `low`, hold at most `cap`
@@ -1211,6 +1220,7 @@ impl Filling {
     pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
         let answer = match (answer, &self.resolving) {
             (Err(e), Some(by)) if e.refusal() && by.refused(&self.url) => Err(OpenError::Moved),
+            (Err(e), Some(by)) if e.unavailable() && by.unavailable(&self.url) => Err(OpenError::Moved),
             (answer, _) => answer,
         };
         let from = self.rewound.take().unwrap_or(from);

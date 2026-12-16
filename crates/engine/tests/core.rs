@@ -716,6 +716,10 @@ impl nori_core::providers::ResolveStream for Ways {
         *refused += 1;
         *refused < 3
     }
+
+    fn unavailable(&self, address: &str) -> bool {
+        self.refused(address)
+    }
 }
 
 /// The first two ways refuse with the error it makes, the third serves.
@@ -734,7 +738,11 @@ impl ByteSource for ThirdServes {
 /// while another is left: before any of its bytes came, each next way is opened at once.
 #[test]
 fn refused_ways_give_way_to_the_next_before_the_song_fails() {
-    let refusals: [fn() -> nori_engine::OpenError; 2] = [|| nori_engine::OpenError::Status(403), nori_engine::OpenError::stream_response];
+    use nori_engine::OpenError;
+    let refusals: [fn() -> OpenError; 5] = [
+        || OpenError::Status(403), OpenError::stream_response, || OpenError::Status(503),
+        || OpenError::Failed("offline".into()), || OpenError::TimedOut,
+    ];
     for refusal in refusals {
         let resolving = nori_engine::core::Resolving::new(Arc::new(ThirdServes(refusal)), Arc::new(Ways::default()));
         for way in 1..=2 {

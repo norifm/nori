@@ -473,6 +473,10 @@ impl ByteSource for Resolving {
     fn refused(&self, url: &str) -> bool {
         self.resolver.refused(url)
     }
+
+    fn unavailable(&self, url: &str) -> bool {
+        self.resolver.unavailable(url)
+    }
 }
 
 impl Resolving {
@@ -490,6 +494,7 @@ impl Resolving {
         };
         match opened {
             Err(e) if e.refusal() && self.resolver.refused(url) => Err(OpenError::Moved),
+            Err(e) if e.unavailable() && (!cancel.cancelled() || cancel.timed_out()) && self.resolver.unavailable(url) => Err(OpenError::Moved),
             opened => opened,
         }
     }

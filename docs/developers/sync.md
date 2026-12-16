@@ -585,7 +585,10 @@ The host's songs reach each guest the first way that works:
    sent out cannot join under another's. The door lets in only a guest the jam has let in; sending a
    guest out revokes its key there, and the jam's end closes the door. A profile whose songs have no address (a server's
    stream, a plugin's file) answers with the door's `noriRemote.audio`, which serves the bytes in
-   ranges.
+   ranges. Native guests can also reach the host over an existing point-to-point tunnel when
+   both peers use shared address space (`100.64.0.0/10`). The guest checks the system route and
+   requires the host to authenticate its reply to the signed join. The door uses HTTP, so privacy
+   for the audio on that route depends on the network or tunnel.
 2. The guest tries its own saved profiles on the same server in order. A refused account does not
    prevent the next one from working. Credentials stay on the guest's device.
 3. A Subsonic host's Navidrome shares the current and next song publicly (`jam-share.md`), or a plugin
@@ -597,17 +600,22 @@ The host's songs reach each guest the first way that works:
    it added.
 5. None: the guest only asks for songs.
 
-A way whose stream is refused (a client error status, or an API error in place of audio: a guest's
-account whose password changed, an expired address) is not tried again for that song: the next one
-is, at once and without spending the loader's retries on the song (`ResolveStream::refused` says
-another way is left, `OpenError::Moved`), and with none left the song is skipped. Once some of the
-song's bytes came from the refused way, the next is not spliced on at that byte (an account's
-transcode and a share's original file differ): the engine opens the song again from scratch where the
-ear is (`Loader::moved`), its bytes, cache entry and decoder new.
+When the main address works only at home, a host with a public HTTPS second address gives
+guests that address first. Only the public `/share/` path moves between the configured addresses.
+The host can keep reading the playlist over its local connection. A guest with its own account
+builds authenticated requests from its own saved profile.
+
+If a stream fails to open, the guest tries the next route immediately. A timeout, connection
+failure or server error on the last route keeps the loader's normal retries. A refusal on the
+last route skips the song. If the source changes after playback begins, the player opens the
+new stream at the current song position with a fresh decoder and cache entry. The same byte
+offset can mean different things in a transcode and an original file.
 
 A share can arrive after the host starts a song. When its address arrives, a guest that had no
-stream joins at the host's current position. Only a new address lets the guest try a refused share
-again. The queue index distinguishes a repeated song from an earlier copy still on screen.
+stream joins at the host's current position. A network change, a new door key or turning listening
+back on lets the guest try failed routes again. A routine state update only retries a share when
+its address changes. The queue index distinguishes a repeated song from an earlier copy still on
+screen.
 
 A guest's next song is fetched ahead as any next song is; songs further ahead are never fetched or
 resolved, so a provider's server downloads nothing the jam may not play.

@@ -270,6 +270,15 @@ impl ResolveStream for HostedResolver {
         false
     }
 
+    fn unavailable(&self, address: &str) -> bool {
+        let Some((_, id)) = resolved_song(ADDRESS, address) else { return false };
+        if self.client.core.lan_jam.read().is_some() {
+            return false;
+        }
+        let remote = self.client.core.remote.lock().upgrade();
+        remote.is_some_and(|r| r.address_unavailable(&id))
+    }
+
     fn parts(&self, address: &str) -> Option<StreamParts> {
         self.parts.lock().get(address).copied()
     }

@@ -24,6 +24,16 @@ pub fn member_secret(invite: &str, nonce: &str) -> String {
     hex(&hmac(invite.as_bytes(), format!("nori-jam-member:{nonce}").as_bytes()))
 }
 
+/// The host proves it derived this guest's key and saw this signed join.
+fn join_reply(key: &str, target: &str) -> String {
+    format!(r#"{{"proof":"{}"}}"#, signature(key, "JOIN", target, b""))
+}
+
+pub fn joined(key: &str, target: &str, body: &[u8]) -> bool {
+    let expected = join_reply(key, target);
+    expected.len() == body.len() && expected.bytes().zip(body).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
 /// What a sync-server jam's guest `member` joins its host's door with: derived from the door's secret,
 /// which never leaves the host, and sent to that guest alone.
 pub fn door_key(door_secret: &str, member: &str) -> String {
@@ -33,6 +43,12 @@ pub fn door_key(door_secret: &str, member: &str) -> String {
 /// The secret in a temporary YouTube LAN jam profile.
 pub fn guest_secret(api_key: &str) -> Option<&str> {
     api_key.strip_prefix("nori-jam-lan-")
+}
+
+/// Shared address space (RFC 6598). A match alone says nothing about reachability.
+pub fn shared_space(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..128).contains(&b)
 }
 
 /// One of a device's IPv4 addresses, and the length of its network's prefix.
@@ -153,6 +169,13 @@ pub fn signed(secret: &str, method: &str, path_query: &str, body: &[u8], now_ms:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_shared_space_can_use_a_tunnel_route() {
+        for (ip, eligible) in [("100.63.255.255", false), ("100.64.0.1", true), ("100.127.255.254", true), ("100.128.0.1", false), ("192.168.1.1", false)] {
+            assert_eq!(shared_space(ip.parse().unwrap()), eligible, "{ip}");
+        }
+    }
 
     #[test]
     fn hmac_matches_rfc_4231() {
