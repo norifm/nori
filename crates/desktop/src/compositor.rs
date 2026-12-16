@@ -13,6 +13,7 @@ use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gl;
+mod swipe;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(not(target_os = "linux"))]
@@ -78,6 +79,9 @@ enum Wake {
     Hide,
     /// The window hidden if it is in front, else shown as by [`Wake::Show`].
     Toggle(Option<String>),
+    /// AppKit took over a scroll after the fingers rested on the pad.
+    #[cfg(target_os = "macos")]
+    CancelWheel,
     /// The GPU finished the last frame it was given.
     #[cfg(not(target_os = "linux"))]
     Drawn,
@@ -202,7 +206,13 @@ struct Shared {
     on_close: RefCell<Option<Rc<dyn Fn()>>>,
     /// The window is hidden ([`Compositor::hide_window`]) until it is shown again.
     hidden: Cell<bool>,
-    /// Run on the mouse's back (false) and forward (true) buttons.
+    /// The layer capturing a drag until release. AppKit sees scrolls before winit.
+    held: Cell<Option<Role>>,
+    swipe: RefCell<Option<swipe::Callbacks>>,
+    transition: RefCell<Option<swipe::Transition>>,
+    /// A page switch invalidates the scroll regions until the new layout has been drawn.
+    awaiting_page: Cell<bool>,
+    /// Run on Back (false) and Forward (true), from a mouse button or swipe.
     on_history: RefCell<Option<History>>,
     /// Asked first of every key pressed, wherever the keys go: true when it was a shortcut, which then goes
     /// no further.
@@ -431,6 +441,34 @@ pub struct Raised {
 const RAISED_MAX: usize = 4;
 
 impl Shared {
+    fn under(&self, win: LogicalSize, at: LogicalPosition) -> Role {
+        let has = |role| self.layers.borrow().iter().any(|(_, r)| r.get() == Some(role));
+        let (corner, sidebar) = (self.corner(), self.sidebar());
+        if self.shown(Role::Caption) && has(Role::Caption) {
+            let r = layer_rect(Role::Caption, win, corner, sidebar);
+            if at.x >= r.x && at.y < r.y + r.h {
+                return Role::Caption;
+            }
+        }
+        // A pill takes the pointer over its margin too, so a click beside it opens nothing under it.
+        for role in [Role::Player, Role::Top] {
+            if !self.shown(role) || !has(role) {
+                continue;
+            }
+            let r = pill_rect(role, win, corner, sidebar);
+            let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
+            if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
+                return role;
+            }
+        }
+        Role::Page
+    }
+
+    fn navigate(&self, forward: bool) {
+        let history = self.on_history.borrow().clone();
+        if let Some(step) = history { step(forward); }
+    }
+
     fn with_clipboard<R>(&self, f: impl FnOnce(&mut SystemClipboard) -> Result<R, String>) -> Result<R, String> {
         let mut held = self.clipboard.borrow_mut();
         let clipboard = match &mut *held {
@@ -542,7 +580,7 @@ impl slint::platform::Platform for Platform {
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
-        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, held: None, wheel: WheelGesture::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, focused: false };
+        let mut runner = Runner { shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -619,6 +657,10 @@ pub fn install() -> Result<Compositor, String> {
         on_shown: RefCell::new(None),
         on_close: RefCell::new(None),
         hidden: Cell::new(false),
+        held: Cell::new(None),
+        swipe: RefCell::new(None),
+        transition: RefCell::default(),
+        awaiting_page: Cell::new(true),
         on_history: RefCell::new(None),
         on_shortcut: RefCell::new(None),
         #[cfg(target_os = "windows")]
@@ -1067,6 +1109,9 @@ fn layout_layers(s: &Shared) {
     let logical = LogicalSize::new(phys.width as f32 / scale, phys.height as f32 / scale);
     for (layer, role) in s.layers.borrow().iter() {
         let Some(role) = role.get() else { continue };
+        if role == Role::Page && (layer.size.get() != phys || layer.window.scale_factor() != scale) {
+            s.transition.borrow_mut().take();
+        }
         fit_layer(layer, place(role, logical, s.corner(), s.sidebar()).1, scale);
     }
 }
@@ -1093,10 +1138,11 @@ struct Runner {
     /// is drawn: a driver that crashes there is passed over on the next run.
     first_frame: Option<nori_core::recovery::Running>,
     pointer: LogicalPosition,
-    /// Layer under the pointer, and the layer a button was pressed in (captures until release).
+    /// Layer under the pointer.
     over: Option<Role>,
-    held: Option<Role>,
     wheel: WheelGesture,
+    #[cfg(not(target_os = "macos"))]
+    swipe: swipe::Wheel,
     /// A press that closed another layer's menus: it and its release go nowhere.
     swallowed: bool,
     /// The window edge under the pointer, which a press resizes from (where nori draws the title bar).
@@ -1105,6 +1151,8 @@ struct Runner {
     /// Wayland window activation, wheel timestamps and touchpad holds.
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Wayland>,
+    #[cfg(target_os = "macos")]
+    swipe_monitor: Option<swipe::Monitor>,
     /// The window has the keyboard.
     focused: bool,
 }
@@ -1122,26 +1170,7 @@ impl Runner {
     }
 
     fn under(&self, at: LogicalPosition) -> Role {
-        let Some(win) = self.logical_window() else { return Role::Page };
-        let (corner, sidebar) = (self.shared.corner(), self.shared.sidebar());
-        if self.shared.shown(Role::Caption) && self.layer(Role::Caption).is_some() {
-            let r = layer_rect(Role::Caption, win, corner, sidebar);
-            if at.x >= r.x && at.y < r.y + r.h {
-                return Role::Caption;
-            }
-        }
-        // A pill takes the pointer over its margin too, so a click beside it opens nothing under it.
-        for role in [Role::Player, Role::Top] {
-            if !self.shared.shown(role) || self.layer(role).is_none() {
-                continue;
-            }
-            let r = pill_rect(role, win, corner, sidebar);
-            let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
-            if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
-                return role;
-            }
-        }
-        Role::Page
+        self.logical_window().map_or(Role::Page, |win| self.shared.under(win, at))
     }
 
     fn local(&self, role: Role, at: LogicalPosition) -> LogicalPosition {
@@ -1151,7 +1180,7 @@ impl Runner {
     }
 
     fn pointer(&mut self, event: impl Fn(LogicalPosition) -> WindowEvent) {
-        let to = self.held.unwrap_or_else(|| self.under(self.pointer));
+        let to = self.shared.held.get().unwrap_or_else(|| self.under(self.pointer));
         if self.over != Some(to) {
             if let Some(old) = self.over.and_then(|r| self.layer(r)) {
                 old.window.dispatch_event(WindowEvent::PointerExited);
@@ -1163,7 +1192,60 @@ impl Runner {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn cancel_swipe(&mut self) {
+        if self.swipe.distance() != 0. {
+            if let Some(callbacks) = self.shared.swipe.borrow().as_ref() {
+                callbacks.show(0.);
+            }
+        }
+        self.swipe.cancel();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn swipe_motion(&mut self, phase: winit::event::TouchPhase, delta: MouseScrollDelta, pixels: (f32, f32), role: Role, position: LogicalPosition) -> bool {
+        use winit::event::TouchPhase::*;
+        let shared = &self.shared;
+        let callbacks = shared.swipe.borrow();
+        let Some(callbacks) = callbacks.as_ref() else { return false };
+        let before = self.swipe.distance();
+        let action = self.swipe.motion(Instant::now(), phase, delta, pixels, |forward| {
+            self.focused && !shared.hidden.get() && self.modifiers.is_empty()
+                && !self.swallowed && role == Role::Page && callbacks.available(shared, forward)
+                && shared.swipe_page_at(position)
+        });
+        // Keep Slint's start and end balanced, even if the first frame was
+        // motionless. Stop a gliding page before changing the history entry.
+        if action != swipe::Action::Scroll && matches!(phase, Started | Ended) {
+            if let Some(layer) = self.layer(role) {
+                let phase = if phase == Started { Started } else { Cancelled };
+                layer.window.dispatch_event(wheel_event(position, 0., 0., phase, None));
+            }
+        }
+        if let swipe::Action::Navigate(forward) = action {
+            if callbacks.available(shared, forward) {
+                shared.navigate(forward);
+            }
+        }
+        if before != self.swipe.distance() {
+            callbacks.show(self.swipe.distance());
+        }
+        action != swipe::Action::Scroll
+    }
+
+    #[cfg(target_os = "macos")]
+    fn cancel_swipe(&mut self) {
+        if let Some(monitor) = &self.swipe_monitor {
+            monitor.cancel();
+        }
+    }
+
     fn cancel_wheel(&mut self) {
+        self.cancel_swipe();
+        self.cancel_scroll();
+    }
+
+    fn cancel_scroll(&mut self) {
         if let Some((role, position)) = self.wheel.start.take() {
             if let Some(layer) = self.layer(role) {
                 layer.window.dispatch_event(wheel_event(position, 0., 0., winit::event::TouchPhase::Cancelled, None));
@@ -1174,7 +1256,7 @@ impl Runner {
     /// Notes the window edge under the pointer; over an edge the layers lose the pointer.
     fn find_edge(&mut self) {
         let window = self.shared.window.borrow().clone();
-        let edge = window.filter(|w| self.held.is_none() && self.shared.own_title_bar.get() && !w.is_maximized()).and_then(|_| resize_edge(self.pointer, self.logical_window()?));
+        let edge = window.filter(|w| self.shared.held.get().is_none() && self.shared.own_title_bar.get() && !w.is_maximized()).and_then(|_| resize_edge(self.pointer, self.logical_window()?));
         if self.edge == edge {
             return;
         }
@@ -1219,7 +1301,7 @@ impl Runner {
     }
 
     fn animating(&self) -> bool {
-        self.shared.sidebar.get().moving(self.shared.clock.now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
+        self.shared.transition.borrow().is_some() || self.shared.sidebar.get().moving(self.shared.clock.now()) || self.shared.fading() || self.shared.layers.borrow().iter().any(|(l, r)| r.get().is_some_and(|r| self.shared.seen(r) > 0.0) && (l.window.has_active_animations() || l.dirty.get()))
     }
 }
 
@@ -1451,7 +1533,9 @@ impl Runner {
             }
         }
         #[cfg(target_os = "macos")]
-        unified_toolbar(&window);
+        {
+            self.swipe_monitor = macos_window(&window, &self.shared);
+        }
         #[cfg(target_os = "windows")]
         if let Some(f) = self.shared.on_window.borrow_mut().take() {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1550,7 +1634,7 @@ impl Runner {
         // Nothing is drawn while hidden, and the window's thread is not stuck.
         self.first_frame = None;
         self.over = None;
-        self.held = None;
+        self.shared.held.set(None);
         self.cancel_wheel();
         self.edge = None;
         set_occluded(&self.shared, true);
@@ -1595,6 +1679,8 @@ impl ApplicationHandler<Wake> for Runner {
         match event {
             Wake::Call(f) => f(),
             Wake::Quit => el.exit(),
+            #[cfg(target_os = "macos")]
+            Wake::CancelWheel => self.cancel_scroll(),
             #[cfg(not(target_os = "linux"))]
             Wake::Drawn => {
                 if self.shared.frames.borrow_mut().drawn() {
@@ -1618,6 +1704,9 @@ impl ApplicationHandler<Wake> for Runner {
         // Events for the previous Wayland window can still be queued.
         if self.shared.window.borrow().as_ref().is_some_and(|window| window.id() != id) {
             return;
+        }
+        if matches!(event, E::MouseInput { .. } | E::KeyboardInput { .. } | E::CursorLeft { .. } | E::ModifiersChanged(_)) {
+            self.cancel_swipe();
         }
         match event {
             E::CloseRequested => close(&self.shared),
@@ -1646,6 +1735,7 @@ impl ApplicationHandler<Wake> for Runner {
             E::Focused(on) => {
                 self.focused = on;
                 if !on {
+                    self.shared.held.set(None);
                     self.cancel_wheel();
                 }
                 for role in [Role::Page, Role::Top] {
@@ -1674,8 +1764,7 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::MouseInput { state: ElementState::Pressed, button: button @ (MouseButton::Back | MouseButton::Forward), .. } => {
-                let history = self.shared.on_history.borrow().clone();
-                if let Some(f) = history { f(button == MouseButton::Forward); }
+                self.shared.navigate(button == MouseButton::Forward);
             }
             E::MouseInput { state, button, .. } => {
                 let button = match button {
@@ -1691,7 +1780,7 @@ impl ApplicationHandler<Wake> for Runner {
                             let _ = w.drag_resize_window(edge);
                         }
                     }
-                    ElementState::Released if self.edge.is_some() && self.held.is_none() => {}
+                    ElementState::Released if self.edge.is_some() && self.shared.held.get().is_none() => {}
                     ElementState::Pressed => {
                         let on = self.under(self.pointer);
                         if close_menus(&self.shared, Some(on)) {
@@ -1702,13 +1791,13 @@ impl ApplicationHandler<Wake> for Runner {
                             let away = self.shared.on_press_away.borrow().clone();
                             if let Some(f) = away { f(); }
                         }
-                        self.held = Some(on);
+                        self.shared.held.set(Some(on));
                         self.pointer(|position| WindowEvent::PointerPressed { position, button });
                     }
                     ElementState::Released if std::mem::take(&mut self.swallowed) => {}
                     ElementState::Released => {
                         self.pointer(|position| WindowEvent::PointerReleased { position, button });
-                        self.held = None;
+                        self.shared.held.set(None);
                     }
                 }
             }
@@ -1719,9 +1808,13 @@ impl ApplicationHandler<Wake> for Runner {
                 let time = self.wayland.as_mut().and_then(|h| h.wheel_time(phase));
                 #[cfg(not(target_os = "linux"))]
                 let time = None;
-                let role = self.held.unwrap_or_else(|| self.under(self.pointer));
+                let role = self.shared.held.get().unwrap_or_else(|| self.under(self.pointer));
                 let at = (role, self.local(role, self.pointer));
                 let (role, position) = self.wheel.target(phase, at);
+                #[cfg(not(target_os = "macos"))]
+                if self.swipe_motion(phase, delta, (dx, dy), role, position) {
+                    return;
+                }
                 if let Some(layer) = self.layer(role) {
                     for (dx, dy, phase) in wheel_steps(dx, dy, phase) {
                         layer.window.dispatch_event(wheel_event(position, dx, dy, phase, time));
@@ -1729,7 +1822,14 @@ impl ApplicationHandler<Wake> for Runner {
                 }
             }
             E::ModifiersChanged(m) => self.modifiers = m.state(),
-            E::KeyboardInput { event, .. } => self.key(&event),
+            E::KeyboardInput { event, is_synthetic, .. } => match event.logical_key {
+                WKey::Named(key @ (NamedKey::BrowserBack | NamedKey::BrowserForward)) => {
+                    if !is_synthetic && event.state == ElementState::Pressed && !event.repeat {
+                        self.shared.navigate(key == NamedKey::BrowserForward);
+                    }
+                }
+                _ => self.key(&event),
+            },
             E::Ime(winit::event::Ime::Commit(text)) => {
                 if let Some(to) = self.keys() {
                     to.window.dispatch_event(WindowEvent::KeyPressed { text: text.as_str().into() });
@@ -1758,6 +1858,7 @@ impl ApplicationHandler<Wake> for Runner {
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
                     match d.frame(&self.shared, win) {
                         Ok(true) => {
+                            self.shared.awaiting_page.set(false);
                             self.first_frame = None;
                             #[cfg(target_os = "linux")]
                             if let (Some(wayland), Some(window)) = (&mut self.wayland, self.shared.window.borrow().as_ref()) {
@@ -1791,6 +1892,10 @@ impl ApplicationHandler<Wake> for Runner {
                 self.pointer(|position| wheel_event(position, 0.0, 0.0, phase, None));
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        if self.swipe.deadline().is_some_and(|end| end <= Instant::now()) {
+            self.cancel_swipe();
+        }
         slint::platform::update_timers_and_animations();
         self.shared.menu.poll();
         if self.animating() {
@@ -1801,6 +1906,8 @@ impl ApplicationHandler<Wake> for Runner {
         if frame.is_some_and(|at| at <= now) { redraw(&self.shared); }
         let timer = slint::platform::duration_until_next_timer_update().map(|d| now + d.min(Duration::from_secs(60)));
         let next = timer.into_iter().chain(frame.filter(|at| *at > now)).min();
+        #[cfg(not(target_os = "macos"))]
+        let next = next.into_iter().chain(self.swipe.deadline()).min();
         el.set_control_flow(match next {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -1856,18 +1963,18 @@ fn with_raised(mut u: Uniforms, raised: &[Raised], scale: f32) -> Uniforms {
     u
 }
 
-/// Adds an empty unified toolbar so the traffic lights sit lower, level with the page's toolbar.
+/// Install native swipe tracking and lower the traffic lights with an empty unified toolbar.
 #[cfg(target_os = "macos")]
-fn unified_toolbar(window: &WinitWindow) {
+fn macos_window(window: &WinitWindow, shared: &Rc<Shared>) -> Option<swipe::Monitor> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let mtm = MainThreadMarker::new()?;
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
     // SAFETY: winit's AppKit handle is the content view, alive as long as the window.
     let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
-    let Some(ns) = view.window() else { return };
+    let ns = view.window()?;
     let toolbar = NSToolbar::new(mtm);
     ns.setToolbar(Some(&toolbar));
     ns.setToolbarStyle(NSWindowToolbarStyle::Unified);
@@ -1882,6 +1989,7 @@ fn unified_toolbar(window: &WinitWindow) {
         let imp: objc2::runtime::Imp = std::mem::transmute(moves_no_window as extern "C-unwind" fn(_, _) -> _);
         objc2::ffi::class_addMethod(class, objc2::sel!(mouseDownCanMoveWindow), imp, c"c@:".as_ptr());
     }
+    swipe::Monitor::install(shared, ns)
 }
 
 #[cfg(test)]
@@ -2365,17 +2473,43 @@ mod tests {
         export component ShelfWindow inherits Window {
             width: 100px; height: 100px;
             out property <bool> hovered: tile.has-hover;
+            in property <length> shelf-width: 1000px;
             out property <int> clicks;
             Flickable {
                 content-height: 1000px;
                 Flickable {
                     y: 0;
                     height: 50px;
-                    content-width: 1000px;
+                    content-width: root.shelf-width;
                     tile := TouchArea { x: 0; width: 50px; clicked => { root.clicks += 1; } }
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shelf_keeps_horizontal_swipes_even_at_its_edge() {
+        use slint::ComponentHandle;
+        use winit::event::TouchPhase::*;
+        testing_platform();
+        let ui = ShelfWindow::new().unwrap();
+        ui.show().unwrap();
+        let window = ui.window();
+        let shelf = LogicalPosition::new(60., 20.);
+        let page = LogicalPosition::new(60., 80.);
+        assert!(swipe::horizontal_scroll(window, shelf));
+        ui.set_shelf_width(100.);
+        assert!(!swipe::horizontal_scroll(window, shelf), "all cards fit exactly");
+        ui.set_shelf_width(30.);
+        assert!(!swipe::horizontal_scroll(window, shelf), "one card and empty space");
+        assert!(!swipe::horizontal_scroll(window, LogicalPosition::new(10., 20.)), "on the only card");
+        ui.set_shelf_width(1000.);
+        assert!(swipe::horizontal_scroll(window, shelf), "more cards arrived");
+        assert!(!swipe::horizontal_scroll(window, page));
+        for (dx, dy, phase) in [(0., 0., Started), (0., -80., Moved), (0., 0., Ended)] {
+            window.dispatch_event(wheel_event(page, dx, dy, phase, None));
+        }
+        assert!(!swipe::horizontal_scroll(window, shelf), "the shelf scrolled away");
     }
 
     #[test]

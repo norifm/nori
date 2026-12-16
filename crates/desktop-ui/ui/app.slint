@@ -29,6 +29,7 @@ import "../../../android/app/src/main/res/font/literata.ttf";
 export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
+enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
 export enum PageLayout { album, artist, list }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
@@ -765,6 +766,8 @@ export global Motion {
     in property <duration> fade-in;
     in property <duration> page;
     in property <length> page-shift;
+    // The compositor draws both pages during a change.
+    in-out property <bool> history-arriving;
 }
 
 // The sidebar's slide: how long it takes and its curve, which what moves with it (the page's grids and shelves,
@@ -1207,6 +1210,29 @@ component Glass inherits Rectangle {
 }
 
 
+// The arrow comes further into view with each tick. The accent marks
+// the exact point where lifting the fingers will take the step.
+component HistoryArrow inherits Glass {
+    in property <float> pull;
+    in property <length> room;
+    property <float> progress: abs(root.pull);
+    property <bool> ready: root.progress >= 1;
+    property <length> inset: Motion.reduced ? 16px : 16px - 44px * (1 - root.progress) * (1 - root.progress);
+    width: 44px;
+    height: self.width;
+    radius: self.width / 2;
+    x: root.pull > 0 ? self.inset : root.room - self.width - self.inset;
+    opacity: min(1, root.progress * 2);
+    background: root.ready ? Theme.accent : Theme.panel;
+    border-color: root.ready ? Theme.accent : Theme.outline;
+    Icon {
+        width: 24px;
+        height: 24px;
+        colour: root.ready ? Theme.on-accent : Theme.text;
+        glyph: root.pull > 0 ? Icons.nav-arrow-left : Icons.nav-arrow-right;
+    }
+}
+
 // A borderless button: a glyph that is quiet unless lit, and a faint round plate under the pointer.
 // Accumulate short trackpad movements before sending a step to the player.
 component WheelArea inherits TouchArea {
@@ -1540,7 +1566,7 @@ component Fade inherits Rectangle {
     opacity: root.come;
     x: root.push ? Motion.page-shift * root.way * (1 - root.come) : 0;
     background: self.push ? Theme.ground : transparent;
-    animate come { duration: Motion.reduced ? 0ms : Motion.page; easing: Curves.page; }
+    animate come { duration: Motion.reduced || Motion.history-arriving ? 0ms : Motion.page; easing: Curves.page; }
     init => { root.come = 1; }
 }
 
@@ -11462,31 +11488,42 @@ export component AppWindow inherits Window {
     callback forward();
     // The pages are what is shown: nothing of the first run's or Now Playing over them, nor the sign-in.
     out property <bool> pages-shown: !(root.setup-open && root.view != View.login) && !(root.welcome-signing && !(root.view == View.login && !root.login-choosing)) && !root.full-player && root.view != View.login;
-    // The mouse's back button: one step out of what is shown, the step its own back control takes.
-    public function back-step() {
-        if root.pages-shown {
-            root.back();
-        } else if root.setup-open && root.view != View.login {
-            if root.setup-at > 0 {
-                root.setup-back();
-            }
-        } else if root.welcome-signing && !(root.view == View.login && !root.login-choosing) {
-            if root.welcome-can-back {
-                root.welcome-back();
-            }
-        } else if root.full-player {
-            root.full-player = false;
-        } else if !root.login-choosing && (root.login-adding || root.login-editing) && !root.login-busy {
-            if root.login-editing {
-                root.cancel-login();
-            } else {
-                root.setting-action("provider-again");
-            }
-        } else if root.can-cancel-login {
-            root.cancel-login();
-        }
+    // The pull tracks the fingers. A canceled gesture retreats, while an
+    // accepted arrow fades away with the outgoing page.
+    in property <float> history-swipe;
+    in property <bool> history-accepted;
+    property <float> history-pull: root.history-swipe;
+    animate history-pull {
+        enabled: root.history-swipe == 0 && !root.history-accepted && !Motion.reduced;
+        duration: 140ms;
+        easing: Curves.move;
     }
-    // The mouse's forward button: only among the pages.
+    // The swipe affordance and the action use the same destination.
+    pure function back-target() -> BackStep {
+        if root.pages-shown { return BackStep.page; }
+        if root.setup-open && root.view != View.login {
+            return root.setup-at > 0 ? BackStep.setup : BackStep.none;
+        }
+        if root.welcome-signing && !(root.view == View.login && !root.login-choosing) {
+            return root.welcome-can-back ? BackStep.welcome : BackStep.none;
+        }
+        if root.full-player { return BackStep.player; }
+        if !root.login-choosing && (root.login-adding || root.login-editing) && !root.login-busy {
+            return root.login-editing ? BackStep.cancel-login : BackStep.provider-again;
+        }
+        return root.can-cancel-login ? BackStep.cancel-login : BackStep.none;
+    }
+    out property <bool> can-step-out: root.back-target() != BackStep.none;
+    public function back-step() {
+        let target = root.back-target();
+        if target == BackStep.page { root.back(); }
+        else if target == BackStep.setup { root.setup-back(); }
+        else if target == BackStep.welcome { root.welcome-back(); }
+        else if target == BackStep.player { root.full-player = false; }
+        else if target == BackStep.cancel-login { root.cancel-login(); }
+        else if target == BackStep.provider-again { root.setting-action("provider-again"); }
+    }
+    // Forward only among the pages.
     public function forward-step() {
         if root.pages-shown {
             root.forward();
@@ -12039,7 +12076,9 @@ export component AppWindow inherits Window {
             visible: full-screen.opacity < 1;
             // The page; it runs up under the top pill and under the player pill, and gives the docked sheet its room.
             Rectangle {
-                x: 0;
+                // Only the departing page follows the hand. Keep text on whole pixels.
+                x: Motion.reduced || root.history-accepted || !root.pages-shown ? 0px
+                    : round(root.history-pull * Motion.page-shift * 0.375 / 1phx) * 1phx;
                 width: root.page-w;
                 clip: true;
 
@@ -18524,6 +18563,11 @@ export component AppWindow inherits Window {
             }
         }
 
+        if root.history-pull != 0 && !root.history-accepted: HistoryArrow {
+            pull: root.history-pull;
+            room: root.pages-shown ? root.page-w : parent.width;
+            y: (parent.height - self.height) / 2;
+        }
         // The standing note over everything, the welcome, Now Playing and the sheets too, whole, until its ×
         // closes it; the passing note shows under it.
         standing := Glass {
