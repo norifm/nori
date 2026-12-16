@@ -157,7 +157,7 @@ fn run() -> Result<(), String> {
         nori_host::server_given(&root.app.settings, given);
     }
     watch::phase(watch::Phase::Gpu);
-    let compositor = compositor::install().inspect_err(|_| alog::crash(CrashEvent::RendererStartFailed))?;
+    let compositor = compositor::install(&data).inspect_err(|_| alog::crash(CrashEvent::RendererStartFailed))?;
     let shower = compositor.shower();
     let pinger = compositor.pinger();
     watch::phase(watch::Phase::Window);
