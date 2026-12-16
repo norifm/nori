@@ -55,6 +55,10 @@ const PENDING_KEPT: usize = 1000;
 const GONE: Duration = Duration::from_millis(1500);
 /// How long a row leaving the queue takes to fold away (app.slint's QueueView).
 const QUEUE_FOLD_MS: u64 = 180;
+/// More queue rows than this coming or going at once (a clear, a long list enqueued, another queue) replace
+/// the list in one change rather than opening and folding one by one: the list takes each row added or
+/// removed as a change of its own, and adding 20,000 songs or clearing them held the window for seconds.
+const QUEUE_MANY: usize = 50;
 
 /// Where a page or tab was left, for Back and Forward to return to: its scroll ([`crate::Scroll`]) and the
 /// row or card of its list chosen with the keys ([`crate::KeyPick`]), with the section it is in on a page of
@@ -8112,7 +8116,8 @@ impl App {
         let m = &self.queue_rows;
         let keep: HashSet<i32> = rows.iter().map(|r| r.index).collect();
         let gone: Vec<usize> = (0..m.row_count()).filter(|&i| m.row_data(i).is_some_and(|r| !keep.contains(&r.index))).collect();
-        if gone.is_empty() || gone.len() == m.row_count() {
+        // Many going at once go without folding: marking each as leaving is a change of its own.
+        if gone.is_empty() || gone.len() == m.row_count() || gone.len() > QUEUE_MANY {
             self.queue_settle(rows);
             return;
         }
@@ -9918,9 +9923,19 @@ fn renew<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
 }
 
 /// Updates `m` to `rows` in place: removes rows not in `rows`, inserts new ones marked fresh (they
-/// animate open), keeps the rest. A reorder replaces the whole list.
-fn settle(m: &VecModel<SongRow>, rows: Vec<SongRow>) {
+/// animate open), keeps the rest. A reorder, or more than [`QUEUE_MANY`] rows added or removed, replaces
+/// the whole list.
+fn settle(m: &VecModel<SongRow>, mut rows: Vec<SongRow>) {
     let keep: HashSet<i32> = rows.iter().map(|r| r.index).collect();
+    let shown: HashMap<i32, bool> = m.iter().map(|r| (r.index, r.fresh)).collect();
+    let changed = shown.keys().filter(|i| !keep.contains(i)).count() + rows.iter().filter(|r| !shown.contains_key(&r.index)).count();
+    if changed > QUEUE_MANY {
+        for r in &mut rows {
+            r.fresh = shown.get(&r.index).copied().unwrap_or(false);
+        }
+        m.set_vec(rows);
+        return;
+    }
     for i in (0..m.row_count()).rev() {
         if m.row_data(i).is_some_and(|r| !keep.contains(&r.index)) {
             m.remove(i);
@@ -13245,6 +13260,43 @@ pub(crate) mod tests {
         let j = jumped.borrow();
         assert_eq!(j.len(), 3, "{j:?}");
         assert_eq!(j[1..], [j[0] + 5_000, j[0] + 7_000], "{j:?}");
+    }
+
+    /// A long list enqueued, then cleared, settles at once, and a few songs added still open one by one: the
+    /// list took each of 20,000 rows added or removed as a change of its own, which held the window for seconds.
+    #[test]
+    fn a_long_list_enqueued_and_cleared_settles_at_once() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_has_song(true);
+        ui.set_picks_loaded(true);
+        ui.set_inspector(Panel::Queue);
+        let row = |i: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == 0, ..Default::default() };
+        let queue = Rc::new(VecModel::from(vec![row(0)]));
+        ui.set_queue(ModelRc::from(queue.clone()));
+        ui.show().unwrap();
+        let frame = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        frame();
+        let settled = |rows: Vec<SongRow>| {
+            let t = std::time::Instant::now();
+            settle(&queue, rows);
+            frame();
+            t.elapsed()
+        };
+        let added = settled((0..20_000).map(row).collect());
+        assert_eq!(queue.row_count(), 20_000);
+        let cleared = settled(vec![row(0)]);
+        assert_eq!(queue.row_count(), 1);
+        assert!(added < Duration::from_millis(400) && cleared < Duration::from_millis(400), "20,000 songs added in {added:?}, cleared in {cleared:?}");
+        settled((0..3).map(row).collect());
+        assert!((1..3).all(|i| queue.row_data(i).unwrap().fresh), "a few songs added open one by one");
     }
 
     /// Scrolled away from the song playing, the queue stays put when the next song starts; scrolled back to
