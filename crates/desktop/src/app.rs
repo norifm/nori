@@ -13894,6 +13894,7 @@ pub(crate) mod tests {
         let queue = Rc::new(VecModel::from((0..60).map(|i| SongRow { fresh: (11..15).contains(&i), ..row(i, 10) }).collect::<Vec<_>>()));
         ui.set_queue(ModelRc::from(queue.clone()));
         ui.set_queue_playing(10);
+        ui.set_queue_from("Album".into());
         let jumped = Rc::new(RefCell::new(Vec::new()));
         let seen = jumped.clone();
         ui.on_jump(move |i| seen.borrow_mut().push(i));
@@ -13952,6 +13953,13 @@ pub(crate) mod tests {
             scroll(-9.0);
         }
         assert_eq!(clicked(), at + 5);
+        // Return without changing songs, then keep following playback.
+        click(&ui, "Show current song");
+        settle();
+        settle();
+        assert_eq!(clicked(), at + 2);
+        play(13);
+        assert_eq!(clicked(), at + 3);
     }
 
     /// A queue row's right press opens the song's menu there: Play jumps to the row's song, and a line

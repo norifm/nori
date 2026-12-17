@@ -31,7 +31,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -3070,43 +3070,45 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
 /** How long "MIXING" takes to come and go. */
 private const val MIXING_FADE_MS = 360f
 
-/**
- * One of the queue's pills: filled in ink while [on], a quiet veil while off, its icon and, given room, its
- * [label]. [tap] is what a tap does; [hold], when given, is what a long press does.
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/** Emphasize active modes without moving the labels or changing the tap targets. */
 @Composable
-private fun QueuePill(
+private fun QueueControl(
     icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?, description: String, on: Boolean,
     modifier: Modifier = Modifier, hold: (() -> Unit)? = null, tap: () -> Unit,
 ) {
     val look = LocalLook.current
-    val ink = androidx.compose.ui.graphics.ColorProducer { look.color(if (on) CoverLook.BACKGROUND else CoverLook.ON) }
-    Row(
-        modifier.height(36.dp).clip(RoundedCornerShape(Radius.card))
-            .drawBehind { drawRect(look.color(if (on) CoverLook.ON else CoverLook.VEIL_10)) }
+    val ink = androidx.compose.ui.graphics.ColorProducer { look.color(if (on) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
+    Box(
+        modifier.heightIn(min = 44.dp).clip(PillShape)
             .combinedClickable(onClickLabel = description, role = androidx.compose.ui.semantics.Role.Button, onLongClick = hold, onClick = tap)
-            .semantics { stateDescription = if (on) "on" else "off" }
-            .padding(horizontal = 10.dp),
-        Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+            .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(on) },
+        contentAlignment = if (label == null) Alignment.Center else Alignment.CenterStart,
     ) {
-        LookIcon(icon, if (label == null) description else null, Modifier.size(19.dp), ink)
-        if (label != null) LookText(
-            label, ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        )
+        Row(
+            Modifier.padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
+            if (label != null) LookText(
+                label, ink, style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium,
+                ),
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun QueueModePill(
+private fun QueueModeControl(
     q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
     modifier: Modifier, pick: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier.testTag("queue-${q.row.name}")) {
         val show = { open = true }
-        QueuePill(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = show, tap = show)
+        QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = show, tap = show)
         NoriPopover(open, { open = false }) {
             q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == q.row.selected) { pick(o.value); open = false } }
         }
@@ -3128,6 +3130,9 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // `state` while it measures, and an older place read in a shorter queue runs past its end.
     val queue = state.queue
     val keys = remember(queue) { queueKeys(queue.map { it.id }) }
+    val remaining = remember(rows.nextSongs, rows.nextSeconds) {
+        say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
+    }
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
     // played sit above it, dimmed under "History", and are only seen by scrolling up; "Playing next"
     // heads what comes after it, drawn as the foot of the song playing's own row. An entry is a place in
@@ -3136,6 +3141,19 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     val entries = remember(order, now) { queueEntries(order.size, now) }
     val nowEntry = if (now >= 0) entries.indexOf(now) else 0
     val list = rememberLazyListState(initialFirstVisibleItemIndex = nowEntry.coerceAtLeast(0))
+    // Opened at the song playing, so resting on it until a scroll says otherwise.
+    val pinned = remember { booleanArrayOf(true) }
+    val returnIcon by remember(list, now, nowEntry) {
+        derivedStateOf {
+            val visible = list.layoutInfo.visibleItemsInfo
+            when {
+                now < 0 || nowEntry < 0 || visible.isEmpty() -> null
+                nowEntry < visible.first().index -> Iconoir.ArrowUp
+                nowEntry > visible.last().index -> Iconoir.ArrowDown
+                else -> null
+            }
+        }
+    }
     // Nothing is reordered until the finger lifts. The held row follows it, the rows it passes step out
     // of the way, and the gap travels with it - reordering live would change the keys under the gesture
     // and cancel it, which is why a row could only ever be moved one place at a time. All of it is read
@@ -3186,16 +3204,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     remember { say.queue }, ink,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
                 )
-                val about = remember(rows.from, rows.nextSongs, rows.nextSeconds) {
-                    rows.from?.let(say::queueFrom) ?: say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
-                }
+                val about = remember(rows.from, remaining) { rows.from?.let(say::queueFrom) ?: remaining }
                 if (about.isNotEmpty()) {
                     LookText(about, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
             // The + glyph's ring sits this far inside its button: half the button around the glyph, then the
             // ring's outer edge 1.25 of the glyph's 24 units in. Moved out by it, the ring's right edge is the
-            // pills' below, and Clear's words come as close to the ring.
+            // controls' below, and Clear's words come as close to the ring.
             val ringInset = 11.dp + 22.dp * 1.25f / 24
             Row(Modifier.offset(x = ringInset), Arrangement.spacedBy(0.dp), Alignment.CenterVertically) {
                 // What the whole queue takes (the core's `queue_actions`). Clear, as Apple Music's and
@@ -3204,6 +3220,16 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 val after = if (now >= 0) order.size - now - 1 else 0
                 val playlists = LocalRules.current.playlists
                 val offers = remember(order.size, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists, !edits) }
+                returnIcon?.let { icon ->
+                    IconButton({
+                        scope.launch {
+                            pinned[0] = true
+                            if (plain) list.scrollToItem(nowEntry) else list.animateScrollToItem(nowEntry)
+                        }
+                    }, Modifier.size(44.dp)) {
+                        LookIcon(icon, words(dev.nori.music.app.R.string.show_current_song), Modifier.size(18.dp), accent)
+                    }
+                }
                 if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() }, Modifier.offset(x = ringInset))
                 if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.size(44.dp)) {
                     LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(22.dp)) { look.color(CoverLook.ON_VARIANT) }
@@ -3217,16 +3243,15 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         val res = androidx.compose.ui.platform.LocalResources.current
         val elsewhere = state.playingOn != null || state.jamGuest
         val modes = remember(prefs, elsewhere, res) { dev.nori.music.app.vm.queueSettings(res, prefs, elsewhere) }
-        // One row of pills, as Apple Music's queue has them: autoplay and AutoMix, then shuffle and repeat at the
-        // right, under the thumb.
         val mix = modes.firstOrNull { it.row.name == "autoMix" }
         val fill = modes.firstOrNull { it.row.name == "autoFill" }
-        if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            fill?.let { q -> QueueModePill(q, Iconoir.Sparks, say.autoplay, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
-            mix?.let { q -> QueueModePill(q, Iconoir.SineWave, q.row.title, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+        if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            fill?.let { q -> QueueModeControl(q, Iconoir.Sparks, say.autoplay, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+            mix?.let { q -> QueueModeControl(q, Iconoir.SineWave, q.row.title, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
             if (state.offersReorder) {
-                QueuePill(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(52.dp), tap = vm::toggleShuffle)
-                QueuePill(if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, null, say.repeat, state.repeat != Repeat.OFF, Modifier.width(52.dp), tap = vm::cycleRepeat)
+                if (modes.isEmpty()) Spacer(Modifier.weight(1f))
+                QueueControl(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(44.dp), tap = vm::toggleShuffle)
+                QueueControl(if (state.repeat == Repeat.ONE) Iconoir.RepeatOnce else Iconoir.Repeat, null, say.repeat, state.repeat != Repeat.OFF, Modifier.width(44.dp), tap = vm::cycleRepeat)
             }
         }
     // A jam admin moves songs in the host's queue (the songs it plays next).
@@ -3243,8 +3268,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // top says nothing about where the user had left it. Both are asked once per event, not per frame.
     val nowKey = order.getOrNull(now)?.let { keys[it] }
     var followed by remember { mutableStateOf(nowKey) }
-    // Opened at the song playing, so resting on it until a scroll says otherwise.
-    val pinned = remember { booleanArrayOf(true) }
     // Shuffle replaces the play order. Keep the viewport at the same slot instead of following
     // whichever song used to occupy it. A queue following playback stays on the playing row.
     val shownShuffle = remember { booleanArrayOf(state.shuffle) }
@@ -3540,7 +3563,17 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 at == now && at < order.lastIndex,
                 enter = androidx.compose.animation.fadeIn(AppMotion.fadeIn(delayMs = stage.moveMs)),
                 exit = androidx.compose.animation.ExitTransition.None,
-            ) { Caption(say.upNext, Modifier.padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 14.dp, bottom = 6.dp)) }
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = QUEUE_LIFT_ROOM).padding(top = 14.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Caption(say.upNext, Modifier.weight(1f))
+                    if (rows.from != null && remaining.isNotEmpty()) {
+                        LookText(remaining, quiet, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+            }
             }
         }
     }

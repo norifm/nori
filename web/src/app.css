@@ -776,6 +776,10 @@ dialog.card .end {
 
 /* The one outline: the page blurred inside it, a hairline round it, no shadow. Without a blur the page
    is thicker, not absent. */
+:root {
+  --feedback: 160ms var(--move-ease, ease-out);
+}
+
 .chrome {
   background: var(--glass);
   border: var(--hairline) solid var(--chrome);
