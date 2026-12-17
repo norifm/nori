@@ -577,7 +577,7 @@ class PageController: TablePage {
     }
 
     /// What a section's arrow opens: a Home row in full, an artist's shelf as a grid, an artist's albums, a
-    /// Library > All shelf's section in its own order.
+    /// Library > All shelf's section in its own order, a genre's albums or artists as a grid.
     func whole(_ section: Int) -> (() -> Void)? {
         let s = rows[section].section
         let words = heading(section) ?? ""
@@ -592,6 +592,8 @@ class PageController: TablePage {
             let id = s.raw["artistId"] as? String ?? ""
             return id.isEmpty ? nil : { push(PageController(kind: NORI_PAGE_ARTIST, arg: id, title: words)) }
         case "release", "mixes", "feed":
+            return { push(PageController(title: words, sections: [Section(key: s.key, grid: true, items: s.items)])) }
+        case "albums" where kind == NORI_PAGE_GENRE, "artists" where kind == NORI_PAGE_GENRE:
             return { push(PageController(title: words, sections: [Section(key: s.key, grid: true, items: s.items)])) }
         default:
             guard kind == NORI_PAGE_HOME, s.grid || s.key == "topSongs" else { return nil }
