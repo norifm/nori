@@ -442,7 +442,6 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
     val url = actions.cover(song.coverArt, CoverSize.CARD)
     val scheme = MaterialTheme.colorScheme
     val ink = scheme.onSurface
-    val position = remember(offer.positionMs) { (offer.positionMs.toLong() / 1000).takeIf { it > 0 }?.let(::duration) }
     Box(
         Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 16.dp)
             .clip(TileShape).background(scheme.surfaceContainer)
@@ -467,7 +466,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
             Arrangement.SpaceEvenly,
         ) {
             Text(
-                remember(position) { listOfNotNull(say.continueLabel.uppercase(), position).joinToString("  ·  ") }, Modifier.padding(end = 34.dp),
+                say.continueLabel.uppercase(), Modifier.padding(end = 34.dp),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
                 color = ink.copy(alpha = 0.72f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
