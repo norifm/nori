@@ -17,6 +17,7 @@ export async function readMotion() {
   const m = JSON.parse(await ask<string>("motion")) as typeof motion & { sheenMs: number; moveEase: number[]; pageEase: number[] };
   Object.assign(motion, { quickLoadMs: m.quickLoadMs, moveMs: m.moveMs, fadeMs: m.fadeMs, fadeOutMs: m.fadeOutMs, pageMs: m.pageMs, pageShift: m.pageShift });
   moveEase = bezier(m.moveEase);
+  document.documentElement.style.setProperty("--move-ease", `cubic-bezier(${m.moveEase.join(",")})`);
   pageEase = bezier(m.pageEase);
   document.documentElement.style.setProperty("--sheen-ms", `${m.sheenMs}ms`);
   document.documentElement.style.setProperty("--move-ms", `${m.moveMs}ms`);
