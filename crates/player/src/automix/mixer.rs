@@ -172,7 +172,7 @@ fn fader_ride(p: &TransitionPlan) -> Option<Ride<(f64, f64)>> {
         limit = limit.max(g.window.end_ms);
     }
     let window = window_ms(g.window.start_ms, g.window.end_ms, limit as f64);
-    if window.1 <= window.0 || !(-12.0..0.0).contains(&g.db) {
+    if window.1 <= window.0 || !(-16.0..0.0).contains(&g.db) {
         return None;
     }
     let approach = if let Some(w) = g.approach {
@@ -215,7 +215,7 @@ fn db_to_gain(db: f64) -> f64 {
 #[inline]
 fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
     match start {
-        Some(Opening::Ramp { from_db: db }) if (-24.0..0.0).contains(&db) && x < 1.0 => {
+        Some(Opening::Ramp { from_db: db }) if (-40.0..0.0).contains(&db) && x < 1.0 => {
             let attack = (x * 12.0).min(1.0);
             attack * db_to_gain(db as f64 * (1.0 - x))
         }
@@ -654,6 +654,7 @@ struct EchoFx {
 struct BreakFill {
     /// Reference from the recordings, in full-scale units across all channels.
     phrase: f64,
+    max_return: f64,
     landing: f64,
     landing_frame: u64,
     replay_power: f64,
@@ -701,7 +702,7 @@ impl BreakFill {
             let rising = self.landing > 4.0 * self.phrase;
             let body = if rising { (self.phrase * scale * 2.5).min(self.reference * 0.8) } else { 0.0 };
             let goal = goal.max(body).max((arrival * scale).min(self.reference));
-            (goal - self.power / self.observed, 8.0)
+            (goal - self.power / self.observed, self.max_return)
         } else {
             (0.49 * self.reference - self.power, 5.0)
         };
@@ -1351,6 +1352,9 @@ impl Mixer {
             ReverbFx {
                 fill: r.fill_break.then(|| BreakFill {
                     phrase: phrase.map_or(0.0, power),
+                    // A long instrumental break can outlast the first
+                    // reflections. Keep the extra gain out of washes.
+                    max_return: if wash { 8.0 } else { 12.0 },
                     landing: landing.map_or(0.0, power),
                     landing_frame: if settle_early { send.end } else { len },
                     ..BreakFill::new(rate)
