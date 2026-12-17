@@ -111,6 +111,19 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+  .head-end:empty {
+    display: none;
+  }
+  .head-end:has(:global(#continue)) {
+    order: 2;
+    width: 100%;
+    min-width: 0;
+  }
+  @media (min-width: 860px) {
+    .head-end:has(:global(#continue)) {
+      width: min(54%, 540px);
+    }
+  }
   h1 {
     font-size: 34px;
     line-height: 42px;
