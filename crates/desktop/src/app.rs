@@ -10063,7 +10063,14 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
-    let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::all()).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
+    let mut chips: Vec<SharedString> = Vec::new();
+    if !v.kinds.is_empty() {
+        chips.push(words::all().into());
+        for &kind in &v.kinds {
+            let count = nori_core::search::count_of(&found, kind);
+            chips.push(format!("{}  {count}", words::search_kind(kind)).into());
+        }
+    }
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     ui.set_search_library_only(v.library_only);
@@ -17884,8 +17891,17 @@ pub(crate) mod tests {
                 let chips = || ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| rect(&e)).collect::<Vec<_>>();
                 let edge = width - ui.get_dock_w() - ui.get_gutter_to();
                 let shown = chips();
-                assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
-                assert!(shown[0].0 >= 0.0, "{view:?} at {width}: the first section chip in the page: {shown:?}");
+                // Following a late section can move the first tabs out of the visible tree.
+                let label = format!("{view:?}");
+                let active = ElementHandle::find_by_accessible_label(&ui, &label)
+                    .map(|e| rect(&e))
+                    .find(|r| shown.iter().any(|c| meet(*c, *r)))
+                    .unwrap_or_else(|| panic!("{view:?} at {width}: selected tab in {shown:?}"));
+                assert!(active.0 >= 0.0 && active.2 <= edge + 0.5, "{view:?} at {width}: {active:?} past {edge}");
+                if view == View::All {
+                    assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
+                    assert!(shown[0].0 >= 0.0, "{view:?} at {width}: first section chip: {shown:?}");
+                }
                 // Where they run past the page they scroll: a turn of the wheel over them brings the last into view.
                 if shown.last().unwrap().2 > edge {
                     let at = slint::LogicalPosition::new(shown[0].0 + 10.0, (shown[0].1 + shown[0].3) / 2.0);

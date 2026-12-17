@@ -372,7 +372,7 @@ button.group-row:active:enabled {
   line-height: 17px;
 }
 
-/* A choice: the one chosen raised on the surface with a hairline edge and in ink, the others quiet words. */
+/* Underline single choices. Independent toggles keep their filled state. */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -387,9 +387,25 @@ button.group-row:active:enabled {
   flex: none;
 }
 
-.chip.on {
-  background: var(--surface);
+.chip.on:is([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts]) {
+  position: relative;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.chip.on:is([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts])::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  inset-inline: 14px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.chip.on:where(:not([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts])) {
   border-color: var(--hair);
+  background: var(--surface);
   color: var(--ink);
 }
 

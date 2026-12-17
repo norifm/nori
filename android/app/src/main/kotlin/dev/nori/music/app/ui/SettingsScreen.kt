@@ -131,7 +131,7 @@ private fun Flags(row: SettingRow.Flags, divider: Boolean, onChange: (String) ->
         Column(Modifier.fillMaxWidth().spotlight(row.key).padding(horizontal = GROUP_INSET, vertical = 12.dp).alpha(if (row.enabled) 1f else DIMMED)) {
             Text(row.title, style = MaterialTheme.typography.bodyLarge)
             if (row.detail.isNotEmpty()) Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ChipRow(row.options.map { it.label }, { i -> dev.nori.music.ffi.settings.flagOn(row.value, row.options[i].value) }) { i ->
+            ChipRow(row.options.map { it.label }, { i -> dev.nori.music.ffi.settings.flagOn(row.value, row.options[i].value) }, multiple = true) { i ->
                 if (row.enabled) onChange(dev.nori.music.ffi.settings.flagToggled(row.value, row.options[i].value))
             }
         }
@@ -151,11 +151,11 @@ private val CHIP_TIGHT_PADDING = 10.dp
 @Composable
 internal fun ChipRow(
     labels: List<String>, lit: (Int) -> Boolean,
-    modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier },
+    modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier }, multiple: Boolean = false,
     onClick: (Int) -> Unit,
 ) {
     androidx.compose.ui.layout.Layout(
-        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING) { onClick(i) } } },
+        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING, outlined = multiple) { onClick(i) } } },
         modifier.fillMaxWidth(),
     ) { measurables, constraints ->
         val gap = 8.dp.roundToPx()
@@ -835,7 +835,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) { row.libraries.forEach { l -> Chip(l.label, l.on) { vm.set(l.name, l.tapped) } } }
+                            ) { row.libraries.forEach { l -> Chip(l.label, l.on, outlined = true) { vm.set(l.name, l.tapped) } } }
                         }
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
                     }

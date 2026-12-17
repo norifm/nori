@@ -374,7 +374,7 @@ pub enum SearchKind {
 pub const SEARCH_KINDS: [SearchKind; 4] = [SearchKind::Songs, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists];
 
 /// How many of `kind` answer `r` has.
-fn count_of(r: &SearchResult, kind: SearchKind) -> usize {
+pub fn count_of(r: &SearchResult, kind: SearchKind) -> usize {
     match kind {
         SearchKind::Songs => r.songs.len(),
         SearchKind::Albums => r.albums.len(),
