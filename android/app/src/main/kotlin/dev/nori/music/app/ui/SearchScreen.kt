@@ -70,24 +70,21 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         }
 
         if (ui.kinds.isNotEmpty()) {
-            val chips = rememberLazyListState()
-            // A shelf heading can select a chip outside the visible part of the row.
-            LaunchedEffect(ui.kind, ui.kinds) {
-                val index = ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0
-                val info = chips.layoutInfo
-                val visible = info.visibleItemsInfo.any { it.index == index && it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
-                if (!visible) {
-                    if (AppMotion.reduce) chips.scrollToItem(index) else chips.animateScrollToItem(index)
-                }
-            }
-            LazyRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp).testTag("search-kinds").remoteRestores(), chips,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.gutter),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item(key = "all") { Chip(say.searchAll, ui.kind == null) { vm.pick(null) } }
-                items(ui.kinds, key = { it.name }) { k -> Chip(say.searchKind(k), ui.kind == k, itemMotion()) { vm.pick(k) } }
-            }
+            val result = ui.answer.results
+            SectionStrip(
+                listOf(say.searchAll) + ui.kinds.map(say::searchKind),
+                ui.kind?.let { ui.kinds.indexOf(it) + 1 } ?: 0,
+                Modifier.padding(top = 6.dp).testTag("search-kinds"),
+                count = { index ->
+                    when (ui.kinds.getOrNull(index - 1)) {
+                        SearchKind.SONGS -> result?.songs?.size
+                        SearchKind.ALBUMS -> result?.albums?.size
+                        SearchKind.ARTISTS -> result?.artists?.size
+                        SearchKind.PLAYLISTS -> result?.playlists?.size
+                        null -> null
+                    }
+                },
+            ) { vm.pick(ui.kinds.getOrNull(it - 1)) }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.
         androidx.activity.compose.BackHandler(ui.kind != null) { vm.pick(null) }

@@ -4,6 +4,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
@@ -1004,6 +1007,67 @@ fun SearchField(
                 Icon(Iconoir.Xmark, say.clear, Modifier.size(17.dp), tint = scheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+/** A single underline travels with the selected label, in the same scrolling coordinates as the words. */
+@Composable
+fun SectionStrip(
+    labels: List<String>, active: Int, modifier: Modifier = Modifier,
+    count: (Int) -> Int? = { null }, onClick: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+    val edges = remember(labels) { androidx.compose.runtime.mutableStateMapOf<Int, androidx.compose.ui.unit.IntOffset>() }
+    val target = edges[active]
+    val line = target?.let { androidx.compose.animation.core.animateIntOffsetAsState(it, AppMotion.move(), label = "section") }
+    val accent = scheme.primary
+    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { Space.gutter.roundToPx() }
+    val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
+    LaunchedEffect(target, scroll.viewportSize) {
+        if (target == null || scroll.viewportSize <= 0) return@LaunchedEffect
+        val left = target.x - inset
+        val right = target.y + inset - scroll.viewportSize
+        val next = scroll.value.coerceIn(minOf(left, right), left)
+        if (next != scroll.value) scroll.animateScrollTo(next, AppMotion.move())
+    }
+    Row(
+        modifier.fillMaxWidth().remoteRestores().horizontalScroll(scroll).drawBehind {
+            val (left, right) = line?.value ?: return@drawBehind
+            drawRoundRect(
+                accent, topLeft = androidx.compose.ui.geometry.Offset(left.toFloat(), size.height - 2.dp.toPx()),
+                size = androidx.compose.ui.geometry.Size((right - left).toFloat(), 2.dp.toPx()),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()),
+            )
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(Space.gutter - 8.dp + LocalPageStart.current))
+        labels.forEachIndexed { index, label ->
+            val selectedTab = active == index
+            val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            val color = androidx.compose.animation.animateColorAsState(
+                if (selectedTab) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "section ink",
+            )
+            Row(
+                Modifier.remoteRing(PillShape).semantics { selected = selectedTab }
+                    .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Tab) { onClick(index) }
+                    .heightIn(min = 40.dp).onPlaced {
+                        val left = it.positionInParent().x.toInt()
+                        edges[index] = androidx.compose.ui.unit.IntOffset(left + padPx, left + it.size.width - padPx)
+                    }.padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, color = color.value,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                count(index)?.let {
+                    Text(it.toString(), Modifier.padding(start = 5.dp), color = if (selectedTab) accent else scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+            if (index < labels.lastIndex) Spacer(Modifier.width(4.dp))
+        }
+        Spacer(Modifier.width(Space.gutter - 8.dp + LocalPageEnd.current))
     }
 }
 
