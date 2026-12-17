@@ -185,9 +185,16 @@ impl Core {
         if !self.rules().indexed {
             return Ok(LibraryFacets::default());
         }
-        let in_scope = if albums {
-            // An album's grouping and moods are its songs' too: songs and albums each by their own rule.
-            format!("(CASE i.kind WHEN {} THEN {} ELSE {} END)", db::ItemKind::Album as i64, scope_rows(&scope, true), scope_rows(&scope, false))
+        let in_scope = if albums && !scope.is_empty() {
+            // An album's grouping and moods are those of any of its songs (`albums_filtered_sql`), even one
+            // outside the page's genre or years: the albums in scope, and every song on one of them.
+            let (album, albums_in) = (db::ItemKind::Album as i64, scope_rows(&scope, true));
+            format!(
+                "(CASE i.kind WHEN {album} THEN {albums_in} ELSE (i.server, i.album_id) IN (SELECT i.server, i.id FROM items i WHERE {} AND kind={album} AND {albums_in}) END)",
+                self.indexed_album_rows()
+            )
+        } else if albums {
+            "1".into()
         } else {
             scope_rows(&scope, false)
         };
@@ -330,7 +337,7 @@ impl Core {
         let count = |sql: String| c.query_row(&sql, [], |r| r.get::<_, u32>(0));
         let songs = count(format!("SELECT count(*) FROM items i WHERE {song_rows} AND kind={song} AND {songs_in}"))?;
         let albums = count(format!("SELECT count(*) FROM items i WHERE {album_rows} AND kind={album} AND {albums_in}"))?;
-        let artists = count(format!("SELECT count(*) FROM items i WHERE {album_rows} AND kind={} AND {}", db::ItemKind::Artist as i64, artists_in_scope(&scope, &song_rows, &album_rows)))?;
+        let artists = artists_in_scope(&c, &scope, &song_rows, &album_rows)?.len() as u32;
         // Its picture is its tile's on the All page (`overview::mosaic`): its albums' covers, the most played first.
         let per_album = format!(
             "SELECT sum({}), count(*), max(cover_art) FROM items i WHERE {song_rows} AND kind={song} AND {songs_in} GROUP BY i.album_id",
@@ -351,29 +358,27 @@ impl Core {
             return Ok(Vec::new());
         }
         let (song_rows, album_rows) = (self.indexed_song_rows(), self.indexed_album_rows());
-        let sql = format!(
-            "SELECT {} FROM items i WHERE {album_rows} AND kind={} AND {}",
-            db::items::ARTIST,
-            db::ItemKind::Artist as i64,
-            artists_in_scope(&scope, &song_rows, &album_rows)
-        );
-        let c = self.db.lock();
-        let mut st = c.prepare(&sql)?;
-        let artists = db::decoded(st.query_map([], |r| db::items::artist(r, 0))?, "artists in scope")?;
-        Ok(artists)
+        artists_in_scope(&self.db.lock(), &scope, &song_rows, &album_rows)
     }
 }
 
-/// Artist row `i` is credited with a song or an album in `scope` (`song_rows` and `album_rows` the profile's).
-fn artists_in_scope(scope: &LibraryFilter, song_rows: &str, album_rows: &str) -> String {
-    format!(
-        "(i.server, i.id) IN (SELECT i.server, i.artist_id FROM items i WHERE {song_rows} AND kind={} AND {} AND i.artist_id IS NOT NULL
-         UNION SELECT i.server, i.artist_id FROM items i WHERE {album_rows} AND kind={} AND {} AND i.artist_id IS NOT NULL)",
-        db::ItemKind::Song as i64,
-        scope_rows(scope, false),
-        db::ItemKind::Album as i64,
-        scope_rows(scope, true),
-    )
+/// The indexed artists credited with a song or an album in `scope` (`song_rows` and `album_rows` the
+/// profile's): a song's lead artist and every artist it credits, a guest too, and an album's artist. The
+/// credits are packed in one column (`db::items::credited_ids`), so they are gathered here and the artists
+/// kept by them.
+fn artists_in_scope(c: &rusqlite::Connection, scope: &LibraryFilter, song_rows: &str, album_rows: &str) -> Result<Vec<crate::Artist>> {
+    let mut credited: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id, i.artists FROM items i WHERE {song_rows} AND kind={} AND {}", db::ItemKind::Song as i64, scope_rows(scope, false)))?;
+    let songs = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?;
+    for (server, lead, packed) in db::decoded(songs, "credits in scope")? {
+        credited.extend(packed.as_deref().into_iter().flat_map(db::items::credited_ids).map(|id| (server.clone(), id.to_owned())));
+        credited.extend(lead.map(|id| (server, id)));
+    }
+    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id FROM items i WHERE {album_rows} AND kind={} AND {} AND i.artist_id IS NOT NULL", db::ItemKind::Album as i64, scope_rows(scope, true)))?;
+    credited.extend(db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?, "album artists in scope")?);
+    let mut st = c.prepare(&format!("SELECT i.server, {} FROM items i WHERE {album_rows} AND kind={}", db::items::ARTIST, db::ItemKind::Artist as i64))?;
+    let artists = db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, db::items::artist(r, 1)?)))?, "artists in scope")?;
+    Ok(artists.into_iter().filter(|(server, a)| credited.contains(&(server.clone(), a.id.clone()))).map(|(_, a)| a).collect())
 }
 
 impl Client {
@@ -1132,8 +1137,9 @@ pub(crate) mod tests {
     }
 
     /// A genre's or a decade's page is the Library's lists with its genre or years locked: an album is of a
-    /// genre by its own tag or one of its songs', the Filter offers what the page holds but the genre locked,
-    /// and the Artists view lists those credited with one of its songs or albums.
+    /// genre by its own tag or one of its songs', the Filter offers what the page holds but the genre locked
+    /// (an album's moods those of any of its songs), and the Artists view lists those credited with one of its
+    /// songs, a guest too, or albums.
     #[test]
     fn a_pages_lists_are_the_librarys_locked_to_its_genre_or_decade() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
@@ -1144,6 +1150,10 @@ pub(crate) mod tests {
             song("s4", "Naima", "Trane", "Giant", "Jazz", 1960),
         ];
         songs[3].moods = vec!["Calm".into()];
+        // Band plays on So What as a guest; Rocking, a rock song on the jazz album Kind, is the dreamy one.
+        let credit = |name: &str| crate::ArtistRef { id: format!("ar-{}", name.to_lowercase()), name: name.into() };
+        songs[0].artists = vec![credit("Miles"), credit("Band")];
+        songs[1].moods = vec!["Dreamy".into()];
         let album = |id: &str, name: &str, artist: &str, genre: &str, year: u32| crate::Album {
             id: id.into(), name: name.into(), artist: artist.into(), artist_id: Some(format!("ar-{}", artist.to_lowercase())),
             genre: Some(genre.into()), year, cover_art: Some(format!("{id}-cover")), ..Default::default()
@@ -1156,12 +1166,16 @@ pub(crate) mod tests {
         let listed = core.albums_filtered(AlbumSort::ByName, false, false, scoped(jazz.clone(), LibraryFilter::default()), 0, 50).unwrap();
         assert_eq!(names(listed), ["Giant", "Kind"], "Kind is tagged Rock, but So What on it is Jazz");
         let summary = core.scope_summary(jazz.clone()).unwrap().unwrap();
-        assert_eq!((summary.albums, summary.artists, summary.songs), (2, 2, 2));
+        assert_eq!((summary.albums, summary.artists, summary.songs), (2, 3, 2));
         let mut artists: Vec<String> = core.artists_in(jazz.clone()).unwrap().into_iter().map(|a| a.name).collect();
         artists.sort();
-        assert_eq!(artists, ["Miles", "Trane"]);
+        assert_eq!(artists, ["Band", "Miles", "Trane"], "Band by its credit on So What");
         let facets = core.library_facets_in(false, jazz.clone()).unwrap();
         assert_eq!((facets.genres.len(), facets.years.as_slice(), facets.moods.as_slice()), (0, &[1960, 1959][..], &["Calm".to_string()][..]), "the page's own, its genre locked");
+        let album_facets = core.library_facets_in(true, jazz.clone()).unwrap();
+        assert_eq!(album_facets.moods, ["Calm", "Dreamy"], "Kind is dreamy by its rock song");
+        let dreamy = LibraryFilter { mood: Some("Dreamy".into()), ..LibraryFilter::default() };
+        assert_eq!(names(core.albums_filtered(AlbumSort::ByName, false, false, scoped(jazz.clone(), dreamy), 0, 50).unwrap()), ["Kind"], "what the Filter offers, it finds");
         let calm = LibraryFilter { mood: Some("Calm".into()), ..LibraryFilter::default() };
         let found = core.songs_filtered("TITLE".into(), false, false, scoped(jazz, calm), 0).unwrap().songs;
         assert_eq!(found.into_iter().map(|s| s.id).collect::<Vec<_>>(), ["s4"]);

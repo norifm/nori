@@ -410,6 +410,11 @@ fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
     RefVal::Text(out.as_str())
 }
 
+/// The ids of the artists a song's `artists` column credits (its lead and its guests), as the index packs them.
+pub fn credited_ids(packed: &str) -> impl Iterator<Item = &str> {
+    packed.split(RECORD).map(|a| a.split_once(UNIT).map_or(a, |(id, _)| id)).filter(|id| !id.is_empty())
+}
+
 fn unpack_artists(t: &str) -> Vec<ArtistRef> {
     let artist = |a: &str| {
         let (id, name) = a.split_once(UNIT).unwrap_or((a, ""));
