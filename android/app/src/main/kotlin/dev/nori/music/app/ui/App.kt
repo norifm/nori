@@ -171,7 +171,7 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     }
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
-    /** The bigger view of a home row: a [HomeRow] name, `feed-<place>-<kind>` or the mixes. */
+    /** The bigger view of a home row: a [HomeRow] name or `feed-<place>-<kind>`. */
     var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
         private set
     fun homeRow(key: String, filtered: dev.nori.music.ffi.model.FeedShelf? = null) {
@@ -652,7 +652,15 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
                 PageStack(controller, pages, home) {
                     page("home") { HomeScreen(actions, settings) }
-                    page("home/{row}") { HomeRowScreen(it.arguments!!.getString("row")!!, actions) }
+                    page("home/{row}") { entry ->
+                        val row = entry.arguments!!.getString("row")!!
+                        // Older saved stacks can contain the retired mixes grid. It has no HomeRow enum.
+                        if (row == "mixes") {
+                            if (controller.currentBackStackEntryAsState().value == entry) {
+                                LaunchedEffect(entry) { controller.popBackStack() }
+                            }
+                        } else HomeRowScreen(row, actions)
+                    }
                     page("search") { SearchScreen(actions) }
                     page("library") { LibraryScreen(actions) }
                     page("settings") { SettingsScreen(settings) }
