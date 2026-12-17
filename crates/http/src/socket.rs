@@ -147,7 +147,8 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
                     }
                 }
                 // The text keep-alive's answer, which this client never asks for.
-                Ok(Some(Got::Message(_, _) | Got::Pong)) => {}
+                Ok(Some(Got::Message(_, _))) => {}
+                Ok(Some(Got::Pong)) => shared.hear(|s| s.pong(id)),
                 Ok(Some(Got::Ping(data))) => conn.write(Op::Pong, &data),
                 Ok(Some(Got::Close(code))) => {
                     conn.write(Op::Close, &code.unwrap_or(1000).to_be_bytes());

@@ -100,6 +100,9 @@ pub trait Relay {
     fn join(&self, room: &RoomName, kind: RoomKind);
     fn leave(&self, room: &RoomName);
     fn send(&self, room: &RoomName, to: To, payload: Vec<u8>);
+    /// Check the route when a local change needs delivery. Direct and in-memory
+    /// exchanges have no persistent transport to check.
+    fn probe(&self, _room: &RoomName) {}
     /// Asks the server's clock through the connection to `room`.
     fn ask_time(&self, room: &RoomName);
     /// Stores `blob` as the kept copy of group room `room`, only in place of what `replaces` names; the

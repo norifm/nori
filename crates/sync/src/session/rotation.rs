@@ -76,6 +76,7 @@ impl Session {
             return false;
         };
         self.removing = Some(removed.to_owned());
+        relay.probe(&self.room());
         relay.swap_copy(&self.room(), self.key().copy_secret(), Replaces::Retire { keep: self.keeps_copy() }, blob);
         true
     }

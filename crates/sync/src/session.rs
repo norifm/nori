@@ -35,6 +35,8 @@ const PARTS_MOST: usize = 4 << 20;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Card {
     #[serde(default)]
+    compact: bool,
+    #[serde(default)]
     contacts: Contacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public: Option<String>,
@@ -400,6 +402,7 @@ impl Session {
 
     fn card(&self, here: &Here) -> Card {
         Card {
+            compact: true,
             contacts: self.contacts(),
             public: Some(self.group().seed.device_lock().key().text()),
             device: self.group().device.clone(),
@@ -484,10 +487,10 @@ impl Session {
             self.sequence.set(sequence);
             Some(Live { sender: self.connection, target, sequence })
         };
-        let (key, room, plain) = (&self.group().key, self.room(), self.plain(said, live));
-        let whole = key.seal(Sealed::Message, &plain);
-        if whole.len() <= PAYLOAD_MOST {
-            return relay.send(&room, to, whole);
+        let plain = live.as_ref().and_then(|l| self.compact(to, said, l)).unwrap_or_else(|| self.plain(said, live));
+        let (key, room) = (&self.group().key, self.room());
+        if plain.len() <= PART_BYTES + PART_HEAD {
+            return relay.send(&room, to, key.seal(Sealed::Message, &plain));
         }
         let (id, count) = (random::<8>(), plain.len().div_ceil(PART_BYTES) as u16);
         for (index, piece) in plain.chunks(PART_BYTES).enumerate() {
@@ -559,6 +562,7 @@ impl Session {
         if changes.is_empty() {
             return Vec::new();
         }
+        relay.probe(&self.room());
         self.tell(relay, changes);
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
@@ -734,20 +738,26 @@ impl Session {
             None if from != DIRECT && !matches!(self.peers.get(&from), Some(Peer::Ready { .. })) => return Outcome::default(),
             None => key.open(Sealed::Part, payload).and_then(|part| Parts::take(&mut self.parts, from, &part)),
         };
-        let Some(envelope) = plain.and_then(|p| serde_json::from_slice::<Envelope>(&p).ok()) else { return Outcome::default() };
-        if envelope.read_by > VERSION {
-            return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
-        }
-        // A kind of message a newer nori added, which this one may pass over.
-        let Ok(said) = serde_json::from_value::<Said>(envelope.said) else { return Outcome::default() };
+        let Some(plain) = plain else { return Outcome::default() };
+        let (live, said) = if plain.first() == Some(&compact::TAG) {
+            let Some((live, said)) = self.unpack(from, &plain) else { return Outcome::default() };
+            (Some(live), said)
+        } else {
+            let Ok(envelope) = serde_json::from_slice::<Envelope>(&plain) else { return Outcome::default() };
+            if envelope.read_by > VERSION {
+                return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
+            }
+            let Ok(said) = serde_json::from_value::<Said>(envelope.said) else { return Outcome::default() };
+            (envelope.live, said)
+        };
         let mut out = Outcome::default();
         if from == DIRECT {
             // A LAN exchange has no room membership and only carries profile sync.
-            if envelope.live.is_some() || !matches!(said, Said::Hello { .. } | Said::Profiles { .. }) {
+            if live.is_some() || !matches!(said, Said::Hello { .. } | Said::Profiles { .. }) {
                 return out;
             }
         } else {
-            let Some(live) = envelope.live else {
+            let Some(live) = live else {
                 if let Said::Hello { card, .. } = said {
                     out.events.push(SyncEvent::UpdateOther { name: card.name });
                 }
@@ -775,7 +785,6 @@ impl Session {
                 if card.version < READ_BY {
                     out.events.push(SyncEvent::UpdateOther { name: card.name.clone() });
                 }
-                self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
                 if from != DIRECT {
                     out.remote.push(RemoteHeard::Ready { device: card.device.clone() });
                 }
@@ -783,6 +792,7 @@ impl Session {
                     out.remote.push(RemoteHeard::Opened);
                 }
                 self.members.insert(from, card);
+                self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
                 self.save();
             }
             Said::Profiles { changes, keep, whole } => {
@@ -879,6 +889,7 @@ impl Session {
             return Vec::new();
         }
         let stamp = self.kept.book.next(&self.group().device.clone());
+        relay.probe(&self.room());
         let replaces = on.then(|| self.kept.observed_off.unwrap_or_else(|| self.off_marker()));
         if !on && self.group().keep.stamp.by == self.group().device {
             self.kept.prior_off.extend(self.kept.group.keep.replaces);
@@ -1018,6 +1029,7 @@ impl Session {
     }
 }
 
+mod compact;
 mod rotation;
 
 #[cfg(test)]

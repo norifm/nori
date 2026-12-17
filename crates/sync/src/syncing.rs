@@ -1118,9 +1118,25 @@ impl Syncing {
         self.with(|_, inner, _| inner.running.iter().flat_map(Running::links).for_each(|l| l.frame(id, &frame)));
     }
 
+    /// The socket answered its keep-alive, either by a WebSocket pong or a text response.
+    pub fn pong(&self, id: SocketId) {
+        self.with(|_, inner, _| inner.running.iter().flat_map(Running::links).for_each(|l| l.pong(id)));
+    }
+
     /// Socket `id` ended.
     pub fn ended(&self, id: SocketId, how: Ended) {
         self.with(|_, inner, _| inner.running.iter().flat_map(Running::links).for_each(|l| l.ended(id, how.clone())));
+    }
+
+    /// The platform has a route again. A resting phone stays asleep.
+    pub fn network_back(&self) {
+        self.with(|_, inner, _| {
+            if inner.presence.reconnects() {
+                for link in inner.running.iter().flat_map(Running::links) {
+                    link.network_back();
+                }
+            }
+        });
     }
 
     /// nori is on screen, or no longer.

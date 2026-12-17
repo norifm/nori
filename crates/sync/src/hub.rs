@@ -368,6 +368,7 @@ struct Socket {
     room: RoomName,
     /// The time requests waiting for their answer, as sent.
     times: VecDeque<i64>,
+    pong: bool,
 }
 
 /// Where a device's deliveries run by themselves, and to whose sync.
@@ -393,6 +394,7 @@ pub struct HubSockets {
     runs: Option<Runs>,
     /// A delivery is on its way.
     pending: AtomicBool,
+    blackhole: AtomicBool,
     /// How late each frame sent reaches the server, by the frame's number and whether it asks the time.
     lag: Mutex<Option<Lag>>,
     /// What is on its way to the server, in the order sent, and when the last of it arrives (µs).
@@ -412,7 +414,7 @@ impl HubSockets {
     /// Sockets to `hub`; with `runs`, delivering by themselves on it once [`HubSockets::tell`] names
     /// their sync.
     pub fn new(hub: &Hub, runs: Option<Arc<dyn Tasks>>) -> Arc<HubSockets> {
-        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), lag: Mutex::new(None), on_the_way: Mutex::default(), me: me.clone() });
+        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), blackhole: AtomicBool::new(false), lag: Mutex::new(None), on_the_way: Mutex::default(), me: me.clone() });
         if net.runs.is_some() {
             hub.0.lock().unwrap().running.push(Arc::downgrade(&net));
         }
@@ -484,6 +486,12 @@ impl HubSockets {
         self.sockets.lock().unwrap().len()
     }
 
+    /// A vanished network route. Neither endpoint gets a close event. Bytes already
+    /// lost on this TCP connection cannot arrive on a replacement socket.
+    pub fn blackhole(&self, on: bool) {
+        self.blackhole.store(on, Ordering::Release);
+    }
+
     /// The network drops every socket.
     pub fn drop_all(&self) {
         let gone: Vec<(SocketId, Socket)> = self.sockets.lock().unwrap().drain().collect();
@@ -499,7 +507,16 @@ impl HubSockets {
         let mut out: Vec<(SocketId, Result<Vec<u8>, Ended>)> = self.ended.lock().unwrap().drain(..).map(|(id, e)| (id, Err(e))).collect();
         let mut sockets = self.sockets.lock().unwrap();
         let mut closed = Vec::new();
+        let mut pongs = Vec::new();
         for (&id, s) in sockets.iter_mut() {
+            if self.blackhole.load(Ordering::Acquire) {
+                s.link.heard();
+                s.pong = false;
+                continue;
+            }
+            if std::mem::take(&mut s.pong) {
+                pongs.push(id);
+            }
             for h in s.link.heard() {
                 let said = match h {
                     Heard::Joined { me, members, .. } => {
@@ -538,7 +555,10 @@ impl HubSockets {
             sockets.remove(&id);
         }
         drop(sockets);
-        let any = !out.is_empty();
+        let any = !out.is_empty() || !pongs.is_empty();
+        for id in pongs {
+            syncing.pong(id);
+        }
         for (id, said) in out {
             match said {
                 Ok(frame) => syncing.frame(id, frame),
@@ -572,7 +592,7 @@ impl Sockets for HubSockets {
         let room = RoomName::parse(path).expect("a room's name");
         let link = self.hub.link();
         link.join(&room, kind);
-        self.sockets.lock().unwrap().insert(id, Socket { link, room, times: VecDeque::new() });
+        self.sockets.lock().unwrap().insert(id, Socket { link, room, times: VecDeque::new(), pong: false });
         self.hub.stir();
     }
 
@@ -584,8 +604,14 @@ impl Sockets for HubSockets {
         }
     }
 
-    fn ping(&self, _: SocketId) {
+    fn ping(&self, id: SocketId) {
         self.pings.fetch_add(1, Ordering::Relaxed);
+        if !self.blackhole.load(Ordering::Acquire) {
+            if let Some(s) = self.sockets.lock().unwrap().get_mut(&id) {
+                s.pong = true;
+            }
+            self.hub.stir();
+        }
     }
 
     fn close(&self, id: SocketId) {
@@ -598,6 +624,9 @@ impl Sockets for HubSockets {
 impl HubSockets {
     /// Frame `frame` of socket `id` reaches the server.
     fn arrive(&self, id: SocketId, frame: &[u8]) {
+        if self.blackhole.load(Ordering::Acquire) {
+            return;
+        }
         let mut sockets = self.sockets.lock().unwrap();
         let Some(s) = sockets.get_mut(&id) else { return };
         match read_up(frame) {

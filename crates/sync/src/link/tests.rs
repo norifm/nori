@@ -227,6 +227,8 @@ fn a_keep_alive_goes_out_after_fifty_seconds_without_traffic() {
     link.at(80 * S);
     link.keep_alive();
     assert_eq!(sockets.take(), [Asked::Ping(0)]);
+    assert_eq!(link.ping_at(), Some(80 * S + PONG_WAIT_US));
+    link.pong(0);
     assert_eq!(link.ping_at(), Some(130 * S));
     link.leave_all();
     assert_eq!(link.ping_at(), None);
@@ -299,4 +301,80 @@ fn legacy_relays_still_sync_but_cannot_commit_a_removal() {
     link.join(&room, RoomKind::Group);
     link.frame(1, &welcome(1, vec![]));
     assert!(link.can_retire(&room));
+}
+
+#[test]
+fn outgoing_traffic_cannot_hide_a_dead_route_and_a_late_pong_cannot_revive_it() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![2]));
+    link.heard();
+    for time in [40, 80, 100] {
+        link.at(time * S);
+        link.send(&room, To::Everyone, vec![1]);
+        link.keep_alive();
+    }
+    assert_eq!(sockets.take().last(), Some(&Asked::Ping(0)));
+    link.at(100 * S + PONG_WAIT_US);
+    link.keep_alive();
+    assert_eq!(sockets.take(), [Asked::Close(0)]);
+    assert_eq!(link.heard(), [Heard::Left { room: room.clone(), member: Member(2) }]);
+    link.at(link.due_at().unwrap());
+    link.tick();
+    let new = opened(&sockets.take());
+    link.frame(new, &welcome(1, vec![]));
+    link.at(link.ping_at().unwrap());
+    link.keep_alive();
+    let due = link.ping_at();
+    link.pong(0);
+    assert_eq!(link.ping_at(), due);
+    link.pong(new);
+    assert!(link.ping_at() > due);
+}
+
+#[test]
+fn bursts_of_edits_share_one_probe_and_cannot_extend_its_deadline() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![]));
+    sockets.take();
+    link.probe(&room);
+    link.at(PROBE_MIN_US / 2);
+    link.probe(&room);
+    assert_eq!(sockets.take(), [Asked::Ping(0)]);
+    assert_eq!(link.ping_at(), Some(PROBE_MIN_US));
+    link.at(PROBE_MIN_US);
+    link.keep_alive();
+    assert_eq!(sockets.take(), [Asked::Close(0)]);
+    link.probe(&room);
+    assert!(sockets.take().is_empty());
+}
+
+#[test]
+fn edit_probes_adapt_to_slow_routes_and_only_the_first_retry_is_fast() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.at(S);
+    link.frame(0, &welcome(1, vec![]));
+    sockets.take();
+    link.probe(&room);
+    assert_eq!(link.ping_at(), Some(3 * S));
+    link.at(2 * S);
+    link.keep_alive();
+    assert_eq!(sockets.take(), [Asked::Ping(0)]);
+    link.pong(0);
+    link.probe(&room);
+    assert_eq!(link.ping_at(), Some(6 * S));
+    link.at(6 * S);
+    link.keep_alive();
+    assert_eq!(sockets.take(), [Asked::Ping(0), Asked::Close(0)]);
+    let retry = link.due_at().unwrap();
+    assert!((25_000..125_000).contains(&(retry - 6 * S)));
+    link.at(retry);
+    link.tick();
+    link.ended(opened(&sockets.take()), Ended::Dropped);
+    assert!(link.due_at().unwrap() >= retry + S);
 }

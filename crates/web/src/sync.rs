@@ -62,10 +62,15 @@ impl Sockets for BrowserSockets {
         let heard = std::rc::Rc::downgrade(&inner);
         let message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
             // A text frame is the keep-alive's `pong`.
-            let (Some(inner), Ok(buf)) = (heard.upgrade(), e.data().dyn_into::<js_sys::ArrayBuffer>()) else { return };
+            let Some(inner) = heard.upgrade() else { return };
             let sync = inner.sync.borrow().upgrade();
             if let Some(s) = sync.filter(|_| inner.open.borrow().contains_key(&id)) {
-                s.frame(id, js_sys::Uint8Array::new(&buf).to_vec());
+                let data = e.data();
+                if let Some(buf) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                    s.frame(id, js_sys::Uint8Array::new(buf).to_vec());
+                } else if data.as_string().as_deref() == Some("pong") {
+                    s.pong(id);
+                }
             }
         });
         let gone = std::rc::Rc::downgrade(&inner);

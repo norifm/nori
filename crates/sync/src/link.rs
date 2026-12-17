@@ -59,6 +59,11 @@ pub(crate) enum RoomState {
 
 /// A keep-alive goes out after this long without traffic on a connection.
 pub(crate) const PING_AFTER_US: i64 = 50 * 1_000_000;
+/// Bound a silent connection even if the kernel still accepts writes.
+const PONG_WAIT_US: i64 = 12_000_000;
+/// An edit can tolerate some packet loss. Give a slow route more time.
+const PROBE_MIN_US: i64 = 750_000;
+const PROBE_MAX_US: i64 = 6_000_000;
 /// Includes the WebSocket handshake and the relay's first frame.
 const OPEN_TIMEOUT_US: i64 = 15_000_000;
 /// The first wait before connecting again is random between these.
@@ -74,6 +79,12 @@ const DAY_US: i64 = 24 * 60 * 60 * 1_000_000;
 /// The error number on the page Cloudflare answers with once a Worker's daily requests are spent.
 const CLOUDFLARE_DAILY_LIMIT: &str = "1027";
 
+struct Probe {
+    sent_us: i64,
+    due_us: i64,
+    urgent: bool,
+}
+
 struct Room {
     can_retire: bool,
     kind: RoomKind,
@@ -87,9 +98,28 @@ struct Room {
     time_requests: Vec<i64>,
     /// The last traffic either way, on the link's clock.
     active_us: i64,
+    heard_us: i64,
+    probe: Option<Probe>,
+    probe_wait_us: i64,
 }
 
 impl Room {
+    fn ping_at(&self) -> i64 {
+        // Sending on a dead route can keep succeeding locally for minutes.
+        self.probe.as_ref().map_or_else(|| (self.active_us + PING_AFTER_US).min(self.heard_us + 2 * PING_AFTER_US), |p| p.due_us)
+    }
+
+    fn probe_now(&mut self, now: i64, todo: &mut Vec<Do>) {
+        let deadline = now + self.probe_wait_us;
+        if let Some(probe) = &mut self.probe {
+            probe.due_us = probe.due_us.min(deadline);
+            probe.urgent = true;
+        } else {
+            self.probe = Some(Probe { sent_us: now, due_us: deadline, urgent: true });
+            todo.push(Do::Ping(self.socket));
+        }
+    }
+
     fn retry_delay(&self) -> i64 {
         (between(RETRY_US.0, RETRY_US.1) << self.failures.min(8)).min(RETRY_MAX_US)
     }
@@ -194,6 +224,25 @@ impl Link {
         self.state.lock().expect("not poisoned").rooms.get(room).is_some_and(|r| r.state == RoomState::Open && r.can_retire)
     }
 
+    /// A platform network change ends a transport backoff. Server refusals,
+    /// including the daily limit, keep their original deadlines.
+    pub(crate) fn network_back(&self) {
+        self.run(|s, now, todo| {
+            let mut retry = Vec::new();
+            for (name, room) in &mut s.rooms {
+                match room.state {
+                    // After a Wi-Fi handover the old socket can still look open.
+                    RoomState::Open => room.probe_now(now, todo),
+                    RoomState::Waiting { refused: None, .. } => retry.push(name.clone()),
+                    _ => {}
+                }
+            }
+            for name in retry {
+                s.connect(&self.server, &name, now, todo);
+            }
+        });
+    }
+
     /// The next welcome deadline or reconnect attempt; [`Link::tick`] then.
     pub fn due_at(&self) -> Option<i64> {
         let s = self.state.lock().expect("not poisoned");
@@ -224,15 +273,38 @@ impl Link {
     /// When an open connection has been quiet long enough for a keep-alive.
     pub fn ping_at(&self) -> Option<i64> {
         let s = self.state.lock().expect("not poisoned");
-        s.rooms.values().filter(|r| r.state == RoomState::Open).map(|r| r.active_us + PING_AFTER_US).min()
+        s.rooms.values().filter(|r| r.state == RoomState::Open).map(Room::ping_at).min()
     }
 
-    /// Sends a keep-alive on every open connection quiet since [`PING_AFTER_US`].
+    /// Reuse the normal reconnect path when the platform never reports a close.
+    /// On a background phone this runs only on an existing audio wake.
     pub fn keep_alive(&self) {
+        let mut expired = Vec::new();
         self.run(|s, now, todo| {
-            for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open && now - r.active_us >= PING_AFTER_US) {
+            for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open && now >= r.ping_at()) {
+                if r.probe.is_some() {
+                    expired.push(r.socket);
+                    todo.push(Do::Close(r.socket));
+                } else {
+                    r.probe = Some(Probe { sent_us: now, due_us: now + PONG_WAIT_US, urgent: false });
+                    todo.push(Do::Ping(r.socket));
+                }
+            }
+        });
+        for id in expired {
+            self.ended(id, Ended::Dropped);
+        }
+    }
+
+    pub fn pong(&self, id: SocketId) {
+        self.run(|s, now, _| {
+            if let Some(r) = s.rooms.values_mut().find(|r| r.socket == id && r.state == RoomState::Open) {
+                let Some(probe) = r.probe.take() else { return };
+                // Allow four round trips. Adapt up immediately and decay slowly after a spike.
+                let budget = ((now - probe.sent_us) * 4).clamp(PROBE_MIN_US, PROBE_MAX_US);
+                r.probe_wait_us = budget.max(r.probe_wait_us * 3 / 4);
                 r.active_us = now;
-                todo.push(Do::Ping(r.socket));
+                r.heard_us = now;
             }
         });
     }
@@ -269,7 +341,12 @@ impl Link {
             if matches!(down, Down::Welcome(_)) != (r.state == RoomState::Opening) {
                 return;
             }
+            if r.state == RoomState::Opening {
+                // Until the first pong, use the whole connection setup as a conservative sample.
+                r.probe_wait_us = ((now - r.active_us) * 2).clamp(PROBE_MIN_US, PROBE_MAX_US);
+            }
             r.active_us = now;
+            r.heard_us = now;
             let heard = match down {
                 Down::Welcome(w) => {
                     r.can_retire = w.version >= 3;
@@ -364,6 +441,9 @@ impl Link {
                     let unix = now + unix_offset;
                     (unix.div_euclid(DAY_US) + 1) * DAY_US - unix + between(0, WALL_SPREAD_US)
                 }
+                // An urgent probe has already waited. Spread its first retry a little.
+                // A failed new handshake has no outstanding probe and backs off normally.
+                _ if matches!(how, Ended::Dropped) && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us) => between(25_000, 125_000),
                 _ => r.retry_delay(),
             };
             r.wait(now + wait, refused);
@@ -387,6 +467,7 @@ impl State {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let r = self.rooms.get_mut(name).expect("joined");
         r.socket = id;
+        r.probe = None;
         match room_url(server, name, r.kind) {
             Some(url) => {
                 r.state = RoomState::Opening;
@@ -449,7 +530,7 @@ impl Relay for Link {
         self.run(|s, now, todo| {
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now })
+                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
             {
                 todo.push(Do::Close(old.socket));
             }
@@ -471,6 +552,15 @@ impl Relay for Link {
             To::Member(Member(m)) => Up::SendTo(m as u16, &payload).encode(),
         };
         self.queue(room, Queued::Frame(frame));
+    }
+
+    fn probe(&self, room: &RoomName) {
+        self.run(|s, now, todo| {
+            let Some(r) = s.rooms.get_mut(room).filter(|r| r.state == RoomState::Open) else { return };
+            // Check before a potentially large upload. A probe proves connectivity
+            // only. A removal still waits for the committed handoff.
+            r.probe_now(now, todo);
+        });
     }
 
     fn ask_time(&self, room: &RoomName) {

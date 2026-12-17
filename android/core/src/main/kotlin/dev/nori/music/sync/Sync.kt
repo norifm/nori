@@ -48,7 +48,9 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
             }
 
             // The text keep-alive's answer, `pong`.
-            override fun onMessage(webSocket: WebSocket, text: String) {}
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text == "pong" && synchronized(open) { open[id] === webSocket }) sync?.pong(id)
+            }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)

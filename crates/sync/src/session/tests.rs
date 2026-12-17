@@ -268,7 +268,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
+    let older = Card { compact: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -729,4 +729,42 @@ fn removal_honors_an_opt_out_that_reached_the_relay_first() {
     assert!(hub.copy(&old).is_none());
     assert!(hub.copy(&pixel.session().room()).is_none());
     assert!(pixel.session().devices().is_empty());
+}
+
+#[test]
+fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
+    let (mut phone, mut desk) = two(&Hub::new(NOW));
+    let s = phone.session();
+    let mut changes = s.kept.book.state();
+    changes.profiles[0].newer.insert("future".into(), serde_json::json!({"values": [null, true, u64::MAX, "音楽"]}));
+    let profile = Said::Profiles { changes, keep: s.group().keep.clone(), whole: true };
+    let command = Said::Remote { profile: "a".repeat(22), message: serde_json::json!({
+        "t":"event", "from":"phone", "to":"desktop", "body":{"t":"command", "id":42, "op":{"t":"pause"}}
+    }) };
+    for (name, said) in [("profile", profile), ("pause", command)] {
+        let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
+        let plain = s.plain(&said, Some(live()));
+        let packed = s.compact(To::Everyone, &said, &live()).unwrap();
+        let size = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
+        println!("{name} sealed bytes, JSON {} binary {}", size(&plain), size(&packed));
+        assert!(size(&packed) < size(&plain));
+        s.say(&phone.link, To::Everyone, &said);
+        let [Heard::Message { from, payload, .. }]: [Heard; 1] = desk.link.heard().try_into().expect("one message") else { panic!("no message") };
+        let bytes = s.key().open(Sealed::Message, &payload).unwrap();
+        assert_eq!(desk.session().unpack(from, &bytes).unwrap().1, said);
+    }
+    phone.act(|s, _| {
+        let (&member, card) = s.members.first_key_value().unwrap();
+        let mut legacy = serde_json::to_value(card).unwrap();
+        legacy.as_object_mut().unwrap().remove("compact");
+        s.members.insert(member, serde_json::from_value(legacy).unwrap());
+    });
+    phone.edit(NOW + 1, |list| list[0].name = "Legacy".into());
+    let messages = desk.link.heard();
+    let [Heard::Message { payload, .. }] = &messages[..] else { panic!("one edit") };
+    assert_eq!(desk.session().key().open(Sealed::Message, payload).unwrap()[0], b'{');
+    for message in messages {
+        let out = desk.session.as_mut().unwrap().heard(&desk.link, message, &desk.servers, &desk.here, NOW + 1);
+        assert_eq!(out.servers.unwrap()[0].name, "Legacy");
+    }
 }

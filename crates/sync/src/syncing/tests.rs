@@ -265,6 +265,7 @@ fn a_dropped_connection_comes_back_quietly_and_a_refusal_is_a_state() {
     // since moved ahead of the real one by what the test passed, a few seconds.
     let until_retry = Duration::from_millis((retry_ms - nori_time::unix_ms()).max(0) as u64);
     let opened = mac.net.opened.load(Ordering::Relaxed);
+    mac.syncing.network_back();
     mac.tasks.pass(until_retry.saturating_sub(60 * S));
     settle(&[&pixel, &mac]);
     assert_eq!(mac.net.opened.load(Ordering::Relaxed), opened, "and does not try again before then");
@@ -306,6 +307,7 @@ fn a_computer_keeps_its_connection_up_on_a_timer_of_its_own() {
     assert_eq!(mac.tasks.waits(), [crate::link::PING_AFTER_US as u64].map(Duration::from_micros));
     mac.tasks.pass(50 * S);
     assert_eq!(mac.net.pings.load(Ordering::Relaxed), 1);
+    settle(&[&mac, &pixel]);
     mac.tasks.pass(50 * S);
     assert_eq!(mac.net.pings.load(Ordering::Relaxed), 2);
 }
@@ -895,8 +897,13 @@ fn pairing_expires_on_both_devices_without_a_server_close() {
     settle(&[&old, &new]);
     new.syncing.pair_join();
     settle(&[&old, &new]);
+    // Keep the sockets healthy while the code itself expires.
+    for _ in 0..6 {
+        old.tasks.pass(50 * S);
+        new.tasks.pass(50 * S);
+        settle(&[&old, &new]);
+    }
     for device in [&old, &new] {
-        device.tasks.pass(300 * S);
         device.tasks.settle();
         assert_eq!(device.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Expired });
         assert_eq!(device.net.open_sockets(), 0);
@@ -923,4 +930,78 @@ fn remove_device_rekeys_both_running_sessions_over_the_wire() {
     settle(&[&pixel, &mac]);
     assert_eq!(pixel.names(), ["Home"]);
     assert_eq!(mac.names(), ["Private"]);
+}
+
+#[test]
+fn a_silent_network_failure_recovers_without_restarting_or_losing_an_edit() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    let old = phone.net.opened.load(Ordering::Relaxed);
+    phone.net.blackhole(true);
+    phone.rename("Cellular");
+    settle(&[&desk, &phone]);
+    assert_eq!(desk.names(), ["Home"]);
+    assert_eq!(phone.net.pings.load(Ordering::Relaxed), 1, "an edit probes a silent route immediately");
+    phone.tasks.pass(Duration::from_millis(750));
+    settle(&[&desk, &phone]);
+    assert!(matches!(phone.syncing.state(), SyncState::Offline { .. }));
+    assert!(!desk.syncing.devices()[0].online);
+    phone.net.blackhole(false);
+    phone.tasks.pass(Duration::from_millis(125));
+    settle(&[&desk, &phone]);
+    assert_eq!(phone.net.opened.load(Ordering::Relaxed), old + 1);
+    assert_eq!(phone.syncing.state(), SyncState::Connected);
+    assert_eq!(desk.names(), ["Cellular"]);
+    assert_eq!(desk.syncing.devices().len(), 1);
+}
+
+#[test]
+fn a_change_of_network_shortens_transport_backoff_and_resyncs_once() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    for name in ["Train", "Tunnel", "Station"] {
+        phone.net.drop_all();
+        settle(&[&desk, &phone]);
+        desk.rename(name);
+        settle(&[&desk, &phone]);
+        assert_ne!(phone.names(), [name]);
+        let opened = phone.net.opened.load(Ordering::Relaxed);
+        phone.syncing.network_back();
+        phone.syncing.network_back();
+        settle(&[&desk, &phone]);
+        assert_eq!(phone.net.opened.load(Ordering::Relaxed), opened + 1);
+        assert_eq!(phone.names(), [name]);
+        assert_eq!(phone.net.open_sockets(), 1);
+        assert!(desk.syncing.devices()[0].online);
+    }
+    assert!(phone.told.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_idle_receiver_checks_its_old_socket_when_the_network_changes() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    phone.net.blackhole(true);
+    desk.rename("Away");
+    settle(&[&desk, &phone]);
+    assert_eq!(phone.names(), ["Home"]);
+    phone.syncing.network_back();
+    phone.syncing.network_back();
+    assert_eq!(phone.net.pings.load(Ordering::Relaxed), 1);
+    phone.tasks.pass(Duration::from_millis(750));
+    settle(&[&desk, &phone]);
+    phone.net.blackhole(false);
+    phone.tasks.pass(Duration::from_millis(125));
+    settle(&[&desk, &phone]);
+    assert_eq!(phone.names(), ["Away"]);
+    assert_eq!(phone.net.open_sockets(), 1);
 }
