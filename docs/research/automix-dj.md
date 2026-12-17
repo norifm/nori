@@ -99,8 +99,15 @@ Lower the incoming fader just before the attack and bring it back up
 while the band plays. If a loud entrance falls on the last beat,
 the gain can keep returning to normal for up to 2.8 seconds after
 the overlap. The engine applies that change once as it queues the
-audio. A partial write cannot apply it twice. The effects and tempo
-lock still finish on schedule.
+audio. A partial write cannot apply it twice.
+
+When the previous song has already faded, compare the planned
+entrance with short ramps that rise in decibels. Include the next
+accent in the comparison. If a quick opening clears the first word,
+keep the attack and try a smaller gain adjustment instead. A quiet
+count-in before a loud chord needs the opposite move. Raise it only
+until the first block that could contain the chord. Leave timed
+lyrics and tempo changes out of that estimate.
 
 If the next song is very quiet and the mix is too short to let the
 last chord ring out, start lowering the outgoing fader earlier. Limit
@@ -133,8 +140,13 @@ RMS. In either case it closes quickly on a new attack.
 
 A short reverb accent can die away before the first word if an intro
 starts far below the level of its first bar. Check the first three
-seconds for the rise and allow the decay to cover the pickup. The
-effect stays within the planned overlap.
+seconds for the rise and allow the decay to cover the pickup.
+
+A rest can span the last mixed frame. If the music comes back soon,
+close the send on time and let the existing reflections decay for up
+to 2.4 seconds. The returning band ducks the room. No more audio is
+read from the old song. A seek, a new queue entry or an output format
+change clears the room. A stop with no answer keeps the original fade.
 
 To check a handoff, render the same pair in both styles at the same
 volume settings. Measure stereo power in one-second windows centered

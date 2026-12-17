@@ -88,6 +88,8 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.unbend();
     // A ride targets the audio at the original cues.
     t.fader_ride = None;
+    t.room_tail_ms = 0;
+    t.opening = None;
     (t.out_loop, t.in_loop, t.vocal_duck, t.highs_in) = (None, None, None, None);
     t.in_rates.clear();
     t.out_rates.clear();
@@ -227,6 +229,8 @@ mod tests {
         let w = |start_ms, end_ms| Window { start_ms, end_ms };
         let fx = TransitionPlan {
             kind: TransitionKind::EchoOut,
+            room_tail_ms: 1200,
+            opening: Some(nori_player::types::Opening::Ramp { from_db: -12.0 }),
             fader_ride: Some(FaderRide { approach: None, outgoing: false, window: w(500, 2_500), db: -6.0 }),
             echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 4_000)), band: None, duck: Some(Duck { at_ms: 6_000, len_ms: 400, db: -12.0 }) }),
             in_high_pass: Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 }),
@@ -237,6 +241,8 @@ mod tests {
         };
         let half = adopt(&fx, proposal(Proposed::EchoOut, 180_000, 4_000, 2_000, 1.0), 200_000, 200_000, 6.0).unwrap();
         assert_eq!(half.fader_ride, None);
+        assert_eq!(half.room_tail_ms, 0);
+        assert_eq!(half.opening, None);
         let echo = half.echo.unwrap();
         assert_eq!((echo.delay_ms, echo.send, echo.duck.map(|d| (d.at_ms, d.len_ms))), (500, Some(w(1_000, 2_000)), Some((3_000, 200))));
         assert_eq!((half.in_high_pass.map(|s| s.end_ms), half.in_low_pass.map(|s| (s.start_ms, s.end_ms))), (Some(2_000), Some((1_000, 4_000))));

@@ -636,6 +636,17 @@ pub struct FaderRide {
     pub db: f32,
 }
 
+/// A departure from the usual incoming fade, measured at the cue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Opening {
+    /// Rise in dB from a quiet ending, with a short attack from silence.
+    Ramp { from_db: f32 },
+    /// Bring up a quiet count-in. Return to the ordinary fader before
+    /// the first loud block, at this time relative to the overlap.
+    Pickup { lift_db: f32, end_ms: i64 },
+}
+
 /// A transition between two tracks. "Relative" fields count from the transition's start.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -663,6 +674,8 @@ pub struct TransitionPlan {
     /// Relative. The incoming gain goes 0 -> 1 between these.
     pub in_fade_start_ms: i64,
     pub in_fade_end_ms: i64,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opening: Option<Opening>,
     /// The outgoing song's ending played on under the incoming one after its fade.
     #[cfg_attr(feature = "serde", serde(default))]
     pub out_tail: Option<Tail>,
@@ -673,6 +686,10 @@ pub struct TransitionPlan {
     /// Local to the handoff, independent of track loudness matching.
     #[cfg_attr(feature = "serde", serde(default))]
     pub fader_ride: Option<FaderRide>,
+    /// Let the room decay through a rest just after the handoff.
+    /// The send closes on time. No more of the outgoing song plays.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub room_tail_ms: i64,
     /// Relative.
     pub bass_swap: Option<BassSwap>,
     /// Relative.
@@ -735,6 +752,11 @@ impl TransitionPlan {
     /// The same transition over `duration_ms`: every relative time scaled to it. An incoming loop is
     /// whole bars, so it is not kept, and a bend becomes a ramp after it.
     pub fn squeeze(&mut self, duration_ms: i64) {
+        if duration_ms != self.duration_ms {
+            // The new handoff no longer lands at the measured rest.
+            self.room_tail_ms = 0;
+            self.opening = None;
+        }
         let k = duration_ms as f64 / self.duration_ms.max(1) as f64;
         let at = |ms: &mut i64| *ms = (*ms as f64 * k).round() as i64;
         self.duration_ms = duration_ms;
@@ -801,6 +823,7 @@ impl TransitionPlan {
             self.in_rates.iter_mut().skip(i).for_each(|k| k.at_ms += by);
             self.in_rates.insert(i, Rate { at_ms: end, speed });
         }
+        self.room_tail_ms = 0;
         self.duration_ms = to_ms;
     }
 
@@ -822,10 +845,12 @@ impl TransitionPlan {
             out_fade_end_ms,
             in_fade_start_ms,
             in_fade_end_ms,
+            opening,
             out_tail,
             out_gain_db,
             in_gain_db,
             fader_ride,
+            room_tail_ms,
             bass_swap,
             highs_in,
             low_pass,
@@ -849,7 +874,8 @@ impl TransitionPlan {
         (*out_start_ms, *in_start_ms, *duration_ms, *tempo_ramp_ms, *out_fade_start_ms, *out_fade_end_ms, *in_fade_start_ms, *in_fade_end_ms, *out_loop)
             == (o.out_start_ms, o.in_start_ms, o.duration_ms, o.tempo_ramp_ms, o.out_fade_start_ms, o.out_fade_end_ms, o.in_fade_start_ms, o.in_fade_end_ms, o.out_loop)
             && (*tempo_ratio, *keep_pitch, *fade_curve, *out_gain_db, *in_gain_db) == (o.tempo_ratio, o.keep_pitch, o.fade_curve, o.out_gain_db, o.in_gain_db)
-            && *fader_ride == o.fader_ride
+            && *opening == o.opening
+            && *fader_ride == o.fader_ride && *room_tail_ms == o.room_tail_ms
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
             && (*in_loop, *bend, *highs_in) == (o.in_loop, o.bend, o.highs_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)

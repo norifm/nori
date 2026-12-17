@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::automix::analysis::Analyzer;
 use crate::key::ItemKey;
 use crate::stage::{no_facts, SongFacts};
-use crate::automix::mixer::{FaderRelease, Mixer};
+use crate::automix::mixer::{MixRelease, Mixer};
 use crate::types::{MixSpan, TransitionPlan};
 use crate::automix::resample::{Resampler, Tables};
 use crate::pcm::{ByteStretcher, Format};
@@ -502,8 +502,8 @@ struct Flight {
     shift: Option<Shift>,
     /// Output timestamp the queued mix runs to.
     mixed_end_us: Option<i64>,
-    /// A late entrance can finish coming up after the outgoing deck stops.
-    release: Option<FaderRelease>,
+    /// The outgoing deck is gone, but the fader or the room can still be releasing.
+    release: Option<MixRelease>,
     /// Output timestamp the mix is audible from.
     mix_from_us: Option<i64>,
     skip_left: usize,
@@ -946,7 +946,10 @@ impl TransitionEngine {
         let native = self.native(out);
         let gain = if native.encoding == crate::pcm::Encoding::Float { self.gain } else { self.gain.min(1.0) };
         // Passed straight on, the output's sound chain applies the gain as it runs.
-        let chained = gain != 1.0 && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
+        // A ringing return was fed at the song's gain. Keep the dry
+        // signal in the same units until the last reflection.
+        let ringing = self.flight.release.as_ref().is_some_and(MixRelease::ringing);
+        let chained = gain != 1.0 && !ringing && self.flight.phase == Phase::Pass && self.flight.stretch.is_none() && !self.converting() && down.applies_gain();
         let scaled = (gain != 1.0 && !chained).then(|| {
             let mut b = self.copy_of(buffer);
             crate::pcm::scale_dithered(&mut b, native.encoding, gain, native.channels, &mut self.dither);
@@ -1680,7 +1683,7 @@ impl TransitionEngine {
             MixOut::Once { read, end } => read >= end,
         };
         if done && matches!(self.flight.phase, Phase::Mix { .. }) {
-            self.flight.release = self.mixer.as_ref().and_then(|(m, ..)| m.release());
+            self.flight.release = self.mixer.as_ref().and_then(|(m, ..)| m.release(out));
         }
         if used < src.len() {
             let rest = &src[used..];
@@ -2040,7 +2043,7 @@ impl TransitionEngine {
         // This includes the remainder of the last mixed buffer as well
         // as converted, stretched and ordinary incoming audio.
         if let (Some(release), Some(out)) = (&mut self.flight.release, self.out) {
-            if !release.apply(&mut data, out) {
+            if !release.apply(&mut data, out, self.mixer.as_mut().map(|(m, ..)| m)) {
                 self.flight.release = None;
             }
         }
@@ -3076,6 +3079,42 @@ mod tests {
         assert_eq!(e.made(2), None, "the second copy's ending is still to come");
         feed(&mut e, &mut d, &mut h, &tone(-8000, 2.5), 3_500_000);
         assert!(e.holding() && e.made(2).is_some(), "and is held at its own plan: {}", e.words());
+    }
+
+    #[test]
+    fn the_room_crosses_a_partial_write_but_never_a_repeated_queue_entry() {
+        use crate::types::{Reverb, Window};
+
+        let mut e = TransitionEngine::new();
+        let (mut d, mut h) = (Down::default(), Host_::default());
+        let mut p = fade("b", 1_000_000);
+        p.mixer.room_tail_ms = 1500;
+        p.mixer.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 8.0, wet_db: 0.0, low_cut_hz: 180.0,
+            fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+        });
+        h.plans.insert("a".into(), p);
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        let mut chord = tone(10000, 3.0);
+        for (i, frame) in chord.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if i % 81 < 40 {
+                frame.fill(0);
+            }
+        }
+        feed(&mut e, &mut d, &mut h, &chord, 0);
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+        offer(&mut e, &mut d, &mut h, &tone(0, 2.5), 87, |_| {});
+        assert!(e.flight.release.as_ref().is_some_and(MixRelease::ringing));
+        let mut next = stream("b", FMT);
+        next.id.serial += 1;
+        e.configure(&mut d, &mut h, next);
+        e.handle_discontinuity(&mut d, &mut h);
+        feed(&mut e, &mut d, &mut h, &tone(0, 1.0), 0);
+        let audio = d.samples();
+        assert_eq!(audio.len(), 9 * RATE as usize);
+        assert!(audio[6 * RATE as usize..7 * RATE as usize].iter().any(|&v| v.abs() > 100));
+        assert!(audio[7 * RATE as usize..].iter().all(|&v| v == 0));
     }
 
     #[test]
