@@ -75,7 +75,7 @@ enum Say {
     }
     static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
     static var syncRemoveNote: String { L("It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.") }
-    static var syncRemoveFailed: String { L("Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.") }
+    static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.") }
     static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
     static var syncSectionServer: String { L("Sync server") }
@@ -1154,7 +1154,7 @@ enum Say {
         case 3: return L("That is no longer there.")
         case 4: return L("Too many songs waiting.")
         case 5: return L("That device plays from another source.")
-        case 6: return L("Its songs are files on one device and play only there.")
+        case 6: return L("To play these files, connect both devices to the same network and open the shared library.")
         default: return nil
         }
     }

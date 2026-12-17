@@ -950,7 +950,7 @@ export const W = localized({
     unknown: "That is no longer there.",
     tooMany: "Too many songs waiting.",
     otherSource: "That device plays from another source.",
-    deviceFiles: "Its songs are files on one device and play only there.",
+    deviceFiles: "To play these files, connect both devices to the same network and open the shared library.",
   } as Record<string, string>,
   devicesNone: "No other device of yours is on.",
   devicesOff: "Remote control is off in Settings.",
@@ -987,7 +987,7 @@ export const W = localized({
   syncResetConfirm: "Unpair",
   syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
   syncRemoveNote: "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.",
-  syncRemoveFailed: "Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.",
+  syncRemoveFailed: "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);

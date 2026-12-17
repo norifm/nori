@@ -1318,6 +1318,7 @@ struct Inner {
     #[cfg(not(target_arch = "wasm32"))]
     door: Option<Door>,
     library: Vec<String>,
+    catalogs: files::Catalogs,
     file_routes: HashMap<(String, Option<String>), i64>,
     /// What shows the mirrored device here ([`Remote::sight`]).
     sight: Sight,
@@ -2156,6 +2157,10 @@ impl Remote {
 
     /// The device is on a network again: a poll that failed is asked again now, not after its wait.
     pub fn network_back(self: Arc<Self>) {
+        self.inner.lock().file_routes.clear();
+        if let Some(group) = &self.group {
+            group.network_back();
+        }
         self.retry.notify();
         if self.inner.lock().retry_jam_streams() {
             self.follow_lead();
@@ -2675,6 +2680,7 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             i.stopped = true;
+            i.catalogs.disconnected();
             i.active.here();
             i.guest.watch();
             i.end_door_poll();
@@ -3654,8 +3660,9 @@ impl Remote {
             if serving { i.door = self.open_door(); }
         }
         i.library.clear();
+        i.catalogs.offered = if serving { self.offered_catalogs() } else { Vec::new() };
         i.file_routes.clear();
-        if let Some(door) = i.door.as_ref().filter(|_| serving && self.owns_files()) {
+        if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
             self.share_files(door);
             i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
         }
@@ -4602,12 +4609,16 @@ impl Remote {
     }
 
     fn refuse_sources_songs(&self, id: &str, songs: &[Song]) -> bool {
-        let other = !self.accepts_sources(id, songs) || !self.files_reachable(id, songs);
-        if other {
-            self.inner.lock().refused.insert(id.to_string(), Refusal::OtherSource);
-            self.shown.changed();
-        }
-        other
+        let reason = if !self.accepts_sources(id, songs) {
+            Refusal::OtherSource
+        } else if !self.files_reachable(id, songs) {
+            Refusal::DeviceFiles
+        } else {
+            return false;
+        };
+        self.inner.lock().refused.insert(id.to_string(), reason);
+        self.shown.changed();
+        true
     }
 
     fn pull(self: &Arc<Self>, from: String) {
@@ -4872,7 +4883,7 @@ impl Remote {
                 d.publish(state.clone());
             }
             if let Some(far) = far {
-                let said = GroupSaid::Here { member: Box::new(Member { state: Some(state.clone()), ..self.member() }), ask: false, instance: self.instance };
+                let said = GroupSaid::Here { member: Box::new(Member { state: Some(state.clone()), ..self.member() }), ask: false, instance: self.instance, catalogs: i.catalogs.offered.clone() };
                 match far {
                     Far::All => self.out(Out::Group { to: None, said: Box::new(said) }),
                     Far::Some(devices) => devices.into_iter().for_each(|to| self.out(Out::Group { to: Some(to), said: Box::new(said.clone()) })),
@@ -4897,7 +4908,7 @@ impl Remote {
     fn say_here(&self, to: Option<String>, ask: bool) {
         let i = self.inner.lock();
         let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
-        self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance }) });
+        self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance, catalogs: i.catalogs.offered.clone() }) });
     }
 
     /// The key my devices sign their LAN requests with changed: the door admits by the new one and
@@ -4931,6 +4942,8 @@ impl Remote {
             if now != InRoom::Renamed {
                 i.group.clear();
                 i.routes.clear();
+                i.catalogs.disconnected();
+                i.file_routes.clear();
             }
             if open && i.serving {
                 let mut state = self.state_now(&i);
@@ -4966,7 +4979,12 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             match said {
-                GroupSaid::Here { member, ask, instance } => {
+                GroupSaid::CatalogRead { id, member, read } => {
+                    drop(i);
+                    return self.serve_catalog(device, id, member, read);
+                }
+                GroupSaid::CatalogPage { id, page } => return i.catalogs.answer(device, id, page),
+                GroupSaid::Here { member, ask, instance, catalogs } => {
                     if member.id == self.id || i.older(&member.id, instance) {
                         return;
                     }
@@ -4977,6 +4995,7 @@ impl Remote {
                     }
                     // A device asked to open this profile opened it in time: what waited for it goes on.
                     switched = i.switching.take_if(|s| s.id == member.id).filter(|s| received - s.at <= SWITCH_WAIT_US);
+                    i.catalogs.announce(&device, catalogs);
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
                     let before = previous.and_then(|at| i.group.remove(at).state);
                     if before.as_ref() != member.state.as_ref() {
@@ -4997,7 +5016,10 @@ impl Remote {
                         return;
                     }
                     i.group.retain(|m| m.id != id);
-                    i.routes.remove(&id);
+                    if i.routes.get(&id) == Some(&device) {
+                        i.catalogs.left(&device);
+                        i.routes.remove(&id);
+                    }
                 }
                 GroupSaid::Event { from, to, body } => {
                     if to != self.id {
@@ -5030,7 +5052,9 @@ impl Remote {
             let mut i = self.inner.lock();
             let gone: Vec<String> = i.routes.iter().filter(|(_, d)| *d == device).map(|(id, _)| id.clone()).collect();
             i.group.retain(|m| !gone.contains(&m.id));
+            i.file_routes.retain(|(id, _), _| !gone.contains(id));
             i.routes.retain(|_, d| d != device);
+            i.catalogs.left(device);
         }
         self.follow_active();
         self.shown.changed();

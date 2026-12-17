@@ -934,7 +934,7 @@
     <string name="devices_playing_here">正在此处播放</string>
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
     <string name="devices_other_source">该设备从其他来源播放</string>
-    <string name="devices_device_files">其歌曲是某台设备上的文件，只能在那里播放</string>
+    <string name="devices_device_files">要播放这些文件，请将两台设备连接到同一网络并打开共享音乐库</string>
     <string name="devices_not_allowed">该设备拒绝了。</string>
     <string name="devices_unknown">它已不在了。</string>
     <string name="jam_start">开始 Jam</string>
@@ -1165,7 +1165,7 @@
     <string name="sync_reset_lost">丢失的设备仍保留登录信息。请更改 %1$s 的密码。</string>
     <string name="sync_remove_title">要取消与 %1$s 的配对吗？</string>
     <string name="sync_remove_note">这台设备将停止同步，也无法再控制播放。设备上的音乐和登录信息会保留。如果设备已丢失，请更改音乐服务器的密码。</string>
-    <string name="sync_remove_failed">无法取消配对。请连接 v3 同步服务器，在要保留的设备上打开最新版 nori，然后重试。</string>
+    <string name="sync_remove_failed">无法取消配对。请检查网络连接，然后在要保留的设备上打开最新版 nori。如果你自建了同步服务器，请检查服务器是否有更新。</string>
     <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
     <string name="sync_seen">上次在线：%1$s</string>

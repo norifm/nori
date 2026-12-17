@@ -1166,8 +1166,6 @@
     "Its settings go with it.": "Sus ajustes se borran con él.",
     "Its settings replace these. Your profiles stay.": "Sus ajustes sustituyen a estos. Tus perfiles se quedan.",
     "Its signature doesn’t match its author’s key. Nothing changed.": "Su firma no coincide con la clave de su autor. No cambió nada.",
-    "Its songs are files on one device and play only there": "Sus canciones son archivos de un dispositivo y solo suenan allí",
-    "Its songs are files on one device and play only there.": "Sus canciones son archivos de un dispositivo y solo suenan allí.",
     "It’s {value}.": "Es {value}.",
     "Jam": "Jam",
     "Jam settings": "Ajustes de la Jam",
@@ -3003,11 +3001,13 @@
     "Unpair this device?": "¿Desvincular este dispositivo?",
     "This library can’t share audio with Jam guests.": "Esta biblioteca no puede compartir audio con los invitados de la Jam.",
     "Unpair": "Desvincular",
-    "Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.": "No se pudo desvincular. Conéctate a un servidor de sincronización v3, abre la última versión de nori en los dispositivos que quieras conservar y vuelve a intentarlo.",
     "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.": "Dejará de sincronizarse y de controlar la reproducción. Conservará su música y las sesiones iniciadas. Si perdiste el dispositivo, cambia las contraseñas de tus servidores de música.",
     "Unpair %1$s?": "¿Desvincular %1$s?",
     "Unpair %@?": "¿Desvincular %@?",
     "Unpair {name}?": "¿Desvincular {name}?",
-    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3."
+    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3.",
+    "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.": "No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.",
+    "To play these files, connect both devices to the same network and open the shared library": "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida",
+    "To play these files, connect both devices to the same network and open the shared library.": "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida."
   }
 }

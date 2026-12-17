@@ -471,7 +471,7 @@ impl Puppet {
     fn opened(&self, local: &str) {
         let me = Member { id: self.id.clone(), name: self.id.clone(), kind: DeviceKind::Phone, state: None };
         self.syncing.remote_open(local.into(), self._room.clone(), serde_json::to_value(&me).unwrap());
-        let hello = GroupSaid::Here { member: Box::new(me), ask: true, instance: None };
+        let hello = GroupSaid::Here { member: Box::new(me), ask: true, instance: None, catalogs: vec![] };
         self.syncing.remote_say(local, None, serde_json::to_value(hello).unwrap());
     }
 
@@ -482,7 +482,7 @@ impl Puppet {
 
     /// Says it serves, playing `state`.
     fn here(&self, state: DeviceState) {
-        self.say(None, GroupSaid::Here { member: Box::new(Member { id: self.id.clone(), name: self.id.clone(), kind: DeviceKind::Phone, state: Some(state) }), ask: false, instance: None });
+        self.say(None, GroupSaid::Here { member: Box::new(Member { id: self.id.clone(), name: self.id.clone(), kind: DeviceKind::Phone, state: Some(state) }), ask: false, instance: None, catalogs: vec![] });
     }
 
     /// The commands it heard, with their ids.
@@ -744,6 +744,29 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     assert!(desk.ops.try_recv().is_err(), "a relay connection cannot establish a local file route");
     desk.remote.clone().played(Playing::default());
     let read = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
+    // A phone on cellular sees the owner's catalog but cannot stream over the relay.
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let Page::Found { v } = phone.sim.run("off-network search", phone.client.read_now(read.clone())).unwrap() else { panic!("no catalog") };
+    assert_eq!(v.songs[0].title, "On the computer");
+    assert!(v.songs[0].path.is_none());
+    let url = phone.core.cover_address(v.songs[0].cover_art.clone().unwrap(), 320).unwrap();
+    // Lose the first thumbnail response in transit. Only a read may be retried.
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lost = dropped.clone();
+    relay.sync.lose(move |payload| payload.len() > 4096 && !lost.swap(true, Ordering::Relaxed));
+    desk.lag();
+    let away = phone.sim.run("off-network cover", phone.client.jam_cover(&url)).unwrap();
+    assert!(dropped.load(Ordering::Relaxed));
+    relay.sync.lose(|_| false);
+    desk.group.as_ref().unwrap().1.lag(|_, _| Duration::ZERO);
+    assert!(away.len() <= 24 * 1024);
+    phone.core.session.register(v.songs.clone());
+    assert!(phone.client.file_of(&ItemKey::own(&v.songs[0].id)).unwrap().open().is_err());
+    desk.playing(&[&v.songs[0].id], 0);
+    desk.remote.clone().hand_over(phone.remote.id());
+    assert!(desk.ops.try_recv().is_err(), "catalog reads never establish an audio route");
+    desk.remote.clone().played(Playing::default());
+    *relay.doors_refuse.lock() = None;
     let Page::Found { v } = phone.sim.run("search", phone.client.read_now(read.clone())).unwrap() else { panic!("no catalog") };
     let song = &v.songs[0];
     assert_eq!(song.title, "On the computer");
@@ -752,6 +775,7 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     assert!(!art.contains('/') && !art.contains("cover.png"));
     let url = phone.core.cover_address(art, 320).unwrap();
     let thumbnail = phone.sim.run("paired cover", phone.client.jam_cover(&url)).unwrap();
+    assert_eq!(thumbnail, away);
     assert!(thumbnail.len() <= 24 * 1024);
     assert_eq!(image::load_from_memory(&thumbnail).unwrap().width(), 240);
     phone.core.session.register(v.songs.clone());
@@ -765,8 +789,18 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
         assert_eq!(&buf[..], &bytes[at..at + 24]);
     }
     assert!(phone.client.file_of(&ItemKey::own(dir.join("music.flac").to_string_lossy())).unwrap().open().is_err());
+    // The phone changes networks within the lifetime of a direct route.
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let cell = phone.sim.run("cover after leaving Wi-Fi", phone.client.jam_cover(&url)).unwrap();
+    assert_eq!(cell, thumbnail);
+    desk.playing(&[&song.id], 0);
+    desk.remote.clone().hand_over(phone.remote.id());
+    assert!(desk.ops.try_recv().is_err(), "a fallback read invalidates the old audio route");
+    desk.remote.clone().played(Playing::default());
+    *relay.doors_refuse.lock() = None;
     desk.remote.clone().serve(false);
     assert!(file.open().is_err(), "stopping sharing closes the file route");
+    assert!(phone.sim.run("owner stopped sharing", phone.client.jam_cover(&url)).is_none());
 
     // A guest has no library credentials. It can still see the compressed picture through
     // the encrypted Jam even when it cannot connect to the LAN door.
@@ -786,11 +820,13 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     let there = phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Group);
     let member = Some(there[1].clone());
     let read = PageRead::Search { query: "computer".into(), songs: 5, artists: 0, albums: 0 };
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
     let Page::Found { v } = phone.sim.run("group search", phone.client.clone().read_now_in(member.clone(), read)).unwrap() else { panic!("no catalog") };
     let song = &v.songs[0];
     assert_eq!(song.source, member);
     let url = phone.core.cover_address(song.cover_art.clone().unwrap(), 320).unwrap();
     assert_eq!(phone.sim.run("group cover", phone.client.jam_cover(&url)).unwrap(), thumbnail);
+    *relay.doors_refuse.lock() = None;
     let file = phone.client.file_of(&ItemKey { source: member.clone(), id: song.id.clone() }).unwrap();
     assert_eq!(file.open().unwrap().byte_len(), Some(bytes.len() as u64));
     // Now play the same file on the desktop, then take it over from the phone's player.
@@ -2484,7 +2520,7 @@ fn a_mirrored_device_that_leaves_the_lists_is_no_longer_mirrored() {
         desk.until("the phone mirrored", |r| r.active());
 
         match how {
-            "stops serving" => phone.say(None, GroupSaid::Here { member: Box::new(Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None }), ask: false, instance: None }),
+            "stops serving" => phone.say(None, GroupSaid::Here { member: Box::new(Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None }), ask: false, instance: None, catalogs: vec![] }),
             "drops" => phone.net.drop_all(),
             _ => desk.group.as_ref().unwrap().1.drop_all(),
         }

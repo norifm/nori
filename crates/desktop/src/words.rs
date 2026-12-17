@@ -1657,7 +1657,7 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
         Some(Refusal::Unknown) => tr("That is no longer there."),
         Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
-        Some(Refusal::DeviceFiles) => tr("Its songs are files on one device and play only there."),
+        Some(Refusal::DeviceFiles) => tr("To play these files, connect both devices to the same network and open the shared library."),
         None => "",
     };
     crate::DeviceRow {
@@ -2343,7 +2343,7 @@ pub fn unpair_note() -> &'static str {
 }
 
 pub fn unpair_failed() -> &'static str {
-    tr("Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.")
+    tr("Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.")
 }
 pub const DEVICES: &str = "Devices";
 pub const SYNC_SERVER: &str = "Sync server";

@@ -76,7 +76,15 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   server does not speak, a frame this version cannot read, and `bad_request` stop the room until it is
   joined again.
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
-- A keep-alive goes out after 50 s without traffic. The link only says when one is due.
+- A keep-alive goes out after 50 seconds of silence, or after 100 seconds with only outgoing
+  traffic. If the socket has not answered within 12 seconds, the next keep-alive wake closes it
+  and starts normal recovery. An Android network change ends a transport backoff early and probes
+  apparently open sockets on active devices. It never overrides a server refusal.
+- A local profile edit, kept-copy change or unpair request probes the connection immediately.
+  Edits share a single probe. Its timeout starts at twice the connection setup time, then
+  tracks four round trips, bounded between 750 ms and 6 seconds. If the probe expires,
+  the first retry waits 25 to 125 ms. Further failures use the normal backoff.
+  A pong only proves the route works. A removal still waits for the relay's committed handoff.
 
 `Syncing` runs a device's life with the link. It starts when the device is paired and sync is on, or a
 pairing starts. It then makes its executor and one task, which sleeps until the next thing due: a
@@ -236,6 +244,17 @@ sends a fresh encrypted challenge. A valid proof echoes that challenge and names
 current sender ID. Only then does the receiver accept that peer's profile changes or playback
 commands. Directed messages name their recipient and every message carries an increasing sequence
 number. A duplicate, an older sequence or a message from a previous connection is ignored.
+
+A proof advertises whether the device reads the compact encoding in
+[`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
+`0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
+the target token. The body uses MessagePack with named fields so an older reader can retain
+unknown profile fields. Only catalog replies can use zlib, one independent stream per reply.
+The receiver checks the connection and sequence before inflating and caps decoded bytes.
+Profile credentials never enter the compressor.
+
+The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
+copy retain the JSON format. A transport only handles opaque frames and connection events.
 
 This is version 2 of the encrypted group messages. Both devices need it for live sync. Clients offer relay versions 2 and 3 in one request. Only a v3 welcome enables remote removal.
 Upgrade the relay first. It also accepts v2 clients in active rooms. Direct LAN profile exchanges accept
@@ -399,8 +418,8 @@ My devices, for remote control, are the group's devices that have the same synce
 protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The device that plays keeps
 the queue and has the last word. The others send it commands and show its state. The core's
 `Remote` speaks it (`crates/core/src/remote.rs`). Sync carries it in the group room as one more kind of
-message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. Sync reads
-nothing else of it.
+message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. The codec uses the message
+type to restrict compression to catalog replies. The remote handles the contents.
 
 A remote attaches to its client's `Syncing` with `remote_open`, for the profile it was made for. Sync
 then tells it, through `RemoteRoom`:
@@ -444,18 +463,22 @@ reopen the profile. The handoff waits up to 20 seconds for its remote to appear 
 
 ### Local files on another device
 
-On Android and desktop, keep the owning app open on the same local files profile or synced group,
-with remote control enabled on both devices. Imported local profiles browse the owner's index
-over the local network. Folder paths stay on the owner. Requests identify indexed items and the
-owner checks the active profile and pairing. A key derived from the group key authenticates and
-encrypts the requests and responses. Playback reads seekable 256 KiB blocks directly from the owner.
-The relay never carries those audio blocks. Queue handoff requires a successful direct read
-between the two devices for each local library in the queue within the last minute. Open the
-library on the receiving device first. A transfer checks reachability before pausing the sender.
+Keep the owning Android or desktop app open on the same local profile or synced group,
+with remote control enabled. Each owner advertises its catalog by shared source identity,
+independently of its LAN addresses. Other paired devices prefer a direct read. If that path
+is unavailable, they can browse, search and fetch thumbnails through the encrypted group room.
+Only the owner can answer. A catalog request names a read and a source, never a path or audio
+range. The receiver accepts a response only from the selected device for a pending read.
 
-Local artwork uses opaque IDs. A paired device fetches a thumbnail over the same connection.
-A Jam guest can request it through the encrypted room. The host encodes at most 24 KiB per
-thumbnail and never accepts a path from the guest.
+An unanswered catalog read retries once after three seconds. A disconnect cancels pending
+reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB before
+encoding. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the
+Jam's separate admission and read path.
+
+Audio goes directly to the owning device in seekable 256 KiB blocks. The relay never carries
+audio, including on self-hosted servers. For a transfer, open the library on the receiving
+device first. A recent direct read of each local source in the queue is required. Browsing
+over sync does not establish an audio route.
 
 ### The quiet rule
 
@@ -792,7 +815,14 @@ on: nori's own unless another is named. With `sync` off, nothing connects and pa
 `cargo test -j4 -p nori-sync` runs two or three devices through the in-memory hub. The tests pair them,
 sync them, and move the server's clock by hand, with no network and no sleeping. `syncing/tests.rs` runs
 whole devices, each on a simulated executor, through a stand-in server that speaks the protocol over
-the hub (`HubSockets`). They pair, sync both ways, drop and come back, and meet the daily wall. A phone
+the hub (`HubSockets`). They pair, sync both ways, lose a socket with and without a close
+event, move between networks and meet the daily wall. A phone
 playing with the screen off has no timer waiting. Other crates' tests use `hub.rs` through the
 `testing` feature. `nori-backup` does, and `crates/core/tests/remote.rs` runs remote control through it,
 counting the messages a server would bill (`HubSockets::sent`).
+
+Run `cargo test -j4 -p nori-core --test core remote::paired_files_browse_play_seek` to exercise
+the same library over a direct connection and the encrypted relay. The test refuses direct
+reads, drops the first large response, varies latency and verifies that the owner keeps playing
+when a transfer cannot reach the files. This models application message loss and connection
+failures. TCP handles individual packet retransmissions below the WebSocket interface.

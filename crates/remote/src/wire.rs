@@ -114,7 +114,17 @@ pub struct Outgoing {
 pub enum GroupSaid {
     /// Who the device is, with its state while it serves (none: it only controls); `ask`: the others
     /// that serve say theirs back.
-    Here { member: Box<Member>, ask: bool, instance: Option<u64> },
+    Here {
+        member: Box<Member>,
+        ask: bool,
+        instance: Option<u64>,
+        /// Local catalogs served here. None is the standalone local profile.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        catalogs: Vec<Option<String>>,
+    },
+    /// A directed read on a paired profile. Audio has no representation here.
+    CatalogRead { id: u64, member: Option<String>, read: HostRead },
+    CatalogPage { id: u64, page: Option<Box<HostPage>> },
     /// Its remote stopped.
     Gone { id: String, instance: Option<u64> },
     /// An event from device `from` for device `to`.

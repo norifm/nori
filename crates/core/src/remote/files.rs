@@ -1,15 +1,18 @@
 //! A paired computer's indexed music. Only the serving device advertises a door, and only while
-//! this profile is open. The Worker carries presence. Catalog pages and seekable audio go directly
-//! to the device on the same network, sealed separately from control and Jam traffic.
+//! this profile is open. Paired devices prefer a direct route and can ask for catalog pages
+//! through encrypted sync. Audio always requires a direct route.
 
+use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Weak};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nori_remote::wire::{HostPage, HostRead};
+use futures_util::future::{select, Either};
+use nori_remote::wire::{GroupSaid, HostPage, HostRead};
+use nori_time::Duration;
 use serde::{Deserialize, Serialize};
 
-use super::{Remote, lan};
+use super::{Inner, Out, Remote, lan};
 use crate::client::{Client, NetResult};
 use crate::providers::{local::{Files, FoundFile, MediaSource, MusicPlace, SongFile}, nowhere};
 use crate::transport::{Exchange, block_on};
@@ -31,7 +34,131 @@ enum Ask {
     Audio { id: String, from: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_CATALOG: usize = 512 << 10;
+const MAX_PENDING: usize = 16;
+
+#[derive(Default)]
+pub(super) struct Catalogs {
+    pub(super) offered: Vec<Option<String>>,
+    owners: HashMap<String, Vec<Option<String>>>,
+    pending: HashMap<(String, u64), futures_channel::oneshot::Sender<Option<Box<HostPage>>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    serving: std::collections::HashSet<(String, u64)>,
+}
+
+impl Catalogs {
+    pub(super) fn announce(&mut self, device: &str, catalogs: Vec<Option<String>>) {
+        if catalogs.is_empty() {
+            self.owners.remove(device);
+            self.pending.retain(|(owner, _), _| owner != device);
+        } else {
+            self.owners.insert(device.to_owned(), catalogs);
+        }
+    }
+
+    pub(super) fn left(&mut self, device: &str) {
+        self.owners.remove(device);
+        self.pending.retain(|(owner, _), _| owner != device);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.serving.retain(|(reader, _)| reader != device);
+    }
+
+    pub(super) fn disconnected(&mut self) {
+        self.owners.clear();
+        self.pending.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.serving.clear();
+    }
+
+    fn owner(&self, member: &Option<String>) -> Option<&String> {
+        self.owners.iter().find(|(_, members)| members.contains(member)).map(|(device, _)| device)
+    }
+
+    pub(super) fn answer(&mut self, device: String, id: u64, page: Option<Box<HostPage>>) {
+        if let Some(reply) = self.pending.remove(&(device, id)) {
+            let _ = reply.send(page);
+        }
+    }
+}
+
+impl Inner {
+    // A relayed read means this peer could not use the direct route. A previous
+    // Wi-Fi read must no longer authorize an audio transfer in either direction.
+    fn lost_file_route(&mut self, peer: &str, member: &Option<String>) {
+        self.file_routes.retain(|(id, source), _| source != member || self.routes.get(id).is_none_or(|d| d != peer));
+    }
+}
+
 impl Remote {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn offered_catalogs(&self) -> Vec<Option<String>> {
+        if self.file_owner(None).is_some() && self.group.as_ref().is_some_and(|g| g.lan_secret(&self.profile).is_some()) {
+            return vec![None];
+        }
+        self.file_members().into_iter().filter(|(local, _)| self.client.core.still_has(local)
+            && self.client.core.source(local).is_some_and(|c| !c.core.provider.read().hosted))
+            .map(|(_, shared)| Some(shared)).collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn serve_catalog(self: &Arc<Self>, device: String, id: u64, member: Option<String>, read: HostRead) {
+        // Only this profile's owned, indexed sources can answer. A hosted profile must
+        // never forward a request back to another device or a music server.
+        let Some(owner) = self.file_owner(member.as_deref()) else { return };
+        let request = (device.clone(), id);
+        {
+            let mut i = self.inner.lock();
+            if !i.serving || i.stopped || !i.catalogs.offered.contains(&member) || i.catalogs.serving.len() >= MAX_PENDING
+                || !i.catalogs.serving.insert(request.clone()) {
+                return;
+            }
+            i.lost_file_route(&device, &member);
+        }
+        let me = self.clone();
+        self.spawn(async move {
+            let page = crate::providers::hosted::answer_read(&owner, read).await.ok()
+                .filter(|p| serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= MAX_CATALOG)).map(Box::new);
+            let mut i = me.inner.lock();
+            if i.catalogs.serving.remove(&request) && i.serving && !i.stopped && i.catalogs.offered.contains(&member) {
+                me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
+            }
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_catalog(&self, _: String, _: u64, _: Option<String>, _: HostRead) {}
+
+    async fn relay_page(&self, member: Option<String>, read: HostRead) -> Option<HostPage> {
+        let (reply, answered) = futures_channel::oneshot::channel();
+        let (device, id) = {
+            let mut i = self.inner.lock();
+            let device = i.catalogs.owner(&member)?.clone();
+            i.lost_file_route(&device, &member);
+            i.catalogs.pending.retain(|_, p| !p.is_canceled());
+            if i.stopped || i.catalogs.pending.len() >= MAX_PENDING { return None }
+            let id = i.next_id();
+            i.catalogs.pending.insert((device.clone(), id), reply);
+            (device, id)
+        };
+        let ask = || self.out(Out::Group { to: Some(device.clone()), said: Box::new(GroupSaid::CatalogRead { id, member: member.clone(), read: read.clone() }) });
+        ask();
+        // One retry of the same read. A late first answer still wins, and a
+        // disconnect drops the sender rather than replaying into another room.
+        let answered = match select(answered, self.tasks.sleep(Duration::from_secs(3))).await {
+            Either::Left((page, _)) => return page.ok()?.map(|p| *p),
+            Either::Right((_, pending)) => pending,
+        };
+        ask();
+        match select(answered, self.tasks.sleep(Duration::from_secs(5))).await {
+            Either::Left((Ok(Some(page)), _)) => Some(*page),
+            _ => {
+                self.inner.lock().catalogs.pending.remove(&(device, id));
+                None
+            }
+        }
+    }
+
     fn file_members(&self) -> Vec<(String, String)> {
         let Some(group) = &self.group else { return Vec::new() };
         let members = self.client.core.others().into_iter()
@@ -173,14 +300,19 @@ impl Remote {
     }
 
     pub(crate) async fn paired_page(&self, client: &Client, read: HostRead) -> NetResult<HostPage> {
-        // On startup the library can be requested before presence arrives. Wait for the first
-        // announcement once without polling or making a request to an unrelated server.
-        if self.libraries().is_empty() {
-            let ready = self.library_ready.until(|| !self.libraries().is_empty() || self.inner.lock().stopped);
-            let _ = futures_util::future::select(Box::pin(ready), self.tasks.sleep(nori_time::Duration::from_secs(4))).await;
+        let member = self.file_member(client);
+        let available = || !self.libraries().is_empty() || self.inner.lock().catalogs.owner(&member).is_some();
+        if !available() {
+            let ready = self.library_ready.until(|| available() || self.inner.lock().stopped);
+            let _ = select(Box::pin(ready), self.tasks.sleep(Duration::from_secs(4))).await;
         }
-        let bytes = self.read_library(self.file_member(client), Ask::Page(read)).await.ok_or_else(|| nowhere("paired library on this network"))?;
-        serde_json::from_slice(&bytes).map_err(|_| nowhere("paired library page"))
+        // A stale Wi-Fi address should not hold up the whole screen on cellular.
+        let direct = self.read_library(member.clone(), Ask::Page(read.clone()));
+        let wait = if self.inner.lock().catalogs.owner(&member).is_some() { 900 } else { 5000 };
+        if let Either::Left((Some(bytes), _)) = select(Box::pin(direct), self.tasks.sleep(Duration::from_millis(wait))).await {
+            return serde_json::from_slice(&bytes).map_err(|_| nowhere("paired library page"));
+        }
+        self.relay_page(member, read).await.ok_or_else(|| nowhere("connected device sharing this library"))
     }
 
     pub(crate) fn paired_song(self: &Arc<Self>, client: &Client, id: &str) -> Option<SongFile> {

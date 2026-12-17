@@ -158,7 +158,7 @@
 "Could not set up the local jam connection." = "No se pudo establecer la conexión local con la Jam.";
 "Could not sync the playlist" = "No se pudo sincronizar la playlist";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace y ábrelo tú.";
-"Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again." = "No se pudo desvincular. Conéctate a un servidor de sincronización v3, abre la última versión de nori en los dispositivos que quieras conservar y vuelve a intentarlo.";
+"Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update." = "No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.";
 "Create" = "Crear";
 "Create playlist" = "Crear playlist";
 "Created %@" = "Se creó %@";
@@ -267,7 +267,6 @@
 "Its downloads stay on this iPod until you add it again." = "Sus descargas se quedan en este iPod hasta que lo vuelvas a añadir.";
 "Its link no longer shows this playlist" = "Su enlace ya no muestra esta playlist";
 "Its password" = "Su contraseña";
-"Its songs are files on one device and play only there." = "Sus canciones son archivos de un dispositivo y solo suenan allí.";
 "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair." = "Se cifra en tus dispositivos. Nadie que gestione el servidor puede leerla, solo los dispositivos que vincules.";
 "It’s removed from all your devices, with what nori keeps for it." = "Se quita de todos tus dispositivos, con lo que nori guarda para él.";
 "Jam" = "Jam";
@@ -645,6 +644,7 @@
 "This user is not allowed to do that." = "Este usuario no tiene permiso para hacer eso.";
 "Thursdays" = "los jueves";
 "Title" = "Título";
+"To play these files, connect both devices to the same network and open the shared library." = "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida.";
 "Too many songs waiting." = "Demasiadas canciones pendientes.";
 "Top albums" = "Álbumes top";
 "Top artists" = "Artistas top";

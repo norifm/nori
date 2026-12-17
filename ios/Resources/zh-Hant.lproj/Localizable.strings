@@ -158,7 +158,7 @@
 "Could not set up the local jam connection." = "無法建立本機 Jam 連線。";
 "Could not sync the playlist" = "無法同步播放清單";
 "Couldn’t open the browser. Copy the link to open it yourself." = "無法開啟瀏覽器。請複製連結自行開啟。";
-"Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again." = "無法取消配對。請連線到 v3 同步伺服器，在要保留的裝置上開啟最新版 nori，然後再試一次。";
+"Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update." = "無法取消配對。請檢查網路連線，然後在要保留的裝置上開啟最新版 nori。如果你自架了同步伺服器，請檢查伺服器是否有更新。";
 "Create" = "建立";
 "Create playlist" = "建立播放清單";
 "Created %@" = "已建立 %@";
@@ -267,7 +267,6 @@
 "Its downloads stay on this iPod until you add it again." = "其下載會保留在此 iPod 上，直到你再次新增。";
 "Its link no longer shows this playlist" = "其連結已不再顯示此播放清單";
 "Its password" = "憑證密碼";
-"Its songs are files on one device and play only there." = "其歌曲是某部裝置上的檔案，只能在那裡播放。";
 "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair." = "內容在你的裝置上加密。只有配對的裝置才能讀取，伺服器運營者也看不到。";
 "It’s removed from all your devices, with what nori keeps for it." = "此設定檔及 nori 為其保存的資料將從你的所有裝置上移除。";
 "Jam" = "Jam";
@@ -645,6 +644,7 @@
 "This user is not allowed to do that." = "此使用者無權執行該動作。";
 "Thursdays" = "週四";
 "Title" = "標題";
+"To play these files, connect both devices to the same network and open the shared library." = "若要播放這些檔案，請將兩部裝置連線到同一網路並開啟共享音樂庫。";
 "Too many songs waiting." = "待播歌曲過多。";
 "Top albums" = "熱門專輯";
 "Top artists" = "熱門藝人";

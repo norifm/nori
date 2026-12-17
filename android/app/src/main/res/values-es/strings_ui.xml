@@ -955,7 +955,7 @@
     <string name="devices_playing_here">Sonando aquí</string>
     <string name="devices_stale">La cola cambió allí. Inténtalo de nuevo.</string>
     <string name="devices_other_source">Ese dispositivo reproduce desde otra fuente</string>
-    <string name="devices_device_files">Sus canciones son archivos de un dispositivo y solo suenan allí</string>
+    <string name="devices_device_files">Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida</string>
     <string name="devices_not_allowed">Ese dispositivo dijo que no.</string>
     <string name="devices_unknown">Eso ya no está.</string>
     <string name="jam_start">Iniciar una Jam</string>
@@ -1187,7 +1187,7 @@
     <string name="sync_reset_lost">Un dispositivo perdido conserva sus inicios de sesión. Cambia las contraseñas de %1$s.</string>
     <string name="sync_remove_title">¿Desvincular %1$s?</string>
     <string name="sync_remove_note">Dejará de sincronizarse y de controlar la reproducción. Conservará su música y las sesiones iniciadas. Si perdiste el dispositivo, cambia las contraseñas de tus servidores de música.</string>
-    <string name="sync_remove_failed">No se pudo desvincular. Conéctate a un servidor de sincronización v3, abre la última versión de nori en los dispositivos que quieras conservar y vuelve a intentarlo.</string>
+    <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
     <string name="sync_seen">Visto %1$s</string>

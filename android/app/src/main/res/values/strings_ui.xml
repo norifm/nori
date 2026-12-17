@@ -1010,7 +1010,7 @@
     <string name="devices_playing_here">Playing here</string>
     <string name="devices_stale">The queue changed there. Try again.</string>
     <string name="devices_other_source">That device plays from another source</string>
-    <string name="devices_device_files">Its songs are files on one device and play only there</string>
+    <string name="devices_device_files">To play these files, connect both devices to the same network and open the shared library</string>
     <string name="devices_not_allowed">That device said no.</string>
     <string name="devices_unknown">That is no longer there.</string>
     <!-- Jams: one phone plays, the others ask for songs. The jam lives in the player, its queue and the devices sheet. -->
@@ -1248,7 +1248,7 @@
     <string name="sync_reset_lost">A lost device keeps the sign-ins it had. Change the passwords of %1$s.</string>
     <string name="sync_remove_title">Unpair %1$s?</string>
     <string name="sync_remove_note">It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.</string>
-    <string name="sync_remove_failed">Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.</string>
+    <string name="sync_remove_failed">Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.</string>
     <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
     <string name="sync_seen">Seen %1$s</string>
