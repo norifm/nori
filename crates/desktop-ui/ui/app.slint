@@ -2982,8 +2982,7 @@ component CardView inherits Moving {
     }
 }
 
-// A choice, as Android's chip: the chosen one raised on the surface with a hairline edge and in ink, the
-// others quiet words.
+// The selected choice is underlined. Standalone actions keep their outline.
 component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> lit;
@@ -2996,19 +2995,38 @@ component Chip inherits Rectangle {
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
-    background: root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
-    border-width: root.lit || root.edged ? 1px : 0;
+    background: root.edged && root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
+    border-width: root.edged ? 1px : 0;
     border-color: Theme.hairline;
     cl := Text {
         text: root.text;
         color: root.lit ? Theme.text : Theme.dim;
         font-size: root.compact ? 13px : 14px;
-        font-weight: 500;
+        font-weight: root.lit ? 650 : 500;
+    }
+    if root.lit && !root.edged: Rectangle {
+        width: min(parent.width, cl.preferred-width);
+        height: 2px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height / 2 + 10px;
+        background: Theme.accent;
+        border-radius: 1px;
     }
     ch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+}
+
+component LibraryTab inherits Chip {
+    callback reveal(length, length);
+    function follow() {
+        if self.lit { self.reveal(self.x, self.width); }
+    }
+    init => { self.follow(); }
+    changed lit => { self.follow(); }
+    changed x => { self.follow(); }
+    changed width => { self.follow(); }
 }
 
 // A pill of a [ListBar], a [Chip]'s size: raised while `raised` (the order, a filter that is on), quiet words
@@ -15369,6 +15387,9 @@ export component AppWindow inherits Window {
                 }
                 if root.in-library: sections := Flickable {
                     property <bool> compact: self.width < 740px;
+                    function reveal(left: length, span: length) {
+                        self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
+                    }
                     x: root.page-gutter;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * root.page-gutter;
@@ -15392,49 +15413,57 @@ export component AppWindow inherits Window {
                         height: 34px;
                         spacing: sections.compact ? 2px : 6px;
                         alignment: start;
-                        if root.library-tabs.all: Chip {
+                        if root.library-tabs.all: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("All");
                             lit: root.view == View.all;
                             clicked => { root.go(View.all); }
                         }
-                        if root.library-tabs.albums: Chip {
+                        if root.library-tabs.albums: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Albums");
                             lit: root.view == View.albums;
                             clicked => { root.go(View.albums); }
                         }
-                        if root.library-tabs.artists: Chip {
+                        if root.library-tabs.artists: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Artists");
                             lit: root.view == View.artists;
                             clicked => { root.go(View.artists); }
                         }
-                        if root.library-tabs.songs: Chip {
+                        if root.library-tabs.songs: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Songs");
                             lit: root.view == View.songs;
                             clicked => { root.go(View.songs); }
                         }
-                        if root.library-tabs.playlists: Chip {
+                        if root.library-tabs.playlists: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Playlists");
                             lit: root.view == View.playlists;
                             clicked => { root.go(View.playlists); }
                         }
-                        if root.library-tabs.genres: Chip {
+                        if root.library-tabs.genres: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Genres");
                             lit: root.view == View.genres;
                             clicked => { root.go(View.genres); }
                         }
-                        if root.library-tabs.decades: Chip {
+                        if root.library-tabs.decades: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Decades");
                             lit: root.view == View.decades;
                             clicked => { root.go(View.decades); }
                         }
-                        if root.library-tabs.folders: Chip {
+                        if root.library-tabs.folders: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Folders");
                             lit: root.view == View.folders;
