@@ -2,7 +2,7 @@
 //! forecast here. The mixer listens for the actual drop and recovery.
 
 use super::{Room, sings_after, sings_before};
-use crate::automix::mixer::{deck_gains, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::automix::mixer::{deck_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
 use crate::types::{Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -992,7 +992,7 @@ pub(super) fn support(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
         r.decay_s = r.decay_s.max(10.0);
         if sparse {
             r.low_cut_hz = r.low_cut_hz.min(150.0);
-            r.decay_s = r.decay_s.max(16.0);
+            r.decay_s = r.decay_s.max(LONG_BREAK_DECAY_S);
         }
         if pickup && m.out_tail.is_some() && m.in_delay_ms > 0 {
             // A long vocal hold can use up the decay before the

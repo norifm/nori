@@ -136,6 +136,8 @@ impl FaderRelease {
 /// Maximum time to let a reflection decay over a short rest. The
 /// room belongs to the mixer and is reused until the next blend.
 pub(super) const ROOM_TAIL_MS: i64 = 2400;
+/// Decay for a sustained break on both decks.
+pub(super) const LONG_BREAK_DECAY_S: f32 = 16.0;
 
 pub(crate) struct MixRelease {
     gain: Option<FaderRelease>,
@@ -1348,13 +1350,15 @@ impl Mixer {
             // meet the quieter opening at the end of the accent.
             // A shorter blend needs the chord through the last beat.
             let rings_out = len.saturating_sub(send.end) > frames(decay * 1000.0);
+            // Overlapping fades can leave both decks quiet. When the
+            // incoming fader opens before the other starts to close,
+            // a strong return can bring the outgoing voice back over it.
+            let carry = !wash && (p.out_fade_start_ms < p.in_fade_end_ms || r.decay_s >= LONG_BREAK_DECAY_S);
             let settle_early = wash && rings_out && landing.zip(phrase).is_some_and(|(to, from)| to < from);
             ReverbFx {
                 fill: r.fill_break.then(|| BreakFill {
                     phrase: phrase.map_or(0.0, power),
-                    // A long instrumental break can outlast the first
-                    // reflections. Keep the extra gain out of washes.
-                    max_return: if wash { 8.0 } else { 12.0 },
+                    max_return: if carry { 12.0 } else { 8.0 },
                     landing: landing.map_or(0.0, power),
                     landing_frame: if settle_early { send.end } else { len },
                     ..BreakFill::new(rate)
@@ -3122,6 +3126,29 @@ mod tests {
         assert!((0.08..0.65).contains(&ring), "return relative to the dry band: {ring}");
         let delta: Vec<_> = filled[148_800..].iter().zip(&band[148_800..]).map(|(x, y)| x - y).collect();
         assert!(rms(&delta) < 0.001 * reference);
+    }
+
+    #[test]
+    fn keep_the_last_note_up_only_while_both_decks_can_be_quiet() {
+        let note = burst(sine(940.0, 6 * 48_000), 180);
+        let ring = |decay_s, close| {
+            let mut p = outgoing_only(6000);
+            p.out_fade_start_ms = close;
+            p.in_fade_end_ms = 2000;
+            p.in_fade_start_ms = 0;
+            p.kind = TransitionKind::FilterRide;
+            p.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: 6000 }, decay_s, wet_db: 0.0, low_cut_hz: 250.0,
+                fill_break: true, phrase_db: Some(-15.0), landing_db: None,
+            });
+            let wet = mix(&p, &note, &vec![0.0; note.len()]);
+            rms(&wet[4000 * 48..4200 * 48]) / rms(&note[..180 * 48])
+        };
+        // At four seconds an ordinary ride should leave space for
+        // another voice, even if the band has gone completely quiet.
+        assert!(ring(10.0, 4000) < 0.22);
+        assert!(ring(10.0, 1000) > 0.24);
+        assert!(ring(LONG_BREAK_DECAY_S, 4000) > 0.35);
     }
 
     #[test]
