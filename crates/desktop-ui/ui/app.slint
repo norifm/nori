@@ -25,8 +25,8 @@ export global L10n {
 import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
-// The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
+// The main window's views. `shelf` is one of Home's shelves shown whole.
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
@@ -613,6 +613,7 @@ export struct EqBandRow {
 // A mix on Home's "For you": its id, name and caption, up to four cover ids, the mix's own colour under its
 // covers, and its card's paper and ink.
 export struct Pick {
+    favorite: bool,
     id: string,
     title: string,
     covers: [string],
@@ -4297,8 +4298,8 @@ component PickCard inherits Rectangle {
     clip: true;
     // Its paper and ink change together, as long as the page's own colors take (app.rs's FADE): a new
     // appearance, or its first cover's colors once they are known.
-    property <color> paper: root.pick.page;
-    property <color> ink: root.pick.ink;
+    property <color> paper: root.pick.favorite ? #faf3e6 : root.pick.page;
+    property <color> ink: root.pick.favorite ? #52281d : root.pick.ink;
     animate paper, ink { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
     background: root.paper;
     // A new mosaic fades in over the one it replaces: `faded` runs from the last change's count to this one's.
@@ -4313,7 +4314,14 @@ component PickCard inherits Rectangle {
         root.over = root.picture;
         root.changes += 1;
     }
-    Rectangle {
+    if root.pick.favorite: Icon {
+        glyph: Icons.seal;
+        colour: #bd3b24;
+        width: root.width * 0.46;
+        height: self.width;
+        y: (root.width - self.height) / 2;
+    }
+    if !root.pick.favorite: Rectangle {
         y: 0;
         height: root.width;
         background: root.pick.seed;
@@ -10438,7 +10446,7 @@ component TopContent inherits Rectangle {
             icon: Icons.home-simple;
             named: root.named;
             tight: root.tight;
-            current: root.tab == View.home || root.tab == View.shelf || root.tab == View.for-you;
+            current: root.tab == View.home || root.tab == View.shelf;
             clicked => { root.go(View.home); }
         }
         if root.has-library: TabButton {
@@ -11098,7 +11106,7 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12315,13 +12323,13 @@ export component AppWindow inherits Window {
                             if root.offer-shown: HorizontalLayout {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
-                                padding-bottom: 36px;
+                                padding-bottom: 24px;
                                 alignment: start;
                                 // Three of the shelves' columns wide, on their grid, and as they are while the sidebar slides.
                                 property <length> room: parent.width - 2 * home.gutter;
                                 Rectangle {
                                     width: min(3 * root.shelf-side + 2 * Frame.gap, parent.room);
-                                    height: 160px;
+                                    height: 124px;
                                     border-radius: 18px;
                                     clip: true;
                                     background: Theme.raised;
@@ -12340,8 +12348,8 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         x: parent.height + 6px;
                                         width: parent.width - self.x - 16px;
-                                        padding-top: 16px;
-                                        padding-bottom: 14px;
+                                        padding-top: 9px;
+                                        padding-bottom: 2px;
                                         Text {
                                             text: L10n.t("CONTINUE");
                                             color: Theme.text.with-alpha(0.65);
@@ -12355,7 +12363,7 @@ export component AppWindow inherits Window {
                                             font-family: Type.title;
                                             font-size: 21px;
                                             font-weight: 600;
-                                            wrap: word-wrap;
+                                            wrap: no-wrap;
                                             overflow: elide;
                                             max-lines: 2;
                                         }
@@ -12372,22 +12380,22 @@ export component AppWindow inherits Window {
                                             alignment: start;
                                             Rectangle {
                                                 height: 38px;
-                                                width: resume.preferred-width + 28px;
+                                                width: resume.preferred-width;
                                                 border-radius: 19px;
-                                                background: Theme.text;
+                                                background: transparent;
                                                 resume := HorizontalLayout {
                                                     alignment: center;
                                                     spacing: 6px;
                                                     Icon {
                                                         y: (parent.height - self.height) / 2;
                                                         glyph: Icons.play-solid;
-                                                        colour: Theme.raised;
+                                                        colour: Theme.text;
                                                         width: 18px;
                                                         height: 18px;
                                                     }
                                                     Text {
                                                         text: L10n.t("Resume");
-                                                        color: Theme.raised;
+                                                        color: Theme.text;
                                                         font-size: 14px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -12419,8 +12427,6 @@ export component AppWindow inherits Window {
                                 to-pad: root.gutter-to;
                                 from-pad: root.gutter-from;
                                 title: L10n.t("For you");
-                                more: true;
-                                show-all => { root.go(View.for-you); }
                                 count: root.picks.length;
                                 loading: !root.picks-loaded;
                                 least: Frame.least;
@@ -13319,41 +13325,6 @@ export component AppWindow inherits Window {
                     Veil {
                         scrolled: -playlists-flick.content-y;
                         solid: Frame.library-head-end;
-                    }
-                }
-
-                if root.view == View.for-you: Fade {
-                    push: true;
-                    picks-grid := Remembered {
-                        property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, Frame.least);
-                        property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
-                        property <length> row-step: self.side + 46px + Frame.gap;
-                        content-height: Frame.under-title + ceil(root.picks.length / self.columns) * self.row-step + 100px;
-                        property <int> first: max(0, floor((-self.content-y - Frame.under-title) / self.row-step) - 1) * self.columns;
-                        property <int> visible-count: max(0, min(root.picks.length - self.first, (ceil(self.height / self.row-step) + 2) * self.columns));
-                        property <int> slots;
-                        init => { self.slots = self.visible-count; }
-                        changed visible-count => { self.slots = self.visible-count; }
-                        Text {
-                            x: root.page-gutter;
-                            y: Frame.title-y;
-                            text: root.list-name;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 34px;
-                            font-weight: 700;
-                            letter-spacing: -0.5px;
-                        }
-                        for slot in self.slots: PickCard {
-                            property <int> i: picks-grid.first + slot;
-                            property <Pick> item: root.picks[self.i];
-                            x: root.page-gutter + mod(self.i, parent.columns) * (parent.side + Frame.gap);
-                            y: Frame.under-title + floor(self.i / parent.columns) * parent.row-step;
-                            side: parent.side;
-                            pick: self.item;
-                            picture: root.pick-art(self.item.covers, root.covers-rev);
-                            open => { root.open-mix(self.item.id); }
-                        }
                     }
                 }
 

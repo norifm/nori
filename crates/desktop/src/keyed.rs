@@ -427,7 +427,7 @@ impl Keyed {
             }
             // Lists the keys do not move in yet: albums in rows and shared playlists (cards in shelves of their
             // own), the downloads' albums and artists, the import's review, and pages of settings and forms.
-            View::Albums | View::Playlists | View::Downloads | View::Search | View::Import | View::Stats | View::ForYou | View::HomeRows => None,
+            View::Albums | View::Playlists | View::Downloads | View::Search | View::Import | View::Stats | View::HomeRows => None,
             View::Settings | View::Equalizer | View::Support | View::Licences | View::Login => None,
         }
     }

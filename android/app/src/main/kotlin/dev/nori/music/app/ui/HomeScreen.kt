@@ -13,7 +13,7 @@ import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -146,7 +146,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             if (mixes && ui.selected == null) {
                 val first = firstSection
                 firstSection = false
-                item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, onMore = { nav.homeRow(MIXES_ROW) }, first = first); MixTiles() } }
+                item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, first = first); MixTiles() } }
             }
             // A source's own shelves (`ProfileRules.feed`), titled as it titles them; each kind drawn as the
             // library's shelves of that kind are.
@@ -417,61 +417,60 @@ private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(Ra
 /** An album, playlist or song print on a shelf. */
 internal val PRINT = 136.dp
 
-/** The home row key of the mix cards (the library rows' are their [HomeRow] names). */
-internal const val MIXES_ROW = "mixes"
-
 /** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
 private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty()
 
-/**
- * The queue another device or app left on the server, offered at the top of Home the way Spotify offers
- * to carry on here: a card on the paper dyed with the song's cover, the song, where it stands, Resume and
- * dismiss.
- */
+/** Resume the queue another device left on the server. */
 @Composable
 private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions: ActionsViewModel, onPlay: () -> Unit, onDismiss: () -> Unit) {
     val song = offer.songs.getOrNull(offer.index.toInt()) ?: return
     val url = actions.cover(song.coverArt, CoverSize.CARD)
-    val papers = LocalPapers.current
-    val look = rememberCoverPalette(url)?.look
     val scheme = MaterialTheme.colorScheme
-    val page = look?.let { androidx.compose.ui.graphics.Color(it[dev.nori.music.look.CoverLook.BACKGROUND]) } ?: scheme.surfaceContainerHigh
-    val ink = look?.let { androidx.compose.ui.graphics.Color(it[dev.nori.music.look.CoverLook.ON]) } ?: scheme.onSurface
+    val ink = scheme.onSurface
     Box(
-        Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 16.dp).height(CONTINUE_HEIGHT)
-            .clip(TileShape).background(page)
+        Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 16.dp)
+            .clip(TileShape).background(scheme.surfaceContainer)
             // On a TV the card's own tap would hide Resume and dismiss inside it from the remote; Resume does the same.
             .then(if (LocalTv.current) Modifier else Modifier.clickable(onClick = onPlay)),
     ) {
-        Row {
-            Box(Modifier.size(CONTINUE_HEIGHT)) {
-                Cover(url, CONTINUE_HEIGHT, radius = 0.dp, plate = false)
-                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(0.55f to androidx.compose.ui.graphics.Color.Transparent, 1f to page)))
+        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+        val fade = remember(scheme.surfaceContainer, rtl) {
+            val paper = scheme.surfaceContainer
+            val clear = paper.copy(alpha = 0f)
+            if (rtl) androidx.compose.ui.graphics.Brush.horizontalGradient(0f to paper, 0.45f to clear)
+            else androidx.compose.ui.graphics.Brush.horizontalGradient(0.55f to clear, 1f to paper)
+        }
+        Box(Modifier.matchParentSize()) {
+            Box(Modifier.width(CONTINUE_ART).fillMaxHeight()) {
+                Cover(url, 0.dp, Modifier.matchParentSize(), radius = 0.dp, plate = false)
+                Box(Modifier.matchParentSize().background(fade))
             }
-            Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
-                Column {
-                    Text(
-                        remember { say.continueLabel.uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
-                        color = ink.copy(alpha = 0.65f),
-                    )
-                    Text(
-                        song.title, Modifier.padding(top = 6.dp),
-                        style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
-                        color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        remember(song, offer) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) }, Modifier.padding(top = 2.dp),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.7f),
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                }
-                Row(
-                    Modifier.height(38.dp).remoteRing(PillShape, ink).clip(PillShape).background(ink).clickable(onClick = onPlay).padding(horizontal = 14.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
-                    Text(say.resume, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), color = page)
-                }
+        }
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = CONTINUE_ART).padding(start = CONTINUE_ART + 6.dp, end = 10.dp, top = 6.dp),
+            Arrangement.SpaceEvenly,
+        ) {
+            Text(
+                say.continueLabel.uppercase(), Modifier.padding(end = 34.dp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                color = ink.copy(alpha = 0.72f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                song.title,
+                style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 23.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                remember(song, offer) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) },
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.78f),
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Row(
+                Modifier.height(34.dp).remoteRing(PillShape, ink).clip(PillShape).clickable(onClick = onPlay).padding(end = 10.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Icon(Iconoir.PlaySolid, null, Modifier.size(16.dp), tint = ink)
+                Text(say.resume, Modifier.padding(start = 5.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), color = ink, maxLines = 1)
             }
         }
         Box(
@@ -484,13 +483,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
     }
 }
 
-private val CONTINUE_HEIGHT = 178.dp
-
-/** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
-@Composable
-fun HomeRowScreen(key: String, actions: ActionsViewModel) {
-    if (key == MIXES_ROW) MixesFull() else RowFull(key, actions)
-}
+private val CONTINUE_ART = 120.dp
 
 /** The prints of a full view: two across, as many as fit on a wide screen, [onEnd] when the last row nears. */
 @Composable
@@ -509,23 +502,9 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
     )
 }
 
+/** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
 @Composable
-private fun MixesFull(vm: dev.nori.music.app.vm.MixesViewModel = viewModel()) {
-    val cards by vm.cards.collectAsStateWithLifecycle()
-    val papers = LocalPapers.current
-    val nav = LocalNav.current
-    Column {
-        LargeTitle(say.forYou)
-        PrintGrid(onEnd = {}) {
-            gridItems(cards, key = { it.id }, contentType = { "mix" }) { c ->
-                MixCardView(c, papers, Modifier.fillMaxWidth(), fill = true) { nav.mix(c.id) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
+fun HomeRowScreen(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
     val openedShelf = LocalNav.current.filteredShelf
     LaunchedEffect(key) { vm.open(key, openedShelf) }
     val entries by vm.entries.collectAsStateWithLifecycle()

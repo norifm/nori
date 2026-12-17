@@ -7,6 +7,7 @@
   import { href } from "../state/route.svelte";
   import type { MixTile } from "../state/types";
   import { W } from "../words";
+  import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
 
   let { mix }: { mix: MixTile } = $props();
@@ -16,11 +17,12 @@
 <a
   class="mix"
   href={href("mix", mix.id)}
-  style:--card={mix.page}
-  style:--card-ink={mix.ink}
+  class:favorite={mix.favourites}
+  style:--card={mix.favourites ? "#faf3e6" : mix.page}
+  style:--card-ink={mix.favourites ? "#52281d" : mix.ink}
   {...itemMark("mix", mix.id, { title, cover: mix.covers[0] }, { source: null })}
 >
-  <span class="art"><Mosaic covers={mix.covers} /></span>
+  <span class="art">{#if mix.favourites}<Icon name="seal" />{:else}<Mosaic covers={mix.covers} />{/if}</span>
   <span class="words">
     <span class="title">{title}</span>
   </span>
@@ -48,7 +50,17 @@
     background: color-mix(in srgb, var(--card-ink) 10%, var(--card));
   }
   /* The covers rubbed out into the card's paper from under halfway down. */
-  .art::after {
+  .favorite .art {
+    display: grid;
+    place-items: center;
+    background: transparent;
+  }
+  .favorite :global(.icon) {
+    width: 46%;
+    height: 46%;
+    color: #bd3b24;
+  }
+  .mix:not(.favorite) .art::after {
     content: "";
     position: absolute;
     inset: 0;
