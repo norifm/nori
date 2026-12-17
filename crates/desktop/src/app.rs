@@ -4580,6 +4580,9 @@ impl App {
         let Some(mut scope) = self.scope.take() else { return };
         self.swap_library(&mut scope.library);
         self.ui().set_scope_views(ModelRc::default());
+        // The lists shown are still the page's: drawn again from the Library's own, as the refresh that follows
+        // redraws only what it finds changed.
+        self.narrowed();
     }
 
     /// The genre's or decade's page shows the Library's `view` locked to it, from its top, read as the Library
