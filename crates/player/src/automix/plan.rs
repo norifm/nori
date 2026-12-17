@@ -76,6 +76,8 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         out_tail: None,
         out_gain_db: 0.0,
         in_gain_db: 0.0,
+        opening: None,
+        room_tail_ms: 0,
         fader_ride: None,
         bass_swap: None,
         highs_in: None,
@@ -640,7 +642,13 @@ fn shape_fade(mut p: TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&Track
     let pickup = b.filter(|b| b.vocal_end_ms > 0).map(|b| (b.vocal_start_ms - p.in_start_ms).max(0));
     let release = a.map_or(0, |a| {
         let near_exit = a.exit_ms > 0 && (a.exit_ms - a.vocal_end_ms).abs() <= 2 * bar_ms(a) as i64;
-        if near_exit || pickup.is_some_and(|t| t < p.duration_ms) { vocal_release(a) } else { a.vocal_end_ms }
+        if pickup.is_some_and(|t| t < p.duration_ms) {
+            vocal_release(a).max(bridge::held_note(a).unwrap_or_default())
+        } else if near_exit {
+            vocal_release(a)
+        } else {
+            a.vocal_end_ms
+        }
     });
     hold_through_line(&mut p, a, s, max_len, release);
     // Keep the instrumental part of the opening under the last line. Delay the deck itself

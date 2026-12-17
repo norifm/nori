@@ -4,12 +4,12 @@
 //! duck on the incoming deck, and post-fader echo and reverb.
 //!
 //! The mixer passes through samples past the overlap. The engine takes
-//! any remaining gain release onto the solo deck. [`Mixer::prepare`]
+//! the remaining gain and room decay onto the solo deck. [`Mixer::prepare`]
 //! sizes the buffers so mixing allocates nothing.
 
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
-use crate::types::{FadeCurve, TransitionPlan, BRAKE_POWER};
+use crate::types::{FadeCurve, Opening, TransitionPlan, BRAKE_POWER};
 use std::f64::consts::PI;
 
 const MAX_CHANNELS: usize = 8;
@@ -69,7 +69,8 @@ pub(super) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ 
         let base = trims(gap, progress(glide, t));
         let (trim_out, trim_in) = ride.map_or(base, |r| r.trims(base, |span| progress(span, t)));
         let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
-        let g_in = fade(p.fade_curve, progress(in_fade, t), false) * db_to_gain(trim_in);
+        let inc = opening(p.fade_curve, progress(in_fade, t), p.opening);
+        let g_in = pickup(p.opening, t, in_fade.0).max(inc * db_to_gain(trim_in));
         (g_out, g_in)
     }
 }
@@ -108,7 +109,7 @@ pub(super) const SOLO_RELEASE_MS: i64 = 2800;
 
 /// Only the gain continues. The next song can change sample rate at
 /// the boundary, so keep the slope in dB per second, not per frame.
-pub(crate) struct FaderRelease {
+struct FaderRelease {
     db: f64,
     db_per_second: f64,
 }
@@ -129,6 +130,33 @@ impl FaderRelease {
             gain *= ratio;
         }
         true
+    }
+}
+
+/// Maximum time to let a reflection decay over a short rest. The
+/// room belongs to the mixer and is reused until the next blend.
+pub(super) const ROOM_TAIL_MS: i64 = 2400;
+
+pub(crate) struct MixRelease {
+    gain: Option<FaderRelease>,
+    room_format: Option<Format>,
+}
+
+impl MixRelease {
+    pub(crate) fn ringing(&self) -> bool {
+        self.room_format.is_some()
+    }
+
+    pub(crate) fn apply(&mut self, data: &mut [u8], format: Format, mixer: Option<&mut Mixer>) -> bool {
+        if self.gain.as_mut().is_some_and(|g| !g.apply(data, format)) {
+            self.gain = None;
+        }
+        // The delay lines depend on sample rate and channel layout.
+        // Their amplitudes are in the original sample format's units.
+        if self.room_format != Some(format) || !mixer.is_some_and(|m| m.ring_out(data, format)) {
+            self.room_format = None;
+        }
+        self.ringing() || self.gain.is_some()
     }
 }
 
@@ -180,6 +208,33 @@ fn trims(gap: f64, progress: f64) -> (f64, f64) {
 
 fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
+}
+
+/// A linear-in-dB fade needs a short attack to start from silence.
+/// The outgoing curve, filter clocks and bass swap are independent.
+#[inline]
+fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
+    match start {
+        Some(Opening::Ramp { from_db: db }) if (-24.0..0.0).contains(&db) && x < 1.0 => {
+            let attack = (x * 12.0).min(1.0);
+            attack * db_to_gain(db as f64 * (1.0 - x))
+        }
+        _ => fade(curve, x, false),
+    }
+}
+
+/// The pickup replaces any deeper cut until just before the band
+/// enters. It never multiplies another boost. Keep the deck share
+/// and bass handoff on their original clocks.
+#[inline]
+fn pickup(opening: Option<Opening>, at: f64, start: f64) -> f64 {
+    let Some(Opening::Pickup { lift_db, end_ms }) = opening else { return 0.0 };
+    let left = end_ms as f64 - at;
+    if at <= start || left <= 0.0 || end_ms as f64 - start > 3400.0 || !(0.0..=20.0).contains(&lift_db) {
+        return 0.0;
+    }
+    let attack = ((at - start) / 100.0).min(1.0);
+    raised_cos(attack.min(left / 240.0)) * db_to_gain(lift_db as f64)
 }
 
 #[inline]
@@ -978,6 +1033,7 @@ pub struct Mixer {
     curve: FadeCurve,
     out_fade: Span,
     in_fade: Span,
+    opening: Option<Opening>,
     /// The tail's floor, and where it falls from it ([`out_level`]).
     out_tail: Option<(f64, Span)>,
     out_gain: f64,
@@ -1040,6 +1096,7 @@ impl Mixer {
             curve: FadeCurve::EqualPower,
             out_fade: Span::default(),
             in_fade: Span::default(),
+            opening: None,
             out_tail: None,
             out_gain: 1.0,
             gap_db: 0.0,
@@ -1109,7 +1166,7 @@ impl Mixer {
     }
 
     /// The gain still to release when the last mixed frame leaves.
-    pub(crate) fn release(&self) -> Option<FaderRelease> {
+    fn fader_release(&self) -> Option<FaderRelease> {
         let r = self.ride?;
         if r.window.end <= self.len || r.window.start > self.len {
             return None;
@@ -1118,6 +1175,51 @@ impl Mixer {
             db: r.db * (1.0 - r.window.progress(self.len)),
             db_per_second: -r.db * self.rate / (r.window.end - r.window.start) as f64,
         })
+    }
+
+    pub(crate) fn release(&self, format: Format) -> Option<MixRelease> {
+        let gain = self.fader_release();
+        let ringing = self.reverb.as_ref().is_some_and(|r| r.tail.end > self.len && r.tail.end > self.pos);
+        (gain.is_some() || ringing).then_some(MixRelease { gain, room_format: ringing.then_some(format) })
+    }
+
+    fn ring_out(&mut self, data: &mut [u8], format: Format) -> bool {
+        match format.encoding {
+            Encoding::Pcm16 => self.ring_le(data, i16::FULL, |b| i16::from_le_bytes(b).to_f64(), |v| i16::from_f64(v).to_le_bytes()),
+            Encoding::Float => self.ring_le(data, f32::FULL, |b| f32::from_le_bytes(b).to_f64(), |v| f32::from_f64(v).to_le_bytes()),
+        }
+    }
+
+    /// The send is closed. Let only the stored reflections through,
+    /// ducking under the actual stereo signal when the band returns.
+    fn ring_le<const W: usize>(&mut self, data: &mut [u8], full: f64, load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) -> bool {
+        let (Some(r), Some(d)) = (&mut self.reverb, &mut self.return_duck) else { return false };
+        let ch = self.ch;
+        let mut dry = [0.0; MAX_CHANNELS];
+        let samples = data.as_chunks_mut::<W>().0;
+        for frame in samples.chunks_exact_mut(ch).take(r.tail.end.saturating_sub(self.pos) as usize) {
+            for (y, &x) in dry.iter_mut().zip(frame.iter()) {
+                *y = load(x);
+            }
+            d.gain(&[0.0; MAX_CHANNELS][..ch], &dry[..ch]);
+            let (l, right) = self.room.run(r, 0.0);
+            let wet = l * l * ch.div_ceil(2) as f64 + right * right * (ch / 2) as f64;
+            let Some(fill) = r.fill.as_mut() else { return false };
+            let gain = fill.gain(d.outgoing + d.incoming, wet, full, fill.landing, 0.50 * fill.landing);
+            let level = (1.0 - raised_cos(r.tail.progress(self.pos))) * gain * if r.wash { 1.0 } else { r.wet };
+            for (c, x) in frame.iter_mut().enumerate() {
+                let added = level * if c % 2 == 0 { l } else { right };
+                // Soften the return alone as it runs out of headroom.
+                // A dry transient, including float overs, passes intact.
+                if added.abs() > 1e-14 {
+                    let room = (full - dry[c] * added.signum()).max(0.0);
+                    let scale = (room * room + added * added).sqrt();
+                    *x = store(dry[c] + added * room / scale);
+                }
+            }
+            self.pos += 1;
+        }
+        self.pos < r.tail.end
     }
 
     /// Takes a plan and restarts the clock.
@@ -1143,6 +1245,7 @@ impl Mixer {
         self.out_fade = fade(p.out_fade_start_ms, p.out_fade_end_ms);
         self.out_tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), Span { start: self.out_fade.end, end: frames(t.end_ms as f64).min(len) })).filter(|(_, s)| s.start < s.end);
         self.in_fade = fade(p.in_fade_start_ms, p.in_fade_end_ms);
+        self.opening = p.opening;
         self.out_gain = db_to_gain((p.out_gain_db as f64).clamp(-24.0, 12.0));
         let glide = trim_span(p);
         self.gap_db = trim(glide.1 - glide.0, p.in_gain_db as f64);
@@ -1223,9 +1326,12 @@ impl Mixer {
             let power = |db: f32| db_to_gain(db as f64).powi(2) * self.ch as f64;
             let landing = r.landing_db.filter(|db| (-55.0..=0.0).contains(db)).or(phrase);
             let tail = if phrase.is_some() {
-                // Keep the last reflection under a short pickup, then
-                // taper it to zero over at most a quarter second.
-                Span { start: len.saturating_sub(frames(250.0).min(len / 5)), end: len }
+                // Give a reflection that crosses the handoff a longer
+                // fade. The send still closes inside the overlap.
+                let extra = frames(p.room_tail_ms.clamp(0, ROOM_TAIL_MS) as f64);
+                let end = len.saturating_add(extra);
+                let release = if extra > 0 { frames(450.0).min(extra) } else { frames(250.0).min(len / 5) };
+                Span { start: end - release, end }
             } else if r.fill_break && !wash {
                 let end = len.min(send.end.saturating_add(frames(4000.0)));
                 // Give a quieter recording more room to settle at its
@@ -1538,7 +1644,7 @@ impl Mixer {
     /// processing leaves it heard. Lows a bass swap gives to one deck at a time are not held down.
     fn fades_at(&self, p: u64) -> Fades {
         let tail = self.out_tail.map(|(floor, s)| (floor, s.progress(p)));
-        let (out, inc) = (out_level(self.curve, self.out_fade.progress(p), tail), fade(self.curve, self.in_fade.progress(p), false));
+        let (out, inc) = (out_level(self.curve, self.out_fade.progress(p), tail), opening(self.curve, self.in_fade.progress(p), self.opening));
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
         let held = 1.0 / (out * out * heard_out + inc * inc * heard_in).sqrt().max(1.0);
         let base = trims(self.gap_db, self.trim_span.progress(p));
@@ -1595,13 +1701,15 @@ impl Mixer {
             let left_s = f.landing_frame.saturating_sub(p) as f64 / self.rate;
             let ratio = (2.0 * left_s.min(12.0)).exp2();
             carry_ceiling = f.landing * ratio;
-            if f.landing > 8.0 * f.phrase {
+            if self.reverb.as_ref().is_some_and(|r| r.tail.end > self.len) {
+                arrival = 0.50 * f.landing / ratio;
+            } else if f.landing > 8.0 * f.phrase {
                 arrival = (0.4 * f.landing / ratio).min(5.0 * f.phrase);
             }
         }
         Fades {
             out: out * self.out_gain * db_to_gain(trim_out),
-            inc: inc * db_to_gain(trim_in),
+            inc: pickup(self.opening, p as f64 * 1000.0 / self.rate, self.in_fade.start as f64 * 1000.0 / self.rate).max(inc * db_to_gain(trim_in)),
             held,
             low_out,
             low_in,
@@ -1836,6 +1944,8 @@ mod tests {
             out_tail: None,
             out_gain_db: 0.0,
             in_gain_db: 0.0,
+            opening: None,
+            room_tail_ms: 0,
             fader_ride: None,
             bass_swap: None,
             highs_in: None,
@@ -2246,7 +2356,7 @@ mod tests {
         });
         let mut mixer = Mixer::new(48000, 2);
         mixer.configure(&p);
-        let mut release = mixer.release().unwrap();
+        let mut release = mixer.fader_release().unwrap();
         let mut stereo = 10000i16.to_le_bytes().repeat(48000);
         assert!(release.apply(&mut stereo, Format { rate: 48000, channels: 2, encoding: Encoding::Pcm16 }));
         assert_eq!(i16::from_le_bytes([stereo[0], stereo[1]]), 5012);
@@ -2261,7 +2371,7 @@ mod tests {
         // A corrupt plan cannot attenuate an entire song.
         p.fader_ride.as_mut().unwrap().window.end_ms = i64::MAX;
         mixer.configure(&p);
-        assert!(mixer.release().is_none());
+        assert!(mixer.fader_release().is_none());
     }
 
     #[test]
@@ -2924,6 +3034,69 @@ mod tests {
         let dry = noise(144000);
         let ring_on: Vec<f32> = on[48000..52800].iter().zip(&dry[48000..52800]).map(|(y, x)| y - x).collect();
         assert!((rms(&ring_on) / rms(&y[48000..52800]) - 1.0).abs() < 1e-3, "only the send is reverberated");
+    }
+
+    #[test]
+    fn opening_matches_the_planner_and_leaves_the_downbeat_alone() {
+        let mut p = plan();
+        p.duration_ms = 3000;
+        p.in_fade_end_ms = 2400;
+        let quiet = vec![0.01; 144_000];
+        let silence = vec![0.0; quiet.len()];
+        let ordinary = mix(&p, &silence, &quiet);
+        for shape in [Opening::Pickup { lift_db: 18.0, end_ms: 1700 }, Opening::Ramp { from_db: -16.0 }] {
+            p.opening = Some(shape);
+            let audio = mix(&p, &silence, &quiet);
+            let gains = deck_gains(&p);
+            for ms in [0, 50, 150, 1000, 1600, 1700, 2700] {
+                assert!((audio[ms * 48] as f64 - 0.01 * gains(ms as f64).1).abs() < 0.0001);
+            }
+            if matches!(shape, Opening::Pickup { .. }) {
+                assert!(audio[48_000] > 0.07);
+                assert_eq!(audio[1700 * 48..], ordinary[1700 * 48..]);
+            } else {
+                assert!(audio[48_000] < ordinary[48_000]);
+            }
+        }
+        p.squeeze(2800);
+        assert_eq!(p.opening, None);
+    }
+
+    #[test]
+    fn reflections_follow_the_dry_signal_across_buffers_and_stop_on_format_change() {
+        let mut p = outgoing_only(2000);
+        p.room_tail_ms = 1200;
+        p.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 2000 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
+            fill_break: true, phrase_db: Some(-18.0), landing_db: Some(-18.0),
+        });
+        let render = |chunk: usize, rate, encoding| {
+            let mut mixer = Mixer::new(48000, 1);
+            mixer.configure(&p);
+            let mut band = noise(96_000);
+            band[80_000..].fill(0.0);
+            mixer.process(&mut band, &vec![0.0; 96_000]);
+            let mut release = mixer.release(Format { rate: 48000, channels: 1, encoding: Encoding::Float }).unwrap();
+            let mut bytes = vec![0u8; 72000 * 4];
+            for v in bytes[19200 * 4..].as_chunks_mut::<4>().0 {
+                v.copy_from_slice(&1.125f32.to_le_bytes());
+            }
+            let format = Format { rate, channels: 1, encoding };
+            for data in bytes.chunks_mut(chunk * 4) {
+                if !release.apply(data, format, Some(&mut mixer)) {
+                    break;
+                }
+            }
+            assert!(!release.ringing());
+            bytes.as_chunks().0.iter().map(|&x| f32::from_le_bytes(x)).collect::<Vec<_>>()
+        };
+        let whole = render(72_000, 48_000, Encoding::Float);
+        assert_eq!(whole, render(113, 48_000, Encoding::Float));
+        assert!(rms(&whole[..12_000]) > 0.001);
+        assert!(whole[36000..].iter().all(|&x| x == 1.125));
+        for (rate, encoding) in [(44100, Encoding::Float), (48000, Encoding::Pcm16)] {
+            assert!(render(200, rate, encoding)[..19200].iter().all(|&x| x == 0.0));
+        }
     }
 
     #[test]

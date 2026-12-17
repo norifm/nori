@@ -397,7 +397,7 @@ pub(super) fn echo_out(p: &Pair) -> Option<Move> {
     // Off a last word only with nothing sung after it: repeats under a voice still singing stutter.
     let x = leave(a, p.room.out_dur, beat, fall, beat, |x| !sings_after(a, x) && x - beat + dur <= p.room.out_dur as f64)?;
     let (_, at) = entry(Some(b), p.room.in_dur);
-    if !bursts_in(b, at) || (p.room.in_dur as f64) - at < 2.0 * dur {
+    if !bursts_in(b, at) || (p.room.in_dur as f64) - at < 2.0 * dur || bridge::faded_beat(a, (x.at - beat).round() as i64) {
         return None;
     }
     let mut m = handover(TransitionKind::EchoOut, x.at - beat, beat, at, dur);
