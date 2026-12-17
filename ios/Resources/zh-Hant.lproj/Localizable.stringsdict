@@ -30,6 +30,20 @@
       <string>要分析 %d 首已下載的歌曲嗎？</string>
     </dict>
   </dict>
+  <key>artists</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>other</key>
+      <string>%d 位藝人</string>
+    </dict>
+  </dict>
   <key>car_song_count</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

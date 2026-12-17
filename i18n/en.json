@@ -19,6 +19,10 @@
       "one": "Analyze %d downloaded song?",
       "other": "Analyze %d downloaded songs?"
     },
+    "artists": {
+      "one": "%d artist",
+      "other": "%d artists"
+    },
     "car_song_count": {
       "one": "%1$d song",
       "other": "%1$d songs"
@@ -2096,7 +2100,7 @@
     "The jam host returned an invalid reply.": "The jam host returned an invalid reply.",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.",
     "The libraries, fonts and data this app is made of, and their terms": "The libraries, fonts and data this app is made of, and their terms",
-    "The library's section, the settings' group, the search's kind or the stats' period, before or after": "The library's section, the settings' group, the search's kind or the stats' period, before or after",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after",
     "The license text could not be read.": "The license text could not be read.",
     "The limit can't be negative.": "The limit can't be negative.",
     "The line being sung, as it’s sung.": "The line being sung, as it’s sung.",
@@ -2740,6 +2744,7 @@
     "unknown ABI": "unknown ABI",
     "unreachable": "unreachable",
     "user/repo or https://…/index.json": "user/repo or https://…/index.json",
+    "view": "view",
     "yes": "yes",
     "your server": "your server",
     "{about} Key set.": "{about} Key set.",

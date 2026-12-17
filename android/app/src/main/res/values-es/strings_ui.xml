@@ -587,6 +587,10 @@
         <item quantity="one">%d álbum</item>
         <item quantity="other">%d álbumes</item>
     </plurals>
+    <plurals name="artists">
+        <item quantity="one">%d artista</item>
+        <item quantity="other">%d artistas</item>
+    </plurals>
     <plurals name="releases">
         <item quantity="one">%d lanzamiento</item>
         <item quantity="other">%d lanzamientos</item>
