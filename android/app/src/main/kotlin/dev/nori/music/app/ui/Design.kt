@@ -1010,15 +1010,22 @@ fun SearchField(
     }
 }
 
+/** Keep the mark close to the label without shrinking its touch target. */
+private fun DrawScope.selectionLine(color: Color, left: Float, width: Float) {
+    val top = minOf(size.height - 2.dp.toPx(), center.y + 10.sp.toPx())
+    drawRoundRect(color, Offset(left, top), Size(width, 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+}
+
 /** A single underline travels with the selected label, in the same scrolling coordinates as the words. */
 @Composable
 fun SectionStrip(
     labels: List<String>, active: Int, modifier: Modifier = Modifier,
-    count: (Int) -> Int? = { null }, onClick: (Int) -> Unit,
+    count: (Int) -> Int? = { null }, tabModifier: (Int) -> Modifier = { Modifier },
+    onClick: (Int) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val scroll = rememberScrollState()
-    val edges = remember(labels) { androidx.compose.runtime.mutableStateMapOf<Int, androidx.compose.ui.unit.IntOffset>() }
+    val edges = remember(labels) { androidx.compose.runtime.mutableStateMapOf<Int, IntOffset>() }
     val target = edges[active]
     val line = target?.let { androidx.compose.animation.core.animateIntOffsetAsState(it, AppMotion.move(), label = "section") }
     val accent = scheme.primary
@@ -1034,11 +1041,7 @@ fun SectionStrip(
     Row(
         modifier.fillMaxWidth().remoteRestores().horizontalScroll(scroll).drawBehind {
             val (left, right) = line?.value ?: return@drawBehind
-            drawRoundRect(
-                accent, topLeft = androidx.compose.ui.geometry.Offset(left.toFloat(), size.height - 2.dp.toPx()),
-                size = androidx.compose.ui.geometry.Size((right - left).toFloat(), 2.dp.toPx()),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()),
-            )
+            selectionLine(accent, left.toFloat(), (right - left).toFloat())
         },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1050,11 +1053,11 @@ fun SectionStrip(
                 if (selectedTab) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "section ink",
             )
             Row(
-                Modifier.remoteRing(PillShape).semantics { selected = selectedTab }
+                tabModifier(index).remoteRing(PillShape).semantics { selected = selectedTab }
                     .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Tab) { onClick(index) }
                     .heightIn(min = 40.dp).onPlaced {
                         val left = it.positionInParent().x.toInt()
-                        edges[index] = androidx.compose.ui.unit.IntOffset(left + padPx, left + it.size.width - padPx)
+                        edges[index] = IntOffset(left + padPx, left + it.size.width - padPx)
                     }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1074,20 +1077,22 @@ fun SectionStrip(
 /** How far a [Chip]'s words stand from its sides. */
 internal val CHIP_SIDE_PADDING = 14.dp
 
-/** A choice chip: the selected one raised on the surface with a hairline edge and in ink, the others quiet words. */
+/** Underline a single choice. Independent toggles and links keep their own surface. */
 @Composable
-fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, onClick: () -> Unit) {
+fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, outlined: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     // The pill is 34 dp: Material's 48 dp touch floor would add 7 dp of air above and below it.
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) { Surface(
         onClick = onClick, shape = PillShape,
-        color = if (selected) scheme.surfaceContainer else Color.Transparent,
+        color = if (selected && outlined) scheme.surfaceContainer else Color.Transparent,
         contentColor = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
-        border = if (selected) hairlineBorder() else null,
+        border = if (selected && outlined) hairlineBorder() else null,
         modifier = modifier,
     ) {
         Box(Modifier.height(34.dp).padding(horizontal = sidePadding), Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1)
+            Text(label, Modifier.drawBehind {
+                if (selected && !outlined) selectionLine(scheme.primary, 0f, size.width)
+            }.padding(vertical = 3.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1)
         }
     } }
 }

@@ -103,8 +103,8 @@ private fun PluginCard.kinds() = say.pluginKinds(points, overrides.isNotEmpty())
 
 /**
  * [offers] on a page per category, filling [modifier]'s room, swiped between anywhere on it or picked
- * from the chips above; each page scrolls on its own and [page] draws one category's. Offers of one
- * category alone are one page with no chips.
+ * from the tabs above; each page scrolls on its own and [page] draws one category's. Offers of one
+ * category alone are one page with no tabs.
  */
 @Composable
 private fun CategoryPages(offers: List<Offer>, modifier: Modifier, page: @Composable (List<Offer>) -> Unit) {
@@ -119,12 +119,11 @@ private fun CategoryPages(offers: List<Offer>, modifier: Modifier, page: @Compos
     val pager = rememberPagerState { categories.size }
     val scope = rememberCoroutineScope { dev.nori.music.caught }
     Column(modifier) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter, vertical = 8.dp), Arrangement.spacedBy(6.dp)) {
-            categories.forEachIndexed { i, c ->
-                Chip(say.pluginCategory(c), pager.currentPage == i, Modifier.testTag("plugins-category-${c.name.lowercase()}")) {
-                    scope.launch { pager.animateScrollToPage(i, animationSpec = AppMotion.page()) }
-                }
-            }
+        SectionStrip(
+            categories.map(say::pluginCategory), pager.currentPage, Modifier.padding(vertical = 5.dp),
+            tabModifier = { Modifier.testTag("plugins-category-${categories[it].name.lowercase()}") },
+        ) { i ->
+            scope.launch { pager.animateScrollToPage(i, animationSpec = AppMotion.page()) }
         }
         HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { i ->
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -242,9 +241,8 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
         })
         SearchField(query, vm::search, say.pluginsSearch, Modifier.padding(horizontal = Space.gutter, vertical = 8.dp), testTag = "plugin-search")
         if (repos.size > 1) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter), Arrangement.spacedBy(6.dp)) {
-                Chip(say.pluginsAll, shown == null) { vm.showRepo(null) }
-                repos.forEach { r -> Chip(r.called(), shown == r.url) { vm.showRepo(r.url) } }
+            SectionStrip(listOf(say.pluginsAll) + repos.map { it.called() }, repos.indexOfFirst { it.url == shown } + 1) {
+                vm.showRepo(repos.getOrNull(it - 1)?.url)
             }
         }
         Refused(refused)
@@ -816,7 +814,7 @@ private fun Chips(r: PluginRow, modifier: Modifier, divider: Boolean, lit: (Int)
     Column(modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 12.dp)) {
         Text(r.label, style = MaterialTheme.typography.bodyLarge)
         r.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        ChipRow(r.options, lit, onClick = onClick)
+        ChipRow(r.options, lit, multiple = r.kind == RowKind.FLAGS, onClick = onClick)
     }
     if (divider) Hairline(startIndent = GROUP_INSET)
 }

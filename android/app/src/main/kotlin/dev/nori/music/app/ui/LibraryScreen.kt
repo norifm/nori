@@ -175,7 +175,7 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
 private fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
     shuffle: (() -> Unit)?,
-    bottomGap: androidx.compose.ui.unit.Dp = LIST_GAP,
+    bottomGap: Dp = LIST_GAP,
     metaOffered: Boolean = false,
     metaChips: List<Pair<FilterField, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
@@ -1198,11 +1198,11 @@ private fun Downloads(actions: ActionsViewModel) {
             DownloadsStatusCard(waiting, failed, activeWork, nav::downloads)
         }
         if (kinds.isNotEmpty()) {
-            LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item(key = "all") { Chip(say.searchAll, active == null) { pickedName = null } }
-                items(kinds, key = { it.name }) { k ->
-                    Chip(say.downloadKind(k), active == k) { pickedName = if (active == k) null else k.name }
-                }
+            SectionStrip(
+                listOf(say.searchAll) + kinds.map(say::downloadKind), kinds.indexOf(active) + 1,
+                Modifier.bleedsToEdges().padding(vertical = 7.dp),
+            ) { index ->
+                pickedName = kinds.getOrNull(index - 1)?.takeUnless { it == active }?.name
             }
         }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {

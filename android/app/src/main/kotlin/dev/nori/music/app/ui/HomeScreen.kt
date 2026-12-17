@@ -1,6 +1,5 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.zIndex
@@ -99,24 +98,10 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             // Library, and which rows this page has in Settings, Appearance.
             item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
             if (ui.filters.isNotEmpty()) item(key = "filters") {
-                val strip = rememberLazyListState()
-                val active = ui.filters.indexOf(ui.selected) + 1
-                LaunchedEffect(active) {
-                    val layout = strip.layoutInfo
-                    val item = layout.visibleItemsInfo.firstOrNull { it.index == active }
-                    if (item == null) strip.animateScrollToItem(active)
-                    else {
-                        val overflow = item.offset + item.size - (layout.viewportEndOffset - layout.afterContentPadding)
-                        if (item.offset < 0) strip.animateScrollBy(item.offset.toFloat())
-                        else if (overflow > 0) strip.animateScrollBy(overflow.toFloat())
-                    }
-                }
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), strip, contentPadding = edgePadding(horizontal = Space.gutter, vertical = 8.dp)) {
-                    items(ui.filters.size + 1) { i ->
-                        val filter = ui.filters.getOrNull(i - 1)
-                        Chip(filter?.label ?: say.searchAll, i == active) { vm.select(filter) }
-                    }
-                }
+                SectionStrip(
+                    listOf(say.searchAll) + ui.filters.map { it.label }, ui.filters.indexOf(ui.selected) + 1,
+                    Modifier.bleedsToEdges().padding(vertical = 5.dp),
+                ) { vm.select(ui.filters.getOrNull(it - 1)) }
             }
             ui.filterError?.let { message ->
                 item(key = "filter-error") { Text(message, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant) }
