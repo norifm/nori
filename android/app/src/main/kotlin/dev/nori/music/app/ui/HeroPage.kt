@@ -94,6 +94,8 @@ fun HeroPage(
     subtitleAwaited: Boolean = false,
     /** The title's size: Literata 27 for a record, larger for an artist. */
     titleSize: TextUnit = 27.sp,
+    /** Keep square artist photos in frame without zooming to fill the extra space behind the title. */
+    artistPhoto: Boolean = false,
     onSubtitle: (() -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
     onShuffle: (() -> Unit)? = null,
@@ -184,11 +186,12 @@ fun HeroPage(
         val wide = LocalWide.current
         val heroScroll: (Float) -> Float = if (wide) { _ -> 0f } else { h -> if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else h }
         // The artwork and the wash it melts into: the cover full width, the page's own artwork, or room for the status bar.
+        val overlap = if (artistPhoto) 0.dp else HERO_DEEPER
         val artwork: @Composable () -> Unit = {
             if (picture != null) Box(
                 Modifier.fillMaxWidth().layout { measurable, constraints ->
                     val side = constraints.maxWidth
-                    val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side + HERO_DEEPER.roundToPx()))
+                    val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side + overlap.roundToPx()))
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
                     // Fade, read in the draw phase: scrolling never recomposes the hero.
@@ -373,7 +376,7 @@ fun HeroPage(
                     item(key = HERO_KEY, contentType = "hero") {
                         Box(Modifier.layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
-                            val tuck = if (rise) (Space.titleRise + HERO_DEEPER - ARTIST_LINE * (1f - subtitleLine.value)).roundToPx() else 0
+                            val tuck = if (rise) (Space.titleRise + overlap - ARTIST_LINE * (1f - subtitleLine.value)).roundToPx() else 0
                             layout(placeable.width, (placeable.height - tuck - room.getTop(this)).coerceAtLeast(0)) { placeable.place(0, 0) }
                         }) { artwork() }
                     }

@@ -438,6 +438,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(artist)) },
         title = artist.name,
         titleSize = 32.sp,
+        artistPhoto = true,
         onPlay = ui?.let { ready ->
             if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
                 { actions.play(ready.detail.songs, 0, from = ready.detail.queue.origin()) }
