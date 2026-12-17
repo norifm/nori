@@ -175,6 +175,7 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
 private fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
     shuffle: (() -> Unit)?,
+    bottomGap: androidx.compose.ui.unit.Dp = LIST_GAP,
     metaOffered: Boolean = false,
     metaChips: List<Pair<FilterField, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
@@ -183,7 +184,7 @@ private fun ListBar(
     onFind: (String) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = bottomGap)) {
         FindRow(find, onFind) {
             OrderPill(orders, chosen, direction, onOrder)
             if (metaOffered) {
@@ -483,7 +484,8 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
     val names = remember(vm) { vm.sorts.map(say::librarySort) }
     ListBar(
         names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(vm.sorts[chosen]), order.reversed),
-        vm::pick, shuffle = null,
+        // The first shelf heading already supplies its own top gap.
+        vm::pick, shuffle = null, bottomGap = 0.dp,
     )
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.HOME) }) { (shownOrder, shelves) ->
         // Back at the top when the reordered shelves arrive, keeping the place across refreshes and stars.
