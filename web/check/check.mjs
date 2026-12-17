@@ -390,6 +390,128 @@ if (!only || only.includes("lists")) {
   expect(!(await facts()).pageError, "History reads");
 }
 
+if (!only || only.includes("grouped")) {
+  // A genre's page as Android's (every fixture is of genre Test): its picture and name, its views as three
+  // pills, Albums first, each the Library's own list with the genre locked in its filter. The Albums view is
+  // the Library's grid the pill counts, in the Library's order (one picked here is the Library's too), its
+  // field finding albums; the Artists view, the Library's artists list of the genre's artists, its order the
+  // Library's; the Songs view, its songs, a year from its Filter (which offers no genre) narrowing them and
+  // Find too. The view left is kept for a decade's page, whose Albums pill counts its grid. The Library's own
+  // lists still read whole.
+  const SUMMARY = JSON.stringify({ albums: 1, artists: 1, songs: 1 });
+  /** Whether the elements `sel` picks come to number from `lo` to `hi` within 10 s. */
+  const comes = (sel, lo, hi = lo) => page.waitForFunction((s, l, h) => (n => n >= l && n <= h)(document.querySelectorAll(s).length), { timeout: 10000, polling: 50 }, sel, lo, hi).then(() => true, () => false);
+  const texts = (sel) => page.$$eval(sel, (t) => t.map((x) => x.textContent.trim()));
+  /** Types `text` in the list's own field, or empties it. */
+  const find = (text) => page.$eval(".section-head input[type=search]", (i, t) => {
+    i.value = t;
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  }, text);
+  /** The rows the Filter offers (Genre, Year, ...), once it opens; closed again. */
+  const filterRows = async () => {
+    await page.click(".bar .chip.filter");
+    await page.waitForFunction(() => [...document.querySelectorAll("dialog.menu button.group-row")].some((b) => b.textContent.includes("Year")), { timeout: 10000 }).catch(() => {});
+    const rows = await texts("dialog.menu button.group-row");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector("dialog.menu"), { timeout: 5000 }).catch(() => {});
+    return rows;
+  };
+  // The offline index fills after a sign-in: its artists come last.
+  await page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
+  await ask("songs_view", SUMMARY, "albums");
+  await hash("#/genre/Test", "genre");
+  await page.waitForSelector(".views .chip", { timeout: 10000 });
+  const pills = await page.$$eval(".views .chip", (c) => c.map((x) => ({ text: x.textContent, on: x.classList.contains("on"), view: x.dataset.view })));
+  const count = (view) => Number(pills.find((p) => p.view === view)?.text.match(/\d+/)?.[0] ?? 0);
+  const hero = await page.$eval(".hero h1", (h) => h.textContent);
+  const picture = await page.$eval(".hero .art img", (i) => !!i.getAttribute("src")).catch(() => false);
+  // Albums: the Library's grid, in its order (Title, so the cards are one grid).
+  await ask("album_order", "alphabeticalByName");
+  await hash("#/genre/Test", "genre");
+  const grid = (await comes(".grid .card", 2, 10000)) && (await comes(".grid .card", count("albums"))) ? count("albums") : (await texts(".grid .card .title")).length;
+  const albumFacets = await filterRows();
+  const titles = await texts(".grid .card .title");
+  const typed = titles[titles.length - 1].slice(0, 4);
+  await find(typed);
+  const albumsFound = (await page.waitForFunction((t) => { const n = [...document.querySelectorAll(".grid .card .title")].map((x) => x.textContent.toLowerCase()); return n.length > 0 && n.length < document.querySelectorAll(".grid .card").length + 1 && n.every((x) => x.includes(t)); }, { timeout: 10000, polling: 50 }, typed.toLowerCase()).then(() => true, () => false)) ? await texts(".grid .card .title") : [];
+  await find("");
+  // An order picked from the bar: the Library's, kept for its own Albums page.
+  await page.click(".bar .chip.on");
+  await pickInMenu("Year");
+  await page.waitForFunction(() => document.querySelector(".bar .chip.on")?.textContent.trim().startsWith("Year"), { timeout: 10000 }).catch(() => {});
+  const albumOrder = JSON.parse(await ask("album_order", "")).name;
+  const genreHash = await page.evaluate(() => location.hash);
+  // Artists: the genre's, in the Library's artist order; one picked here is the Library's.
+  await page.click('.views .chip[data-view="artists"]');
+  const artistRows = (await comes(".names .name", count("artists"))) ? count("artists") : (await texts(".names .name")).length;
+  const artistsBefore = JSON.parse(await ask("artist_sort"));
+  const artistTarget = artistsBefore.name === "name" ? "Most played" : "Name";
+  await page.click(".sort-chip");
+  await pickInMenu(artistTarget);
+  await page.waitForFunction((t) => document.querySelector(".sort-chip")?.textContent.trim().startsWith(t), { timeout: 10000 }, artistTarget).catch(() => {});
+  const artistsKept = JSON.parse(await ask("artist_sort"));
+  await page.click(".sort-chip");
+  await pickInMenu("Name");
+  // Songs: every one of the genre's; a year from the Filter narrows them, its chip takes it off; Find too.
+  await page.click('.views .chip[data-view="songs"]');
+  await page.waitForSelector(".songs li", { timeout: 10000 });
+  await comes(".songs li", count("songs"));
+  const rows = await page.$$eval(".songs li", (l) => l.length);
+  const songFacets = await filterRows();
+  await page.click(".bar .chip.filter");
+  await page.waitForFunction(() => [...document.querySelectorAll("dialog.menu button.group-row")].some((b) => b.textContent.includes("Year")), { timeout: 10000 });
+  for (const b of await page.$$("dialog.menu button.group-row")) if ((await b.evaluate((x) => x.textContent)).includes("Year")) await b.click();
+  await page.waitForFunction(() => document.querySelectorAll("dialog.menu .group.scroll .group-row").length > 1, { timeout: 10000 });
+  const year = await page.$$eval("dialog.menu .group.scroll .group-row", (r) => r[r.length - 1].textContent.trim());
+  await page.$$eval("dialog.menu .group.scroll .group-row", (r) => r[r.length - 1].click());
+  await page.waitForSelector("dialog.menu .text-action");
+  await page.$$eval("dialog.menu .text-action", (b) => b[b.length - 1].click());
+  await page.waitForSelector(".bar .active-filter", { timeout: 10000 });
+  const yearRows = (await comes(".songs li", 1, rows - 1)) ? await page.$$eval(".songs li", (l) => l.length) : 0;
+  const chip = await page.$eval(".bar .active-filter", (c) => c.textContent.trim());
+  await page.click(".bar .active-filter");
+  const unfiltered = await comes(".songs li", rows);
+  const song = (await texts(".songs li .title"))[0];
+  await find(song);
+  const songsFound = (await comes(".songs li", 1, rows - 1)) ? await texts(".songs li .title") : [];
+  const view = JSON.parse(await ask("songs_view", SUMMARY)).shown;
+  // A decade's page opens in the view left; its Albums pill counts its grid.
+  const decade = 2000;
+  await hash(`#/decade/${decade}`, "decade");
+  await page.waitForSelector(".views .chip", { timeout: 10000 });
+  const decadeShown = await page.$eval(".views .chip.on", (c) => c.dataset.view);
+  const decadeSongs = (await comes(".songs li", 1, 10000)) ? await page.$$eval(".songs li", (l) => l.length) : 0;
+  const decadePills = await page.$$eval(".views .chip", (c) => c.map((x) => ({ text: x.textContent, view: x.dataset.view })));
+  const decadeCount = (v) => Number(decadePills.find((p) => p.view === v)?.text.match(/\d+/)?.[0] ?? -1);
+  await page.click('.views .chip[data-view="albums"]');
+  const decadeGrid = (await comes(".grid .card", decadeCount("albums"))) ? decadeCount("albums") : (await texts(".grid .card .title")).length;
+  await ask("songs_view", SUMMARY, "albums");
+  // The Library's own lists, whole: more albums than the genre's? as many at least; its Albums in the order picked.
+  await hash("#/albums", "albums");
+  const libraryAlbums = (await comes(".grid .card", 1, 100000)) ? (await texts(".grid .card .title")).length : 0;
+  const libraryOrder = await page.$eval(".bar .chip.on", (c) => c.textContent.trim());
+  await hash("#/artists", "artists");
+  const libraryArtists = (await comes(".names .name", 1, 100000)) ? (await texts(".names .name")).length : 0;
+  await hash("#/songs", "songs");
+  const librarySongs = (await comes(".songs li", 1, 100000)) ? (await texts(".songs li")).length : 0;
+  await ask("album_order", "alphabeticalByName");
+  report.grouped = { pills, hero, picture, grid, albumFacets, typed, albumsFound: albumsFound.length, albumOrder, genreHash, artistRows, artistsBefore, artistsKept, rows, songFacets, year, yearRows, chip, song, songsFound: songsFound.length, view, decadeShown, decadeSongs, decadePills, decadeGrid, libraryAlbums, libraryOrder, libraryArtists, librarySongs };
+  expect(pills.length === 3 && pills.map((p) => p.view).join() === "albums,artists,songs" && pills[0].on && /^\d+ albums?$/.test(pills[0].text) && /^\d+ artists?$/.test(pills[1].text) && /^\d+ songs?$/.test(pills[2].text), "a genre's views as three pills, Albums shown first");
+  expect(hero === "Test" && picture, "the genre's head: its picture and name");
+  expect(grid > 1 && grid === count("albums"), "the Albums view: the Library's grid, as many albums as its pill says");
+  expect(albumFacets.length > 0 && !albumFacets.some((r) => r.includes("Genre")), "the Albums Filter offers no genre: the page's is locked");
+  expect(albumsFound.length > 0 && albumsFound.length < grid, "the Albums field finds the genre's albums");
+  expect(albumOrder === "byYear" && genreHash === "#/genre/Test", "an album order picked on the genre is the Library's, and the page stays");
+  expect(artistRows > 0 && artistRows === count("artists"), "the Artists view lists as many artists as its pill says");
+  expect(artistsKept.name === (artistTarget === "Name" ? "name" : "frequent"), "an artist order picked on the genre is the Library's");
+  expect(rows === count("songs") && yearRows > 0 && chip === year && unfiltered, "the Songs view lists every song, a year from its Filter narrows them, its chip takes it off");
+  expect(!songFacets.some((r) => r.includes("Genre")), "the Songs Filter offers no genre");
+  expect(songsFound.length > 0 && songsFound.every((t) => t.includes(song)), "Find narrows the genre's songs");
+  expect(view === "songs" && decadeShown === "songs" && decadeSongs > 0 && decadeSongs === decadeCount("songs"), "a decade's page opens in the view left on a genre's, its songs as its pill counts");
+  expect(decadeGrid > 0 && decadeGrid === decadeCount("albums"), "a decade's Albums view: as many albums as its pill says");
+  expect(libraryAlbums >= grid && libraryOrder.startsWith("Year") && libraryArtists >= artistRows && librarySongs >= rows, "the Library's own lists still read whole, its Albums in the order picked on the genre");
+}
+
 if (!only || only.includes("profile")) {
   // The saved profiles as Android lists them, each entry clicked: a profile's icon picked from its mark (the
   // picker draws every icon, the one shown checked), a profile added, opened from its row, renamed, edited

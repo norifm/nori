@@ -3,7 +3,8 @@
   // Every album in the order `sort` (the server's name for it), or with `favorites` the starred ones, read a
   // page after another once the first is in: a grid of cards or, in the Artist order (`artistRows`), a shelf
   // per artist under their name and how many, the name a way to the artist. `filter` keeps those whose
-  // name or artist has it (the core's `filter_rows`). `head` goes above (a page's places and orders).
+  // name or artist has it (the core's `filter_rows`). `head` goes above (a page's places and orders). `scope`:
+  // the genre or the decade a page locks the grid to.
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { found } from "../state/find.svelte";
@@ -17,11 +18,11 @@
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
 
-  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; top: string; head?: Snippet } = $props();
+  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet } = $props();
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
   const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
-  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined, reversed)) as { albums?: Album[]; more: boolean } | null;
+  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope))) as { albums?: Album[]; more: boolean } | null;
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
   const first = reading(top, () => top, () => page(true));

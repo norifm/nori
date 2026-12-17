@@ -3,7 +3,8 @@
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
   // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
-  // chrome wear the season's paper dyed with the cover except in Midnight.
+  // chrome wear the season's paper dyed with the cover except in Midnight. `mosaic`: covers drawn as a mix's in
+  // the cover's place, for a page with no picture of its own (a genre's, a decade's).
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
@@ -16,6 +17,7 @@
 
   let {
     cover,
+    mosaic = [],
     title,
     round = false,
     fallback = "compact-disc",
@@ -26,7 +28,7 @@
     actions,
     item,
     record,
-  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
@@ -34,7 +36,7 @@
 </script>
 
 <div class="hero" class:circle={round}>
-  <div class="art" {...item}><Cover src={cover} {round} radius="var(--hero-art)" {fallback} /></div>
+  <div class="art" {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}

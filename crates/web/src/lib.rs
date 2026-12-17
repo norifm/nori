@@ -879,11 +879,14 @@ impl Nori {
     /// The next page of album grid `list` in `sort`'s order (with `favorites`, the starred albums, whole, or
     /// narrowed by `filter_json`): `{ albums, more }`, or null when none is to be read (one on its way, or the
     /// last in). `first` reads the grid from its first page again. A page that failed is read again with the next call.
-    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool) -> Result<String, JsValue> {
+    /// `scope_json`: the genre or the decade a page's grid is locked to (`browse::scoped`).
+    #[allow(clippy::too_many_arguments, reason = "each part of the grid's ask, as the page passes it")]
+    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool, scope_json: Option<String>) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let filter: nori_core::browse::LibraryFilter = match filter_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => serde_json::from_str(s).map_err(|e| error(e.to_string()))?,
-            _ => Default::default(),
+        let filter = library_filter(filter_json)?.unwrap_or_default();
+        let filter = match library_filter(scope_json)? {
+            Some(scope) => nori_core::browse::scoped(scope, filter),
+            None => filter,
         };
         let offset = {
             let mut grids = self.grids.borrow_mut();
@@ -1147,10 +1150,12 @@ impl Nori {
         Ok(json!({ "names": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(), "name": order.sort.name(), "reversed": order.reversed, "way": way }).to_string())
     }
 
-    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
-    pub fn library_facets(&self, albums: bool) -> Result<String, JsValue> {
+    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`); in
+    /// `scope_json`, a genre's or a decade's page's (`Core::library_facets_in`).
+    pub fn library_facets(&self, albums: bool, scope_json: Option<String>) -> Result<String, JsValue> {
+        let scope = library_filter(scope_json)?.unwrap_or_default();
         let facets = match self.client().filter(|_| self.rules().indexed) {
-            Some(c) => c.core().library_facets(albums).map_err(|e| error(e.to_string()))?,
+            Some(c) => c.core().library_facets_in(albums, scope).map_err(|e| error(e.to_string()))?,
             None => Default::default(),
         };
         serde_json::to_string(&facets).map_err(|e| error(e.to_string()))
@@ -1276,6 +1281,35 @@ impl Nori {
         };
         let all: Vec<_> = sorts.into_iter().map(name).collect();
         Ok(json!({ "name": name(sort), "reversed": reversed, "way": way, "all": all }).to_string())
+    }
+
+    /// The views a genre's or a decade's page holding `summary` (JSON, `{ albums, artists, songs }` as its read
+    /// gives it) offers (`browse::songs_views`; none: its songs alone), and the one it shows
+    /// (`browse::songs_view_shown`): the one left on any such page, else its songs. With `pick`, that one,
+    /// kept for the next time (`browse::songs_view_kept`). `{ views, shown }`.
+    pub fn songs_view(&self, summary: String, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{songs_view_kept, songs_view_saved, songs_view_shown, songs_views, ScopeSummary};
+        #[derive(serde::Deserialize)]
+        struct Counts {
+            albums: u32,
+            artists: u32,
+            songs: u32,
+        }
+        let Counts { albums, artists, songs } = serde_json::from_str(&summary).map_err(error)?;
+        let summary = ScopeSummary { albums, artists, songs, covers: Vec::new() };
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let saved = match pick {
+            Some(name) => {
+                let view = songs_view(&name)?;
+                let kept = songs_view_kept(view);
+                prefs.list_prefs.insert(kept.key, kept.value);
+                self.app.settings.put(prefs);
+                view
+            }
+            None => songs_view_saved(prefs.list_prefs),
+        };
+        let views: Vec<&str> = songs_views(&summary).iter().map(|v| v.name()).collect();
+        Ok(json!({ "views": views, "shown": songs_view_shown(saved, &summary).name() }).to_string())
     }
 
     /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
@@ -1817,6 +1851,19 @@ fn place(to: &str) -> Result<nori_core::settings::ProfilePlace, JsValue> {
     })
 }
 
+/// A library filter as a page sends it (JSON, `browse::LibraryFilter`); None when it sends none.
+fn library_filter(json: Option<String>) -> Result<Option<nori_core::browse::LibraryFilter>, JsValue> {
+    match json.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => serde_json::from_str(s).map(Some).map_err(|e| error(e.to_string())),
+        _ => Ok(None),
+    }
+}
+
+/// A genre's or a decade's view by name (`browse::SongsView`).
+fn songs_view(name: &str) -> Result<nori_core::browse::SongsView, JsValue> {
+    nori_core::browse::SongsView::of_name(name).ok_or_else(|| error(format!("no songs view {name}")))
+}
+
 /// A `sketch::Reading` by name.
 fn reading(page: &str) -> Result<nori_core::sketch::Reading, JsValue> {
     use nori_core::sketch::Reading;
@@ -1832,6 +1879,7 @@ fn reading(page: &str) -> Result<nori_core::sketch::Reading, JsValue> {
         "Artist" => Reading::Artist,
         "Playlist" => Reading::Playlist,
         "Mix" => Reading::Mix,
+        "Grouped" => Reading::Grouped,
         "Search" => Reading::Search,
         _ => return Err(error(format!("no page {page}"))),
     })

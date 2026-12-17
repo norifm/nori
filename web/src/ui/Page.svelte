@@ -5,7 +5,9 @@
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), as Android's: the page is the Library, and under its title a row of the
   // places it keeps, then a chip per section, All first, the chosen one lit. The section shows the same room
-  // under the chips as there is between the two rows.
+  // under the chips as there is between the two rows. `inner`: a Library list shown on another page (a
+  // genre's): no title or room of its own; over it a row of that page's `lead` (its views) and the list's own
+  // controls at the end, as the Library's title and its controls.
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -16,7 +18,7 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -29,6 +31,10 @@
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
 </script>
 
+{#if inner}
+  <div class="section-head inner">{@render lead?.()}{@render head?.()}</div>
+  {@render body()}
+{:else}
 <div class="page" class:narrow>
   {#if back && !heading && !ui.wide && hostConfig.navidromeUi}
     <div class="mobile-bar">
@@ -67,10 +73,15 @@
     </div>
   {/if}
   {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
+  {@render body()}
+</div>
+{/if}
+
+{#snippet body()}
   <Reads ready={ready || !!error} reading={sketch} />
   {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
   {:else if ready}{@render children()}{/if}
-</div>
+{/snippet}
 
 <style>
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
@@ -133,6 +144,10 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
+  }
+  /* The page's lead at the start, the list's controls at the end; on a narrow window, wrapped under it. */
+  .section-head.inner {
+    justify-content: space-between;
   }
   .library-chips {
     padding-block: 0;

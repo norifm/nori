@@ -52,6 +52,12 @@ export type Kept = { source: string | null | undefined; mixed?: boolean };
 export type SongAt = { id: string; source: string | null };
 /** A playlist by its id and where it is kept. */
 export type PlaylistAt = Kept & { id: string };
+/** How a genre's or a decade's page shows its songs (the core's `SongsView`, by name). */
+export type SongsView = "albums" | "artists" | "songs";
+/** A genre's or a decade's page as read (crates/web pages.rs `scope_page`): its songs, the filter it locks on
+ * the Library's lists (`scope`), and what it holds in the offline index (null without one): how many albums,
+ * artists and songs, and its picture. */
+export type ScopeRead = { songs: Song[]; scope: LibraryFilter; summary: { albums: number; artists: number; songs: number; covers: string[] } | null };
 /** As the server names it: the name is `value`. */
 /** A genre with songs, as the core lists them (`genres_listed`): a cover of its songs where it has one. */
 export type Genre = { name: string; songCount: number; cover?: string };
