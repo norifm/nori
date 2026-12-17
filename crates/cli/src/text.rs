@@ -1266,6 +1266,11 @@ pub fn albums(n: u32) -> String {
     count(n as u64, "album", "albums")
 }
 
+/// "1 artist", "8 artists": a genre's or a decade's Artists view.
+pub fn artists(n: u32) -> String {
+    tr_plural("artists", n as u64, "1 artist", "%d artists")
+}
+
 /// How far the lyrics are nudged: "+0.5 s".
 pub fn nudge(ms: i64) -> String {
     format!("{} s", numbers::nudge(ms, POINT))
@@ -1625,6 +1630,11 @@ pub mod hints {
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("f", "favorite"), ("esc", "back"), ("?", "keys")];
+    /// A genre's or a decade's page showing the Library's Albums, Artists or Songs, with their keys.
+    pub const SCOPE_ALBUMS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
+    pub const SCOPE_SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
+    pub const SCOPE_ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
+    pub const SCOPE_SONGS: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
     pub const FILTERED_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("/", "filter"), ("esc", "back"), ("?", "keys")];
     pub const ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("?", "keys")];
     pub const FILTERING: Hints = &[("enter", "keep"), ("esc", "clear"), ("ctrl u", "clear text"), ("/", "search, when empty")];

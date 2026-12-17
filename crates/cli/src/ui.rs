@@ -22,7 +22,7 @@ use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use nori_core::browse::AlbumSort;
+use nori_core::browse::{AlbumSort, SongsView};
 
 use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
 use crate::art::{Art, Theme};
@@ -486,14 +486,21 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Playing => h::PLAYING,
         };
     }
-    let filtering = app.page().is_none() && app.library.find.typing
-        || matches!(app.page(), Some(Page::Playlist { filter, .. }) if filter.typing);
+    let filtering = app.page().is_none() && app.library.find.typing || app.page().and_then(Page::find).is_some_and(|f| f.typing);
     if filtering {
         return h::FILTERING;
     }
     if let Some(p) = app.page() {
         let offered = matches!(p, Page::Playlist { detail: Load::Ready(d), filter, .. } if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()));
-        return if offered { h::FILTERED_PAGE } else { h::PAGE };
+        // A genre's or a decade's page showing one of the Library's lists: its keys, as the Library's.
+        return match p.scoped().map(|(_, view)| view) {
+            Some(View::Albums) if app.library.album_order.sort != AlbumSort::Random => h::SCOPE_ALBUMS,
+            Some(View::Albums) => h::SCOPE_SORTED,
+            Some(View::Artists) => h::SCOPE_ARTISTS,
+            Some(_) => h::SCOPE_SONGS,
+            None if offered => h::FILTERED_PAGE,
+            None => h::PAGE,
+        };
     }
     match app.view {
         View::Home if app.home.line() == Some(crate::app::HomeLine::Offer) => h::OFFER,
@@ -785,8 +792,56 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
-    let stars = rules.stars;
-    let marks = Marks::of(seals, rules, devices, tags);
+    let d = Drawn { t, focused, hits, seals, stars: rules.stars, tags, marks: Marks::of(seals, rules, devices, tags), playing, shown };
+    let (sel, lref) = match view {
+        View::Albums => (l.lists.albums_sel, ListRef::Albums),
+        View::Artists => (l.lists.artists_sel, ListRef::Artists),
+        View::Songs => (l.lists.songs_sel, ListRef::Songs),
+        View::Genres => (l.genres_sel, ListRef::Genres),
+        View::Folders => (l.folders_sel, ListRef::Folders),
+        View::All => (l.all_sel, ListRef::All),
+        _ => (l.playlists_sel, ListRef::Playlists),
+    };
+    let sel = section_list(f, area, d, l, Listed { view, lines: &lines, lists: &l.lists, find: &l.find, sel, lref });
+    *match view {
+        View::Albums | View::Artists | View::Songs => l.lists.sel_mut(view),
+        View::Genres => &mut l.genres_sel,
+        View::Folders => &mut l.folders_sel,
+        View::All => &mut l.all_sel,
+        _ => &mut l.playlists_sel,
+    } = sel;
+}
+
+/// What a list's rows are drawn with beside the list: the theme, whether it has the keys, where its rows
+/// are hit, the seals and source tags of its items, the song playing, and what its sketch showed.
+struct Drawn<'a> {
+    t: &'a Theme,
+    focused: bool,
+    hits: &'a mut Vec<(Rect, Hit)>,
+    seals: &'a Seals,
+    stars: bool,
+    tags: Tags<'a>,
+    marks: Marks<'a>,
+    playing: Option<nori_core::ItemKey>,
+    shown: &'a mut crate::app::Shown,
+}
+
+/// A library section to draw: section `view` of the Library (its Albums, Artists and Songs those of `lists`,
+/// the Library's or a genre's or a decade's page's), its `lines` as `find` keeps them, its selection, and
+/// what its rows say when hit.
+struct Listed<'a> {
+    view: View,
+    lines: &'a [LibLine],
+    lists: &'a crate::app::Lists,
+    find: &'a crate::app::Filter,
+    sel: Sel,
+    lref: ListRef,
+}
+
+/// Section `s` of the Library `l` as the Library draws it ([`library_section`]), and its selection after.
+fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s: Listed) -> Sel {
+    let Drawn { t, focused, hits, seals, stars, tags, marks, playing, shown } = d;
+    let Listed { view, lines, lists, find, mut sel, lref } = s;
     let reading = match view {
         View::Albums => Reading::Albums,
         View::Artists => Reading::Artists,
@@ -796,9 +851,9 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     };
     let (loaded, more, one, many) = match view {
         View::All => (state(&l.all), false, "item", "items"),
-        View::Albums => (state(&l.albums), l.album_pages.more(), "album", "albums"),
-        View::Artists => (state(&l.artists), false, "artist", "artists"),
-        View::Songs => (state(&l.songs), l.song_pages.more(), "song", "songs"),
+        View::Albums => (state(&lists.albums), lists.album_pages.more(), "album", "albums"),
+        View::Artists => (state(&lists.artists), false, "artist", "artists"),
+        View::Songs => (state(&lists.songs), lists.song_pages.more(), "song", "songs"),
         View::Genres => (state(&l.genres), false, "genre", "genres"),
         View::Folders => (state(&l.folders), false, "folder", "folders"),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
@@ -816,10 +871,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     };
     let (order, favorites, chips) = match view {
         View::All => (Some(crate::text::library_sort(l.library_sort)), false, Vec::new()),
-        View::Albums => (Some(crate::text::album_sort(l.album_order.sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
+        View::Albums => (Some(crate::text::album_sort(l.album_order.sort)), lists.albums_favorites, crate::text::filter_chips(&lists.albums_filter)),
         View::Artists => (Some(crate::text::artist_sort(l.artist_sort)), false, Vec::new()),
         View::Playlists => (Some(crate::text::playlist_sort(l.playlist_sort)), false, Vec::new()),
-        View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites, crate::text::filter_chips(&l.songs_filter)),
+        View::Songs => (Some(crate::text::song_sort(&l.song_sort)), lists.songs_favorites, crate::text::filter_chips(&lists.songs_filter)),
         _ => (None, false, Vec::new()),
     };
     let filtered = !chips.is_empty();
@@ -833,18 +888,26 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let sort = order.map_or_else(String::new, |o| format!("{active}{only}{}  {o}{direction} ", crate::text::sort_by()));
     put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
     let mut body = below(area, 1);
-    if l.find.shown() {
-        filter_line(f, row_of(body, 0), &l.find, t);
+    if find.shown() {
+        filter_line(f, row_of(body, 0), find, t);
         body = below(body, 2);
     }
     match loaded {
-        Err(e) => return failed(f, body, t, &e),
-        Ok(None) => return sketch(f, body, t, shown, reading, false),
-        Ok(Some(_)) if lines.is_empty() && (l.find.shown() || filtered) => return empty(f, body, t, tr("Nothing matches")),
-        Ok(Some(_)) if lines.is_empty() => return empty(f, body, t, tr("Nothing here yet")),
+        Err(e) => {
+            failed(f, body, t, &e);
+            return sel;
+        }
+        Ok(None) => {
+            sketch(f, body, t, shown, reading, false);
+            return sel;
+        }
+        Ok(Some(_)) if lines.is_empty() => {
+            empty(f, body, t, if find.shown() || filtered { tr("Nothing matches") } else { tr("Nothing here yet") });
+            return sel;
+        }
         Ok(Some(_)) => {}
     }
-    let albums = l.albums.ready().map_or(&[][..], Vec::as_slice);
+    let albums = lists.albums.ready().map_or(&[][..], Vec::as_slice);
     let row = |i: usize, w: usize| match lines[i] {
         LibLine::Place(p) => Line::from(Span::styled(crate::text::place(p), Style::default().fg(t.ink))),
         LibLine::Gap => Line::from(""),
@@ -872,7 +935,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
                 item_line(item, w, t, starred(item, seals, stars), false, tags)
             }
             View::Songs => {
-                let v = l.songs.ready().map_or(&[][..], Vec::as_slice);
+                let v = lists.songs.ready().map_or(&[][..], Vec::as_slice);
                 song_line(&v[k], &marks, k + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[k], p)), true)
             }
             View::Albums if l.album_order.sort == AlbumSort::ArtistRows => {
@@ -884,7 +947,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
             _ => {
                 let item = match view {
                     View::Albums => Item::Album(albums[k].clone()),
-                    View::Artists => Item::Artist(l.artists.ready().map(|v| v[k].clone()).unwrap_or_default()),
+                    View::Artists => Item::Artist(lists.artists.ready().map(|v| v[k].clone()).unwrap_or_default()),
                     View::Genres => Item::Genre(l.genres.ready().map(|v| v[k].clone()).unwrap_or_else(|| nori_core::browse::GenreTile { name: String::new(), song_count: 0, cover_art: None })),
                     View::Folders => Item::Folder(l.folders.ready().map(|v| v[k].clone()).unwrap_or_default()),
                     _ => Item::Playlist(l.playlists.ready().map(|v| v[k].clone()).unwrap_or_default()),
@@ -893,25 +956,8 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
             }
         },
     };
-    let (mut sel, lref) = match view {
-        View::Albums => (l.albums_sel, ListRef::Albums),
-        View::Artists => (l.artists_sel, ListRef::Artists),
-        View::Songs => (l.songs_sel, ListRef::Songs),
-        View::Genres => (l.genres_sel, ListRef::Genres),
-        View::Folders => (l.folders_sel, ListRef::Folders),
-        View::All => (l.all_sel, ListRef::All),
-        _ => (l.playlists_sel, ListRef::Playlists),
-    };
     list(f, body, &mut sel, lines.len(), lref, hits, t, focused, &row);
-    *match view {
-        View::Albums => &mut l.albums_sel,
-        View::Artists => &mut l.artists_sel,
-        View::Songs => &mut l.songs_sel,
-        View::Genres => &mut l.genres_sel,
-        View::Folders => &mut l.folders_sel,
-        View::All => &mut l.all_sel,
-        _ => &mut l.playlists_sel,
-    } = sel;
+    sel
 }
 
 /// What this device played, newest first.
@@ -1272,7 +1318,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let stars = app.rules.stars;
     let actions = app.page_actions();
     let missing = app.page_missing();
-    let App { pages, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
+    let App { pages, library, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let Some(p) = pages.last_mut() else { return };
@@ -1280,7 +1326,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
         Page::Artist { .. } | Page::DownloadedArtist { .. } => Reading::Artist,
         Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Import { .. } => Reading::Playlist,
-        Page::Genre { .. } | Page::Decade { .. } | Page::Folder { .. } => Reading::Songs,
+        Page::Genre { .. } | Page::Decade { .. } => Reading::Grouped,
+        Page::Folder { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
     // star: None when the page has no seal (where the profile keeps none, or a playlist that shows none).
@@ -1297,8 +1344,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Mix { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Import { review: Load::Ready(r), left, .. } => (crate::text::import_name(&r.list), String::new(), crate::text::import_caption(r, *left), None),
         Page::Import { review: Load::Failed(e), .. } => return failed(f, area, t, e),
-        Page::Genre { name, songs: Load::Ready(v), .. } => (name.clone(), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
-        Page::Decade { start, songs: Load::Ready(v), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(v.len() as u32, v.iter().map(|s| s.duration as u64).sum()), None),
+        Page::Genre { name, songs: Load::Ready(g), .. } => (name.clone(), String::new(), crate::text::songs_caption(g.songs.len() as u32, g.songs.iter().map(|s| s.duration as u64).sum()), None),
+        Page::Decade { start, songs: Load::Ready(g), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(g.songs.len() as u32, g.songs.iter().map(|s| s.duration as u64).sum()), None),
         Page::Folder { detail: Load::Ready(d), .. } => (crate::text::folder_title(&d.name), String::new(), crate::text::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()), None),
         Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } | Page::Folder { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Album { detail: Load::Failed(e), .. } | Page::DownloadedAlbum { detail: Load::Failed(e), .. } | Page::Artist { detail: Load::Failed(e), .. } | Page::DownloadedArtist { detail: Load::Failed(e), .. } | Page::Playlist { detail: Load::Failed(e), .. } | Page::DownloadedPlaylist { detail: Load::Failed(e), .. } => {
@@ -1347,7 +1394,31 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     }
     line(row_of(area, 1), &by, plays);
     let head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
-    line(row_of(area, 2), &caption, head);
+    // A genre's or a decade's views stand where its caption would, each saying what it holds ("48 albums",
+    // "8 artists", "312 songs"), the one shown bold and underlined as the library's sections are; [ and ]
+    // step through them.
+    let views = p.songs_views();
+    line(row_of(area, 2), if views.is_empty() { &caption } else { "" }, head);
+    let summary = match &*p {
+        Page::Genre { songs: Load::Ready(g), .. } | Page::Decade { songs: Load::Ready(g), .. } => g.summary.as_ref(),
+        _ => None,
+    };
+    if let (Some(summary), Some(shown)) = (summary.filter(|_| !views.is_empty()), p.songs_view()) {
+        let r = row_of(area, 2);
+        let words: Vec<(Span<'static>, Button)> = views
+            .iter()
+            .map(|&v| {
+                let name = match v {
+                    SongsView::Albums => crate::text::albums(summary.albums),
+                    SongsView::Artists => crate::text::artists(summary.artists),
+                    SongsView::Songs => crate::text::count(summary.songs as u64, "song", "songs"),
+                };
+                (Span::styled(name, if v == shown { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() }), Button::SongsView(v))
+            })
+            .collect();
+        let w = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>();
+        buttons(f, hits, Rect { width: w.min(r.width), ..r }, &words);
+    }
     // How many of an import's songs were looked for, while they are: a bar along the row under the caption.
     if let Page::Import { review: Load::Ready(r), .. } = p {
         if r.looked() < r.picks.len() {
@@ -1422,7 +1493,17 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 }
             });
         }
-        Page::Genre { songs: Load::Ready(songs), sel, .. } | Page::Decade { songs: Load::Ready(songs), sel, .. } => {
+        // The Library's list it shows, locked to it, drawn as the Library's.
+        Page::Genre { .. } | Page::Decade { .. } if p.songs_view().is_some() => {
+            let Some((scoped, view)) = p.scoped() else { return };
+            let lines = scoped.lists.lines(view, &scoped.find);
+            let d = Drawn { t, focused, hits, seals, stars, tags, marks, playing, shown };
+            let sel = section_list(f, body, d, library, Listed { view, lines: &lines, lists: &scoped.lists, find: &scoped.find, sel: scoped.lists.sel(view), lref: ListRef::Page });
+            *p.sel() = sel;
+        }
+        // Without an index, its songs alone.
+        Page::Genre { songs: Load::Ready(g), sel, .. } | Page::Decade { songs: Load::Ready(g), sel, .. } => {
+            let songs = &g.songs;
             list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
         }
         Page::Folder { detail: Load::Ready(d), sel, .. } => {

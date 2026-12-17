@@ -222,7 +222,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
     b!(List, "O", Action::Import, "In Playlists: import a playlist file, or a Spotify playlist or album from its link", [(Char('O'), S), (Char('O'), N)]),
-    b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind or the stats' period, before or after", [(Char('['), N)]),
+    b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after", [(Char('['), N)]),
     b!(List, "", Action::GroupOn, "", [(Char(']'), N)]),
     b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); stop a download; forget a paired device; refuse a jam request (enter accepts)", [(Char('d'), N), (Delete, N)]),
     b!(Edit, "u", Action::Undo, "Put back what was just taken out of the queue", [(Char('u'), N)]),

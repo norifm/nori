@@ -504,7 +504,7 @@ fn an_album_opens_on_what_its_row_knew() {
     let known = Album { song_count: 12, duration: 2890, ..album("al-0", "Glass Harbour") };
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![known]))));
     draw(&mut a, 160, 40);
-    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.albums_sel.at));
+    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.lists.albums_sel.at));
     click(&mut a, r.x + 2, r.y);
     let s = draw(&mut a, 160, 40);
     assert!(s.contains("Glass Harbour") && s.contains("Someone") && s.contains("2001 · 12 songs · 48:10") && !s.contains('░'), "no placeholders inside the quick-load time: {s}");
@@ -540,7 +540,7 @@ fn album_list_keys_and_clicks() {
     assert_eq!(id(&a), "al-1");
     assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Seek(_))));
     // One click on an album opens it; esc comes back.
-    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.albums_sel.at + 1));
+    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.lists.albums_sel.at + 1));
     a.cmds.clear();
     click(&mut a, r.x + 2, r.y);
     assert!(a.cmds.contains(&Cmd::Load(Req::Album("al-2".into(), None))), "{:?}", a.cmds);
@@ -549,10 +549,10 @@ fn album_list_keys_and_clicks() {
     // The wheel moves three rows.
     draw(&mut a, 160, 40);
     let list = hit_rect(&a, Hit::List(ListRef::Albums));
-    let at = a.library.albums_sel.at;
+    let at = a.library.lists.albums_sel.at;
     let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: list.x + 1, row: list.y + 1, modifiers: KeyModifiers::NONE };
     a.handle(Msg::Mouse(wheel, moment()));
-    assert_eq!(a.library.albums_sel.at, at + 3);
+    assert_eq!(a.library.lists.albums_sel.at, at + 3);
     // The sections' chips are clicked, the chosen one again stays chosen; ] goes to the next.
     let r = hit_rect(&a, Hit::Chip(View::Songs));
     click(&mut a, r.x + 1, r.y);
@@ -637,7 +637,7 @@ fn the_library_has_its_places_and_orders() {
     key(&mut a, KeyCode::Char('V'));
     assert!(draw(&mut a, 120, 30).contains("Sort by  Artist ↑"));
     // An artist's line opens the artist, in the source of their albums.
-    a.library.albums_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Shelf(2)).unwrap();
+    a.library.lists.albums_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Shelf(2)).unwrap();
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Load(Req::Artist("ar-b".into(), Some("tube".into())))), "{:?}", a.cmds);
@@ -649,7 +649,7 @@ fn the_library_has_its_places_and_orders() {
     let year = orders[2];
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: order(year), favorites: true, filter: no_filter.clone(), offset: 0 })));
     a.handle(Msg::Data(Req::Albums { order: order(year), favorites: true, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums[..1].to_vec()))));
-    assert!(!a.library.album_pages.more(), "the favorites come whole");
+    assert!(!a.library.lists.album_pages.more(), "the favorites come whole");
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Year"));
 
     // The songs: the core's sorts, round; the favorites a filter over any of them.
@@ -818,7 +818,7 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     let want = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
-    assert_eq!(a.library.albums_filter, want);
+    assert_eq!(a.library.lists.albums_filter, want);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: false, filter: want.clone(), offset: 0 })));
     a.handle(Msg::Data(Req::Albums { order: a.library.album_order, favorites: false, filter: want, offset: 0 }, Ok(Data::Albums(vec![album("a1", "Kind")]))));
     let shown = draw(&mut a, 120, 30);
@@ -826,7 +826,7 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     // The favorites switched on in the same menu, the genre kept.
     key(&mut a, KeyCode::Char('T'));
     key(&mut a, KeyCode::Enter);
-    assert!(a.library.albums_favorites);
+    assert!(a.library.lists.albums_favorites);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: true, filter: LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, offset: 0 })));
     // Clear filters, the favorites too, from the bottom of the filter menu.
     key(&mut a, KeyCode::Char('T'));
@@ -834,7 +834,7 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);
-    assert!(a.library.albums_filter.is_empty() && !a.library.albums_favorites);
+    assert!(a.library.lists.albums_filter.is_empty() && !a.library.lists.albums_favorites);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { order: a.library.album_order, favorites: false, filter: LibraryFilter::default(), offset: 0 })));
 }
 
@@ -4317,19 +4317,19 @@ fn the_open_list_keeps_its_place_when_the_index_fills() {
     chars(&mut a, "wave");
     key(&mut a, KeyCode::Enter);
     key(&mut a, KeyCode::Down);
-    let at = a.library.artists_sel.at;
+    let at = a.library.lists.artists_sel.at;
     a.cmds.clear();
     a.handle(Msg::Indexed("Offline index: 4 songs, 2 albums, 4 artists".into()));
     assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "read again: {:?}", a.cmds);
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Wave Rider") && !s.contains("Kestrel"), "still shown, filtered:\n{s}");
-    assert_eq!((a.library.find.text.as_str(), a.library.artists_sel.at), ("wave", at));
+    assert_eq!((a.library.find.text.as_str(), a.library.lists.artists_sel.at), ("wave", at));
     // The index found one more, shown through the same filter.
     artists.push(artist("4", "Waveform"));
     a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists))));
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
-    assert_eq!((a.library.find.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
+    assert_eq!((a.library.find.text.as_str(), a.library.lists.artists_sel.at), ("wave", at), "the answer keeps the place");
 }
 
 /// A list scrolled past its first page, read again once the index fills, keeps its rows and its cursor
@@ -4347,17 +4347,17 @@ fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
     key(&mut a, KeyCode::End);
     assert!(a.cmds.contains(&Cmd::Load(at(100))), "the second page, near the end: {:?}", a.cmds);
     a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "Old"), false))));
-    a.library.songs_sel.at = 150;
+    a.library.lists.songs_sel.at = 150;
     a.cmds.clear();
     a.handle(Msg::Indexed("Offline index: 200 songs".into()));
     assert!(a.cmds.contains(&Cmd::Load(at(0))), "{:?}", a.cmds);
     a.cmds.clear();
     a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "New"), false))));
-    let titles = |a: &App| a.library.songs.ready().map(|v| v.iter().map(|s| s.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
-    assert_eq!((titles(&a).len(), a.library.songs_sel.at), (200, 150), "the rows after the first page stay");
+    let titles = |a: &App| a.library.lists.songs.ready().map(|v| v.iter().map(|s| s.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!((titles(&a).len(), a.library.lists.songs_sel.at), (200, 150), "the rows after the first page stay");
     assert!(a.cmds.contains(&Cmd::Load(at(100))), "the page the cursor is on, read again now: {:?}", a.cmds);
     a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "New"), false))));
-    assert_eq!(titles(&a)[a.library.songs_sel.at], "New 150");
+    assert_eq!(titles(&a)[a.library.lists.songs_sel.at], "New 150");
     assert_eq!(titles(&a).len(), 200);
 }
 
@@ -5338,13 +5338,246 @@ fn genres_list_and_open_their_songs() {
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Rock".into()))));
-    a.handle(Msg::Data(Req::Genre("Rock".into()), Ok(Data::Genre(vec![song("r1", "Paper Moon", 200), song("r2", "Glass Harbour", 180)]))));
+    let songs = vec![song("r1", "Paper Moon", 200), song("r2", "Glass Harbour", 180)];
+    a.handle(Msg::Data(Req::Genre("Rock".into()), Ok(Data::Genre(Box::new(crate::app::ScopePage { songs, summary: None })))));
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Rock") && s.contains("Paper Moon") && s.contains("2 songs"), "{s}");
     dump("genre", &s);
     key(&mut a, KeyCode::Enter);
     let Some(Cmd::Play { songs, start: 0, from: Some(from), .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
     assert_eq!((songs.len(), from.kind, from.id.as_str()), (2, nori_core::OriginKind::Genre, "Rock"));
+}
+
+/// Jazz's page as read: four songs (two from Giant Steps, one from Kind of Blue, one on no album) and
+/// what its lists hold in the offline index (`summary`; None without one).
+fn jazz_page(summary: Option<nori_core::browse::ScopeSummary>) -> Box<crate::app::ScopePage> {
+    let songs = vec![song("s1", "So What", 300), song("s2", "Giant Steps", 280), song("s3", "Naima", 260), song("s4", "Bootleg Blues", 240)];
+    Box::new(crate::app::ScopePage { songs, summary })
+}
+
+/// What Jazz's lists hold: two albums, two artists, four songs.
+fn jazz_summary() -> nori_core::browse::ScopeSummary {
+    nori_core::browse::ScopeSummary { albums: 2, artists: 2, songs: 4, covers: Vec::new() }
+}
+
+/// `req` as Jazz's page asks the Library's read, its genre locked in.
+fn jazz(req: Req) -> Req {
+    Req::Scoped(nori_core::browse::genre_scope("Jazz".into()), Box::new(req))
+}
+
+/// Opens Jazz's page as the genres' list does, read as `page` (`jazz_page`).
+fn open_jazz(a: &mut App, page: Box<crate::app::ScopePage>) {
+    a.go(View::Genres);
+    let tile = nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 4, cover_art: None };
+    a.handle(Msg::Data(Req::Genres, Ok(Data::Genres(vec![tile]))));
+    key(a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Jazz".into()))));
+    a.cmds.clear();
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(page))));
+}
+
+/// The view a page shows.
+fn view_of(a: &App) -> Option<nori_core::browse::SongsView> {
+    a.page().and_then(crate::app::Page::songs_view)
+}
+
+/// Where each of `words` shows on screen `s`, which must have them in that order.
+fn in_order(s: &str, words: &[&str]) {
+    let at: Vec<usize> = words.iter().map(|w| s.find(w).unwrap_or_else(|| panic!("{w} in {s}"))).collect();
+    assert!(at.windows(2).all(|p| p[0] < p[1]), "{words:?} in that order:\n{s}");
+}
+
+fn jazz_albums() -> Vec<Album> {
+    vec![Album { artist: "John Coltrane".into(), year: 1960, ..album("al-giant", "Giant Steps") }, Album { artist: "Miles Davis".into(), year: 1959, ..album("al-kind", "Kind of Blue") }]
+}
+
+/// A genre's page is the Library's Albums, Artists and Songs lists with the genre locked in, as Android's:
+/// its views say what each holds, `[ ]` step through them and the choice is kept; each list is read as the
+/// Library reads its own, the genre in its filter, the first time it shows. Play plays all its songs.
+#[test]
+fn a_genres_page_shows_the_librarys_lists_locked_to_it() {
+    use nori_core::browse::{AlbumOrder, SongsView};
+    let mut a = app();
+    open_jazz(&mut a, jazz_page(Some(jazz_summary())));
+    let order = AlbumOrder::saved(Default::default(), a.rules.indexed);
+    let albums = Req::Albums { order, favorites: false, filter: Default::default(), offset: 0 };
+    assert_eq!(a.cmds, [Cmd::Load(jazz(albums.clone())), Cmd::Load(jazz(Req::LibraryFacets { albums: true }))], "the Library's read, the genre locked");
+    a.handle(Msg::Data(jazz(albums), Ok(Data::Albums(jazz_albums()))));
+    let s = draw(&mut a, 120, 36);
+    dump("genre-albums", &s);
+    let views = s.lines().find(|l| l.contains("2 albums") && l.contains("artists")).unwrap_or_else(|| panic!("the views in the caption's place:\n{s}"));
+    in_order(views, &["2 albums", "2 artists", "4 songs"]);
+    assert!(s.contains("Sort by  Title ↑") && s.contains("[ ] view") && s.contains("S sort"), "the Library's albums' line and keys:\n{s}");
+    in_order(&s, &["Jazz", "Play", "2 albums", "Giant Steps", "Kind of Blue"]);
+    assert!(!s.contains("So What"), "the albums alone:\n{s}");
+
+    // Enter on an album opens its page; back, the list is as it was.
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Album("al-kind".into(), None))));
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(view_of(&a), Some(SongsView::Albums));
+
+    // ] shows its artists, read as the Library's are, and keeps the choice.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.cmds, [Cmd::Load(jazz(Req::Artists)), Cmd::Keep(nori_core::browse::songs_view_kept(SongsView::Artists))]);
+    let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), album_count: Some(3), ..Default::default() };
+    a.handle(Msg::Data(jazz(Req::Artists), Ok(Data::Artists(vec![artist("ar-trane", "John Coltrane"), artist("ar-miles", "Miles Davis")]))));
+    let s = draw(&mut a, 120, 36);
+    dump("genre-artists", &s);
+    in_order(&s, &["2 artists", "Sort by  Name", "John Coltrane", "Miles Davis"]);
+    assert!(!s.contains("Kind of Blue"), "{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artist("ar-miles".into(), None))), "{:?}", a.cmds);
+    key(&mut a, KeyCode::Esc);
+
+    // ] again: its songs, as the Library lists them; one plays from them.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    let songs = Req::Songs { sort: nori_core::browse::song_sort_saved(Default::default()), starred: false, filter: Default::default(), offset: 0 };
+    assert_eq!(a.cmds[..2], [Cmd::Load(jazz(songs.clone())), Cmd::Load(jazz(Req::LibraryFacets { albums: false }))]);
+    a.handle(Msg::Data(jazz(songs), Ok(Data::Songs(vec![song("s2", "Giant Steps", 280), song("s3", "Naima", 260), song("s1", "So What", 300)], true))));
+    let s = draw(&mut a, 120, 36);
+    dump("genre-songs", &s);
+    in_order(&s, &["3 songs", "Sort by  Title", "Giant Steps", "Naima", "So What"]);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let Some(Cmd::Play { songs, start: 1, from: Some(from), .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
+    assert_eq!((songs.len(), from.kind, from.id.as_str()), (3, nori_core::OriginKind::Genre, "Jazz"), "from the songs listed");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert!(a.cmds.is_empty() && view_of(&a) == Some(SongsView::Songs), "the last view stays: {:?}", a.cmds);
+
+    // [ goes back to the artists as they were, read once.
+    key(&mut a, KeyCode::Char('['));
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::songs_view_kept(SongsView::Artists))]);
+    assert!(draw(&mut a, 120, 36).contains("Miles Davis"));
+
+    // Play and Shuffle play every song of the genre, whichever the view.
+    key(&mut a, KeyCode::Char('x'));
+    let Some(Cmd::Play { songs, start: 0, shuffle: false, .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
+    assert_eq!(songs.len(), 4);
+
+    // The settings keep the choice (as the runner does): the next genre's page opens on it.
+    let kept = nori_core::browse::songs_view_kept(SongsView::Songs);
+    a.prefs.list_prefs.insert(kept.key, kept.value);
+    open_jazz(&mut a, jazz_page(Some(jazz_summary())));
+    assert_eq!(view_of(&a), Some(SongsView::Songs));
+    assert!(matches!(a.cmds.first(), Some(Cmd::Load(Req::Scoped(_, req))) if matches!(**req, Req::Songs { .. })), "{:?}", a.cmds);
+
+    // The Library's own lists are untouched: none read, none narrowed.
+    let l = &a.library.lists;
+    assert!(matches!((&l.albums, &l.artists, &l.songs), (crate::app::Load::Idle, crate::app::Load::Idle, crate::app::Load::Idle)));
+}
+
+/// A page's list has the Library's controls, its own Favorites, Filter and Find: the Filter offers what the
+/// page holds (`PageAsk::ScopeFacets`, its genre locked, so not offered), and a value picked asks the
+/// Library's read with it and the genre. The order is the Library's: changing it on the page keeps it and
+/// lists the Library's own list in it as well.
+#[test]
+fn a_genres_lists_filter_find_and_sort_as_the_librarys() {
+    use nori_core::browse::{genre_scope, AlbumOrder, LibraryFacets, LibraryFilter};
+    use nori_host::pages::PageAsk;
+    let mut a = app();
+    a.rules.stars = true;
+    // The Library's albums read before.
+    a.go(View::Albums);
+    let order = AlbumOrder::saved(Default::default(), a.rules.indexed);
+    let library_albums = Req::Albums { order, favorites: false, filter: Default::default(), offset: 0 };
+    a.handle(Msg::Data(library_albums.clone(), Ok(Data::Albums(vec![album("a1", "Kestrel"), album("a2", "Lumen")]))));
+    open_jazz(&mut a, jazz_page(Some(jazz_summary())));
+    a.handle(Msg::Data(jazz(library_albums.clone()), Ok(Data::Albums(jazz_albums()))));
+    let facets = LibraryFacets { years: vec![1960, 1959], moods: vec!["Calm".into()], release_types: vec!["Album".into()], ..Default::default() };
+    a.handle(Msg::Data(jazz(Req::LibraryFacets { albums: true }), Ok(Data::LibraryFacets(facets))));
+    assert_eq!(a.library.lists.albums_facets, None, "the page's own");
+
+    // T: Favorites, then what its albums carry; no genre, the page's.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('T'));
+    let menu = draw(&mut a, 120, 36);
+    dump("genre-albums-filter", &menu);
+    assert!(menu.contains("Filter albums") && menu.contains("Favorites only · Off") && menu.contains("Year · Any") && menu.contains("Mood · Any") && !menu.contains("Genre ·"), "{menu}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    in_order(&draw(&mut a, 120, 36), &["1960", "1959"]);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let year = LibraryFilter { year_from: 1960, year_to: 1960, ..Default::default() };
+    let filtered = Req::Albums { order, favorites: false, filter: year.clone(), offset: 0 };
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(jazz(filtered.clone()))));
+    let asked = crate::backend::scoped_ask(genre_scope("Jazz".into()), filtered.clone());
+    let locked = LibraryFilter { genre: Some("Jazz".into()), ..year.clone() };
+    assert_eq!(asked, Some(PageAsk::Albums { order, offset: 0, favorites: false, filter: locked }), "the Library's read, the genre and the year");
+    a.handle(Msg::Data(jazz(filtered), Ok(Data::Albums(jazz_albums()[..1].to_vec()))));
+    let s = draw(&mut a, 120, 36);
+    dump("genre-albums-filtered", &s);
+    assert!(s.contains("1960   Sort by  Title") && s.contains("Giant Steps") && !s.contains("Kind of Blue"), "{s}");
+    assert!(a.library.lists.albums_filter.is_empty() && a.library.lists.albums.ready().is_some_and(|v| v.len() == 2), "the Library's own as it was");
+
+    // / finds among them; esc lets it go.
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "zzz");
+    assert!(draw(&mut a, 120, 36).contains("Nothing matches"));
+    key(&mut a, KeyCode::Esc);
+    assert!(draw(&mut a, 120, 36).contains("Giant Steps"));
+
+    // S: the Library's next order, kept; the page's list and the Library's own are read in it.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('S'));
+    let next = a.library.album_order;
+    assert_ne!(next, order);
+    let reads: Vec<&Req> = a.cmds.iter().filter_map(|c| if let Cmd::Load(r) = c { Some(r) } else { None }).collect();
+    assert_eq!(reads, [&Req::Albums { order: next, favorites: false, filter: Default::default(), offset: 0 }, &jazz(Req::Albums { order: next, favorites: false, filter: year, offset: 0 })]);
+    assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Keep(_))), "{:?}", a.cmds);
+
+    // The page's Songs Filter offers what its songs carry.
+    let songs = Req::Songs { sort: nori_core::browse::song_sort_saved(Default::default()), starred: false, filter: Default::default(), offset: 0 };
+    assert_eq!(crate::backend::scoped_ask(genre_scope("Jazz".into()), Req::LibraryFacets { albums: false }), Some(PageAsk::ScopeFacets { albums: false, scope: genre_scope("Jazz".into()) }));
+    assert_eq!(crate::backend::scoped_ask(genre_scope("Jazz".into()), Req::Artists), Some(PageAsk::ScopeArtists(genre_scope("Jazz".into()))));
+    let Some(PageAsk::Songs { filter, .. }) = crate::backend::scoped_ask(genre_scope("Jazz".into()), songs) else { panic!() };
+    assert_eq!(filter, genre_scope("Jazz".into()));
+}
+
+/// A decade's page shows the Library's lists with its years locked in, as a genre's.
+#[test]
+fn a_decades_page_shows_the_librarys_lists_locked_to_its_years() {
+    use nori_core::browse::{decade_scope, AlbumOrder};
+    let mut a = app();
+    a.open_page(crate::app::Page::decade(1950, &Default::default()));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Decade(1950))));
+    a.cmds.clear();
+    a.handle(Msg::Data(Req::Decade(1950), Ok(Data::Decade(jazz_page(Some(jazz_summary()))))));
+    let albums = Req::Albums { order: AlbumOrder::saved(Default::default(), a.rules.indexed), favorites: false, filter: Default::default(), offset: 0 };
+    let fifties = |r: Req| Req::Scoped(decade_scope(1950), Box::new(r));
+    assert_eq!(a.cmds.first(), Some(&Cmd::Load(fifties(albums.clone()))));
+    let Some(nori_host::pages::PageAsk::Albums { filter, .. }) = crate::backend::scoped_ask(decade_scope(1950), albums.clone()) else { panic!() };
+    assert_eq!((filter.year_from, filter.year_to), (1950, 1959));
+    a.handle(Msg::Data(fifties(albums), Ok(Data::Albums(jazz_albums()))));
+    let s = draw(&mut a, 120, 36);
+    dump("decade-albums", &s);
+    in_order(&s, &["1950s", "2 albums", "2 artists", "4 songs", "Giant Steps"]);
+}
+
+/// Without an offline index, or with neither albums nor artists, a genre's page lists its songs alone, as it
+/// always did: no views, no list of the Library's read.
+#[test]
+fn a_genres_page_without_an_index_lists_its_songs_alone() {
+    let mut a = app();
+    for summary in [None, Some(nori_core::browse::ScopeSummary { songs: 4, ..Default::default() })] {
+        open_jazz(&mut a, jazz_page(summary));
+        assert!(a.cmds.is_empty() && view_of(&a).is_none(), "{:?}", a.cmds);
+        let s = draw(&mut a, 120, 36);
+        assert!(s.contains("4 songs") && s.contains("So What") && s.contains("Bootleg Blues") && !s.contains("[ ] view") && !s.contains("Sort by"), "{s}");
+        a.cmds.clear();
+        key(&mut a, KeyCode::Char(']'));
+        assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Keep(_))), "no view to step to: {:?}", a.cmds);
+        key(&mut a, KeyCode::Down);
+        key(&mut a, KeyCode::Enter);
+        let Some(Cmd::Play { songs, start: 1, .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
+        assert_eq!(songs.len(), 4);
+    }
 }
 
 /// An empty search offers what Android's does: the recent searches, the biggest genres and a way to all of
@@ -5704,7 +5937,7 @@ fn filter_value_picker_filters_long_lists_with_slash() {
     assert!(narrowed.contains("Post-Punk") && !narrowed.contains("Genre 00"), "{narrowed}");
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none());
-    assert_eq!(a.library.albums_filter.genre.as_deref(), Some("Post-Punk"));
+    assert_eq!(a.library.lists.albums_filter.genre.as_deref(), Some("Post-Punk"));
 }
 
 /// Two clicks are a double click by when the terminal read them, not by when the screen took them: one
