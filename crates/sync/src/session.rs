@@ -34,6 +34,10 @@ const PARTS_MOST: usize = 4 << 20;
 /// Who a device is, as it tells the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Card {
+    #[serde(default)]
+    contacts: Contacts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public: Option<String>,
     device: String,
     name: String,
     plays: Plays,
@@ -128,6 +132,8 @@ impl Peer {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Copy {
+    #[serde(default)]
+    contacts: Contacts,
     v: u32,
     read_by: u32,
     changes: Changes,
@@ -213,6 +219,8 @@ pub struct Session {
     /// Remember the profile across the gap between detaching one remote and opening the next.
     last_profile: Option<String>,
     on_server: OnServer,
+    /// A removal awaiting the relay’s single committed handoff for this connection.
+    removing: Option<String>,
     /// The kept copy was last too large to save.
     too_large: bool,
     /// The message each member is sending in parts, so far.
@@ -255,11 +263,28 @@ impl Parts {
 impl Session {
     /// The group `store` keeps; None on a device that never paired, which then does nothing at all.
     pub fn open(store: Arc<Settings>) -> Option<Session> {
-        Some(Session::with(Kept::load(&store)?, store, false))
+        let kept = Kept::load(&store)?;
+        // Persist an upgraded installation's seed before another device can pin its key.
+        kept.save(&store);
+        Some(Session::with(kept, store, false))
     }
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
-        Session { kept, store, connection: random(), sequence: Cell::new(0), peers: BTreeMap::new(), members: BTreeMap::new(), new, open: None, last_profile: None, on_server: OnServer::Unknown, too_large: false, parts: BTreeMap::new() }
+        Session {
+            kept,
+            store,
+            removing: None,
+            connection: random(),
+            sequence: Cell::new(0),
+            peers: BTreeMap::new(),
+            members: BTreeMap::new(),
+            new,
+            open: None,
+            last_profile: None,
+            on_server: OnServer::Unknown,
+            too_large: false,
+            parts: BTreeMap::new(),
+        }
     }
 
     /// This device's profiles, `servers`, as a device that knows nothing would need them: with the
@@ -293,7 +318,10 @@ impl Session {
     }
 
     /// A device this one just let into the group: it is no news when it says hello.
-    pub(crate) fn admitted(&mut self, device: &str, name: &str, now_ms: i64) {
+    pub(crate) fn admitted(&mut self, device: &str, name: &str, public: Option<&str>, now_ms: i64) {
+        if let Some(public) = public {
+            self.kept.group.pin(device, public);
+        }
         self.kept.group.saw(device, name, now_ms);
         self.save();
     }
@@ -371,7 +399,15 @@ impl Session {
     }
 
     fn card(&self, here: &Here) -> Card {
-        Card { device: self.group().device.clone(), name: self.group().name.clone(), plays: here.plays, version: VERSION, open: self.open.clone() }
+        Card {
+            contacts: self.contacts(),
+            public: Some(self.group().seed.device_lock().key().text()),
+            device: self.group().device.clone(),
+            name: self.group().name.clone(),
+            plays: here.plays,
+            version: VERSION,
+            open: self.open.clone(),
+        }
     }
 
     /// A switch requested by a peer must not invite the rest of the group to follow again.
@@ -506,7 +542,7 @@ impl Session {
             }
             OnServer::Known(replaces) => replaces,
         };
-        let copy = Copy { v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
+        let copy = Copy { contacts: self.contacts(), v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
         let (key, room) = (&self.group().key, self.room());
         let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
@@ -579,6 +615,7 @@ impl Session {
         match heard {
             Heard::Joined { room: r, members, .. } if r == room => {
                 self.on_server = OnServer::Unknown;
+                self.removing = None;
                 self.connection = random();
                 self.peers.clear();
                 self.members.clear();
@@ -603,6 +640,7 @@ impl Session {
                 Outcome { remote: vec![RemoteHeard::Left { device: card.device }], ..Outcome::default() }
             }
             Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
+            Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
                 // Replies to earlier opt-outs may arrive after more toggles. They cannot
@@ -626,13 +664,25 @@ impl Session {
                 }
                 Outcome::default()
             }
+            Heard::CopyOff { room: r } if r == room && self.removing.is_some() => {
+                // An unseen opt-out beat our handoff. Retry once with backup disabled.
+                if let Some(device) = self.removing.take() {
+                    if let Some(blob) = rotation::Rotation::seal(self.group(), &device, false) {
+                        relay.swap_copy(&room, self.key().copy_secret(), Replaces::Retire { keep: false }, blob);
+                    }
+                }
+                Outcome::default()
+            }
             Heard::CopyChanged { room: r } | Heard::CopyOff { room: r } if r == room => {
                 // Another device saved first: read its copy, and the merge saves over it.
                 self.on_server = OnServer::Unknown;
                 relay.get_copy(&room);
                 Outcome::default()
             }
-            Heard::Refused { room: r, reason, .. } if r == room => Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() },
+            Heard::Refused { room: r, reason, .. } if r == room => {
+                self.removing = None;
+                Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() }
+            }
             _ => Outcome::default(),
         }
     }
@@ -712,12 +762,16 @@ impl Session {
         }
         match said {
             Said::Challenge { .. } => unreachable!("handled above"),
-            Said::Proof { card, new, .. } | Said::Hello { card, new, .. } => {
+            Said::Proof { mut card, new, .. } | Said::Hello { mut card, new, .. } => {
+                if card.device == self.group().device || card.public.as_ref().is_some_and(|key| !self.kept.group.pin(&card.device, key)) {
+                    return out;
+                }
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 if news {
                     out.events.push(SyncEvent::NewDevice { name: card.name.clone() });
                 }
+                out.events.extend(self.learn(std::mem::take(&mut card.contacts), now_ms));
                 if card.version < READ_BY {
                     out.events.push(SyncEvent::UpdateOther { name: card.name.clone() });
                 }
@@ -746,10 +800,15 @@ impl Session {
             Said::Bye => {
                 self.peers.remove(&from);
                 if let Some(card) = self.members.remove(&from) {
+                    self.kept.group.departed.insert(card.device.clone());
+                    self.kept.group.pins.remove(&card.device);
                     self.kept.group.seen.retain(|s| s.device != card.device);
                     self.save();
                     out.remote.push(RemoteHeard::Left { device: card.device.clone() });
                     out.events.push(SyncEvent::DeviceLeft { name: card.name });
+                    if self.keeps_copy() {
+                        out.events.extend(self.put_copy(relay));
+                    }
                 }
             }
             Said::Remote { profile, message } => {
@@ -794,8 +853,11 @@ impl Session {
         self.kept.prior_off.clear();
         let hash = sha256(&blob);
         self.on_server = OnServer::Known(Replaces::Copy(hash));
-        let behind = !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
+        let behind_contacts = self.contacts().keys().any(|id| !copy.contacts.contains_key(id)) || self.group().departed.iter().any(|id| matches!(copy.contacts.get(id), Some(Some(_))));
+        let events = self.learn(copy.contacts, now_ms);
+        let behind = behind_contacts || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
+        out.events.extend(events);
         if !self.keeps_copy() {
             self.on_server = OnServer::Unknown;
             relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), Some(hash));
@@ -904,6 +966,9 @@ impl Session {
         self.kept.prior_off.clear();
         self.kept.observed_off = None;
         self.kept.group.key = GroupKey::new();
+        self.kept.group.departed.clear();
+        self.removing = None;
+        self.kept.group.pins.clear();
         self.kept.group.seen.clear();
         self.peers.clear();
         self.parts.clear();
@@ -913,6 +978,47 @@ impl Session {
         self.connect(relay);
     }
 }
+
+// Only enrolled public keys and display names travel. A missing entry is
+// unknown, while None means the device explicitly left the group.
+type Contacts = BTreeMap<String, Option<(String, String)>>;
+
+impl Session {
+    fn contacts(&self) -> Contacts {
+        let group = self.group();
+        let mut contacts: Contacts = group.departed.iter().map(|id| (id.clone(), None)).collect();
+        for seen in &group.seen {
+            if let Some(public) = group.pins.get(&seen.device) {
+                contacts.insert(seen.device.clone(), Some((seen.name.clone(), public.clone())));
+            }
+        }
+        contacts.insert(group.device.clone(), Some((group.name.clone(), group.seed.device_lock().key().text())));
+        contacts
+    }
+
+    fn learn(&mut self, contacts: Contacts, now: i64) -> Vec<SyncEvent> {
+        let group = &mut self.kept.group;
+        let mut events = vec![];
+        for (id, entry) in contacts {
+            if id == group.device || group.departed.contains(&id) {
+                continue;
+            }
+            if let Some((name, key)) = entry {
+                if group.pin(&id, &key) && !group.seen.iter().any(|s| s.device == id) {
+                    group.saw(&id, &name, now);
+                    events.push(SyncEvent::NewDevice { name });
+                }
+            } else if !self.members.values().any(|c| c.device == id) {
+                group.departed.insert(id.clone());
+                group.pins.remove(&id);
+                group.seen.retain(|d| d.device != id);
+            }
+        }
+        events
+    }
+}
+
+mod rotation;
 
 #[cfg(test)]
 mod tests;

@@ -61,6 +61,7 @@ pub struct Misrouted {
 
 #[derive(Clone)]
 enum Stored {
+    Retired(Vec<u8>),
     Copy(Vec<u8>),
     Off([u8; 32]),
 }
@@ -69,7 +70,7 @@ impl Stored {
     fn blob(&self) -> Option<Vec<u8>> {
         match self {
             Self::Copy(bytes) => Some(bytes.clone()),
-            Self::Off(_) => None,
+            Self::Off(_) | Self::Retired(_) => None,
         }
     }
 }
@@ -246,6 +247,10 @@ impl Relay for HubLink {
         if s.closed.contains_key(room) {
             return s.tell(self.link, Heard::Closed { room: room.clone() });
         }
+        if let Some((_, Stored::Retired(blob))) = s.copies.get(room).cloned() {
+            s.tell(self.link, Heard::Joined { room: room.clone(), me: Member(1), members: vec![] });
+            return s.tell(self.link, Heard::Retired { room: room.clone(), blob });
+        }
         let now = s.now_ms();
         let r = s.rooms.entry(room.clone()).or_insert(Room { kind, opened_ms: now, next_member: 0, members: Vec::new() });
         let member = Member(r.next_member);
@@ -305,6 +310,21 @@ impl Relay for HubLink {
         if stored.as_ref().is_some_and(|(set, _)| *set != secret) {
             return s.refuse(self.link, room, Asked::PutCopy, Refusal::WrongSecret);
         }
+        if matches!(stored, Some((_, Stored::Retired(_)))) {
+            return;
+        }
+        if let Replaces::Retire { keep } = replaces {
+            if keep && matches!(stored, Some((_, Stored::Off(_)))) {
+                return s.tell(self.link, Heard::CopyOff { room: room.clone() });
+            }
+            s.copies.insert(room.clone(), (secret, Stored::Retired(blob.clone())));
+            if let Some(old) = s.rooms.remove(room) {
+                for (_, peer) in old.members {
+                    s.tell(peer, Heard::Retired { room: room.clone(), blob: blob.clone() });
+                }
+            }
+            return;
+        }
         let fits = match (replaces, stored.map(|(_, copy)| copy)) {
             (Replaces::Off(_) | Replaces::Nothing, None) => true,
             (Replaces::Off(marker), Some(Stored::Off(current))) if marker == current => true,
@@ -330,6 +350,7 @@ impl Relay for HubLink {
     fn copy_off(&self, room: &RoomName, secret: [u8; 32], marker: [u8; 32], expected: Option<[u8; 32]>) {
         let Some(mut s) = self.open(room, Asked::CopyOff) else { return };
         match s.copies.get(room) {
+            Some((_, Stored::Retired(_))) => (),
             Some((set, _)) if *set != secret => s.refuse(self.link, room, Asked::CopyOff, Refusal::WrongSecret),
             entry if expected.is_some_and(|hash| !matches!(entry, Some((_, Stored::Copy(blob))) if sha256(blob) == hash)) => {
                 s.tell(self.link, Heard::CopyChanged { room: room.clone() });
@@ -482,13 +503,23 @@ impl HubSockets {
             for h in s.link.heard() {
                 let said = match h {
                     Heard::Joined { me, members, .. } => {
-                        let w = Welcome { you: me.0 as u16, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4 << 20, max_members: 20, closes_at: None, members: members.iter().map(|m| m.0 as u16).collect() };
+                        let w = Welcome {
+                            version: crate::wire::VERSION,
+                            you: me.0 as u16,
+                            max_frame: 65_536,
+                            messages_per_minute: 240,
+                            bytes_per_minute: 4 << 20,
+                            max_members: 20,
+                            closes_at: None,
+                            members: members.iter().map(|m| m.0 as u16).collect(),
+                        };
                         Ok(Down::Welcome(w))
                     }
                     Heard::Arrived { member, .. } => Ok(Down::Joined(member.0 as u16)),
                     Heard::Left { member, .. } => Ok(Down::Left(member.0 as u16)),
                     Heard::Message { from, payload, .. } => Ok(Down::Message { from: from.0 as u16, alone: false, payload }),
                     Heard::Time { ms, .. } => Ok(Down::Time { t1: s.times.pop_front().expect("asked"), t2: ms * 1000, t3: ms * 1000 }),
+                    Heard::Retired { blob, .. } => Ok(Down::Retired(blob)),
                     Heard::OffMarker { marker, .. } => Ok(Down::Off(marker)),
                     Heard::Copy { blob, .. } => Ok(Down::Kept(blob)),
                     Heard::CopyChanged { .. } => Ok(Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::Changed, retry_after_ms: 0 }),

@@ -979,12 +979,15 @@ export const W = localized({
   syncNotPaired: "This device isn’t paired with another.",
   syncMoved: "Jams and device sync have changed",
   syncMovedPair: "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.",
-  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.",
+  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.",
   syncPair: "Pair a device",
   syncReset: "Unpair this device",
   syncResetTitle: "Unpair this device?",
   syncResetText: (lost: string[]) => t("Your other devices keep their data and stop syncing with this one.") + (lost.length ? "\n\n" + tf("A lost device keeps the sign-ins it had. Change the passwords of %1$s.", lost.join(", ")) : ""),
   syncResetConfirm: "Unpair",
+  syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
+  syncRemoveNote: "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.",
+  syncRemoveFailed: "Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);

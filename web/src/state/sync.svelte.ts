@@ -26,7 +26,7 @@ export type SyncView = {
   confirm?: { name: string; profiles: number; leaves: number | null; words: string[]; asksKeepCopy: boolean };
   reason?: string;
   serverRefused?: string;
-  devices: { name: string; online: boolean; lastMs: number }[];
+  devices: { device: string; name: string; online: boolean; lastMs: number }[];
   keepsCopy: boolean;
   offers: { a: string; b: string }[];
   synced: string[];

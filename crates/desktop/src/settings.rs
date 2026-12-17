@@ -267,6 +267,7 @@ pub enum Act {
     PairDevice,
     /// Asks before Reset pairing.
     ResetPairing,
+    RemoveDevice(String),
     /// Asks for the sync server's address.
     SyncAddress,
     /// Installs the plugins synced profiles need.
@@ -285,6 +286,9 @@ fn pair_of(text: &str) -> Option<(String, String)> {
 impl Act {
     /// Parses a row name; server rows are `server:<id>`.
     pub fn of(name: &str) -> Option<Act> {
+        if let Some(id) = name.strip_prefix("sync-remove:") {
+            return Some(Act::RemoveDevice(id.into()));
+        }
         if let Some(id) = name.strip_prefix("server:") {
             return Some(Act::Server(id.to_string()));
         }
@@ -959,7 +963,15 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
     if s.paired {
         let state = words::sync_state(s.state, s.offset_s);
         devices.push(info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")));
-        devices.extend(s.devices.iter().map(|d| info(&d.name, words::last_seen(d, s.now_ms))));
+        devices.extend(s.devices.iter().map(|d| Row {
+            kind: ACTION,
+            name: format!("sync-remove:{}", d.device),
+            title: d.name.clone(),
+            detail: words::last_seen(d, s.now_ms),
+            button: words::UNPAIR.into(),
+            enabled: p.sync,
+            ..Default::default()
+        }));
     } else {
         devices.push(info(if s.not_restored { words::PAIRING_NOT_RESTORED } else { words::NOT_PAIRED }, String::new()));
     }

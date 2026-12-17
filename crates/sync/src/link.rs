@@ -75,6 +75,7 @@ const DAY_US: i64 = 24 * 60 * 60 * 1_000_000;
 const CLOUDFLARE_DAILY_LIMIT: &str = "1027";
 
 struct Room {
+    can_retire: bool,
     kind: RoomKind,
     socket: SocketId,
     state: RoomState,
@@ -188,6 +189,11 @@ impl Link {
         self.state.lock().expect("not poisoned").rooms.get(room).map(|r| r.state)
     }
 
+    /// Legacy relays still carry sync and jams. Never simulate removal on one.
+    pub(crate) fn can_retire(&self, room: &RoomName) -> bool {
+        self.state.lock().expect("not poisoned").rooms.get(room).is_some_and(|r| r.state == RoomState::Open && r.can_retire)
+    }
+
     /// The next welcome deadline or reconnect attempt; [`Link::tick`] then.
     pub fn due_at(&self) -> Option<i64> {
         let s = self.state.lock().expect("not poisoned");
@@ -266,6 +272,7 @@ impl Link {
             r.active_us = now;
             let heard = match down {
                 Down::Welcome(w) => {
+                    r.can_retire = w.version >= 3;
                     r.state = RoomState::Open;
                     r.failures = 0;
                     r.members = w.members.iter().copied().collect();
@@ -302,6 +309,7 @@ impl Link {
                     let rtt_us = rtt_us.max(0);
                     Heard::Time { room: name, ms: (t3 + rtt_us / 2) / 1000, rtt_us }
                 }
+                Down::Retired(blob) => Heard::Retired { room: name, blob },
                 Down::Off(marker) => Heard::OffMarker { room: name, marker },
                 Down::Kept(blob) => Heard::Copy { room: name, blob },
                 Down::Done(_) => return,
@@ -439,7 +447,10 @@ impl Relay for Link {
     fn join(&self, room: &RoomName, kind: RoomKind) {
         let server = self.server.clone();
         self.run(|s, now, todo| {
-            if let Some(old) = s.rooms.insert(room.clone(), Room { kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now }) {
+            if let Some(old) = s
+                .rooms
+                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now })
+            {
                 todo.push(Do::Close(old.socket));
             }
             s.connect(&server, room, now, todo);

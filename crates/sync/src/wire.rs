@@ -6,7 +6,7 @@ use crate::keys::RoomName;
 use crate::room::{Refusal, Replaces, RoomKind};
 
 /// The protocol version this nori speaks.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 /// A frame a member sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,7 @@ impl Up<'_> {
                 out.extend_from_slice(&secret[..]);
                 match replaces {
                     Replaces::Nothing => out.push(0),
+                    Replaces::Retire { keep } => out.push(if *keep { 4 } else { 3 }),
                     Replaces::Copy(hash) => {
                         out.push(1);
                         out.extend_from_slice(hash);
@@ -77,6 +78,7 @@ impl Up<'_> {
 /// The first frame of an admitted connection: who it is, the room's others and the server's limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Welcome {
+    pub version: u8,
     pub you: u16,
     pub max_frame: u32,
     pub messages_per_minute: u32,
@@ -98,6 +100,7 @@ pub enum Down {
     /// `t1` as sent, `t2` when the request arrived, `t3` when the answer left, µs.
     Time { t1: i64, t2: i64, t3: i64 },
     Kept(Option<Vec<u8>>),
+    Retired(Vec<u8>),
     Off([u8; 32]),
     /// A kept-copy swap or off went through.
     Done(Asked),
@@ -174,7 +177,8 @@ impl Down {
         let mut b = Body(body);
         let down = match tag {
             0x80 => {
-                if b.u8()? != VERSION {
+                let version = b.u8()?;
+                if !matches!(version, 2 | VERSION) {
                     return Err(Unreadable("a welcome of another version"));
                 }
                 // The kind is the one the connection asked for: a group, a meeting or a jam room.
@@ -186,7 +190,7 @@ impl Down {
                 let count = b.u16()?;
                 let members = (0..count).map(|_| b.u16()).collect::<Result<_, _>>()?;
                 b.end()?;
-                return Ok(Down::Welcome(Welcome { you, max_frame, messages_per_minute, bytes_per_minute, max_members, closes_at, members }));
+                return Ok(Down::Welcome(Welcome { version, you, max_frame, messages_per_minute, bytes_per_minute, max_members, closes_at, members }));
             }
             0x81 => Down::Joined(b.u16()?),
             0x82 => Down::Left(b.u16()?),
@@ -204,6 +208,7 @@ impl Down {
                 return match b.u8()? {
                     0 => b.end().map(|_| Down::Kept(None)),
                     1 => Ok(Down::Kept(Some(b.rest()))),
+                    3 => Ok(Down::Retired(b.rest())),
                     2 => {
                         let marker = b.take()?;
                         b.end().map(|_| Down::Off(marker))
@@ -308,7 +313,7 @@ pub fn room_url(server: &str, room: &RoomName, kind: RoomKind) -> Option<String>
         RoomKind::Meeting => "meeting",
         RoomKind::Jam => "jam",
     };
-    Some(format!("{}/room/{}?v={VERSION}&kind={kind}", url.as_str().trim_end_matches('/'), room.as_str()))
+    Some(format!("{}/room/{}?v=2&max_v={VERSION}&kind={kind}", url.as_str().trim_end_matches('/'), room.as_str()))
 }
 
 /// The server's side, for tests that stand in for it.
@@ -325,7 +330,7 @@ impl Down {
         };
         match self {
             Down::Welcome(w) => {
-                let mut out = vec![0x80, VERSION, if w.closes_at.is_some() { 2 } else { 1 }];
+                let mut out = vec![0x80, w.version, if w.closes_at.is_some() { 2 } else { 1 }];
                 out.extend_from_slice(&w.you.to_be_bytes());
                 out.extend_from_slice(&w.max_frame.to_be_bytes());
                 out.extend_from_slice(&w.messages_per_minute.to_be_bytes());
@@ -341,6 +346,7 @@ impl Down {
             Down::Message { from, alone, payload } => [&[0x83][..], &from.to_be_bytes(), &[*alone as u8], payload].concat(),
             Down::Time { t1, t2, t3 } => [&[0x84][..], &t1.to_be_bytes(), &t2.to_be_bytes(), &t3.to_be_bytes()].concat(),
             Down::Off(marker) => [&[0x85, 2][..], marker].concat(),
+            Down::Retired(blob) => [&[0x85, 3][..], blob].concat(),
             Down::Kept(None) => vec![0x85, 0],
             Down::Kept(Some(blob)) => [&[0x85, 1][..], blob].concat(),
             Down::Done(asked) => vec![0x86, tag_of(asked)],
@@ -368,6 +374,7 @@ pub(crate) fn read_up(frame: &[u8]) -> Up<'_> {
         0x07 => {
             let secret = body[..32].try_into().expect("a secret");
             match body[32] {
+                tag @ (3 | 4) => Up::KeptSwap(secret, Replaces::Retire { keep: tag == 4 }, &body[33..]),
                 0 => Up::KeptSwap(secret, Replaces::Nothing, &body[33..]),
                 1 => Up::KeptSwap(secret, Replaces::Copy(body[33..65].try_into().expect("a hash")), &body[65..]),
                 _ => Up::KeptSwap(secret, Replaces::Off(body[33..65].try_into().expect("a marker")), &body[65..]),
@@ -407,7 +414,7 @@ mod tests {
     #[test]
     fn what_the_server_sends_reads_from_these_bytes() {
         let welcome = [
-            &[0x80, 2, 2, 0x00, 0x05][..],
+            &[0x80, 3, 2, 0x00, 0x05][..],
             &65_536u32.to_be_bytes(),
             &240u32.to_be_bytes(),
             &4_194_304u32.to_be_bytes(),
@@ -417,7 +424,10 @@ mod tests {
         ]
         .concat();
         let cases: [(Vec<u8>, Down); 10] = [
-            (welcome, Down::Welcome(Welcome { you: 5, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4_194_304, max_members: 2, closes_at: Some(1_700_000_000_000_000), members: vec![1, 3] })),
+            (
+                welcome,
+                Down::Welcome(Welcome { version: VERSION, you: 5, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4_194_304, max_members: 2, closes_at: Some(1_700_000_000_000_000), members: vec![1, 3] }),
+            ),
             (vec![0x81, 0x00, 0x07], Down::Joined(7)),
             (vec![0x82, 0xff, 0xff], Down::Left(65_535)),
             (vec![0x83, 0x00, 0x02, 0x01, b'o', b'k'], Down::Message { from: 2, alone: true, payload: b"ok".to_vec() }),
@@ -432,7 +442,7 @@ mod tests {
             assert_eq!(Down::decode(&bytes), Ok(down.clone()), "{bytes:02x?}");
             assert_eq!(down.encode(), bytes, "the tests' server says it so");
         }
-        let group = [&[0x80, 2, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
+        let group = [&[0x80, 3, 1, 0, 1][..], &[0; 4 * 3 + 2], &0i64.to_be_bytes(), &[0, 0]].concat();
         assert!(matches!(Down::decode(&group), Ok(Down::Welcome(Welcome { closes_at: None, .. }))), "no closing time but a meeting room's");
     }
 
@@ -446,9 +456,9 @@ mod tests {
             (vec![0x83, 0x00, 0x01, 0x02], "to an unknown someone"),
             (vec![0x85, 0x00, b'x'], "nothing kept, with a blob"),
             (vec![0x86, 0x09], "done for an unknown request"),
-            ([&[0x80, 2, 4][..], &[0; 22]].concat(), "a welcome to an unknown kind of room"),
+            ([&[0x80, 3, 4][..], &[0; 22]].concat(), "a welcome to an unknown kind of room"),
             (vec![0x87, 0x01, 0x0f, 0x00, 0, 0, 0, 0], "an unknown refusal code"),
-            ([&[0x80, 3, 1][..], &[0; 22]].concat(), "a welcome of version 3"),
+            ([&[0x80, 4, 1][..], &[0; 22]].concat(), "a welcome of version 4"),
         ] {
             assert!(Down::decode(&bytes).is_err(), "{why}");
         }
@@ -478,14 +488,14 @@ mod tests {
     fn a_room_s_address_follows_the_server_s() {
         let room = RoomName::parse(&"A".repeat(43)).unwrap();
         let a = "A".repeat(43);
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&kind=group"));
-        assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=2&kind=meeting"));
-        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&kind=jam"));
-        assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=2&kind=group"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Group).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&max_v=3&kind=group"));
+        assert_eq!(room_url("http://127.0.0.1:8080/", &room, RoomKind::Meeting).unwrap(), format!("ws://127.0.0.1:8080/room/{a}?v=2&max_v=3&kind=meeting"));
+        assert_eq!(room_url("https://sync.norifm.com", &room, RoomKind::Jam).unwrap(), format!("wss://sync.norifm.com/room/{a}?v=2&max_v=3&kind=jam"));
+        assert_eq!(room_url("https://example.com/nori/sync", &room, RoomKind::Group).unwrap(), format!("wss://example.com/nori/sync/room/{a}?v=2&max_v=3&kind=group"));
         for invalid in ["https://", "https:///path", "https://user:pass@example.org", "https://relay.example:invalid", "https://relay.example/path?x=1", "https://relay.example/#key", "https://relay.example/\\other", "https://relay.example/\r\nheader", "http://public.example"] {
             assert_eq!(room_url(invalid, &room, RoomKind::Group), None, "{invalid:?}");
         }
-        assert_eq!(room_url("http://[::1]:8080/nori/", &room, RoomKind::Group).unwrap(), format!("ws://[::1]:8080/nori/room/{a}?v=2&kind=group"));
+        assert_eq!(room_url("http://[::1]:8080/nori/", &room, RoomKind::Group).unwrap(), format!("ws://[::1]:8080/nori/room/{a}?v=2&max_v=3&kind=group"));
         assert_eq!(room_url("ftp://example.com", &room, RoomKind::Group), None);
     }
 }

@@ -3102,11 +3102,16 @@
     "f  Ask me first: {value}": "f  Najpierw zapytaj mnie: {value}",
     "Jams and device sync have changed": "Zmiany w Jamach i synchronizacji urządzeń",
     "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.": "Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „Twoje urządzenia”.",
-    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 2 protokołu.",
     "Pair or unpair a device, sync profiles": "Parowanie i odłączanie urządzeń, synchronizacja profili",
     "Unpair this device": "Odłącz to urządzenie",
     "Unpair this device?": "Odłączyć to urządzenie?",
     "This library can’t share audio with Jam guests.": "Ta biblioteka nie może udostępniać dźwięku gościom jamu.",
-    "Unpair": "Odłącz"
+    "Unpair": "Odłącz",
+    "Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.": "Nie udało się odłączyć urządzenia. Połącz się z serwerem synchronizacji w wersji 3, otwórz najnowszą wersję nori na pozostałych urządzeniach i spróbuj ponownie.",
+    "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.": "Urządzenie przestanie się synchronizować i sterować odtwarzaniem. Zachowa muzykę i zapisane dane logowania. Jeśli urządzenie zaginęło, zmień hasła do serwerów muzyki.",
+    "Unpair %1$s?": "Odłączyć urządzenie %1$s?",
+    "Unpair %@?": "Odłączyć urządzenie %@?",
+    "Unpair {name}?": "Odłączyć urządzenie {name}?",
+    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 3 protokołu."
   }
 }

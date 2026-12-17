@@ -2,6 +2,8 @@
 //! the kept copy's choice. It lives in the app database beside the saved profiles, whose sign-ins it
 //! guards as well as they are guarded (the app's own storage on each platform), and never in a backup.
 
+use std::collections::BTreeMap;
+
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +64,14 @@ mod key_text {
 pub(crate) struct Group {
     #[serde(with = "key_text")]
     pub key: GroupKey,
+    /// Private to this installation. Never included in a welcome, profile or kept copy.
+    #[serde(default = "GroupKey::new", with = "key_text")]
+    pub seed: GroupKey,
+    #[serde(default)]
+    pub pins: BTreeMap<String, String>,
+    /// Device IDs are single-use. A stale copy must not restore somebody who left.
+    #[serde(default)]
+    pub departed: std::collections::BTreeSet<String>,
     /// The sync server every device of the group uses.
     pub server: String,
     /// This device's id in the group, and its name.
@@ -72,6 +82,27 @@ pub(crate) struct Group {
 }
 
 impl Group {
+    pub(crate) fn roster(&self) -> BTreeMap<String, String> {
+        let mut keys = self.pins.clone();
+        keys.insert(self.device.clone(), self.seed.device_lock().key().text());
+        keys
+    }
+
+    /// Older installations publish a device key on their first authenticated hello after upgrading.
+    pub(crate) fn pin(&mut self, device: &str, public: &str) -> bool {
+        if self.departed.contains(device) {
+            return false;
+        }
+        if let Some(pinned) = self.pins.get(device) {
+            return pinned == public;
+        }
+        if crate::keys::LockKey::from_text(public).is_none() || self.pins.values().any(|key| key == public) || public == self.seed.device_lock().key().text() || device == self.device {
+            return false;
+        }
+        self.pins.insert(device.to_owned(), public.to_owned());
+        true
+    }
+
     /// `device` was seen now as `name`.
     pub(crate) fn saw(&mut self, device: &str, name: &str, now_ms: i64) {
         match self.seen.iter_mut().find(|s| s.device == device) {

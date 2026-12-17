@@ -81,6 +81,11 @@ pub enum Heard {
     Time { room: RoomName, ms: i64, rtt_us: i64 },
     /// The kept copy of `room`; None when it has none.
     Copy { room: RoomName, blob: Option<Vec<u8>> },
+    /// The relay sealed this room. The handoff goes to all members, including the sender.
+    Retired {
+        room: RoomName,
+        blob: Vec<u8>,
+    },
     /// An opt-out, identified so only an explicit re-enable can replace it.
     OffMarker { room: RoomName, marker: [u8; 32] },
     /// A save of `room`'s kept copy named another copy than the one stored: read it again and merge.
@@ -109,6 +114,8 @@ pub trait Relay {
 /// What a save of the kept copy replaces on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replaces {
+    /// Replace the room with a handoff. A stored opt-out blocks a handoff with backup enabled.
+    Retire { keep: bool },
     /// Nothing is stored, and the copy was not turned off.
     Nothing,
     /// The copy with this SHA-256.

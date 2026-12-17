@@ -6346,6 +6346,11 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     assert!(a.cmds.ends_with(&[Cmd::Sync(SyncCmd::Cancel), Cmd::Sync(SyncCmd::Look(false))]), "closing stops the pairing and the looking");
 
     a.sync_shown(grouped());
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == "iPod"));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm {title,cmd,..}) if title=="Unpair iPod?" && **cmd==Cmd::Sync(SyncCmd::RemoveDevice("ipod".into()))));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
     select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::RESET_PAIRING));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::AskReset)), "asked first, with what it does");

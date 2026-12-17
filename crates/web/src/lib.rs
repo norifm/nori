@@ -277,6 +277,10 @@ impl Nori {
         self.sync.pair_cancel();
     }
 
+    pub fn sync_remove_device(&self, device: String) -> bool {
+        self.sync.remove_device(device)
+    }
+
     /// Reset pairing: this browser leaves its group for one of its own.
     pub fn sync_reset(&self) {
         self.sync.reset();

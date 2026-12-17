@@ -268,7 +268,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
+    let older = Card { contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -626,4 +626,107 @@ fn a_relay_cannot_reintroduce_a_departed_device_with_its_recorded_proof() {
         assert!(deliver(&mut pixel, h).remote.is_empty());
     }
     assert!(!pixel.session().devices()[0].online, "a reused member number needs a fresh proof");
+}
+
+#[test]
+fn the_newest_device_can_remove_the_founder_while_both_other_devices_are_offline() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let dir = nori_testdir::TempDir::new("remove-offline");
+    for d in [&mut mac, &mut ipad, &mut pixel] {
+        d.store.open(dir.path().join(d.name).to_str().unwrap()).unwrap();
+        d.session().save();
+    }
+    let lost = pixel.session().group().device.clone();
+    let old = pixel.session().key().clone();
+    pixel.link.drop_connection();
+    mac.link.drop_connection();
+    settle(&mut [&mut ipad], NOW);
+    assert!(ipad.act(|s, l| s.remove_device(l, &lost)));
+    assert_eq!(ipad.session().devices().len(), 2, "wait for a committed handoff");
+    // Even the sender can lose the acknowledgment and restart.
+    ipad.link.drop_connection();
+    ipad.link.heard();
+    for d in [&mut mac, &mut ipad, &mut pixel] {
+        d.session = Session::open(d.store.clone());
+        d.act(|s, l| s.connect(l));
+    }
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 1);
+    assert!(hub.copy(&old.room()).is_none());
+    assert_ne!(&old, ipad.session().key());
+    assert_eq!(mac.session().key(), ipad.session().key());
+    assert_ne!(mac.session().key(), pixel.session().key());
+    assert!(pixel.session().devices().is_empty());
+    assert_eq!(mac.session().devices().len(), 1);
+    assert_eq!(ipad.session().devices().len(), 1);
+    ipad.edit(NOW + 2, |s| s[0].name = "New".into());
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 2);
+    assert_eq!(mac.names(), ["New"]);
+    assert_eq!(pixel.names(), ["Home"]);
+    let ipad_id = ipad.session().group().device.clone();
+    assert!(mac.act(|s, l| s.remove_device(l, &ipad_id)));
+    settle(&mut [&mut mac, &mut ipad], NOW + 3);
+    assert!(mac.session().devices().is_empty());
+    assert!(ipad.session().devices().is_empty());
+    assert_ne!(mac.session().key(), ipad.session().key());
+}
+
+#[test]
+fn removal_rejects_unknown_targets_and_preserves_unupgraded_survivors() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mac) = two(&hub);
+    let target = mac.session().group().device.clone();
+    pixel.act(|s, l| {
+        assert!(!s.remove_device(l, "unknown"));
+        assert!(!s.remove_device(l, &s.group().device.clone()));
+        s.kept.group.saw("legacy", "Old phone", NOW);
+        assert!(!s.remove_device(l, &target));
+        assert!(s.remove_device(l, "legacy"));
+    });
+}
+
+#[test]
+fn remove_preserves_a_device_paired_while_the_sender_was_away() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    pixel.link.drop_connection();
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut mac, &mut ipad], NOW);
+    mac.link.drop_connection();
+    ipad.link.drop_connection();
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 1);
+    assert_eq!(pixel.session().devices().len(), 2);
+    let lost = mac.session().group().device.clone();
+    assert!(pixel.act(|s, l| s.remove_device(l, &lost)));
+    settle(&mut [&mut pixel], NOW + 2);
+    ipad.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut ipad], NOW + 3);
+    assert_eq!(ipad.session().key(), pixel.session().key());
+    assert_eq!(ipad.session().devices().len(), 1);
+    assert!(ipad.session().keeps_copy());
+}
+
+#[test]
+fn removal_honors_an_opt_out_that_reached_the_relay_first() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let target = mac.session().group().device.clone();
+    let old = mac.session().room();
+    mac.act(|s, l| s.keep_copy(l, false));
+    assert!(pixel.session().keeps_copy(), "the opt-out has not reached this device");
+    pixel.act(|s, l| {
+        assert!(s.remove_device(l, &target));
+        assert!(!s.remove_device(l, &target), "a second tap cannot start another handoff");
+    });
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    assert_ne!(old, pixel.session().room());
+    assert!(!pixel.session().keeps_copy());
+    assert!(hub.copy(&old).is_none());
+    assert!(hub.copy(&pixel.session().room()).is_none());
+    assert!(pixel.session().devices().is_empty());
 }

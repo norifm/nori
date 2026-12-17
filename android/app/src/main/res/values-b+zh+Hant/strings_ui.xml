@@ -1157,12 +1157,15 @@
     <string name="sync_not_paired">本裝置尚未與其他裝置配對。</string>
     <string name="sync_moved">Jam 和裝置同步有變更</string>
     <string name="sync_moved_pair">請更新每台裝置上的 nori。加入 Jam 請使用新連結。若要控制其他裝置上的播放，請在「你的裝置」中用配對碼配對。</string>
-    <string name="sync_moved_group">裝置仍保持配對。請更新每台裝置上的 nori。如果你自行架設同步伺服器，請將它更新至支援 v2 通訊協定的版本。</string>
+    <string name="sync_moved_group">裝置仍保持配對。請更新每台裝置上的 nori。如果你自行架設同步伺服器，請將它更新至支援 v3 通訊協定的版本。</string>
     <string name="sync_pair">配對裝置</string>
     <string name="sync_reset">取消配對此裝置</string>
     <string name="sync_reset_title">取消配對此裝置？</string>
     <string name="sync_reset_text">你的其他裝置將保留資料並停止與本裝置同步。</string>
     <string name="sync_reset_lost">丟失的裝置仍保留登入資訊。請更改 %1$s 的密碼。</string>
+    <string name="sync_remove_title">要取消與 %1$s 的配對嗎？</string>
+    <string name="sync_remove_note">這台裝置將停止同步，也無法再控制播放。裝置上的音樂和登入資訊會保留。如果裝置已遺失，請更改音樂伺服器的密碼。</string>
+    <string name="sync_remove_failed">無法取消配對。請連線到 v3 同步伺服器，在要保留的裝置上開啟最新版 nori，然後再試一次。</string>
     <string name="sync_reset_confirm">取消配對</string>
     <string name="sync_online">線上</string>
     <string name="sync_seen">上次在線：%1$s</string>

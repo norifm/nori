@@ -41,6 +41,7 @@ import dev.nori.music.app.vm.settingKey
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.sync.Came
 import dev.nori.music.ffi.sync.Confirmation
+import dev.nori.music.ffi.sync.Seen
 import kotlinx.coroutines.launch
 
 /**
@@ -59,12 +60,35 @@ fun YourDevices(settings: SettingsViewModel) {
         Text(say.syncNotPaired, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
     } else {
+        val scope = rememberCoroutineScope()
+        var removing by remember { mutableStateOf<Seen?>(null) }
+        var failed by remember { mutableStateOf(false) }
         GroupLabel(say.syncSectionDevices)
         GroupCard(Modifier.testTag("your-devices")) {
             GroupRow(vm.name, subtitle = say.syncThisDevice, icon = Iconoir.SmartphoneDevice)
             val now = remember(v.devices) { System.currentTimeMillis() }
-            v.devices.forEachIndexed { index, d -> GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = Iconoir.Computer, divider = v.on || index < v.devices.lastIndex) }
+            v.devices.forEachIndexed { index, d ->
+                GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = Iconoir.Computer, divider = v.on || index < v.devices.lastIndex) {
+                    if (v.on) TextAction(say.syncResetConfirm, { removing = d }, Modifier.testTag("unpair-${d.device}"))
+                }
+            }
             if (v.on) GroupRow(say.syncPair, { nav.go("pair-device") }, Modifier.testTag("pair-device"), icon = Iconoir.Plus, divider = false)
+        }
+        NoriDialog(removing, { removing = null }) { d ->
+            AlertCard(
+                title = { Text(say.syncRemoveTitle(d.name)) },
+                text = { Text(say.syncRemoveNote) },
+                confirmButton = {
+                    TextAction(say.syncResetConfirm, {
+                        removing = null
+                        scope.launch { failed = !vm.removeDevice(d.device) }
+                    }, Modifier.testTag("unpair-confirm"), destructive = true)
+                },
+                dismissButton = { TextAction(say.cancel, { removing = null }) },
+            )
+        }
+        NoriDialog(if (failed) say.syncRemoveFailed else null, { failed = false }) { message ->
+            AlertCard(title = { Text(say.syncResetConfirm) }, text = { Text(message) }, confirmButton = { TextAction(say.done, { failed = false }) })
         }
     }
     if (v.paired && v.devices.isNotEmpty()) {

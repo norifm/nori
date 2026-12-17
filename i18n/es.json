@@ -2998,11 +2998,16 @@
     "f  Ask me first: {value}": "f  Preguntarme antes: {value}",
     "Jams and device sync have changed": "Cambios en Jam y la sincronización",
     "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.": "Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.",
-    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.": "Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v2.",
     "Pair or unpair a device, sync profiles": "Vincular o desvincular un dispositivo, sincronizar perfiles",
     "Unpair this device": "Desvincular este dispositivo",
     "Unpair this device?": "¿Desvincular este dispositivo?",
     "This library can’t share audio with Jam guests.": "Esta biblioteca no puede compartir audio con los invitados de la Jam.",
-    "Unpair": "Desvincular"
+    "Unpair": "Desvincular",
+    "Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.": "No se pudo desvincular. Conéctate a un servidor de sincronización v3, abre la última versión de nori en los dispositivos que quieras conservar y vuelve a intentarlo.",
+    "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.": "Dejará de sincronizarse y de controlar la reproducción. Conservará su música y las sesiones iniciadas. Si perdiste el dispositivo, cambia las contraseñas de tus servidores de música.",
+    "Unpair %1$s?": "¿Desvincular %1$s?",
+    "Unpair %@?": "¿Desvincular %@?",
+    "Unpair {name}?": "¿Desvincular {name}?",
+    "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3."
   }
 }

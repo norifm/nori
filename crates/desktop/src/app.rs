@@ -2931,6 +2931,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         _ if name == crate::settings::GROUPING_NAME => a.profiles_grouped(&text),
         _ if name == crate::settings::EMPTYING_GROUP => a.group_emptied(),
         _ if name.starts_with(crate::settings::REMOVE_PROFILE) => a.remove_profile(&name[crate::settings::REMOVE_PROFILE.len()..]),
+        _ if name.starts_with("sync-unpair:") => {
+            if !a.sync.remove_device(name["sync-unpair:".len()..].to_string()) {
+                a.say(words::unpair_failed(), true);
+            }
+            a.settings_shown();
+        }
         _ if name == crate::settings::RESET_CONFIRMED => {
             a.sync.reset();
             a.settings_shown();
@@ -10359,6 +10365,12 @@ impl App {
             }
             Some(Act::YourDevices) => self.devices_page(true),
             Some(Act::PairDevice) => self.pair_open(),
+            Some(Act::RemoveDevice(id)) => {
+                let Some(device) = self.sync.devices().into_iter().find(|d| d.device == id) else {
+                    return;
+                };
+                self.ask_sheet(&words::unpair_device(&device.name), words::unpair_note(), &format!("sync-unpair:{id}"), words::UNPAIR, None, false);
+            }
             Some(Act::ResetPairing) => {
                 let Some(notice) = self.sync.reset_notice() else { return };
                 let prefs = self.root.app.settings.current().unwrap_or_default();
@@ -17372,7 +17384,8 @@ pub(crate) mod tests {
         ui.global::<crate::YourDevices>().set_open(true);
         ui.global::<crate::YourDevices>().set_title(words::YOUR_DEVICES.into());
         let prefs = StoredPrefs { sync: true, ..Default::default() };
-        let sync = crate::settings::SyncFacts { paired: true, name: "Desk".into(), needed: vec![("YouTube Music".into(), false), ("SoundCloud".into(), false)], ..Default::default() };
+        let device = nori_core::sync::Seen { device: "stable-id".into(), name: "Phone".into(), online: false, last_ms: 0 };
+        let sync = crate::settings::SyncFacts { paired: true, name: "Desk".into(), devices: vec![device], needed: vec![("YouTube Music".into(), false), ("SoundCloud".into(), false)], ..Default::default() };
         ui.set_settings(crate::settings::your_devices_rows(&prefs, &crate::settings::Facts { sync, ..Default::default() }, today));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let h = asked.clone();
@@ -17384,6 +17397,9 @@ pub(crate) mod tests {
         shot(&ui, "your-devices-install-day");
         dress(ThemeMode::Dark).paint(&ui);
         shot(&ui, "your-devices-install-night");
+        click(&ui, "Unpair");
+        assert_eq!(*asked.borrow(), ["sync-remove:stable-id"]);
+        asked.borrow_mut().clear();
         click(&ui, "Install");
         assert_eq!(*asked.borrow(), ["sync-install"], "one Install for them all");
     }

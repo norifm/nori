@@ -24,6 +24,12 @@
     const { signedIn } = JSON.parse(n) as { others: number; signedIn: string[] };
     if (await ui.confirm(W.syncResetTitle, W.syncResetText(signedIn), W.syncResetConfirm)) await sync.act("sync_reset");
   }
+
+  async function unpair(device: string, name: string) {
+    if (!(await ui.confirm(W.syncRemoveTitle(name), W.syncRemoveNote, W.syncResetConfirm))) return;
+    if (!(await ask<boolean>("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
+    await sync.read();
+  }
 </script>
 
 <Page title={W.yourDevices} back narrow ready={!!v}>
@@ -43,8 +49,10 @@
       <div class="group-label">{W.syncSectionDevices}</div>
       <div class="group" id="your-devices">
         <div class="group-row"><Icon name="computer" /><span class="words"><span>{W.syncThisDevice}</span><span class="sub">{W.syncState(v.state, v.refused, v.retryMs)}</span></span></div>
-        {#each v.devices as d}
-          <div class="group-row"><Icon name="smartphone-device" /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span></div>
+        {#each v.devices as d (d.device)}
+          <div class="group-row"><Icon name="smartphone-device" /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>
+            <button class="text-action" disabled={!v.on} aria-label={W.syncRemoveTitle(d.name)} onclick={() => void unpair(d.device, d.name)}>{W.syncResetConfirm}</button>
+          </div>
         {/each}
         <button class="group-row" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" /><span class="words">{W.syncPair}</span></button>
       </div>

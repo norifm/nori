@@ -302,6 +302,7 @@ def main():
             d.quit()
         server.stop()
         check_both_ways(cli, server_binary, work, devices)
+        check_removal(cli, server_binary, work, devices)
         if web:
             check_web(cli, server_binary, work, web, shots)
         if not fixture_up():
@@ -343,6 +344,40 @@ def check_both_ways(cli, server_binary, work, devices):
         check("after Reset pairing the second is alone", second.until("alone", 20, "devices", r"^devices $"))
         check("the second takes the first's code", pair(second, first))
         check("and both list each other", first.until("the second", 20, "devices", r"Second:online") and second.until("the first", 20, "devices", r"First:online"))
+    finally:
+        server.stop()
+
+
+def check_removal(cli, server_binary, work, devices):
+    """The last device to join removes an offline founder. Restart the relay before either peer returns."""
+    server = Server(server_binary, free_port(), work / "remove-server", members=4)
+    server.start()
+    try:
+        def start(name):
+            device = Device(cli, work / ("remove-" + name), name)
+            devices.append(device)
+            device.ask(f"server http://127.0.0.1:{server.port}")
+            return device
+        first, second, third = map(start, ("First", "Second", "Third"))
+        first.ask("add Home http://music.example admin secret")
+        if not (pair(first, second) and pair(second, third)):
+            check("three devices pair for remote removal", False)
+            return
+        target = third.until("the founder ID", 20, "device-ids", r'([a-zA-Z0-9_-]+) "First"')
+        check("the newest device knows the founder", target)
+        if not target:
+            return
+        first.quit()
+        second.quit()
+        check("remove an offline device", third.ask(f"unpair {target[1]}") == "unpair true")
+        check("only the chosen device disappears", third.until("retirement", 20, "devices", "^devices Second:offline$"))
+        server.stop()
+        server.start()
+        first, second = start("First"), start("Second")
+        check("after restart the removed device is alone", first.until("isolated", 20, "devices", "^devices $"))
+        check("the other offline device rejoins", third.until("rejoined", 30, "devices", "^devices Second:online$"))
+        third.ask("rename Home Private")
+        check("only the remaining device gets the change", second.until("rename", 20, "profiles", "^profiles Private$") and first.ask("profiles") == "profiles Home")
     finally:
         server.stop()
 

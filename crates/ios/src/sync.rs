@@ -115,7 +115,7 @@ fn state(sync: &Syncing) -> String {
         SyncState::Stopped { refused } => ("Stopped".into(), Some(format!("{refused:?}")), None),
         other => (format!("{other:?}"), None, None),
     };
-    let devices: Vec<_> = sync.devices().iter().map(|d| json!({ "name": d.name, "online": d.online, "lastMs": d.last_ms })).collect();
+    let devices: Vec<_> = sync.devices().iter().map(|d| json!({ "device":d.device,"name": d.name, "online": d.online, "lastMs": d.last_ms })).collect();
     let nearby: Vec<_> = sync.nearby().iter().map(|d| json!({ "name": d.name, "link": d.link })).collect();
     let jams: Vec<_> = sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect();
     let prefs = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default();
@@ -154,7 +154,7 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
     })
 }
 
-/// Where sync stands, as JSON: `{ state, refused, retryMs, devices: [{ name, online, lastMs }], nearby,
+/// Where sync stands, as JSON: `{ state, refused, retryMs, devices: [{ device, name, online, lastMs }], nearby,
 /// pairing, paired, on, server, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
 /// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
@@ -383,6 +383,13 @@ pub extern "C" fn nori_ios_sync_cancel() {
             s.pair_cancel();
         }
     })
+}
+
+/// # Safety
+/// `id` is NUL-terminated UTF-8, or `NULL`.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_remove_device(id: *const c_char) -> i32 {
+    nori_core::door::door(|| i32::from(SYNC.get().is_some_and(|s| s.remove_device(c_text(id)))))
 }
 
 /// Reset pairing: this iPod leaves its group for one of its own.

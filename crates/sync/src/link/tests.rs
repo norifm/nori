@@ -46,7 +46,7 @@ fn link() -> (Link, Arc<Recorded>) {
 }
 
 fn welcome(you: u16, members: Vec<u16>) -> Vec<u8> {
-    Down::Welcome(Welcome { you, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4 << 20, max_members: 20, closes_at: None, members }).encode()
+    Down::Welcome(Welcome { version: crate::wire::VERSION, you, max_frame: 65_536, messages_per_minute: 240, bytes_per_minute: 4 << 20, max_members: 20, closes_at: None, members }).encode()
 }
 
 fn room() -> RoomName {
@@ -66,7 +66,7 @@ fn a_room_is_a_socket_of_its_own_and_what_is_sent_before_its_welcome_waits_for_i
     link.send(&room, To::Everyone, b"hello".to_vec());
     link.get_copy(&room);
     let asked = sockets.take();
-    assert_eq!(asked, [Asked::Open(0, format!("wss://sync.example/room/{}?v=2&kind=group", room.as_str()))], "nothing sent before the welcome");
+    assert_eq!(asked, [Asked::Open(0, format!("wss://sync.example/room/{}?v=2&max_v=3&kind=group", room.as_str()))], "nothing sent before the welcome");
     link.frame(0, &welcome(4, vec![2]));
     assert_eq!(link.heard(), [Heard::Joined { room: room.clone(), me: Member(4), members: vec![Member(2)] }]);
     assert_eq!(sockets.take(), [Asked::Send(0, Up::SendAll(b"hello").encode()), Asked::Send(0, Up::KeptGet.encode())]);
@@ -284,4 +284,19 @@ fn reconnect_does_not_dispatch_commands_from_a_previous_session() {
     link.send(&room, To::Member(Member(2)), b"also old".to_vec());
     link.frame(next, &welcome(1, vec![2]));
     assert!(sockets.take().is_empty(), "a member number can now mean a different device");
+}
+
+#[test]
+fn legacy_relays_still_sync_but_cannot_commit_a_removal() {
+    let (link, _sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    let mut legacy = welcome(1, vec![]);
+    legacy[1] = 2;
+    link.frame(0, &legacy);
+    assert_eq!(link.room(&room), Some(RoomState::Open));
+    assert!(!link.can_retire(&room));
+    link.join(&room, RoomKind::Group);
+    link.frame(1, &welcome(1, vec![]));
+    assert!(link.can_retire(&room));
 }

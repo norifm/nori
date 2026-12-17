@@ -142,8 +142,8 @@ try {
   const words = await page.$eval("#pair-words", (e) => e.textContent.replace(/\s+/g, " ").trim());
   await shot("pair-confirm-night");
   await page.click("#pair-confirm");
-  const join = await laptop.until("pairing", /^pairing Join (\S+ \S+ \S+) /);
-  check(join && join[1] === words, "the terminal is asked to join, with the words the browser shows");
+  const joining = await laptop.until("pairing", /^pairing Join (\S+ \S+ \S+) /);
+  check(joining && joining[1] === words, "the terminal is asked to join, with the words the browser shows");
   check(await until(() => document.querySelector("#pair-waiting")), "the browser waits for the terminal's yes");
   await laptop.ask("join");
   check(await laptop.until("pairing", /^pairing Paired/), "the terminal pairs into the browser's group");
@@ -159,6 +159,23 @@ try {
   await page.click("#confirm-other");
   check(await until(() => !document.querySelector("#sync-profile input").checked), "keeping it there turns it off here");
   check(await desk.until("profiles", /^profiles Home$/), "the terminal keeps it");
+
+  // Remove only Laptop, keeping Desk paired. Closing the prompt must do nothing.
+  await page.evaluate(() => (location.hash = "#/devices"));
+  const laptopButton = () => [...document.querySelectorAll("#your-devices .group-row")].find((r) => r.textContent.includes("Laptop"))?.querySelector("button");
+  check(await until(laptopButton), "the laptop has its own unpair action");
+  await (await page.evaluateHandle(laptopButton)).click();
+  check(await until(() => document.querySelector("#confirm h2")?.textContent.includes("Laptop")), "the prompt names the selected laptop");
+  await shot("unpair-laptop");
+  await page.click("#confirm button:first-child");
+  check((await sync()).devices.length === 2, "cancel keeps both devices paired");
+  await (await page.evaluateHandle(laptopButton)).click();
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
+  check(await until(() => document.querySelectorAll("#your-devices .group-row .text-action").length === 1), "only the selected device disappears");
+  check(await desk.until("devices", /^devices Browser:online$/), "the remaining terminal reconnects to the browser");
+  check(await laptop.until("devices", /^devices\s*$/), "the removed terminal is alone");
+  await shot("unpaired-laptop");
 
   // Reset pairing leaves the group: the terminals stop seeing the browser.
   await page.evaluate(() => (location.hash = "#/devices"));

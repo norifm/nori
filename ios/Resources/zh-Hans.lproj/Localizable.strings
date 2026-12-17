@@ -158,6 +158,7 @@
 "Could not set up the local jam connection." = "无法建立本地 Jam 连接。";
 "Could not sync the playlist" = "无法同步歌单";
 "Couldn’t open the browser. Copy the link to open it yourself." = "无法打开浏览器。请复制链接自行打开。";
+"Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again." = "无法取消配对。请连接 v3 同步服务器，在要保留的设备上打开最新版 nori，然后重试。";
 "Create" = "创建";
 "Create playlist" = "创建歌单";
 "Created %@" = "已创建 %@";
@@ -262,6 +263,7 @@
 "Include remote songs" = "包括远程歌曲";
 "Instant mix" = "即时合辑";
 "Invite link" = "邀请链接";
+"It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords." = "这台设备将停止同步，也无法再控制播放。设备上的音乐和登录信息会保留。如果设备已丢失，请更改音乐服务器的密码。";
 "Its downloads stay on this iPod until you add it again." = "其下载会保留在此 iPod 上，直到你再次添加。";
 "Its link no longer shows this playlist" = "其链接已不再显示此歌单";
 "Its password" = "证书密码";
@@ -661,6 +663,7 @@
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";
 "Unpair" = "取消配对";
+"Unpair %@?" = "要取消与 %@ 的配对吗？";
 "Unpair this device" = "取消配对此设备";
 "Unpair this device?" = "取消配对此设备？";
 "Up next" = "即将播放";
@@ -701,7 +704,7 @@
 "You left the jam" = "你已离开 Jam";
 "You're offline" = "你已离线";
 "Your devices" = "你的设备";
-"Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2." = "设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v2 协议的版本。";
+"Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3." = "设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v3 协议的版本。";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一种货币";
 "Your other devices can keep it, or remove it too." = "其他设备可以保留此档案，也可以一起移除。";
 "Your other devices keep their data and stop syncing with this one." = "你的其他设备将保留数据并停止与本设备同步。";

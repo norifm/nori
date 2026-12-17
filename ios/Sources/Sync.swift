@@ -128,7 +128,10 @@ final class YourDevicesPage: CardsPage {
             var rows: [UIView] = [GroupRow(Say.thisIPod, subtitle: v.state, icon: Glyph.device(0, 20))]
             rows += v.devices.map { d in
                 GroupRow(d["name"] as? String ?? "", subtitle: Say.syncSeen((d["lastMs"] as? NSNumber)?.int64Value ?? 0, online: d["online"] as? Bool ?? false, now: now),
-                         icon: Glyph.device(1, 20))
+                         value: Say.syncResetConfirm, icon: Glyph.device(1, 20)) { [weak self] in
+                    guard let id = d["device"] as? String, let name = d["name"] as? String else { return }
+                    self?.unpair(id, name: name)
+                }
             }
             rows.append(pairRow)
             views += [GroupLabel(Say.syncSectionDevices), GroupCard(rows)]
@@ -142,6 +145,15 @@ final class YourDevicesPage: CardsPage {
         }
         views += [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
         set(views)
+    }
+
+    private func unpair(_ id: String, name: String) {
+        let sheet = Sheet(Say.syncRemoveTitle(name), Say.syncRemoveNote)
+        sheet.add(Say.syncResetConfirm, destructive: true) { [weak self] in
+            if id.withCString({ nori_ios_sync_remove_device($0) }) == 0 { Toast.show(Say.syncRemoveFailed) }
+            self?.lay()
+        }
+        sheet.show(from: self)
     }
 
     /// Reset pairing, asked first, naming the profiles whose sign-ins the other devices hold.

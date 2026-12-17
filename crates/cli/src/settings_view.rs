@@ -161,6 +161,7 @@ pub enum Act {
     PairDevice,
     /// Asks before Reset pairing.
     ResetPairing,
+    RemoveDevice(String, String),
     /// Installs the plugins synced profiles need.
     InstallNeeded,
     /// Makes two profiles one on every device.
@@ -986,7 +987,13 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
         let state = text::sync_state(s.state, s.offset_s);
         let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
         devices.push(info(&s.name, line));
-        devices.extend(s.devices.iter().map(|d| info(&d.name, text::last_seen(d, s.now_ms))));
+        devices.extend(s.devices.iter().map(|d| Row::Action {
+            title: d.name.clone(),
+            detail: text::last_seen(d, s.now_ms),
+            button: text::UNPAIR.into(),
+            enabled: p.sync,
+            action: Act::RemoveDevice(d.device.clone(), d.name.clone()),
+        }));
     } else {
         devices.push(info(if s.not_restored { text::PAIRING_NOT_RESTORED } else { text::NOT_PAIRED }, String::new()));
     }
@@ -1329,6 +1336,15 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
             Act::PairDevice => Opened::Pair,
+            Act::RemoveDevice(id, name) => Opened::Overlay(Overlay::Confirm {
+                scroll: 0,
+                link: None,
+                title: text::unpair_device(&name),
+                lines: vec![text::unpair_note().into()],
+                yes: text::UNPAIR.into(),
+                cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(id))),
+                other: None,
+            }),
             Act::ResetPairing => Opened::Cmds(vec![Cmd::Sync(SyncCmd::AskReset)]),
             Act::InstallNeeded => Opened::Cmds(vec![Cmd::Sync(SyncCmd::InstallNeeded)]),
             Act::Merge(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Merge(o))]),

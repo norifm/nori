@@ -2695,7 +2695,7 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
 pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static str) {
     let detail = match n {
         nori_core::moved::MovedNotice::PairByCode => tr("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices."),
-        nori_core::moved::MovedNotice::AlreadyPaired => tr("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2."),
+        nori_core::moved::MovedNotice::AlreadyPaired => tr("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3."),
     };
     (tr("Jams and device sync have changed"), detail)
 }
@@ -2707,6 +2707,18 @@ pub const PAIR_A_DEVICE: &str = "Pair a device";
 pub const PAIR: &str = "Pair";
 pub const RESET_PAIRING: &str = "Unpair this device";
 pub const UNPAIR: &str = "Unpair";
+
+pub fn unpair_device(name: &str) -> String {
+    tr("Unpair {name}?").replace("{name}", name)
+}
+
+pub fn unpair_note() -> &'static str {
+    tr("It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.")
+}
+
+pub fn unpair_failed() -> &'static str {
+    tr("Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.")
+}
 pub const DEVICES: &str = "Devices";
 pub const SYNC_SERVER: &str = "Sync server";
 pub const USE_SYNC_SERVER: &str = "Use a sync server";

@@ -13,7 +13,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | File | What it holds |
 |---|---|
 | `room.rs` | The server as the crate sees it: the `Relay` trait, what the server says (`Heard`), refusals |
-| `wire.rs` | The protocol's frames, close codes and room addresses, version 2 |
+| `wire.rs` | The protocol's frames, close codes and room addresses, version 3 |
 | `link.rs` | A `Relay` to a real server over the platform's WebSockets (`Link`, `Sockets`) |
 | `syncing.rs` | A device's life with its server, the API every client calls (`Syncing`, `SyncClient`) |
 | `presence.rs` | When a device holds its connection, and how its keep-alives go |
@@ -237,14 +237,26 @@ current sender ID. Only then does the receiver accept that peer's profile change
 commands. Directed messages name their recipient and every message carries an increasing sequence
 number. A duplicate, an older sequence or a message from a previous connection is ignored.
 
-This is version 2 of the encrypted group messages. Both devices need it for live sync. The relay
-protocol also requires version 2. Upgrade the sync relay and clients together. Direct LAN profile exchanges accept
+This is version 2 of the encrypted group messages. Both devices need it for live sync. Clients offer relay versions 2 and 3 in one request. Only a v3 welcome enables remote removal.
+Upgrade the relay first. It also accepts v2 clients in active rooms. Direct LAN profile exchanges accept
 only greetings and profile changes. They use the profile merge rules to handle duplicates.
 
-The group key proves membership. Any paired device can speak for another and read the group's
-copy. Resetting one device does not erase keys or sign-ins on the others. If a device is lost,
-start a fresh group on a trusted device, pair the remaining devices again and revoke exposed
-sign-ins at their providers. The relay can observe traffic timing, sizes and room membership.
+Choose **Unpair** beside a device in **Your devices** to cut off future sync. The device doing
+the removal must be connected. The selected device can be offline. Open the updated app once on
+every device you want to keep so it can share its public key. If the encrypted copy is off,
+bring the remaining devices online together so they learn about any newly paired devices.
+
+Each installation keeps a private key in its local pairing record. Pairing exchanges the public
+keys. Older pairings pin the first key received in an authenticated exchange. Encrypted greetings
+and the optional encrypted copy carry the device list. On removal, the sender creates a fresh
+group key, seals it separately to every remaining device with authenticated HPKE and encrypts the
+handoff under the old group key. Only the relay's committed handoff moves clients to the new room
+and changes their LAN and library keys. An offline device follows it on reconnect. After the
+handoff expires, pair that device again.
+
+A paired device is trusted to add or remove other devices. This cannot undo earlier access,
+erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins
+at their providers. If an unknown device joined, start a new group on a trusted device. The relay can observe traffic timing, sizes and room membership.
 It can also withhold data or serve an old, valid copy to a device with no newer local history.
 
 A message larger than the server passes (`PAYLOAD_MOST`, its 64 KiB frame less a message's head) goes
@@ -701,6 +713,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | Stopping a pairing | `pair_cancel` |
 | The device list | `devices` |
 | The kept copy switch | `keeps_copy`, `keep_copy` |
+| Unpair another device | Confirm the selected name, then call `remove_device` with its ID. Wait for the list to change. |
 | Unpair this device | `reset_notice`, then `reset` |
 | Merge offers | `offers`, `merge`, `keep_apart` |
 | Sync this profile | `synced`, `sync_off` |
@@ -767,7 +780,7 @@ Your devices shows upgrade guidance once if this installation previously paired,
 saved the profile to return to after joining one. Android also shows it when opening the playback
 device picker and remembers dismissal. The migration records `syncV2Notice` before dropping the old
 LAN keys. The old remote control switch was on by default, so it cannot identify actual use.
-Existing sync groups keep their keys. Update all clients and the sync relay together for protocol v2.
+Existing sync groups keep their keys. Update the relay to protocol v3 before updating clients.
 Music servers need no changes.
 
 A paired device uses its group's server. The `syncServer` setting names the server a new code is made

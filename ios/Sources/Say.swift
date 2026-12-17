@@ -73,6 +73,9 @@ enum Say {
         L("Your other devices keep their data and stop syncing with this one.")
             + (lost.isEmpty ? "" : "\n\n" + LF("A lost device keeps the sign-ins it had. Change the passwords of %@.", lost.joined(separator: ", ")))
     }
+    static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
+    static var syncRemoveNote: String { L("It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.") }
+    static var syncRemoveFailed: String { L("Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.") }
     static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
     static var syncSectionServer: String { L("Sync server") }
@@ -1132,7 +1135,7 @@ enum Say {
     static var jamSkippedHere: String { L("Skipped here") }
     static var syncMoved: String { L("Jams and device sync have changed") }
     static var syncMovedPair: String { L("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.") }
-    static var syncMovedGroup: String { L("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.") }
+    static var syncMovedGroup: String { L("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.") }
 
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {

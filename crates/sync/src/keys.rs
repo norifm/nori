@@ -94,6 +94,7 @@ pub(crate) enum Sealed {
     Copy,
     /// One part of a message too large for the server to pass whole.
     Part,
+    Rotation,
     LibraryRequest,
     LibraryReply,
 }
@@ -109,6 +110,10 @@ impl GroupKey {
 
     pub(crate) fn text(&self) -> String {
         b64(&self.0)
+    }
+
+    pub(crate) fn device_lock(&self) -> Lock {
+        Lock::from_seed(&self.0)
     }
 
     fn derive(&self, what: &[u8]) -> [u8; 32] {
@@ -162,6 +167,7 @@ impl Sealed {
             Sealed::Message => b"nori sync message",
             Sealed::Copy => b"nori sync copy",
             Sealed::Part => b"nori sync part",
+            Sealed::Rotation => b"nori sync rotation v1",
             Sealed::LibraryRequest => b"nori library request",
             Sealed::LibraryReply => b"nori library reply",
         }
@@ -206,7 +212,11 @@ pub struct LockKey([u8; 32]);
 
 impl Lock {
     pub(crate) fn new() -> Lock {
-        let (secret, public) = Kem::derive_keypair(&random::<32>());
+        Lock::from_seed(&random())
+    }
+
+    fn from_seed(seed: &[u8; 32]) -> Lock {
+        let (secret, public) = Kem::derive_keypair(seed);
         Lock { secret, key: LockKey(public.to_bytes().into()) }
     }
 

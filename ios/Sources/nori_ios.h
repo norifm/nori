@@ -182,6 +182,7 @@ void nori_ios_sync_use_other(const char *id);
 void nori_ios_sync_confirm(int32_t keep);
 void nori_ios_sync_cancel(void);
 /// Reset pairing: this iPod leaves its group for one of its own.
+int32_t nori_ios_sync_remove_device(const char *id);
 void nori_ios_sync_reset(void);
 /// The sync or sync server setting changed.
 void nori_ios_sync_settings_changed(void);

@@ -1179,12 +1179,15 @@
     <string name="sync_not_paired">Este dispositivo no está vinculado con otro.</string>
     <string name="sync_moved">Cambios en Jam y la sincronización</string>
     <string name="sync_moved_pair">Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.</string>
-    <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v2.</string>
+    <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3.</string>
     <string name="sync_pair">Vincular un dispositivo</string>
     <string name="sync_reset">Desvincular este dispositivo</string>
     <string name="sync_reset_title">¿Desvincular este dispositivo?</string>
     <string name="sync_reset_text">Tus otros dispositivos conservan sus datos y dejan de sincronizarse con este.</string>
     <string name="sync_reset_lost">Un dispositivo perdido conserva sus inicios de sesión. Cambia las contraseñas de %1$s.</string>
+    <string name="sync_remove_title">¿Desvincular %1$s?</string>
+    <string name="sync_remove_note">Dejará de sincronizarse y de controlar la reproducción. Conservará su música y las sesiones iniciadas. Si perdiste el dispositivo, cambia las contraseñas de tus servidores de música.</string>
+    <string name="sync_remove_failed">No se pudo desvincular. Conéctate a un servidor de sincronización v3, abre la última versión de nori en los dispositivos que quieras conservar y vuelve a intentarlo.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
     <string name="sync_seen">Visto %1$s</string>

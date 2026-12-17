@@ -1196,6 +1196,19 @@ impl Syncing {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.reset_notice())
     }
 
+    /// Starts removal. The list changes only when the relay commits the handoff.
+    pub fn remove_device(&self, device: String) -> bool {
+        self.with(|_, inner, _| {
+            let Some(running) = inner.running.as_mut().filter(|r| r.pair.is_none()) else {
+                return false;
+            };
+            let Some(p) = running.paired.as_mut().filter(|p| !p.resting && p.link.can_retire(&p.session.room())) else {
+                return false;
+            };
+            p.session.remove_device(&p.link, &device)
+        })
+    }
+
     /// Reset pairing: this device leaves its group for one of its own, with a new key.
     pub fn reset(&self) {
         self.with(|_, inner, _| {
@@ -1790,7 +1803,7 @@ fn jam_heard(heard: Heard, now: i64) -> Option<JamHeard> {
         Heard::Left { member, .. } => JamHeard::Left { member: member.0 },
         Heard::Message { from, payload, .. } => JamHeard::Said { from: from.0, payload },
         Heard::Time { ms, rtt_us, .. } => JamHeard::Clock { offset_us: ms * 1000 - now, rtt_us },
-        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::OffMarker { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
+        Heard::Closed { .. } | Heard::Refused { .. } | Heard::Copy { .. } | Heard::Retired { .. } | Heard::OffMarker { .. } | Heard::CopyChanged { .. } | Heard::CopyOff { .. } => return None,
     })
 }
 

@@ -328,6 +328,7 @@ pub enum SyncCmd {
     Look(bool),
     /// Asks before Reset pairing, with what it does.
     AskReset,
+    RemoveDevice(String),
     Reset,
     KeepCopy(bool),
     Merge(nori_core::sync::MergeOffer),

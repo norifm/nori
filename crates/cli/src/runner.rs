@@ -791,6 +791,11 @@ impl Runner {
                 app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::UNPAIR.into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
                 return;
             }
+            C::RemoveDevice(id) => {
+                if !s.remove_device(id) {
+                    app.say(crate::text::unpair_failed(), true);
+                }
+            }
             C::Reset => s.reset(),
             C::KeepCopy(on) => s.keep_copy(on),
             C::Merge(offer) => s.merge(offer),

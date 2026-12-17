@@ -285,6 +285,8 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         return sync.call { it.resetNotice() }?.let { n -> n to n.signedIn.mapNotNull { id -> servers.firstOrNull { it.id == id }?.label } }
     }
 
+    suspend fun removeDevice(id: String): Boolean = sync.call { it.removeDevice(id) }
+
     fun reset() = act { it.reset() }
 
     /** Merges the two profiles of [offer] on every device; the core keeps the one in use. */

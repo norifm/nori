@@ -907,3 +907,20 @@ fn pairing_expires_on_both_devices_without_a_server_close() {
     settle(&[&new]);
     assert!(matches!(new.syncing.pairing(), PairingView::Code { .. }));
 }
+
+#[test]
+fn remove_device_rekeys_both_running_sessions_over_the_wire() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pixel, &mac);
+    let target = mac.syncing.devices()[0].device.clone();
+    assert!(mac.syncing.remove_device(target.clone()));
+    settle(&[&pixel, &mac]);
+    assert!(mac.syncing.devices().is_empty() && pixel.syncing.devices().is_empty());
+    assert!(!mac.syncing.remove_device(target));
+    mac.rename("Private");
+    settle(&[&pixel, &mac]);
+    assert_eq!(pixel.names(), ["Home"]);
+    assert_eq!(mac.names(), ["Private"]);
+}

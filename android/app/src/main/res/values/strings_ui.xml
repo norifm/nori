@@ -1240,12 +1240,15 @@
     <string name="sync_not_paired">This device isn’t paired with another.</string>
     <string name="sync_moved">Jams and device sync have changed</string>
     <string name="sync_moved_pair">Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.</string>
-    <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v2.</string>
+    <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.</string>
     <string name="sync_pair">Pair a device</string>
     <string name="sync_reset">Unpair this device</string>
     <string name="sync_reset_title">Unpair this device?</string>
     <string name="sync_reset_text">Your other devices keep their data and stop syncing with this one.</string>
     <string name="sync_reset_lost">A lost device keeps the sign-ins it had. Change the passwords of %1$s.</string>
+    <string name="sync_remove_title">Unpair %1$s?</string>
+    <string name="sync_remove_note">It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.</string>
+    <string name="sync_remove_failed">Couldn’t unpair. Connect to a v3 sync server and open the latest nori on the devices you’re keeping, then try again.</string>
     <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
     <string name="sync_seen">Seen %1$s</string>

@@ -155,7 +155,7 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, server, state, refused?, retryMs?, pairing,
-/// code?, words?, confirm?, reason?, serverRefused?, opens, gives, devices: [{ name, online, lastMs }], keepsCopy, offers:
+/// code?, words?, confirm?, reason?, serverRefused?, opens, gives, devices: [{ device, name, online, lastMs }], keepsCopy, offers:
 /// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); a refused
 /// pairing's `reason` is a `PairingRefused` by name, `serverRefused` the server's `Refusal` with it.
 pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
@@ -168,7 +168,7 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
         "server": prefs.sync_server.clone().unwrap_or_default(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
         "gives": !prefs.servers.is_empty(),
-        "devices": sync.devices().iter().map(|d| json!({ "name": d.name, "online": d.online, "lastMs": d.last_ms })).collect::<Vec<_>>(),
+        "devices": sync.devices().iter().map(|d| json!({ "device":d.device,"name": d.name, "online": d.online, "lastMs": d.last_ms })).collect::<Vec<_>>(),
         "keepsCopy": sync.keeps_copy(),
         "offers": sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect::<Vec<_>>(),
         "synced": prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect::<Vec<_>>(),

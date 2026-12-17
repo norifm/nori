@@ -13,6 +13,7 @@
 //! only after both does the group key go, sealed from the revealed key to the new device's lock
 //! (`Welcome`). The code dies after five minutes, by the server's clock or the local pairing deadline.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -158,6 +159,8 @@ const WELCOME_BYTES: usize = 60 * 1024;
 /// The group's key and what goes with it.
 #[derive(Serialize, Deserialize)]
 struct Welcome {
+    #[serde(default)]
+    pins: BTreeMap<String, String>,
     v: u32,
     /// The new device's id in the group: the device that let it in knows it already, so its hello is no
     /// news there.
@@ -263,6 +266,7 @@ enum Met {
 
 /// The new device's side: it makes its lock, picks a meeting room, shows its code and waits there.
 pub struct Joining {
+    seed: GroupKey,
     lock: Lock,
     meeting: RoomName,
     server: String,
@@ -288,7 +292,7 @@ impl Joining {
         let lock = Lock::new();
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
-        let joining = Joining { lock, meeting: RoomName::random(), server, name, plays, group, started: now, unix_offset_ms, joined: false, time_ms: None, shown: false, met: Met::Waiting };
+        let joining = Joining { seed: GroupKey::new(), lock, meeting: RoomName::random(), server, name, plays, group, started: now, unix_offset_ms, joined: false, time_ms: None, shown: false, met: Met::Waiting };
         if let Some(relay) = relay {
             relay.join(&joining.meeting, RoomKind::Meeting);
             relay.ask_time(&joining.meeting);
@@ -392,8 +396,18 @@ impl Joining {
                 let Some(key) = GroupKey::from_text(&welcome.key) else { return Some(JoinStep::Refused(PairingRefused::Tampered)) };
                 self.met = Met::Paired;
                 relay.leave(&self.meeting);
-                let group = Group { key, server: welcome.server, device: welcome.device, name: self.name.clone(), seen: welcome.seen, keep: welcome.keep };
-                Some(JoinStep::Paired(Welcomed { group, profiles: welcome.profiles }))
+                let group = Group {
+                    departed: Default::default(),
+                    seed: self.seed.clone(),
+                    pins: welcome.pins,
+                    key,
+                    server: welcome.server,
+                    device: welcome.device,
+                    name: self.name.clone(),
+                    seen: welcome.seen,
+                    keep: welcome.keep,
+                };
+                Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles }))
             }
             (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
             (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
@@ -404,8 +418,12 @@ impl Joining {
     /// The user said yes to joining: the other device hears it, and sends the key once its user said
     /// yes too. False when there is nothing to say yes to.
     pub fn accept(&mut self, relay: &dyn Relay) -> bool {
-        let Met::Revealed { from, shake, accepted: accepted @ false } = &mut self.met else { return false };
-        let Some(sealed) = shake.key.seal(b"yes", &shake.info("accept"), Some(&self.lock)) else { return false };
+        let Met::Revealed { from, shake, accepted: accepted @ false } = &mut self.met else {
+            return false;
+        };
+        let Some(sealed) = shake.key.seal(self.seed.device_lock().key().bytes(), &shake.info("accept"), Some(&self.lock)) else {
+            return false;
+        };
         relay.send(&self.meeting, To::Member(*from), Meet::Accept { sealed: b64(&sealed) }.bytes());
         *accepted = true;
         true
@@ -414,7 +432,7 @@ impl Joining {
 
 /// A new device's way into its group.
 pub struct Welcomed {
-    group: Group,
+    group: Box<Group>,
     profiles: Changes,
 }
 
@@ -427,7 +445,7 @@ impl Welcomed {
         let mut book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_default();
         let mut list = servers.to_vec();
         let changed = book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
-        let session = Session::with(Kept { group: self.group, book, observed_off: None, prior_off: Vec::new() }, store, true);
+        let session = Session::with(Kept { group: *self.group, book, observed_off: None, prior_off: Vec::new() }, store, true);
         session.save_pairing();
         (session, changed.then_some(list))
     }
@@ -460,6 +478,7 @@ enum AdmitState {
 /// The side of the device with the profiles: it takes a code, meets the new device in its meeting room
 /// or through its LAN door, waits there while both users confirm, and sends the key.
 pub struct Admitting {
+    public: Option<String>,
     code: Code,
     /// This device's name, as the new device's question names it.
     name: String,
@@ -483,7 +502,7 @@ impl Admitting {
             }
         }
         let name = own.map_or(name, |s| s.group().name.clone());
-        Ok(Admitting { code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false })
+        Ok(Admitting { public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false })
     }
 
     /// The server the meeting is on: the client connects a [`Relay`] there.
@@ -608,7 +627,12 @@ impl Admitting {
             }
             (Meet::Accept { sealed }, AdmitState::Asking) if !self.accepted => {
                 let shake = self.shake.as_ref()?;
-                unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("accept"), Some(&shake.lock)))?;
+                let accept = unb64(&sealed).and_then(|s| self.lock.open(&s, &shake.info("accept"), Some(&shake.lock)))?;
+                self.public = match accept.as_slice() {
+                    b"yes" => None,
+                    bytes if bytes.len() == 32 => Some(b64(bytes)),
+                    _ => return None,
+                };
                 self.accepted = true;
                 Some(AdmitStep::Accepted)
             }
@@ -627,7 +651,7 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let mut welcome = Welcome { v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
@@ -660,7 +684,7 @@ impl Admitting {
         let profiles = own.profiles(servers, here, now_ms);
         Some(match self.send(relay, own.group(), profiles, now_ms) {
             Ok(device) => {
-                own.admitted(&device, &self.code.name, now_ms);
+                own.admitted(&device, &self.code.name, self.public.as_deref(), now_ms);
                 AdmitStep::Sent
             }
             Err(refused) => AdmitStep::Refused(refused),
@@ -679,8 +703,12 @@ impl Admitting {
         let mut book = Book::default();
         let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
         book.notice(servers, here, &device, now_ms);
-        let mut group = Group { key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
+        let mut group =
+            Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
         let new = self.send(relay, &group, book.state(), now_ms)?;
+        if let Some(public) = &self.public {
+            group.pin(&new, public);
+        }
         group.saw(&new, &self.code.name, now_ms);
         let session = Session::with(Kept { group, book, observed_off: None, prior_off: Vec::new() }, store, false);
         session.save_pairing();
