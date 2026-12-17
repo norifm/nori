@@ -104,7 +104,10 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
     }
 }
 
-class AlbumCaptions(val summary: String, val quality: String? = null, val shorter: List<String> = emptyList()) {
+class AlbumCaptions(
+    summary: String, quality: String? = null, val shorter: List<String> = emptyList(),
+    val details: (() -> List<Pair<String, String>>)? = null,
+) {
     val full = listOfNotNull(summary, quality).joinToString(" · ")
 }
 
@@ -965,8 +968,8 @@ class Say(private val r: Resources) {
         val explicit = if (d.album.explicitStatus == dev.nori.music.ffi.model.ExplicitStatus.EXPLICIT) r.getString(R.string.caption_explicit) else null
         fun line(vararg fields: String?) = fields.filterNotNull().joinToString("\u2009·\u2009")
         val summary = listOfNotNull(year, count, time).joinToString(" · ")
-        val quality = listOfNotNull(format, explicit).joinToString(" · ").ifEmpty { null }
-        return AlbumCaptions(summary, quality, listOf(
+        val qualityLabel = listOfNotNull(format, explicit).joinToString(" · ").ifEmpty { null }
+        return AlbumCaptions(summary, qualityLabel, listOf(
             line(year, count, time, format, explicit),
             line(year, count, time, codec, explicit),
             line(count, time, format, explicit),
@@ -974,7 +977,18 @@ class Say(private val r: Resources) {
             line(count, codec, explicit),
             explicit ?: format ?: count,
             explicit ?: codec ?: time,
-        ).distinct())
+        ).distinct()) {
+            val formats = d.songs.mapNotNull { quality(it)?.removeSuffix(".0") }.distinct()
+            listOf(
+                R.string.info_album to d.album.name,
+                R.string.info_artist to d.album.artist,
+                R.string.info_year to year,
+                R.string.info_genre to d.album.genre,
+                R.string.songs to d.songs.size.toString(),
+                R.string.info_duration to time,
+                R.string.info_quality to formats.joinToString("\n"),
+            ).mapNotNull { (label, v) -> v?.takeIf { it.isNotBlank() }?.let { r.getString(label) to it } }
+        }
     }
 
     /** The format of a record, from its first song: "FLAC 24/96.0", "MP3 320 kbps". */

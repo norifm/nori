@@ -473,17 +473,19 @@ private fun AlbumCaption(captions: AlbumCaptions, modifier: Modifier) {
                 else -> captions.shorter.firstOrNull { fits(it, compact) }?.let { it to compact }
             }
         }
-        val tap = Modifier.fillMaxWidth().clickable(onClickLabel = say.details) { open = true }.padding(vertical = 10.dp)
+        val tap = Modifier.fillMaxWidth()
+            .clickable(enabled = captions.details != null, onClickLabel = say.details) { open = true }
+            .padding(vertical = 10.dp)
         val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }
         if (shown != null) {
             LookText(shown.first, quiet, tap, style = shown.second, maxLines = 1, softWrap = false)
         } else {
             Box(tap) { LookIcon(Iconoir.InfoCircle, say.details, Modifier.size(18.dp), quiet) }
         }
-        NoriPopover(open, { open = false }) {
-            Text(listOfNotNull(captions.summary, captions.quality).joinToString("\n"), Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        val rows by androidx.compose.runtime.produceState<List<Pair<String, String>>?>(null, captions, open) {
+            if (open) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { captions.details?.invoke() }
         }
+        NoriSheet(rows?.takeIf { open }, { open = false }) { DetailsSheet(it) }
     }
 }
 

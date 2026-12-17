@@ -596,12 +596,7 @@ fun TrackInfo(song: Song, actions: ActionsViewModel) {
     val rows = remember(song) { say.trackInfo(song) }
     val groups by androidx.compose.runtime.produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
-        SheetTitle(say.details)
-        // A path or an id is there to be copied.
-        androidx.compose.foundation.text.selection.SelectionContainer {
-            SheetGroup { rows.forEachIndexed { n, (label, value) -> InfoLine(label, value, divider = n < rows.lastIndex) } }
-        }
+    DetailsSheet(rows) {
         // Asked as the sheet opens: the plugins' lines come in under nori's own, never in place of them.
         AnimatedVisibility(groups.isNotEmpty(), enter = AppMotion.grow(), exit = ExitTransition.None) {
             Column {
@@ -619,7 +614,18 @@ fun TrackInfo(song: Song, actions: ActionsViewModel) {
     }
 }
 
-/** A line of [TrackInfo]: its name quiet at the start, its value in ink at the end, wrapping when long. */
+@Composable
+internal fun DetailsSheet(rows: List<Pair<String, String>>, extra: @Composable () -> Unit = {}) {
+    Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
+        SheetTitle(say.details)
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            SheetGroup { rows.forEachIndexed { n, (label, value) -> InfoLine(label, value, divider = n < rows.lastIndex) } }
+        }
+        extra()
+    }
+}
+
+/** A line of [DetailsSheet]: its name quiet at the start, its value in ink at the end, wrapping when long. */
 @Composable
 private fun InfoLine(label: String, value: String, divider: Boolean) {
     val scheme = MaterialTheme.colorScheme
