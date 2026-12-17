@@ -2683,7 +2683,7 @@ mod tests {
     /// Only a measured seam at the same level and with the same spectrum identifies a continuous recording.
     #[test]
     fn album_seams_run_on_only_where_the_sound_carries_on() {
-        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
+        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bass_percent: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
         let with = |tail, head| (TrackAnalysis { tail, ..track(120.0) }, TrackAnalysis { head, ..track(120.0) });
         let cases = [
             (edge(-24.0, 2.0), edge(-21.0, 2.5), true),

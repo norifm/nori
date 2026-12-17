@@ -3,10 +3,11 @@
 //! low shelves, low- and high-pass sweeps on either deck, a mid dip, vocal
 //! duck on the incoming deck, and post-fader echo and reverb.
 //!
-//! Past the end of the transition the output is the incoming stream untouched. Buffers are sized by
-//! [`Mixer::prepare`]; mixing allocates nothing.
+//! The mixer passes through samples past the overlap. The engine takes
+//! any remaining gain release onto the solo deck. [`Mixer::prepare`]
+//! sizes the buffers so mixing allocates nothing.
 
-use crate::pcm::Encoding;
+use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
 use crate::types::{FadeCurve, TransitionPlan, BRAKE_POWER};
 use std::f64::consts::PI;
@@ -102,11 +103,47 @@ impl<S: Copy> Ride<S> {
     }
 }
 
+/// Maximum time for the incoming trim to reach unity after the overlap.
+pub(super) const SOLO_RELEASE_MS: i64 = 2800;
+
+/// Only the gain continues. The next song can change sample rate at
+/// the boundary, so keep the slope in dB per second, not per frame.
+pub(crate) struct FaderRelease {
+    db: f64,
+    db_per_second: f64,
+}
+
+impl FaderRelease {
+    /// Apply once when queuing a chunk, before any partial writes.
+    /// Returns true while there is still gain to release.
+    pub(crate) fn apply(&mut self, data: &mut [u8], format: Format) -> bool {
+        let step = self.db_per_second / f64::from(format.rate);
+        let mut gain = db_to_gain(self.db);
+        let ratio = db_to_gain(step);
+        for frame in data.chunks_exact_mut(format.frame_bytes()) {
+            crate::pcm::scale(frame, format.encoding, gain as f32);
+            self.db += step;
+            if self.db >= 0.0 {
+                return false;
+            }
+            gain *= ratio;
+        }
+        true
+    }
+}
+
 /// Validate in milliseconds so the planner and the live mixer agree
 /// even after a late start squeezes the plan.
 fn fader_ride(p: &TransitionPlan) -> Option<Ride<(f64, f64)>> {
     let g = p.fader_ride?;
-    let window = window_ms(g.window.start_ms, g.window.end_ms, p.duration_ms.max(0) as f64);
+    let len = p.duration_ms.max(0);
+    // Only the release of a late incoming cut can continue on the
+    // solo deck. Its attack must be complete before the handoff.
+    let mut limit = len;
+    if !g.outgoing && g.window.start_ms <= len && g.window.end_ms <= len.saturating_add(SOLO_RELEASE_MS) {
+        limit = limit.max(g.window.end_ms);
+    }
+    let window = window_ms(g.window.start_ms, g.window.end_ms, limit as f64);
     if window.1 <= window.0 || !(-12.0..0.0).contains(&g.db) {
         return None;
     }
@@ -218,7 +255,7 @@ impl Shelf {
 const SWAP_KILL_DB: f64 = -48.0;
 /// A deck's fader under this (-20 dB) is too quiet to take or keep all of a bass swap's lows: the other deck keeps a
 /// share of them, all of them once the fader is down.
-const SWAP_HEARD: f64 = 0.1;
+pub(super) const SWAP_HEARD: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Coef {
@@ -563,6 +600,7 @@ struct BreakFill {
     /// Reference from the recordings, in full-scale units across all channels.
     phrase: f64,
     landing: f64,
+    landing_frame: u64,
     replay_power: f64,
     observed: f64,
     fast: f64,
@@ -602,7 +640,7 @@ impl BreakFill {
             let carry = (0.49 * self.reference - 2.0 * self.body).max(0.20 * self.reference);
             // Give the last reflection time to meet a much quieter intro.
             // At a second to go allow twice its amplitude, at the end once.
-            let goal = (0.55 * self.phrase * scale).max(carry.min(ceiling * scale));
+            let goal = (0.55 * self.phrase * scale).max(carry).min(ceiling * scale);
             // As a much louder phrase approaches, hold more of the
             // last chord. Never swell beyond what actually played.
             let rising = self.landing > 4.0 * self.phrase;
@@ -1070,6 +1108,18 @@ impl Mixer {
         }
     }
 
+    /// The gain still to release when the last mixed frame leaves.
+    pub(crate) fn release(&self) -> Option<FaderRelease> {
+        let r = self.ride?;
+        if r.window.end <= self.len || r.window.start > self.len {
+            return None;
+        }
+        Some(FaderRelease {
+            db: r.db * (1.0 - r.window.progress(self.len)),
+            db_per_second: -r.db * self.rate / (r.window.end - r.window.start) as f64,
+        })
+    }
+
     /// Takes a plan and restarts the clock.
     pub fn configure(&mut self, p: &TransitionPlan) {
         self.prepare(p);
@@ -1187,10 +1237,16 @@ impl Mixer {
             } else {
                 Span { start: len.saturating_sub(frames(decay * 250.0)), end: len }
             };
+            // If a wash can ring out completely before the handoff,
+            // meet the quieter opening at the end of the accent.
+            // A shorter blend needs the chord through the last beat.
+            let rings_out = len.saturating_sub(send.end) > frames(decay * 1000.0);
+            let settle_early = wash && rings_out && landing.zip(phrase).is_some_and(|(to, from)| to < from);
             ReverbFx {
                 fill: r.fill_break.then(|| BreakFill {
                     phrase: phrase.map_or(0.0, power),
                     landing: landing.map_or(0.0, power),
+                    landing_frame: if settle_early { send.end } else { len },
                     ..BreakFill::new(rate)
                 }),
                 wash,
@@ -1536,7 +1592,7 @@ impl Mixer {
         let mut arrival = 0.0;
         if let Some(f) = self.reverb.as_ref().and_then(|r| r.fill.as_ref()).filter(|f| f.phrase > 0.0) {
             // Approach the landing at 6 dB per second in either direction.
-            let left_s = self.len.saturating_sub(p) as f64 / self.rate;
+            let left_s = f.landing_frame.saturating_sub(p) as f64 / self.rate;
             let ratio = (2.0 * left_s.min(12.0)).exp2();
             carry_ceiling = f.landing * ratio;
             if f.landing > 8.0 * f.phrase {
@@ -2179,6 +2235,33 @@ mod tests {
         // A reversed approach must never turn a cut into a boost.
         p.fader_ride.as_mut().unwrap().approach = Some(Window { start_ms: 400, end_ms: 200 });
         assert!(fader_ride(&p).is_none());
+    }
+
+    #[test]
+    fn release_in_wall_time_across_a_change_of_output_format() {
+        let mut p = plan();
+        p.fader_ride = Some(crate::types::FaderRide {
+            approach: Some(Window { start_ms: 100, end_ms: 400 }),
+            outgoing: false, window: Window { start_ms: 500, end_ms: 2000 }, db: -9.0,
+        });
+        let mut mixer = Mixer::new(48000, 2);
+        mixer.configure(&p);
+        let mut release = mixer.release().unwrap();
+        let mut stereo = 10000i16.to_le_bytes().repeat(48000);
+        assert!(release.apply(&mut stereo, Format { rate: 48000, channels: 2, encoding: Encoding::Pcm16 }));
+        assert_eq!(i16::from_le_bytes([stereo[0], stereo[1]]), 5012);
+        assert_eq!(stereo[0..2], stereo[2..4]);
+        let mut mono = 1f32.to_le_bytes().repeat(44101);
+        assert!(!release.apply(&mut mono, Format { rate: 44100, channels: 1, encoding: Encoding::Float }));
+        for (frame, db) in [(0, -3.0), (11025, -1.5), (22050, 0.0), (44100, 0.0)] {
+            let gain = f32::from_le_bytes(mono.as_chunks::<4>().0[frame]);
+            assert!((gain as f64 - db_to_gain(db)).abs() < 1e-5);
+        }
+
+        // A corrupt plan cannot attenuate an entire song.
+        p.fader_ride.as_mut().unwrap().window.end_ms = i64::MAX;
+        mixer.configure(&p);
+        assert!(mixer.release().is_none());
     }
 
     #[test]
@@ -2966,6 +3049,28 @@ mod tests {
         let ordinary = rms(&flat[late]);
         assert!(carried > 1.1 * ordinary && carried <= level, "{ordinary} -> {carried} vs {level}");
         assert!(rising.last().unwrap().abs() < 1e-5);
+    }
+
+    #[test]
+    fn let_a_quieter_opening_through_as_the_wash_finishes_its_accent() {
+        let mut p = outgoing_only(8000);
+        p.kind = crate::types::TransitionKind::ReverbWash;
+        let loud = burst(noise(8 * 48_000), 1500);
+        let db = (20.0 * rms(&loud[..48_000]).log10()) as f32;
+        let mut hear = |landing, send_end| {
+            p.reverb = Some(Reverb {
+                send: Window { start_ms: 0, end_ms: send_end }, decay_s: 6.0, wet_db: -8.0, low_cut_hz: 180.0,
+                fill_break: true, phrase_db: Some(db), landing_db: Some(landing),
+            });
+            mix(&p, &loud, &vec![0.0; loud.len()])
+        };
+        let level = hear(db, 1800);
+        let quiet = hear(db - 10.0, 1800);
+        let held = hear(db - 10.0, 3000);
+        let after = 96_000..132_000;
+        assert!(rms(&quiet[after.clone()]) < 0.6 * rms(&level[after.clone()]));
+        assert!(rms(&held[after.clone()]) > 1.5 * rms(&quiet[after]));
+        assert!(rms(&quiet[80_000..90_000]) > 0.05 * rms(&loud[..48_000]));
     }
 
     #[test]

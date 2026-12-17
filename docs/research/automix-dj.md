@@ -40,6 +40,14 @@ popular ones, every ordered pair:
 - Variety comes from which sections meet, and from a Markov rule against repeating a marked move; never a random
   shuffle; the same pair always gets the same plan.
 
+[Kim et al.](https://program.ismir2020.net/static/final_papers/352.pdf)
+found peaks in transition length at multiples of 32 beats in dance mixes.
+That supports keeping a phrase boundary when correcting a level jump.
+[Research on learned DJ transitions](https://www.sony.com/en/SonyInfo/technology/publications/automatic-dj-transitions-with-differentiable-audio-effects-and-generative-adversarial-networks/)
+evaluated faders and EQ together in listening tests. Check their combined
+effect in rendered audio. A smooth fader can still expose a sudden kick
+when the bass filter opens.
+
 ## 3. Analysis: each end as a beat map with bar profiles
 
 Each song keeps, for its first and last minute (A's before its closing breakdown):
@@ -47,6 +55,14 @@ Each song keeps, for its first and last minute (A's before its closing breakdown
 - per bar: loudness, low band (the kick), onset strength (is there a beat), voice level;
 - derived, in the planner: steady runs and their local tempo, clean loopable bars (instrumental, steady level, on
   the grid), beatless stretches, the kick at the join, energy at the join.
+
+For a quick bass swap, use the incoming song's low-frequency power
+at the swap, even if its opening sounded different. Version 35 stores
+the percentage below 150 Hz every 200 ms for the first minute. The
+analyzer uses the spectra it already computed for beat tracking. This
+adds at most 300 bytes to a row. If the channels cancel in mono or
+the measurement is missing, use the original estimate. Stereo levels
+still determine how loud the phrase is.
 
 The constant end grid stays as the summary the planner already reads, measured before the closing breakdown.
 
@@ -80,15 +96,23 @@ over the next few seconds. Leave room for a final hit from the outgoing
 track and for a second accent in the intro. When a band comes in
 several bars after a quiet pickup, keep the pickup at its own level.
 Lower the incoming fader just before the attack and bring it back up
-while the band plays. Skip the move if there is too little time to
-recover before a locked handoff. If the next song is very
-quiet and the mix is too short to let the last chord ring out, start
-lowering the outgoing fader earlier. Limit either move over a vocal.
+while the band plays. If a loud entrance falls on the last beat,
+the gain can keep returning to normal for up to 2.8 seconds after
+the overlap. The engine applies that change once as it queues the
+audio. A partial write cannot apply it twice. The effects and tempo
+lock still finish on schedule.
+
+If the next song is very quiet and the mix is too short to let the
+last chord ring out, start lowering the outgoing fader earlier. Limit
+either move over a vocal. A different case is a quiet instrumental
+pickup followed by a full band. Keep the last chord clear through the
+pickup. Wait to hand over the bass until both decks have something
+to play, and avoid dipping the midrange on a solo instrument.
 
 If either recording might drop out, the mixer can feed both decks to
 one high-passed reverb. It measures each deck separately so phase
 cancellation cannot open the return. When both phrases have level
-measurements, the quieter one sets the reference. The mixer can carry
+measurements, the quieter one usually sets the reference. The mixer can carry
 more of a sustained chord through a rest. As the handoff approaches,
 the ceiling on that extra power falls by 6 dB per second toward the
 incoming level. That lets the tail settle before a quiet entrance.
@@ -97,7 +121,12 @@ more of the chord as the beat approaches. Limit that support to the
 level the mixer actually heard. A filter sweep that starts between
 notes can feed the previous chord to the reverb while the incoming
 cue, filters and bass swap keep their timing. Check for a second rest
-after an isolated pickup before releasing the return.
+after an isolated pickup before releasing the return. When a wash
+would start just as a chord stops, set the end first. Then start
+feeding the reverb up to a second earlier so the room has a chord
+to sustain through the pause. If the wash has time to decay completely,
+bring the return down to a quieter opening's level by the end of the
+accent. Waiting until the handoff can bury the first words in reverb.
 
 Without both measurements, the return opens below 70% of the recent
 RMS. In either case it closes quickly on a new attack.
@@ -115,6 +144,13 @@ immediately after the overlap. Also compare adjacent one-second windows
 through two seconds after the mix. A tail can hide a dip but leave an
 abrupt change where it ends. Check the original tracks by ear as well.
 A rest in the recording can be intentional.
+
+For a second check, align both renders on the same outgoing samples and
+compare adjacent 400 ms windows using the [EBU momentary loudness meter](https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3341.pdf).
+Include the entire release and the next few seconds. Check whether a
+smaller change at the handoff came at the expense of the next accent.
+The one-second power comparison and its 10 dB listening flag are local
+diagnostics. Neither measures listener preference.
 
 Even when the beats line up, the two bass notes can cancel. The mixer measures how closely the low
 frequencies move together. Identical notes share gain and independent notes share power. If the notes

@@ -584,10 +584,28 @@ fn stereo_levels_keep_wide_notes_that_cancel_in_the_mono_analysis() {
     let f = analyzer.take_features();
     assert!(f.blocks_raw.iter().all(|v| *v == 0.0));
     let expected = [12, 12, 12, 12, 12, 24, 24, 24, 24, 24];
-    assert_eq!(f.head.unwrap().levels, expected);
+    let head = f.head.unwrap();
+    assert_eq!(head.levels, expected);
+    assert_eq!(head.bass_percent, [u8::MAX; 10]);
     assert_eq!(f.tail.unwrap().levels, expected);
     analyzer.feed(&[0.0; 8000]);
     assert_eq!(analyzer.take_features().head.unwrap().levels, [240; 5]);
+}
+
+#[test]
+fn measure_bass_at_the_swap_even_when_the_song_opens_on_a_high_note() {
+    let mut analyzer = Analyzer::new(8000, 4000);
+    let wave: Vec<_> = (0..32_000).map(|i| {
+        let hz = if i < 16_000 { 1200.0 } else { 80.0 };
+        (i as f32 * hz * std::f32::consts::TAU / 8000.0).sin() * 0.3
+    }).collect();
+    analyzer.feed(&wave);
+    let f = analyzer.take_features();
+    let head = f.head.unwrap();
+    assert_eq!(head.bass_percent.len(), head.levels.len());
+    assert!(head.bass_percent[5] < 5);
+    assert!(head.bass_percent[15] > 95);
+    assert!(f.tail.unwrap().bass_percent.is_empty());
 }
 
 #[test]

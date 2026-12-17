@@ -1187,6 +1187,10 @@ pub struct Edge {
     /// Up to a minute from this end in playback order, half dB below
     /// full scale per 200 ms. Empty on rows measured before version 34.
     pub levels: Vec<u8>,
+    /// Incoming bass power as a percentage of the total near each
+    /// level measurement. A silent mono window uses u8::MAX.
+    /// Empty for tails and older analyses.
+    pub bass_percent: Vec<u8>,
 }
 
 #[cfg(feature = "ffi")]

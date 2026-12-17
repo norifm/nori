@@ -112,8 +112,8 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 34 keeps the short rests inside each end's bars.
-pub const ANALYSIS_VERSION: i32 = 34;
+/// Version 35 measures how much of an entrance the bass swap hides.
+pub const ANALYSIS_VERSION: i32 = 35;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
