@@ -101,6 +101,26 @@
   const shuffled = $derived(!!n?.shuffle);
   let shownShuffle: boolean | undefined;
   const playing = () => list?.querySelector<HTMLElement>(".current");
+  let direction = $state<"arrow-up" | "arrow-down" | null>(null);
+  $effect(() => {
+    void current;
+    void whole;
+    void shuffled;
+    const row = playing();
+    direction = null;
+    if (!row || !list) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      direction = entry.intersectionRatio >= 0.5 ? null : entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0) ? "arrow-up" : "arrow-down";
+    }, { root: list, threshold: 0.5 });
+    observer.observe(row);
+    return () => observer.disconnect();
+  });
+  function follow() {
+    const row = playing();
+    if (!list || !row) return;
+    pinned = true;
+    list.scrollTop = rowTop(list, row);
+  }
   // Only narrow layouts leave room for a fade above the first row.
   const rowTop = (list: HTMLElement, row: HTMLElement) => row.offsetTop - parseFloat(getComputedStyle(list).paddingTop);
   $effect(() => {
@@ -147,12 +167,15 @@
   <div class="top">
     <!-- Where what plays next comes from (the core's `QueueRows::from`), else how much plays next. -->
     <span class="from clip">{n?.from ? W.queueFrom(n.from) : n?.nextSongs ? W.nextCaption(n.nextSongs, n.nextSeconds) : ""}</span>
+    {#if direction}
+      <button class="glyph follow" aria-label={W.showCurrentSong} title={W.showCurrentSong} onclick={follow}><Icon name={direction} /></button>
+    {/if}
     {#if offers.includes("Clear")}<button class="clear" onclick={() => void player.clear(after)}>{W.clear}</button>{/if}
     {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
   </div>
 {/if}
 {#if !guest || modes.length > 0}
-  <!-- One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
+  <!-- One row of controls, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
   <div class="modes" data-menu-row>
     {#each modes as q (q.name)}
       <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label="{W.settingNames[q.name] ?? q.name}: {W.choice(q.name, q.value)}" onclick={(e) => choose(e, q)}><Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} /><span class="clip">{q.name === "autoMix" ? (W.settingNames[q.name] ?? q.name) : W.autoplay}</span></button>
@@ -177,6 +200,7 @@
         transition:slide={{ duration: still() ? 0 : 180 }}
         oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
         class:current={q && at === current}
+        aria-current={q && at === current ? "true" : undefined}
         class:past={q && at < current}
         data-row={q && n?.reorderable && at > current ? "" : undefined}
         data-at={q ? at : undefined}
@@ -203,7 +227,12 @@
           {#if at !== current}
             <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
           {/if}
-        {:else}{item.head}{/if}
+        {:else}
+          {item.head}
+          {#if at === current + 1 && n?.from && n.nextSongs}
+            <span class="remaining clip">{W.nextCaption(n.nextSongs, n.nextSeconds)}</span>
+          {/if}
+        {/if}
       </li>
     {:else}
       <li class="none">{W.nothingPlaying}</li>
@@ -232,6 +261,10 @@
   /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
    * The ring sits 7px inside its 32px button (6px around the glyph, then 1.25 of its 24 units), so the
    * button reaches 3px past the edge; Clear's words come as close to the ring. */
+  .follow :global(.icon) {
+    width: 16px;
+    height: 16px;
+  }
   .top {
     display: flex;
     align-items: center;
@@ -240,7 +273,7 @@
     margin-right: -3px;
   }
   .clear + .keep {
-    margin-left: -7px;
+    margin-left: 0;
   }
   .from {
     flex: 1;
@@ -251,7 +284,8 @@
   }
   .clear {
     min-height: 32px;
-    padding: 0 12px;
+    width: 64px;
+    padding: 0;
     border-radius: 999px;
     color: var(--ink2);
     font-size: 13px;
@@ -273,12 +307,13 @@
   .keep:hover {
     background: var(--hover);
   }
-  /* The pills: a setting's stretch, shuffle's and repeat's are as wide as Android's; lit in ink while on. */
+  /* Keep the mode controls on one line. */
   /* On the rows' edges, as the line above: from where a row's cover starts to where its buttons end. */
   .modes {
+    container-type: inline-size;
     display: flex;
     gap: 8px;
-    padding: 2px 4px 10px 8px;
+    padding: 2px 0 10px 8px;
   }
   .mode {
     display: inline-flex;
@@ -286,24 +321,35 @@
     justify-content: center;
     gap: 6px;
     flex: none;
-    width: 52px;
+    width: 64px;
     height: 36px;
     padding: 0 10px;
     border-radius: var(--r-card);
-    background: var(--line);
-    color: var(--ink);
+    position: relative;
+    color: var(--ink2);
     font-size: 13px;
     font-weight: 600;
-    transition: background 160ms;
+    transition: background-color var(--feedback), color var(--feedback);
+  }
+  .mode:last-child:not(.wide) {
+    width: 32px;
+    padding: 0;
+    margin-right: -3px;
+    margin-left: -8px;
   }
   .mode.wide {
+    justify-content: flex-start;
+    padding: 0;
     flex: 1;
     width: auto;
     min-width: 0;
   }
   .mode.on {
-    background: var(--ink);
-    color: var(--page);
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .mode.on:not(.wide) :global(.icon) {
+    transform: scale(1.1);
   }
   .mode :global(.icon) {
     flex: none;
@@ -311,18 +357,9 @@
     height: 19px;
   }
   .mode:hover {
-    background: color-mix(in srgb, var(--ink) 16%, transparent);
+    background: var(--hover);
   }
-  .mode.on:hover {
-    background: color-mix(in srgb, var(--ink) 88%, transparent);
-  }
-  .mode:active {
-    background: color-mix(in srgb, var(--ink) 24%, transparent);
-    transition: none;
-  }
-  .mode.on:active {
-    background: color-mix(in srgb, var(--ink) 70%, transparent);
-  }
+  .mode:active,
   .clear:active,
   .keep:active {
     background: var(--press);
@@ -366,7 +403,15 @@
     display: block;
     height: calc(100% - 52px);
   }
+  .remaining {
+    margin-inline-start: auto;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: normal;
+  }
   .head {
+    display: flex;
+    gap: 8px;
     font-size: 11.5px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -518,20 +563,25 @@
       margin-right: 0;
     }
     .clear + .keep {
-      margin-left: -4px;
+      margin-left: 0;
     }
     .modes {
       gap: 6px;
-      padding: 2px 4px 8px 7px;
+      padding: 2px 0 8px 7px;
+    }
+    .mode:last-child:not(.wide) {
+      width: 26px;
+      margin-right: 0;
+      margin-left: -6px;
     }
     .mode.wide {
-      max-width: 128px;
+      max-width: 108px;
     }
     .mode:not(.wide):nth-last-child(2) {
       margin-left: auto;
     }
     .mode {
-      width: 42px;
+      width: 64px;
       height: 30px;
       border-radius: 9px;
       font-size: 12px;
@@ -576,6 +626,24 @@
     .tool :global(.icon) {
       width: 13px;
       height: 13px;
+    }
+  }
+  @container (max-width: 326px) {
+    .mode {
+      width: 40px;
+      padding-inline: 5px;
+      font-size: 12px;
+    }
+    .mode.wide :global(.icon) {
+      display: none;
+    }
+  }
+  @container (max-width: 240px) {
+    .mode.wide :global(.icon) {
+      display: block;
+    }
+    .mode.wide span {
+      display: none;
     }
   }
 </style>

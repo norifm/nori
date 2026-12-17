@@ -25,8 +25,8 @@ export global L10n {
 import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
-// The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
+// The main window's views. `shelf` is one of Home's shelves shown whole.
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
@@ -613,6 +613,7 @@ export struct EqBandRow {
 // A mix on Home's "For you": its id, name and caption, up to four cover ids, the mix's own colour under its
 // covers, and its card's paper and ink.
 export struct Pick {
+    favorite: bool,
     id: string,
     title: string,
     covers: [string],
@@ -2982,8 +2983,7 @@ component CardView inherits Moving {
     }
 }
 
-// A choice, as Android's chip: the chosen one raised on the surface with a hairline edge and in ink, the
-// others quiet words.
+// The selected choice is underlined. Standalone actions keep their outline.
 component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> lit;
@@ -2996,19 +2996,38 @@ component Chip inherits Rectangle {
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
-    background: root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
-    border-width: root.lit || root.edged ? 1px : 0;
+    background: root.edged && root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
+    border-width: root.edged ? 1px : 0;
     border-color: Theme.hairline;
     cl := Text {
         text: root.text;
         color: root.lit ? Theme.text : Theme.dim;
         font-size: root.compact ? 13px : 14px;
-        font-weight: 500;
+        font-weight: root.lit ? 650 : 500;
+    }
+    if root.lit && !root.edged: Rectangle {
+        width: min(parent.width, cl.preferred-width);
+        height: 2px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height / 2 + 10px;
+        background: Theme.accent;
+        border-radius: 1px;
     }
     ch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+}
+
+component LibraryTab inherits Chip {
+    callback reveal(length, length);
+    function follow() {
+        if self.lit { self.reveal(self.x, self.width); }
+    }
+    init => { self.follow(); }
+    changed lit => { self.follow(); }
+    changed x => { self.follow(); }
+    changed width => { self.follow(); }
 }
 
 // A pill of a [ListBar], a [Chip]'s size: raised while `raised` (the order, a filter that is on), quiet words
@@ -4279,8 +4298,8 @@ component PickCard inherits Rectangle {
     clip: true;
     // Its paper and ink change together, as long as the page's own colors take (app.rs's FADE): a new
     // appearance, or its first cover's colors once they are known.
-    property <color> paper: root.pick.page;
-    property <color> ink: root.pick.ink;
+    property <color> paper: root.pick.favorite ? #faf3e6 : root.pick.page;
+    property <color> ink: root.pick.favorite ? #52281d : root.pick.ink;
     animate paper, ink { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
     background: root.paper;
     // A new mosaic fades in over the one it replaces: `faded` runs from the last change's count to this one's.
@@ -4295,7 +4314,14 @@ component PickCard inherits Rectangle {
         root.over = root.picture;
         root.changes += 1;
     }
-    Rectangle {
+    if root.pick.favorite: Icon {
+        glyph: Icons.seal;
+        colour: #bd3b24;
+        width: root.width * 0.46;
+        height: self.width;
+        y: (root.width - self.height) / 2;
+    }
+    if !root.pick.favorite: Rectangle {
         y: 0;
         height: root.width;
         background: root.pick.seed;
@@ -6550,8 +6576,7 @@ component ChoiceMenu inherits PopupWindow {
     }
 }
 
-// One of the queue's pills, as Android's: filled in ink while `on`, a quiet plate while off, its glyph and,
-// given one, its label.
+// Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
     in property <Glyph> glyph;
     in property <string> label;
@@ -6559,7 +6584,7 @@ component QueuePill inherits Rectangle {
     callback clicked;
     height: 30px;
     border-radius: 9px;
-    background: root.on ? Theme.text.with-alpha(touch.pressed ? 0.7 : touch.has-hover ? 0.88 : 1) : Theme.wash(touch.has-hover, touch.pressed, Theme.fill);
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 160ms; }
     accessible-role: button;
     accessible-checked: root.on;
@@ -6572,16 +6597,16 @@ component QueuePill inherits Rectangle {
             alignment: center;
             Icon {
                 glyph: root.glyph;
-                colour: root.on ? Theme.ground : Theme.text;
-                width: 17px;
-                height: 17px;
+                colour: root.on ? Theme.accent : Theme.dim;
+                width: root.on ? 19px : 17px;
+                height: root.on ? 19px : 17px;
             }
         }
         if root.label != "": Text {
             text: root.label;
-            color: root.on ? Theme.ground : Theme.text;
+            color: root.on ? Theme.accent : Theme.dim;
             font-size: 12px;
-            font-weight: 600;
+            font-weight: root.on ? 700 : 500;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -6654,6 +6679,9 @@ component QueueView inherits Rectangle {
     // it moves, as a wheel's notch scrolls over many frames after its event; a scroll that takes the row
     // out of sight leaves it browsed.
     property <bool> browsed;
+    // Past songs occupy one row each, preceded by History when there are any.
+    property <length> current-top: queue-scroll.content-y + (root.playing-row > 0 ? 34px + root.playing-row * 54px : 0px);
+    property <bool> away: root.playing-row >= 0 && (root.current-top <= -27px || root.current-top + 27px >= queue-scroll.visible-height);
     // The song playing moved: it changed, or rows above it opened, folded or took a caption. Its row goes
     // back to the top once the list has placed it, unless the list was scrolled away from it.
     property <bool> pin;
@@ -6726,6 +6754,19 @@ component QueueView inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            IconButton {
+                visible: root.away;
+                y: (parent.height - self.height) / 2;
+                size: 30px;
+                icon: 16px;
+                glyph: root.current-top < 0px ? Icons.arrow-up : Icons.arrow-down;
+                accessible-role: button;
+                accessible-label: L10n.t("Show current song");
+                clicked => {
+                    root.browsed = false;
+                    root.seek-playing();
+                }
+            }
             if root.clearable: TextButton {
                 y: (parent.height - self.height) / 2;
                 text: L10n.t("Clear");
@@ -6741,7 +6782,7 @@ component QueueView inherits Rectangle {
                 clicked => { root.keep(); }
             }
         }
-        // One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right.
+        // Queue modes, as on Android: autoplay and AutoMix, then shuffle and repeat at the right.
         if !Jam.guest || root.settings.length > 0: pills := HorizontalLayout {
             vertical-stretch: 0;
             spacing: 6px;
@@ -6868,6 +6909,19 @@ component QueueView inherits Rectangle {
                         } else if s.playing {
                             root.browsed = abs(self.top + self.caption-h) >= 27px && !root.at-end();
                         }
+                    }
+                    if i > 0 && qrow.caption != "" && root.from != "": Text {
+                        x: parent.width - self.width - 7px;
+                        width: min(self.preferred-width, parent.width / 2);
+                        y: 10px;
+                        height: 20px;
+                        text: root.next;
+                        font-size: 12px;
+                        color: Theme.dim;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        opacity: root.edge(qrow.top + self.y, self.height);
                     }
                     if qrow.caption != "": Caption {
                         x: 7px;
@@ -10420,7 +10474,7 @@ component TopContent inherits Rectangle {
             icon: Icons.home-simple;
             named: root.named;
             tight: root.tight;
-            current: root.tab == View.home || root.tab == View.shelf || root.tab == View.for-you;
+            current: root.tab == View.home || root.tab == View.shelf;
             clicked => { root.go(View.home); }
         }
         if root.has-library: TabButton {
@@ -11080,7 +11134,7 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12297,13 +12351,13 @@ export component AppWindow inherits Window {
                             if root.offer-shown: HorizontalLayout {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
-                                padding-bottom: 36px;
+                                padding-bottom: 24px;
                                 alignment: start;
                                 // Three of the shelves' columns wide, on their grid, and as they are while the sidebar slides.
                                 property <length> room: parent.width - 2 * home.gutter;
                                 Rectangle {
                                     width: min(3 * root.shelf-side + 2 * Frame.gap, parent.room);
-                                    height: 160px;
+                                    height: 124px;
                                     border-radius: 18px;
                                     clip: true;
                                     background: Theme.raised;
@@ -12322,8 +12376,8 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         x: parent.height + 6px;
                                         width: parent.width - self.x - 16px;
-                                        padding-top: 16px;
-                                        padding-bottom: 14px;
+                                        padding-top: 9px;
+                                        padding-bottom: 2px;
                                         Text {
                                             text: L10n.t("CONTINUE");
                                             color: Theme.text.with-alpha(0.65);
@@ -12337,7 +12391,7 @@ export component AppWindow inherits Window {
                                             font-family: Type.title;
                                             font-size: 21px;
                                             font-weight: 600;
-                                            wrap: word-wrap;
+                                            wrap: no-wrap;
                                             overflow: elide;
                                             max-lines: 2;
                                         }
@@ -12354,22 +12408,22 @@ export component AppWindow inherits Window {
                                             alignment: start;
                                             Rectangle {
                                                 height: 38px;
-                                                width: resume.preferred-width + 28px;
+                                                width: resume.preferred-width;
                                                 border-radius: 19px;
-                                                background: Theme.text;
+                                                background: transparent;
                                                 resume := HorizontalLayout {
                                                     alignment: center;
                                                     spacing: 6px;
                                                     Icon {
                                                         y: (parent.height - self.height) / 2;
                                                         glyph: Icons.play-solid;
-                                                        colour: Theme.raised;
+                                                        colour: Theme.text;
                                                         width: 18px;
                                                         height: 18px;
                                                     }
                                                     Text {
                                                         text: L10n.t("Resume");
-                                                        color: Theme.raised;
+                                                        color: Theme.text;
                                                         font-size: 14px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -12401,8 +12455,6 @@ export component AppWindow inherits Window {
                                 to-pad: root.gutter-to;
                                 from-pad: root.gutter-from;
                                 title: L10n.t("For you");
-                                more: true;
-                                show-all => { root.go(View.for-you); }
                                 count: root.picks.length;
                                 loading: !root.picks-loaded;
                                 least: Frame.least;
@@ -13301,41 +13353,6 @@ export component AppWindow inherits Window {
                     Veil {
                         scrolled: -playlists-flick.content-y;
                         solid: Frame.library-head-end;
-                    }
-                }
-
-                if root.view == View.for-you: Fade {
-                    push: true;
-                    picks-grid := Remembered {
-                        property <int> columns: Frame.columns(self.width - 2 * root.page-gutter, Frame.least);
-                        property <length> side: (self.width - 2 * root.page-gutter - (self.columns - 1) * Frame.gap) / self.columns;
-                        property <length> row-step: self.side + 46px + Frame.gap;
-                        content-height: Frame.under-title + ceil(root.picks.length / self.columns) * self.row-step + 100px;
-                        property <int> first: max(0, floor((-self.content-y - Frame.under-title) / self.row-step) - 1) * self.columns;
-                        property <int> visible-count: max(0, min(root.picks.length - self.first, (ceil(self.height / self.row-step) + 2) * self.columns));
-                        property <int> slots;
-                        init => { self.slots = self.visible-count; }
-                        changed visible-count => { self.slots = self.visible-count; }
-                        Text {
-                            x: root.page-gutter;
-                            y: Frame.title-y;
-                            text: root.list-name;
-                            color: Theme.text;
-                            font-family: Type.title;
-                            font-size: 34px;
-                            font-weight: 700;
-                            letter-spacing: -0.5px;
-                        }
-                        for slot in self.slots: PickCard {
-                            property <int> i: picks-grid.first + slot;
-                            property <Pick> item: root.picks[self.i];
-                            x: root.page-gutter + mod(self.i, parent.columns) * (parent.side + Frame.gap);
-                            y: Frame.under-title + floor(self.i / parent.columns) * parent.row-step;
-                            side: parent.side;
-                            pick: self.item;
-                            picture: root.pick-art(self.item.covers, root.covers-rev);
-                            open => { root.open-mix(self.item.id); }
-                        }
                     }
                 }
 
@@ -15369,6 +15386,9 @@ export component AppWindow inherits Window {
                 }
                 if root.in-library: sections := Flickable {
                     property <bool> compact: self.width < 740px;
+                    function reveal(left: length, span: length) {
+                        self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
+                    }
                     x: root.page-gutter;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * root.page-gutter;
@@ -15392,49 +15412,57 @@ export component AppWindow inherits Window {
                         height: 34px;
                         spacing: sections.compact ? 2px : 6px;
                         alignment: start;
-                        if root.library-tabs.all: Chip {
+                        if root.library-tabs.all: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("All");
                             lit: root.view == View.all;
                             clicked => { root.go(View.all); }
                         }
-                        if root.library-tabs.albums: Chip {
+                        if root.library-tabs.albums: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Albums");
                             lit: root.view == View.albums;
                             clicked => { root.go(View.albums); }
                         }
-                        if root.library-tabs.artists: Chip {
+                        if root.library-tabs.artists: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Artists");
                             lit: root.view == View.artists;
                             clicked => { root.go(View.artists); }
                         }
-                        if root.library-tabs.songs: Chip {
+                        if root.library-tabs.songs: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Songs");
                             lit: root.view == View.songs;
                             clicked => { root.go(View.songs); }
                         }
-                        if root.library-tabs.playlists: Chip {
+                        if root.library-tabs.playlists: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Playlists");
                             lit: root.view == View.playlists;
                             clicked => { root.go(View.playlists); }
                         }
-                        if root.library-tabs.genres: Chip {
+                        if root.library-tabs.genres: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Genres");
                             lit: root.view == View.genres;
                             clicked => { root.go(View.genres); }
                         }
-                        if root.library-tabs.decades: Chip {
+                        if root.library-tabs.decades: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Decades");
                             lit: root.view == View.decades;
                             clicked => { root.go(View.decades); }
                         }
-                        if root.library-tabs.folders: Chip {
+                        if root.library-tabs.folders: LibraryTab {
+                            reveal(left, span) => { sections.reveal(left, span); }
                             compact: sections.compact;
                             text: L10n.t("Folders");
                             lit: root.view == View.folders;

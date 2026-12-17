@@ -84,7 +84,6 @@ import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.launch
 import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
@@ -124,7 +123,7 @@ private fun FindRow(find: String?, onFind: (String) -> Unit, pills: @Composable 
     val open = find != null && (finding || find.isNotEmpty())
     val opening by animateFloatAsState(if (open) 1f else 0f, AppMotion.move(), label = "find")
     // As tall as its pills: the glyphs' touch targets reach past the row rather than pushing the pills down.
-    Row(Modifier.fillMaxWidth().height(34.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(34.dp).padding(start = Space.gutter - BarInset, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).height(34.dp), contentAlignment = Alignment.CenterStart) {
             if (opening < 1f) Row(
                 Modifier.fillMaxWidth().graphicsLayer { alpha = 1f - opening; translationX = -opening * 24.dp.toPx() },
@@ -132,7 +131,7 @@ private fun FindRow(find: String?, onFind: (String) -> Unit, pills: @Composable 
             )
             if (find != null && opening > 0f) SearchField(
                 find, onFind, say.find, compact = true, autofocus = true,
-                modifier = Modifier.align(Alignment.CenterEnd)
+                modifier = Modifier.align(Alignment.CenterEnd).padding(start = BarInset)
                     .layout { measurable, constraints ->
                         val width = (constraints.maxWidth * (0.12f + 0.88f * opening)).toInt()
                         val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
@@ -176,6 +175,7 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
 private fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
     shuffle: (() -> Unit)?,
+    bottomGap: Dp = LIST_GAP,
     metaOffered: Boolean = false,
     metaChips: List<Pair<FilterField, String>> = emptyList(),
     onMetaOpen: () -> Unit = {},
@@ -184,7 +184,7 @@ private fun ListBar(
     onFind: (String) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = bottomGap)) {
         FindRow(find, onFind) {
             OrderPill(orders, chosen, direction, onOrder)
             if (metaOffered) {
@@ -200,7 +200,7 @@ private fun ListBar(
         if (metaChips.isNotEmpty()) {
             LazyRow(
                 Modifier.remoteRestores().fillMaxWidth().padding(top = 8.dp),
-                contentPadding = PaddingValues(horizontal = Space.gutter),
+                contentPadding = PaddingValues(horizontal = Space.gutter - BarInset),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(metaChips, key = { it.first }) { (field, label) ->
@@ -230,7 +230,6 @@ private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirectio
                 SortDirection.DESCENDING -> Icon(Iconoir.ArrowDown, null, Modifier.padding(start = 4.dp).size(14.dp))
                 SortDirection.SHUFFLED -> Unit
             }
-            Icon(Iconoir.NavArrowDown, null, Modifier.padding(start = 6.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         NoriPopover(open, { open = false }) {
             orders.forEachIndexed { i, label -> PopoverItem(label, chosen = i == chosen) { onOrder(i); open = false } }
@@ -376,17 +375,19 @@ private fun FilterSheet(
 
 private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
-/** A pill of a [ListBar], a [Chip]'s size: raised while [raised] (the order, a filter that is on), quiet words otherwise. */
+// The touch area extends into the page gutter so the first label lines up with the covers.
+private val BarInset = 8.dp
+
+/** An unfilled action with stronger ink for the selected order or filter. */
 @Composable
 private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(
             onClick = onClick, shape = PillShape, modifier = modifier,
-            color = if (raised) scheme.surfaceContainer else Color.Transparent,
+            color = Color.Transparent,
             contentColor = if (raised) scheme.onSurface else scheme.onSurfaceVariant,
-            border = hairlineBorder(),
-        ) { Row(Modifier.height(34.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, content = content) }
+        ) { Row(Modifier.height(34.dp).padding(horizontal = BarInset), verticalAlignment = Alignment.CenterVertically, content = content) }
     }
 }
 
@@ -419,79 +420,55 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     )
 }
 
-/**
- * The library: its title, the places (Favorites, Downloads, History), a strip of chips for its sections (All
- * first, chosen to start with) and the one chosen shown below it. The chosen section is remembered; one asked
- * for elsewhere ([Nav.librarySection]) is chosen on arrival. Smart playlists are under Playlists.
- */
+/** Library shortcuts sit beside the title. Only the selected tab loads its content. */
 @Composable
 fun LibraryScreen(actions: ActionsViewModel) {
     val rules = LocalRules.current
     val sections = remember(rules.sections) { dev.nori.music.ffi.library.librarySectionsShown(rules.sections) }
-    val chips = remember(sections) { sections.filter { it.onLibraryPage() } }
+    val tabs = remember(sections) { sections.filter { it.onLibraryPage() } }
     val nav = LocalNav.current
-    var picked by rememberSaveable { mutableStateOf(nav.libraryAsked?.name) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { nav.libraryAsked = null }
-    val shown = picked?.let(LibrarySection::valueOf)?.takeIf { it in chips } ?: chips.firstOrNull()
-    // Only the shown section's view model is made, so only it loads anything.
-    val albums = if (shown == LibrarySection.ALBUMS) viewModel<AlbumsViewModel>() else null
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val shown = nav.libraryTab?.takeIf { it in tabs } ?: tabs.firstOrNull()
     Column {
-        LargeTitle(say.library)
-        Places(favorites = LibrarySection.FAVOURITES in sections)
-        // A section asked for from elsewhere may be far along the strip: it opens scrolled to its chip.
-        val strip = rememberLazyListState(initialFirstVisibleItemIndex = chips.indexOf(shown).coerceAtLeast(0))
-        LazyRow(Modifier.remoteRestores().bleedsToEdges(), strip, contentPadding = PaddingValues(start = Space.gutter + LocalPageStart.current, end = Space.gutter + LocalPageEnd.current, top = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(chips, key = { it.name }) { s -> Chip(say.librarySection(s), s == shown) { picked = s.name } }
+        LargeTitle(say.library) {
+            for (place in listOf(LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY)) {
+                if (place in rules.sections) GlyphButton(sectionIcon(place), say.librarySection(place), iconSize = 21.dp) { nav.librarySection(place) }
+            }
+        }
+        SectionStrip(tabs.map(say::librarySection), tabs.indexOf(shown), Modifier.bleedsToEdges().padding(top = 4.dp)) {
+            nav.libraryTab = tabs[it]
         }
         // A profile with no section here (a provider's, signed out) is found through search.
-        if (chips.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
-        // The section stands as far under the chips as they stand under the places: a bar or a plate one
-        // gap down, a list of rows at once, its rows' own air being that gap.
-        val startsWithRows = shown == LibrarySection.RADIO
-        if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
-        when (shown) {
-            // A shelf's title chooses its section's chip, the strip brought round to it.
-            LibrarySection.ALL -> All(actions, { s ->
-                picked = s.name
-                val at = chips.indexOf(s).coerceAtLeast(0)
-                scope.launch { if (AppMotion.reduce) strip.scrollToItem(at) else strip.animateScrollToItem(at) }
-            })
-            LibrarySection.ALBUMS -> Albums(albums!!) { actions.shuffleAlbums() }
-            LibrarySection.ARTISTS -> Artists()
-            LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
-            LibrarySection.PLAYLISTS -> Playlists(actions)
-            LibrarySection.GENRES -> Genres()
-            LibrarySection.DECADES -> Decades()
-            LibrarySection.FOLDERS -> Folders()
-            LibrarySection.RADIO -> Radio()
-            else -> Unit
+        if (tabs.isEmpty()) EmptyNote(say.searchIsTheWayIn, icon = Iconoir.Search)
+        // A section owns its scroll and local Find even after another section has been opened.
+        val sectionsState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        if (shown != null) Crossfade(shown, animationSpec = AppMotion.fadeIn(), label = "library section") { section ->
+            sectionsState.SaveableStateProvider(section.name) {
+                Column {
+                    // Rows already have their own inset under the tabs.
+                    val startsWithRows = section == LibrarySection.RADIO
+                    if (!startsWithRows) Spacer(Modifier.height(LIST_GAP))
+                    when (section) {
+                        LibrarySection.ALL -> All(actions, { nav.libraryTab = it })
+                        LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
+                        LibrarySection.ARTISTS -> Artists()
+                        LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
+                        LibrarySection.PLAYLISTS -> Playlists(actions)
+                        LibrarySection.GENRES -> Genres()
+                        LibrarySection.DECADES -> Decades()
+                        LibrarySection.FOLDERS -> Folders()
+                        LibrarySection.RADIO -> Radio()
+                        else -> Unit
+                    }
+                }
+            }
         }
     }
 }
 
-/** Whether the section is a chip of the Library page, rather than a place or a page of its own. */
+/** Whether the section is a tab of the Library page, rather than a place or a page of its own. */
 internal fun LibrarySection.onLibraryPage(): Boolean = when (this) {
     LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY, LibrarySection.SMART -> false
     else -> true
-}
-
-/**
- * The places the library keeps, not kinds of music: a pill each under the title, its glyph and its name,
- * each opening its page. Above the sections' chips, apart from a section's own Favorites filter.
- */
-@Composable
-private fun Places(favorites: Boolean) {
-    val nav = LocalNav.current
-    val rules = LocalRules.current
-    val places = listOfNotNull(LibrarySection.FAVOURITES.takeIf { favorites }) + listOf(LibrarySection.DOWNLOADS, LibrarySection.HISTORY).filter { it in rules.sections }
-    if (places.isEmpty()) return
-    Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (s in places) BarPill(false, { nav.librarySection(s) }) {
-            Icon(sectionIcon(s), null, Modifier.size(16.dp))
-            Text(say.librarySection(s), Modifier.padding(start = 6.dp), style = BAR_TEXT, maxLines = 1)
-        }
-    }
 }
 
 /**
@@ -507,7 +484,8 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
     val names = remember(vm) { vm.sorts.map(say::librarySort) }
     ListBar(
         names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(vm.sorts[chosen]), order.reversed),
-        vm::pick, shuffle = null,
+        // The first shelf heading already supplies its own top gap.
+        vm::pick, shuffle = null, bottomGap = 0.dp,
     )
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.HOME) }) { (shownOrder, shelves) ->
         // Back at the top when the reordered shelves arrive, keeping the place across refreshes and stars.
@@ -1220,11 +1198,11 @@ private fun Downloads(actions: ActionsViewModel) {
             DownloadsStatusCard(waiting, failed, activeWork, nav::downloads)
         }
         if (kinds.isNotEmpty()) {
-            LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter, vertical = LIST_GAP), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item(key = "all") { Chip(say.searchAll, active == null) { pickedName = null } }
-                items(kinds, key = { it.name }) { k ->
-                    Chip(say.downloadKind(k), active == k) { pickedName = if (active == k) null else k.name }
-                }
+            SectionStrip(
+                listOf(say.searchAll) + kinds.map(say::downloadKind), kinds.indexOf(active) + 1,
+                Modifier.bleedsToEdges().padding(vertical = 7.dp),
+            ) { index ->
+                pickedName = kinds.getOrNull(index - 1)?.takeUnless { it == active }?.name
             }
         }
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {

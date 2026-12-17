@@ -259,7 +259,7 @@ final class TabRow: UIView {
 
     private func paint() {
         for (i, b) in buttons.enumerated() {
-            b.tintColor = i == chosen ? Theme.accent : Theme.idle
+            b.tintColor = i == chosen ? Theme.accent : Theme.secondary
             b.accessibilityTraits = i == chosen ? [.button, .selected] : .button
         }
     }

@@ -57,6 +57,11 @@
     padding: 0 var(--grid-gap) 6px;
     scroll-padding: 0 var(--grid-gap);
   }
+  /* Leave room for covers to lift without clipping their top corners. */
+  .row, .whole .row {
+    padding-top: 4px;
+    margin-top: -4px;
+  }
   .row::-webkit-scrollbar {
     display: none;
   }

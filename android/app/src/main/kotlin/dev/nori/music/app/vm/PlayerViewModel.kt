@@ -90,8 +90,14 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      */
     fun queueRows(queue: List<dev.nori.music.ffi.model.Song>, shown: Int): dev.nori.music.ffi.QueueRows =
         if (state.value.playingOn != null) dev.nori.music.ffi.mirroredQueueRows(queue, shown)
-        else nori.coreNow?.let { c -> logged("queue rows") { c.queueRows(queue.size.toUInt(), shown) } }
-            ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL)
+        else nori.coreNow?.let { c ->
+            logged("queue rows") {
+                val rows = c.queueRows(queue.size.toUInt(), shown)
+                // During an edit the controller can show a different length from the core. The core
+                // falls back to display order then, so read the album and duration from those same songs.
+                if (rows.reorderable) rows else dev.nori.music.ffi.mirroredQueueRows(queue, shown).copy(reorderable = false)
+            }
+        } ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL)
 
     /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
     data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
