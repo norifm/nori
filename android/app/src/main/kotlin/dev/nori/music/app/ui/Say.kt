@@ -104,6 +104,10 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
     }
 }
 
+class AlbumCaptions(val summary: String, val quality: String? = null, val shorter: List<String> = emptyList()) {
+    val full = listOfNotNull(summary, quality).joinToString(" · ")
+}
+
 /**
  * Every word the screens say, from the app's string resources (res/values/strings.xml), so the app can
  * be translated. The fixed words are read once per locale into fields ([say] is rebuilt when the locale
@@ -950,14 +954,28 @@ class Say(private val r: Resources) {
         seconds.takeIf { it > 0 }?.let(Fmt::duration),
     ).joinToString(" · ")
 
-    /** An album page's caption once its songs are in: "2019 · 12 songs · 48:10 · FLAC 16/44.1 · explicit". */
-    fun albumCaption(d: AlbumDetail): String = listOfNotNull(
-        d.album.year.toInt().takeIf { it > 0 }?.toString(),
-        songs(d.songs.size),
-        Fmt.duration(d.seconds.toLong()),
-        d.songs.firstOrNull()?.let(::quality),
-        if (d.album.explicitStatus == dev.nori.music.ffi.model.ExplicitStatus.EXPLICIT) r.getString(R.string.caption_explicit) else null,
-    ).joinToString(" · ")
+    /** Full caption first, then whole fields that fit beside the album actions. */
+    fun albumCaptions(d: AlbumDetail): AlbumCaptions {
+        val year = d.album.year.takeIf { it > 0u }?.toString()
+        val count = songs(d.songs.size)
+        val time = Fmt.duration(d.seconds.toLong())
+        val song = d.songs.firstOrNull()
+        val format = song?.let(::quality)?.removeSuffix(".0")?.replace(' ', '\u00a0')
+        val codec = song?.suffix?.takeIf { it.isNotBlank() }?.uppercase()
+        val explicit = if (d.album.explicitStatus == dev.nori.music.ffi.model.ExplicitStatus.EXPLICIT) r.getString(R.string.caption_explicit) else null
+        fun line(vararg fields: String?) = fields.filterNotNull().joinToString("\u2009·\u2009")
+        val summary = listOfNotNull(year, count, time).joinToString(" · ")
+        val quality = listOfNotNull(format, explicit).joinToString(" · ").ifEmpty { null }
+        return AlbumCaptions(summary, quality, listOf(
+            line(year, count, time, format, explicit),
+            line(year, count, time, codec, explicit),
+            line(count, time, format, explicit),
+            line(count, time, codec, explicit),
+            line(count, codec, explicit),
+            explicit ?: format ?: count,
+            explicit ?: codec ?: time,
+        ).distinct())
+    }
 
     /** The format of a record, from its first song: "FLAC 24/96.0", "MP3 320 kbps". */
     fun quality(s: Song): String? = dev.nori.music.ffi.model.quality(s.suffix, s.bitDepth, s.samplingRate, s.bitRate)

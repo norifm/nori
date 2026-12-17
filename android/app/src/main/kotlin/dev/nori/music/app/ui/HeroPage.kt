@@ -34,6 +34,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -108,8 +112,9 @@ fun HeroPage(
     queue: dev.nori.music.ffi.library.PageQueue? = null,
     /** The seal, bare, after the Play pill. */
     actions: @Composable RowScope.() -> Unit = {},
-    /** The list head's quiet label at the left ("2019 · 8 songs · 36:28 · FLAC"; cut short at the right, so the least important part goes last); with [headActions] it heads the songs. */
+    /** The label beside the list actions, with shorter alternatives on an album. */
     headLabel: String = "",
+    albumCaptions: AlbumCaptions? = null,
     /** Bare glyphs at the right of the list head: download, add to queue, or a mix's refresh (`PageActionGlyphs`). */
     headActions: (@Composable RowScope.() -> Unit)? = null,
     /**
@@ -283,7 +288,7 @@ fun HeroPage(
                 Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
                 Arrangement.Center, Alignment.CenterVertically,
             ) { actions() }
-            if (headLabel.isNotEmpty() || headActions != null) ListHead(headLabel, headActions)
+            if (headLabel.isNotEmpty() || albumCaptions != null || headActions != null) ListHead(headLabel, headActions, albumCaptions)
             Spacer(Modifier.height(10.dp))
             }
         }
@@ -429,12 +434,15 @@ private fun Mosaic(urls: List<String>, modifier: Modifier) {
 
 /** The line over a page's songs: [label] quiet at the left, [actions] at the right, a hairline under. */
 @Composable
-internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, edge: androidx.compose.ui.unit.Dp = Space.gutter, actionsEnd: androidx.compose.ui.unit.Dp = Space.tight, hairlineEnd: androidx.compose.ui.unit.Dp = Space.gutter) {
+private fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, albumCaptions: AlbumCaptions?) {
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = edge, end = actionsEnd), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
             // What the list holds fades in when the page's answer brings it, and from one count to the next.
-            androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
+            val fade = if (AppMotion.reduce) androidx.compose.animation.core.snap<Float>() else AppMotion.fadeIn<Float>()
+            if (albumCaptions != null) androidx.compose.animation.Crossfade(albumCaptions, Modifier.weight(1f), fade, label = "album details") {
+                AlbumCaption(it, Modifier.fillMaxWidth())
+            } else androidx.compose.animation.Crossfade(label, Modifier.weight(1f), fade, label = "list head") { words ->
                 LookText(
                     words, { look.color(CoverLook.ON_VARIANT) }, Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -442,7 +450,40 @@ internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?
             }
             actions?.invoke(this)
         }
-        Box(Modifier.padding(end = hairlineEnd)) { Hairline(startIndent = edge, endIndent = 0.dp) }
+        Box(Modifier.padding(end = Space.gutter)) { Hairline(startIndent = Space.gutter, endIndent = 0.dp) }
+    }
+}
+
+/** Measure after the actions have claimed their space. The full label remains available on tap. */
+@Composable
+private fun AlbumCaption(captions: AlbumCaptions, modifier: Modifier) {
+    val look = LocalLook.current
+    val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
+    val measurer = rememberTextMeasurer()
+    var open by remember(captions) { mutableStateOf(false) }
+    BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
+        val width = constraints.maxWidth
+        val compact = style.copy(fontSize = 12.sp, letterSpacing = 0.sp)
+        val shown = remember(captions, style, measurer, width) {
+            fun fits(text: String, font: androidx.compose.ui.text.TextStyle) =
+                measurer.measure(text, font, softWrap = false).size.width <= width
+            when {
+                fits(captions.full, style) -> captions.full to style
+                fits(captions.full, compact) -> captions.full to compact
+                else -> captions.shorter.firstOrNull { fits(it, compact) }?.let { it to compact }
+            }
+        }
+        val tap = Modifier.fillMaxWidth().clickable(onClickLabel = say.details) { open = true }.padding(vertical = 10.dp)
+        val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }
+        if (shown != null) {
+            LookText(shown.first, quiet, tap, style = shown.second, maxLines = 1, softWrap = false)
+        } else {
+            Box(tap) { LookIcon(Iconoir.InfoCircle, say.details, Modifier.size(18.dp), quiet) }
+        }
+        NoriPopover(open, { open = false }) {
+            Text(listOfNotNull(captions.summary, captions.quality).joinToString("\n"), Modifier.widthIn(max = 300.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        }
     }
 }
 
