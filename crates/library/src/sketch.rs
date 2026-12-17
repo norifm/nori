@@ -19,6 +19,8 @@ pub enum Reading {
     Playlist,
     /// A mix, a smart playlist, a genre's or a decade's songs: a list of songs under a head.
     Mix,
+    /// A genre's or a decade's albums: a grid under a head.
+    Grouped,
     /// A search's first answer.
     Search,
 }
@@ -66,9 +68,10 @@ pub fn sketch(page: Reading, head_known: bool) -> Vec<Sketch> {
         Reading::Album => &[Sketch::Rows { art: Number }],
         Reading::Artist => &[Sketch::Shelf { art: Square }, Sketch::Shelf { art: Square }],
         Reading::Playlist | Reading::Mix => &[Sketch::Rows { art: Square }],
+        Reading::Grouped => &[Sketch::Grid { art: Square }],
     };
     let head = match page {
-        Reading::Album | Reading::Playlist | Reading::Mix => head(Square),
+        Reading::Album | Reading::Playlist | Reading::Mix | Reading::Grouped => head(Square),
         Reading::Artist => head(Round),
         _ => None,
     };
@@ -86,7 +89,7 @@ pub fn head_line_awaited(page: Reading) -> bool {
 mod tests {
     use super::*;
 
-    const EVERY: [Reading; 12] = [
+    const EVERY: [Reading; 13] = [
         Reading::Home,
         Reading::Albums,
         Reading::Artists,
@@ -98,12 +101,13 @@ mod tests {
         Reading::Artist,
         Reading::Playlist,
         Reading::Mix,
+        Reading::Grouped,
         Reading::Search,
     ];
 
     #[test]
     fn a_detail_page_sketches_its_head_only_when_nothing_knew_it() {
-        for (page, art) in [(Reading::Album, Art::Square), (Reading::Artist, Art::Round), (Reading::Playlist, Art::Square), (Reading::Mix, Art::Square)] {
+        for (page, art) in [(Reading::Album, Art::Square), (Reading::Artist, Art::Round), (Reading::Playlist, Art::Square), (Reading::Mix, Art::Square), (Reading::Grouped, Art::Square)] {
             assert_eq!(sketch(page, false)[0], Sketch::Head { art }, "{page:?}");
             assert_eq!(sketch(page, false)[1..], sketch(page, true)[..], "{page:?}");
             assert!(!sketch(page, true).iter().any(|s| matches!(s, Sketch::Head { .. })), "{page:?}");

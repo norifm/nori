@@ -385,7 +385,12 @@ fn genres_into<'a>(genres: &[String], out: &'a mut Vec<u8>) -> RefVal<'a> {
 /// `genre`, or one of its other `genres`, walked only for a song with more than one. Rows are scanned:
 /// no index holds each genre.
 pub fn has_genre(param: &str) -> String {
-    format!("(i.genre = {param} COLLATE NOCASE OR (json_array_length(i.genres) > 1 AND EXISTS(SELECT 1 FROM json_each(i.genres) WHERE value = {param} COLLATE NOCASE)))")
+    has_genre_of("i", param)
+}
+
+/// [`has_genre`] for the row named `row` in the query.
+pub fn has_genre_of(row: &str, param: &str) -> String {
+    format!("({row}.genre = {param} COLLATE NOCASE OR (json_array_length({row}.genres) > 1 AND EXISTS(SELECT 1 FROM json_each({row}.genres) WHERE value = {param} COLLATE NOCASE)))")
 }
 
 /// Row `i`'s genres, one row each as `genre_each.value`, to join: every one of `genres`, else `genre`.
