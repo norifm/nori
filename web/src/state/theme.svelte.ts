@@ -41,6 +41,7 @@ function apply(c: Colors) {
   const root = document.documentElement;
   for (const [k, v] of VARS) root.style.setProperty(v, c[k] as string);
   worn.vars = VARS.map(([k, v]) => `${v}:${c[k]}`).join(";");
+  root.classList.toggle("dark", c.dark);
   root.style.colorScheme = c.dark ? "dark" : "light";
   // nori's Motion setting, as on every client: animations run unless it asks for less.
   root.classList.toggle("still", !!c.still);

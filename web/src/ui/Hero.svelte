@@ -33,8 +33,8 @@
   lendCover(() => cover, () => record);
 </script>
 
-<div class="hero" class:circle={round}>
-  <div class="art" {...item}><Cover src={cover} {round} radius="var(--hero-art)" {fallback} /></div>
+<div class="hero" class:circle={round} class:illustrated={!!record && !!cover && !ui.wide}>
+  <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
@@ -159,6 +159,12 @@
       color: var(--ink2);
     }
   }
+  @media (min-width: 720px) and (max-width: 849px) {
+    .hero-actions .pill:not(.shuffle) {
+      min-width: 100px;
+      padding-inline: 14px;
+    }
+  }
   @media (max-width: 719px) {
     .hero {
       flex-direction: column;
@@ -168,6 +174,29 @@
     }
     .art {
       width: min(260px, 70vw);
+    }
+    .illustrated .art {
+      --hero-art: 0px;
+      position: relative;
+      margin-top: calc(-1 * var(--top-h) - 50px);
+      margin-bottom: -48px;
+      width: 100vw;
+      height: min(100vw, 54dvh);
+      mask-image: linear-gradient(black 62%, transparent);
+    }
+    .illustrated .art :global(.cover) {
+      height: 100%;
+    }
+    .text {
+      position: relative;
+      width: 100%;
+    }
+    .label {
+      color: var(--ink2);
+      font-size: clamp(12px, 3.5vw, 13px);
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
     h1 {
       font-size: 27px;
@@ -186,8 +215,28 @@
       max-width: 170px;
       padding: 0 12px;
     }
+    .hero-actions .shuffle {
+      order: -1;
+      flex: 0 0 40px;
+      padding: 0;
+      background: transparent;
+    }
+    .shuffle span {
+      display: none;
+    }
     .grow {
       display: none;
+    }
+  }
+  @media (max-width: 359px) {
+    .hero-actions {
+      gap: 0;
+    }
+    .hero-actions .pill:not(.shuffle) {
+      padding-inline: 4px;
+    }
+    .hero-actions :global(.glyph) {
+      width: 40px;
     }
   }
 </style>
