@@ -6550,8 +6550,7 @@ component ChoiceMenu inherits PopupWindow {
     }
 }
 
-// One of the queue's pills, as Android's: filled in ink while `on`, a quiet plate while off, its glyph and,
-// given one, its label.
+// Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
     in property <Glyph> glyph;
     in property <string> label;
@@ -6559,7 +6558,7 @@ component QueuePill inherits Rectangle {
     callback clicked;
     height: 30px;
     border-radius: 9px;
-    background: root.on ? Theme.text.with-alpha(touch.pressed ? 0.7 : touch.has-hover ? 0.88 : 1) : Theme.wash(touch.has-hover, touch.pressed, Theme.fill);
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 160ms; }
     accessible-role: button;
     accessible-checked: root.on;
@@ -6572,16 +6571,16 @@ component QueuePill inherits Rectangle {
             alignment: center;
             Icon {
                 glyph: root.glyph;
-                colour: root.on ? Theme.ground : Theme.text;
-                width: 17px;
-                height: 17px;
+                colour: root.on ? Theme.accent : Theme.dim;
+                width: root.on ? 19px : 17px;
+                height: root.on ? 19px : 17px;
             }
         }
         if root.label != "": Text {
             text: root.label;
-            color: root.on ? Theme.ground : Theme.text;
+            color: root.on ? Theme.accent : Theme.dim;
             font-size: 12px;
-            font-weight: 600;
+            font-weight: root.on ? 700 : 500;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -6654,6 +6653,9 @@ component QueueView inherits Rectangle {
     // it moves, as a wheel's notch scrolls over many frames after its event; a scroll that takes the row
     // out of sight leaves it browsed.
     property <bool> browsed;
+    // Past songs occupy one row each, preceded by History when there are any.
+    property <length> current-top: queue-scroll.content-y + (root.playing-row > 0 ? 34px + root.playing-row * 54px : 0px);
+    property <bool> away: root.playing-row >= 0 && (root.current-top <= -27px || root.current-top + 27px >= queue-scroll.visible-height);
     // The song playing moved: it changed, or rows above it opened, folded or took a caption. Its row goes
     // back to the top once the list has placed it, unless the list was scrolled away from it.
     property <bool> pin;
@@ -6726,6 +6728,19 @@ component QueueView inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            IconButton {
+                visible: root.away;
+                y: (parent.height - self.height) / 2;
+                size: 30px;
+                icon: 16px;
+                glyph: root.current-top < 0px ? Icons.arrow-up : Icons.arrow-down;
+                accessible-role: button;
+                accessible-label: L10n.t("Show current song");
+                clicked => {
+                    root.browsed = false;
+                    root.seek-playing();
+                }
+            }
             if root.clearable: TextButton {
                 y: (parent.height - self.height) / 2;
                 text: L10n.t("Clear");
@@ -6741,7 +6756,7 @@ component QueueView inherits Rectangle {
                 clicked => { root.keep(); }
             }
         }
-        // One row of pills, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right.
+        // Queue modes, as on Android: autoplay and AutoMix, then shuffle and repeat at the right.
         if !Jam.guest || root.settings.length > 0: pills := HorizontalLayout {
             vertical-stretch: 0;
             spacing: 6px;
@@ -6868,6 +6883,19 @@ component QueueView inherits Rectangle {
                         } else if s.playing {
                             root.browsed = abs(self.top + self.caption-h) >= 27px && !root.at-end();
                         }
+                    }
+                    if i > 0 && qrow.caption != "" && root.from != "": Text {
+                        x: parent.width - self.width - 7px;
+                        width: min(self.preferred-width, parent.width / 2);
+                        y: 10px;
+                        height: 20px;
+                        text: root.next;
+                        font-size: 12px;
+                        color: Theme.dim;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        opacity: root.edge(qrow.top + self.y, self.height);
                     }
                     if qrow.caption != "": Caption {
                         x: 7px;
