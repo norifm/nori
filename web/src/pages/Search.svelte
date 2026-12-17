@@ -128,7 +128,7 @@
     {#if v.kinds.length}
       <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
-        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}</button>{/each}
+        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}&nbsp; {v[k].length}</button>{/each}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
