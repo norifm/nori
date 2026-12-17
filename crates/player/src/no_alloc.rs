@@ -157,8 +157,14 @@ fn transition_effects_are_prepared_with_the_plan() {
 #[test]
 fn holding_and_mixing() {
     // Equal gains, and each song at its own gain.
-    for (a, b) in [(1.0, 1.0), (0.5, 0.8)] {
-        let t = short_plan();
+    let mut late = short_plan();
+    late.fader_ride = Some(crate::types::FaderRide {
+        outgoing: false,
+        approach: Some(crate::types::Window { start_ms: 5000, end_ms: 5500 }),
+        window: crate::types::Window { start_ms: 5900, end_ms: 7500 },
+        db: -6.0,
+    });
+    for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8)] {
         let (held, _, mixed) = hold_and_mix(&t, a, b, 16);
         assert_eq!(held, 0, "holding");
         // The buffer the mix ends in may allocate a few times, once per transition.

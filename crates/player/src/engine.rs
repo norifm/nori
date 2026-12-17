@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::automix::analysis::Analyzer;
 use crate::key::ItemKey;
 use crate::stage::{no_facts, SongFacts};
-use crate::automix::mixer::Mixer;
+use crate::automix::mixer::{FaderRelease, Mixer};
 use crate::types::{MixSpan, TransitionPlan};
 use crate::automix::resample::{Resampler, Tables};
 use crate::pcm::{ByteStretcher, Format};
@@ -502,6 +502,8 @@ struct Flight {
     shift: Option<Shift>,
     /// Output timestamp the queued mix runs to.
     mixed_end_us: Option<i64>,
+    /// A late entrance can finish coming up after the outgoing deck stops.
+    release: Option<FaderRelease>,
     /// Output timestamp the mix is audible from.
     mix_from_us: Option<i64>,
     skip_left: usize,
@@ -1123,7 +1125,7 @@ impl TransitionEngine {
     /// what the output does not take is copied and queued, so [`TransitionEngine::rescale`] and the next
     /// offer work on the engine's own memory.
     fn pass<D: Downstream>(&mut self, down: &mut D, buffer: &[u8], whole: usize, pts_us: i64, gain: f32) -> (bool, usize) {
-        let direct = self.queue.is_empty() && !self.flight.resync_next && !self.flight.measure_next;
+        let direct = self.queue.is_empty() && self.flight.release.is_none() && !self.flight.resync_next && !self.flight.measure_next;
         let (taken, used) = if direct {
             down.media_pace(1.0);
             down.song_gain(gain);
@@ -1226,6 +1228,7 @@ impl TransitionEngine {
 
     /// Holds the ending from now (`at_ms`), `late_us` into the transition.
     fn begin_hold(&mut self, p: &Plan, out: Format, late_us: i64, before: Before, at_ms: i64) {
+        self.flight.release = None;
         self.flight.held_id = self.playing_id.clone().or_else(|| self.current_id.clone());
         self.held_offset_us = self.offset_us;
         self.held_gain = self.gain.min(1.0);
@@ -1672,6 +1675,13 @@ impl TransitionEngine {
             }
             used = bytes;
         }
+        let done = match mix_out {
+            MixOut::Looped { frame, frames, .. } | MixOut::Bent { frame, frames, .. } => frame >= frames,
+            MixOut::Once { read, end } => read >= end,
+        };
+        if done && matches!(self.flight.phase, Phase::Mix { .. }) {
+            self.flight.release = self.mixer.as_ref().and_then(|(m, ..)| m.release());
+        }
         if used < src.len() {
             let rest = &src[used..];
             let at = self.stamp(first_us + out.us(used), rest.len() / fb, pace, out);
@@ -1682,10 +1692,6 @@ impl TransitionEngine {
         if !matches!(self.flight.phase, Phase::Mix { .. }) {
             return;
         }
-        let done = match mix_out {
-            MixOut::Looped { frame, frames, .. } | MixOut::Bent { frame, frames, .. } => frame >= frames,
-            MixOut::Once { read, end } => read >= end,
-        };
         if done {
             self.flight.phase = Phase::Pass;
             self.finish_conversion(host);
@@ -1944,6 +1950,7 @@ impl TransitionEngine {
     /// Lets the held audio go unmixed (the next track never came, or the mix was cut short). A cut
     /// mix queues only the song's audio not yet mixed out. The converter is kept.
     fn abandon_transition<H: Host>(&mut self, host: &mut H) {
+        self.flight.release = None;
         self.flight.measure_next = false;
         // The repeats left are dropped, the clock stepping over them; what came after the loop still mixes in.
         if let (Some(r), Some(out)) = (self.flight.repeat, self.out) {
@@ -2025,10 +2032,17 @@ impl TransitionEngine {
 
     /// Queues `data` at `pts_us`, at `pace` song frames a frame and with `gain` still to be applied by the
     /// output; `stream_us` is its song's stream offset (`None` for a mix).
-    fn enqueue(&mut self, data: Vec<u8>, pts_us: i64, stream_us: Option<i64>, pace: f64, gain: f32) {
+    fn enqueue(&mut self, mut data: Vec<u8>, pts_us: i64, stream_us: Option<i64>, pace: f64, gain: f32) {
         if data.is_empty() {
             self.recycle(data);
             return;
+        }
+        // This includes the remainder of the last mixed buffer as well
+        // as converted, stretched and ordinary incoming audio.
+        if let (Some(release), Some(out)) = (&mut self.flight.release, self.out) {
+            if !release.apply(&mut data, out) {
+                self.flight.release = None;
+            }
         }
         self.queue.push_back(Chunk { data, pos: 0, pts_us, resync: self.flight.resync_next, measure: self.flight.measure_next, stream_us, pace, gain, song: self.song.clone() });
         self.flight.resync_next = false;
@@ -3062,6 +3076,46 @@ mod tests {
         assert_eq!(e.made(2), None, "the second copy's ending is still to come");
         feed(&mut e, &mut d, &mut h, &tone(-8000, 2.5), 3_500_000);
         assert!(e.holding() && e.made(2).is_some(), "and is held at its own plan: {}", e.words());
+    }
+
+    #[test]
+    fn release_a_late_cut_across_partial_writes_but_never_into_the_next_stream() {
+        use crate::types::{FaderRide, Window};
+
+        for repeat in [false, true] {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            let mut p = fade("b", 1_000_000);
+            p.mixer.fader_ride = Some(FaderRide {
+                outgoing: false,
+                approach: Some(Window { start_ms: 1200, end_ms: 1700 }),
+                window: Window { start_ms: 2000, end_ms: 3000 },
+                db: -6.0,
+            });
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            // The handoff is in the middle of a buffer. The output
+            // also takes only part of the next one.
+            offer(&mut e, &mut d, &mut h, &tone(10000, 2.5), 87, |_| {});
+            assert!(e.flight.release.is_some());
+            if repeat {
+                let mut next = stream("b", FMT);
+                next.id.serial += 1;
+                e.configure(&mut d, &mut h, next);
+                e.handle_discontinuity(&mut d, &mut h);
+            }
+            feed(&mut e, &mut d, &mut h, &tone(10000, 1.0), if repeat { 0 } else { 2_500_000 });
+            assert!(e.flight.release.is_none());
+            let audio = d.samples();
+            let at = |ms| audio[(RATE as usize * ms / 1000) * 2];
+            assert_eq!(audio.len(), 9 * RATE as usize);
+            assert!((at(3000) - 5012i16).abs() <= 2);
+            assert!((at(3000) - at(2999)).abs() <= 3);
+            assert!((at(3500) - if repeat { 10000i16 } else { 7079 }).abs() <= 2);
+            assert_eq!(at(4001), 10000);
+        }
     }
 
     /// Feeds `data` in 4096-byte buffers, re-offering the rest of partly taken ones. Buffer `at_buffer`

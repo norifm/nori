@@ -108,6 +108,7 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
     };
     Edge {
         db: median(&|x| x.0),
+        bass_percent: Vec::new(),
         levels: blocks.chunks(2).map(|p| {
             let mean = p.iter().sum::<f32>() / p.len() as f32;
             (-20.0 * mean.max(1e-12).log10()).round() as u8
@@ -118,6 +119,21 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
 }
 
 impl Features {
+    /// Share of power below 150 Hz around each incoming cue. Use
+    /// the same second as the planner, so a kick between blocks
+    /// doesn't switch the estimate on and off.
+    fn intro_bass(&self, n: usize) -> Vec<u8> {
+        let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round().max(0.0) as usize).min(self.power.len());
+        (0..n).map(|i| {
+            let at = i as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2;
+            let (lo, hi) = (frame(at - 500), frame(at + 500));
+            let full = self.power[lo..hi].iter().sum::<f32>();
+            let low = self.low_power[lo..hi].iter().sum::<f32>();
+            // A silent or phase-cancelled mono window gives no estimate.
+            if full < 1e-8 { u8::MAX } else { (100.0 * low / full).round().clamp(0.0, 100.0) as u8 }
+        }).collect()
+    }
+
     /// A [`Features::timbre`] step in dB, from silence at [`TIMBRE_FLOOR_DB`].
     pub fn band_db(step: u8) -> f32 {
         TIMBRE_FLOOR_DB + step as f32 / TIMBRE_STEPS_PER_DB
@@ -701,7 +717,9 @@ impl Analyzer {
         if self.whole_frames >= EDGE_FRAMES {
             let span = EDGE_FRAMES as f64 / f.fps;
             let (head, tail) = self.meter.stereo_ends();
-            f.head = Some(edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head));
+            let mut first = edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head);
+            first.bass_percent = f.intro_bass(first.levels.len());
+            f.head = Some(first);
             f.tail = Some(edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail));
         }
         f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
