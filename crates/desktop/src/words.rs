@@ -1072,6 +1072,11 @@ pub fn albums(n: u32) -> String {
     count(n, "album", "albums")
 }
 
+/// How many artists a genre's or a decade's page has: "8 artists".
+pub fn artists(n: u32) -> String {
+    tr_plural("artists", n as u64, "%d artist", "%d artists")
+}
+
 /// An artist page's list head: "14 releases · 162 songs", or the songs its page lists where it has no releases.
 pub fn artist_caption(releases: usize, songs_in_releases: usize, songs_listed: usize) -> String {
     if releases == 0 {

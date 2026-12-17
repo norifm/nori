@@ -71,7 +71,7 @@ pub(super) fn fixture(query: &str) -> nori_core::SearchResult {
 }
 
 /// A cover as the fixture's are: one colour, picked from its id.
-fn fixture_art(id: &str) -> Image {
+pub(super) fn fixture_art(id: &str) -> Image {
     let h = id.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     let [r, g, b, _] = h.to_le_bytes();
     let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(8, 8);
