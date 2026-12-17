@@ -13,6 +13,9 @@
 //! Decoded audio of unanalysed tracks is fed to the streaming analyser. During a transition the
 //! reported position runs ahead of what is audible, which is tracked in [`Heard`].
 
+mod peak;
+
+use peak::PeakGuard;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -88,6 +91,10 @@ impl PartialEq for Plan {
 }
 
 impl Plan {
+    fn guard_peaks(&self, out: Format) -> bool {
+        matches!(out.channels, 1 | 2) && self.mixer.kind != crate::types::TransitionKind::EqualPowerFade
+    }
+
     pub fn out_start_us(&self) -> i64 {
         self.mixer.out_start_ms * 1000
     }
@@ -406,6 +413,8 @@ enum Landing {
 }
 /// A queued piece of output.
 struct Chunk {
+    /// A partially accepted buffer must never be processed twice.
+    guarded: bool,
     data: Vec<u8>,
     pos: usize,
     pts_us: i64,
@@ -504,6 +513,7 @@ struct Flight {
     mixed_end_us: Option<i64>,
     /// The outgoing deck is gone, but the fader or the room can still be releasing.
     release: Option<MixRelease>,
+    peaks: Option<PeakGuard>,
     /// Output timestamp the mix is audible from.
     mix_from_us: Option<i64>,
     skip_left: usize,
@@ -1128,7 +1138,7 @@ impl TransitionEngine {
     /// what the output does not take is copied and queued, so [`TransitionEngine::rescale`] and the next
     /// offer work on the engine's own memory.
     fn pass<D: Downstream>(&mut self, down: &mut D, buffer: &[u8], whole: usize, pts_us: i64, gain: f32) -> (bool, usize) {
-        let direct = self.queue.is_empty() && self.flight.release.is_none() && !self.flight.resync_next && !self.flight.measure_next;
+        let direct = self.queue.is_empty() && self.flight.release.is_none() && self.flight.peaks.is_none() && !self.flight.resync_next && !self.flight.measure_next;
         let (taken, used) = if direct {
             down.media_pace(1.0);
             down.song_gain(gain);
@@ -1216,7 +1226,17 @@ impl TransitionEngine {
                 self.flight.pending_stretch = Some((ByteStretcher::new(out.rate, out.channels, p.mixer.keep_pitch), p.mixer.keep_pitch));
             }
         }
-        while self.pool.len() < 8 {
+        // Even a decoder feeding one frame at a time needs at most
+        // TAPS more queued pieces. Reserve small buffers for those.
+        if p.guard_peaks(out) {
+            self.queue.reserve(peak::TAPS + 8);
+            let small = self.pool.iter().filter(|b| b.capacity() < 16384).count();
+            for _ in small..peak::TAPS {
+                self.pool.push(Vec::with_capacity(peak::TAPS * 8));
+            }
+        }
+        let large = self.pool.iter().filter(|b| b.capacity() >= 16384).count();
+        for _ in large..8 {
             self.pool.push(Vec::with_capacity(16384));
         }
     }
@@ -1232,6 +1252,7 @@ impl TransitionEngine {
     /// Holds the ending from now (`at_ms`), `late_us` into the transition.
     fn begin_hold(&mut self, p: &Plan, out: Format, late_us: i64, before: Before, at_ms: i64) {
         self.flight.release = None;
+        self.flight.peaks = None;
         self.flight.held_id = self.playing_id.clone().or_else(|| self.current_id.clone());
         self.held_offset_us = self.offset_us;
         self.held_gain = self.gain.min(1.0);
@@ -1392,6 +1413,9 @@ impl TransitionEngine {
                 self.flight.mix_from_us = None;
                 self.flight.resync_next = true;
                 self.flight.measure_next = true;
+                if p.guard_peaks(out) {
+                    self.flight.peaks = Some(PeakGuard::new(out.rate));
+                }
                 self.flight.phase = Phase::Mix { len, out: mix_out };
             }
             _ => {
@@ -1954,6 +1978,9 @@ impl TransitionEngine {
     /// mix queues only the song's audio not yet mixed out. The converter is kept.
     fn abandon_transition<H: Host>(&mut self, host: &mut H) {
         self.flight.release = None;
+        if !self.queue.iter().any(|c| c.stream_us.is_none()) {
+            self.flight.peaks = None;
+        }
         self.flight.measure_next = false;
         // The repeats left are dropped, the clock stepping over them; what came after the loop still mixes in.
         if let (Some(r), Some(out)) = (self.flight.repeat, self.out) {
@@ -2047,14 +2074,14 @@ impl TransitionEngine {
                 self.flight.release = None;
             }
         }
-        self.queue.push_back(Chunk { data, pos: 0, pts_us, resync: self.flight.resync_next, measure: self.flight.measure_next, stream_us, pace, gain, song: self.song.clone() });
+        self.queue.push_back(Chunk { data, guarded: false, pos: 0, pts_us, resync: self.flight.resync_next, measure: self.flight.measure_next, stream_us, pace, gain, song: self.song.clone() });
         self.flight.resync_next = false;
         self.flight.measure_next = false;
     }
 
     /// An empty buffer with capacity for `n` bytes, from the pool when one fits.
     fn take_pooled(&mut self, n: usize) -> Vec<u8> {
-        let mut b = match self.pool.iter().position(|b| b.capacity() >= n) {
+        let mut b = match self.pool.iter().rposition(|b| b.capacity() >= n) {
             Some(i) => self.pool.swap_remove(i),
             None => Vec::with_capacity(n.max(16384)),
         };
@@ -2069,7 +2096,7 @@ impl TransitionEngine {
     }
 
     fn recycle(&mut self, b: Vec<u8>) {
-        if self.pool.len() < 32 {
+        if self.pool.len() < peak::TAPS + 8 {
             self.pool.push(b);
         }
     }
@@ -2077,7 +2104,21 @@ impl TransitionEngine {
     /// Sends queued chunks. False when the output would not take everything yet.
     fn drain<D: Downstream>(&mut self, down: &mut D) -> bool {
         loop {
-            let Some(c) = self.queue.front_mut() else { return true };
+            let mut chunks = self.queue.iter_mut();
+            let Some(c) = chunks.next() else { return true };
+            if let (false, Some(guard), Some(out)) = (c.guarded, &mut self.flight.peaks, self.out) {
+                if c.stream_us.is_none() {
+                    // Borrow the start of the next mixed buffer for the
+                    // filter. Ask for input while mixing, never on a flush.
+                    let next = chunks.take_while(|n| n.stream_us.is_none()).map(|n| n.data.as_slice());
+                    if !guard.process(&mut c.data, next, out, matches!(self.flight.phase, Phase::Mix { .. })) {
+                        return true;
+                    }
+                } else if guard.started() && !guard.release(&mut c.data, out) {
+                    self.flight.peaks = None;
+                }
+                c.guarded = true;
+            }
             if c.resync && c.pos == 0 {
                 down.handle_discontinuity();
                 c.resync = false;
@@ -2410,6 +2451,48 @@ mod tests {
         assert_eq!(t.duration_ms, 2000);
         (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms, t.out_loop) = (start_us / 1000, 0, 1.0, true, 0, None);
         Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false }
+    }
+
+    #[test]
+    fn intersample_peaks_are_linked_across_fragments_and_partial_writes() {
+        // A quarter-rate sine halfway between samples. No individual
+        // sample exceeds 0.88, but the left channel reconstructs to 1.24.
+        let input: Vec<u8> = (0..640).flat_map(|i| {
+            let v: i16 = if i < 128 { 4000 } else if i % 4 < 2 { 28800 } else { -28800 };
+            [v, v / 4].into_iter().flat_map(i16::to_le_bytes)
+        }).collect();
+        let render = |chunk: usize| {
+            let (mut e, mut d) = (TransitionEngine::new(), Down::default());
+            e.out = Some(FMT);
+            e.flight.peaks = Some(PeakGuard::new(RATE));
+            e.flight.phase = Phase::Mix { len: input.len(), out: MixOut::Once { read: 0, end: input.len() } };
+            d.refuse = 1;
+            d.take_only = Some(8);
+            for (i, data) in input.chunks(chunk).enumerate() {
+                e.enqueue(data.to_vec(), FMT.us(i * chunk), None, 1.0, 1.0);
+                while !e.drain(&mut d) {}
+            }
+            e.flight.phase = Phase::Pass;
+            while !e.drain(&mut d) {}
+            let mixed = d.samples();
+            assert_eq!(mixed.len() * 2, input.len());
+            assert!(mixed[..160].as_chunks::<2>().0.iter().all(|&p| p == [4000, 1000]));
+            for pair in mixed[320..1200].as_chunks::<2>().0 {
+                let peak = pair[0].abs() as f32 * std::f32::consts::SQRT_2 / 32768.0;
+                assert!((0.8..0.97).contains(&peak), "{peak}");
+                assert!((i32::from(pair[0]) - i32::from(pair[1]) * 4).abs() <= 2);
+            }
+            let solo = tone(20000, 0.4);
+            e.enqueue(solo, FMT.us(input.len()), Some(0), 1.0, 1.0);
+            assert!(e.drain(&mut d) && e.flight.peaks.is_none());
+            let heard = d.samples();
+            assert!(heard[mixed.len()] < 20000);
+            assert_eq!(heard.last(), Some(&20000));
+            heard
+        };
+        let whole = render(input.len());
+        assert_eq!(render(4), whole);
+        assert_eq!(render(508), whole);
     }
 
     /// Beat-locked rates rule the incoming tempo: rising to 1.1 and back over two seconds plays 2.1 s of the song,

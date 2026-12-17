@@ -169,6 +169,7 @@ fn holding_and_mixing() {
         fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
     });
     late.room_tail_ms = 1800;
+    late.kind = crate::types::TransitionKind::MixRampFade;
     for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8)] {
         let (held, _, mixed) = hold_and_mix(&t, a, b, 16);
         assert_eq!(held, 0, "holding");
