@@ -851,6 +851,9 @@ fn voice_faders(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s:
 fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<TransitionPlan, String> {
     let matched = |song: &TrackAnalysis, cause: &str| {
         let mut p = beat_matched(a, song, room, s, cause, by_beats)?;
+        if s.filter_effects && bridge::spent_lock(&p, a, b) {
+            return Err("the ending has faded below the incoming beat".into());
+        }
         finish_line(&mut p, a, b, room);
         play_out(&mut p, a, room, s);
         voice_faders(&mut p, a, b, s);

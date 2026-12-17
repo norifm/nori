@@ -101,6 +101,13 @@ the gain can keep returning to normal for up to 2.8 seconds after
 the overlap. The engine applies that change once as it queues the
 audio. A partial write cannot apply it twice.
 
+A short tempo lock can land so late in a fade that there is no
+audible beat left to trade. Check the level on both sides of the
+outgoing cue against the opening beat before accepting the lock.
+For a free fade in the pause between two notes, a better cue can be
+the note just before the pause. Check for a final word first, keep
+the outgoing endpoint and measure the level again at the new cue.
+
 When the previous song has already faded, compare the planned
 entrance with short ramps that rise in decibels. Include the next
 accent in the comparison. If a quick opening clears the first word,
@@ -141,12 +148,24 @@ RMS. In either case it closes quickly on a new attack.
 A short reverb accent can die away before the first word if an intro
 starts far below the level of its first bar. Check the first three
 seconds for the rise and allow the decay to cover the pickup.
+On longer blends, look for four consecutive quiet seconds on both
+decks. Preserve more of the low mids and let the reflections last
+longer through that break. A single offbeat keeps the usual decay.
 
 A rest can span the last mixed frame. If the music comes back soon,
 close the send on time and let the existing reflections decay for up
 to 2.4 seconds. The returning band ducks the room. No more audio is
 read from the old song. A seek, a new queue entry or an output format
 change clears the room. A stop with no answer keeps the original fade.
+
+A peak can fall between PCM samples. After the mixer rounds its
+loudest crests, the engine estimates three intermediate samples
+per frame with a windowed sinc filter. It borrows up to 32 frames
+from queued mix buffers before the first write. Both channels follow
+one gain envelope, even when the peak is in one channel. Partial
+writes reuse the processed samples. Only the release continues on
+the solo deck. This covers analyzed mono and stereo mixes before
+any effects or volume changes in the output chain.
 
 To check a handoff, render the same pair in both styles at the same
 volume settings. Measure stereo power in one-second windows centered
@@ -163,6 +182,13 @@ Include the entire release and the next few seconds. Check whether a
 smaller change at the handoff came at the expense of the next accent.
 The one-second power comparison and its 10 dB listening flag are local
 diagnostics. Neither measures listener preference.
+
+Check the peak separately with an independent oversampler, following
+the reconstruction principle in [ITU-R BS.1770-5, Annex 2](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-5-202311-I%21%21PDF-E.pdf#page=20).
+Keep the neighboring audio in the input to the filter. Score the
+frames that actually went through the mixer and check the surrounding
+audio separately. A nominal time in milliseconds can include dry
+samples at either edge.
 
 Even when the beats line up, the two bass notes can cancel. The mixer measures how closely the low
 frequencies move together. Identical notes share gain and independent notes share power. If the notes
@@ -211,5 +237,5 @@ requires another decoder or a change to the queue.
   onto a fading-in head (the head now starts under the outgoing song), a near-silent opening entered at its start
   (opening bars under the audible level are skipped like silence), an echo-out whose next song rose over a bar after
   a one-beat fall (it now rises as the outgoing falls), and brakes and reverb washes running past a song's end (the
-  engine squeezed them). Overs come only with volume leveling off: leveling turns loud masters down, and the
-  limiter runs whenever it may turn a song up.
+  engine squeezed them). Check with volume leveling both on and off. Leveling can turn down a loud master
+  and the output limiter can also change the peaks after the mix.
