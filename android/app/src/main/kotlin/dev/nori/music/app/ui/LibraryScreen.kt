@@ -94,10 +94,10 @@ import dev.nori.music.app.vm.StarredViewModel
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
 
-private enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
+internal enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
 
 /** The filters on, a removable chip each: the favorites alone where [favorites], then [f]'s. */
-private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
+internal fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
     if (favorites) add(FilterField.FAVORITES to say.starredFavourites)
     f.genre?.let { add(FilterField.GENRE to it) }
     if (f.yearFrom > 0u) add(FilterField.YEAR to if (f.yearTo > f.yearFrom) "${f.yearFrom}–${f.yearTo}" else "${f.yearFrom}")
@@ -157,7 +157,7 @@ private fun FindBar(find: String, onFind: (String) -> Unit) {
 
 private fun emptyLibraryFacets() = LibraryFacets(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), false)
 
-private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
+internal fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
     FilterField.FAVORITES -> f
     FilterField.GENRE -> f.copy(genre = null)
     FilterField.YEAR -> f.copy(yearFrom = 0u, yearTo = 0u)
@@ -173,7 +173,7 @@ private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilt
  * at the row's end ([find], see [FindRow]).
  */
 @Composable
-private fun ListBar(
+internal fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
     shuffle: (() -> Unit)?,
     metaOffered: Boolean = false,
@@ -240,7 +240,7 @@ private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirectio
 
 /** Two-step metadata filter sheet matching Desktop and Web: pick a facet, then a value (or Any). */
 @Composable
-private fun FilterSheet(
+internal fun FilterSheet(
     open: Boolean,
     albums: Boolean,
     facets: LibraryFacets?,
@@ -374,11 +374,11 @@ private fun FilterSheet(
     }
 }
 
-private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+internal val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
 /** A pill of a [ListBar], a [Chip]'s size: raised while [raised] (the order, a filter that is on), quiet words otherwise. */
 @Composable
-private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+internal fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(
@@ -459,7 +459,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
             })
             LibrarySection.ALBUMS -> Albums(albums!!) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
-            LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
+            LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
             LibrarySection.PLAYLISTS -> Playlists(actions)
             LibrarySection.GENRES -> Genres()
             LibrarySection.DECADES -> Decades()
@@ -642,7 +642,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
-            LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
+            LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
             LibrarySection.PLAYLISTS -> Playlists(actions)
             LibrarySection.SMART -> SmartList()
             LibrarySection.HISTORY -> HistoryList(actions)
@@ -658,7 +658,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
 
 /** The albums, as a grid of prints or, sorted by Artist, a shelf per artist, under their [AlbumBar]. */
 @Composable
-private fun Albums(vm: AlbumsViewModel, shuffle: () -> Unit) {
+internal fun Albums(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
     val albums by vm.albums.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val none by vm.none.collectAsStateWithLifecycle()
@@ -768,7 +768,7 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
 }
 
 @Composable
-private fun Artists(vm: ArtistsViewModel = viewModel()) {
+internal fun Artists(vm: ArtistsViewModel = viewModel()) {
     val load by vm.artists.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
@@ -813,12 +813,11 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
 }
 
 /**
- * Every indexed song, sorted; with [decade] set, only that decade. Reads the offline index, or the server's
+ * Every indexed song, sorted. Reads the offline index, or the server's
  * list in its own order where the profile keeps none (a jam guest's).
  */
 @Composable
-fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? = null, vm: SongsViewModel = viewModel(key = "songs-$decade")) {
-    LaunchedEffect(decade) { vm.setYears(decade?.let { dev.nori.music.ffi.library.decadeYears(it.toUInt()) }?.let { it.from.toInt()..it.to.toInt() }) }
+fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: SongsViewModel = viewModel()) {
     val songs by vm.songs.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
@@ -833,13 +832,11 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
     val rules = LocalRules.current
     val indexed = rules.indexed
     val read by vm.read.collectAsStateWithLifecycle()
-    // A decade's songs narrow to the favorites alone: its years are the decade's.
-    val described = indexed && decade == null && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
-    val chips = filterChips(if (decade == null) filter else emptyLibraryFilter(), starred, say)
+    val described = indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
+    val chips = filterChips(filter, starred, say)
     var find by rememberSaveable { mutableStateOf("") }
     val filtered = chips.isNotEmpty() || find.isNotBlank()
     Column {
-        if (decade != null) SectionTitle(remember(decade) { say.decade(decade) })
         if (indexed) ListBar(
             remember { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
             shuffle.takeIf { rules.account },

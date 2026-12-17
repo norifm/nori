@@ -701,7 +701,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("perf") { dev.nori.music.app.PerfHooks.recorder?.Page() }
                     page("downloads") { DownloadsScreen(actions) }
                     page("import") { ImportScreen(LocalNav.current.importAsked, actions) }
-                    page("decade/{year}") { SongsScreen(actions, it.arguments!!.getString("year")!!.toInt()) }
+                    page("decade/{year}", inset = false) { DecadeScreen(it.arguments!!.getString("year")!!.toInt(), actions) }
                 }
                 // A newer release, and its download and install once asked for; under the player, so the
                 // player covers it. See UpdateBanner.

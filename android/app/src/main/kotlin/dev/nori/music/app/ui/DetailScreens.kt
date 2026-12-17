@@ -630,22 +630,18 @@ private fun PlaylistPage(
     }
 }
 
+/** A genre's page (`ScopeScreen`): after Play, keep its songs on the account as a playlist, as a mix's page does. */
 @Composable
 fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = viewModel()) {
     LaunchedEffect(name) { vm.open(name, source = null) }
-    val load by vm.ui.collectAsStateWithLifecycle()
-    val list = rememberSongListState(actions)
-    val from = rememberOrigin(OriginKind.GENRE, name)
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.MIX) }) { page ->
-        val whole = rememberPageWhole(page.songs, list.downloaded)
-        val sealed = rememberSealed(page.songs, actions)
-        SongListPage(
-            name, page.songs, list.downloaded, from, actions,
-            coverUrl = vm.cover(page.coverArt, CoverSize.FULL), coverStandIns = vm.coverStandIns(page.coverArt, CoverSize.FULL),
-            // As a mix's page has it: keep the genre's songs on the account as a playlist.
-            afterPlay = { if (LocalRules.current.playlists && page.songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, page.songs) } },
-        ) {
-            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
-        }
+    ScopeScreen(name, remember(name) { PageScope.Genre(name) }, rememberOrigin(OriginKind.GENRE, name), actions, vm) { songs ->
+        if (LocalRules.current.playlists && songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, songs) }
     }
+}
+
+/** A decade's page (`ScopeScreen`), from its first year. Its songs play as the Library's songs list's do. */
+@Composable
+fun DecadeScreen(start: Int, actions: ActionsViewModel, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel()) {
+    LaunchedEffect(start) { vm.open("$start", source = null) }
+    ScopeScreen(remember(start) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, ""), actions, vm)
 }
