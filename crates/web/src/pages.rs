@@ -405,12 +405,23 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             return scope_page(core, &v, nori_core::browse::decade_scope(start));
         }
         Ask::Songs { sort, reversed, favorites, filter, offset, scope } => {
-            let filter = match scope {
-                Some(scope) => nori_core::browse::scoped(scope, filter),
-                None => filter,
+            let Some(scope) = scope else {
+                let p = client.songs_listed_filtered(sort, reversed, favorites, filter, offset).await.map_err(net_error)?;
+                return Ok(json!({ "songs": songs(core, &p.songs), "exhausted": p.exhausted }));
             };
-            let p = client.songs_listed_filtered(sort, reversed, favorites, filter, offset).await.map_err(net_error)?;
-            return Ok(json!({ "songs": songs(core, &p.songs), "exhausted": p.exhausted }));
+            // A genre's or a decade's page lists all its songs, as it did before it had views, so Find and Play
+            // reach every one: its pages read on to the last.
+            let filter = nori_core::browse::scoped(scope, filter);
+            let (mut all, mut offset) = (Vec::new(), offset);
+            loop {
+                let p = client.songs_listed_filtered(sort.clone(), reversed, favorites, filter.clone(), offset).await.map_err(net_error)?;
+                all.extend(p.songs);
+                if p.exhausted {
+                    break;
+                }
+                offset += nori_core::browse::SONG_PAGE;
+            }
+            return Ok(json!({ "songs": songs(core, &all), "exhausted": true }));
         }
         Ask::History { after } => {
             let after = after.map(|a| nori_core::browse::HistoryAfter { started_ms: a.started_ms, row: a.row });
