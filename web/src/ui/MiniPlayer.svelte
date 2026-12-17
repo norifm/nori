@@ -14,33 +14,38 @@
   const n = $derived(player.now);
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="mini" id="mini" role="button" tabindex="0" aria-label={W.nowPlayingBar} onclick={() => (ui.full = true)}>
-  <div class="art"><Cover src={s.cover} /></div>
-  <div class="text">
-    <span class="title clip">{s.title}</span>
-    <span class="line clip">{s.artist}</span>
-  </div>
+<div class="mini">
+  <button id="mini" aria-label="{W.nowPlayingBar} · {s.title} · {s.artist}" onclick={() => (ui.full = true)}>
+    <span class="art"><Cover src={s.cover} /></span>
+    <span class="text">
+      <span class="title clip">{s.title}</span>
+      <span class="line clip">{s.artist}</span>
+    </span>
+  </button>
   {#if !n?.asks}
     <OutputButton />
     <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
   {/if}
-  <button
-    class="glyph"
-    aria-label={player.playing ? W.pause : W.play}
-    onclick={(e) => {
-      e.stopPropagation();
-      void player.control("toggle");
-    }}><Icon name={player.playing ? "pause-solid" : "play-solid"} /></button
-  >
+  <button class="glyph" aria-label={player.playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
+    <Icon name={player.playing ? "pause-solid" : "play-solid"} />
+  </button>
 </div>
 
 <style>
   .mini {
     display: flex;
     align-items: center;
-    padding: 8px 4px 8px 8px;
-    cursor: pointer;
+    padding-right: 4px;
+  }
+  #mini {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    padding: 8px 0 8px 8px;
+    border-radius: var(--r-tile);
+    text-align: left;
+    outline-offset: -2px;
   }
   .art {
     width: 40px;
@@ -54,6 +59,7 @@
     padding: 0 11px;
   }
   .title {
+    font-weight: 600;
     font-size: 16px;
     line-height: 21px;
   }

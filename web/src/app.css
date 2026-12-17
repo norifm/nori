@@ -778,13 +778,32 @@ dialog.card .end {
    is thicker, not absent. */
 :root {
   --feedback: 160ms var(--move-ease, ease-out);
+  --frost: blur(24px);
+}
+
+@media (max-width: 719px) {
+  :root {
+    --frost: blur(24px) contrast(.74) brightness(1.19) saturate(1.2);
+  }
+  :root.dark {
+    --frost: blur(24px) brightness(.68) saturate(1.2);
+  }
+  .soft-edge::after {
+    content: "";
+    position: absolute;
+    inset: 45% 0 0;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    mask-image: linear-gradient(transparent, black 72%);
+  }
 }
 
 .chrome {
   background: var(--glass);
   border: var(--hairline) solid var(--chrome);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {

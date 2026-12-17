@@ -303,7 +303,9 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     val changedRow by vm.changedRow.collectAsStateWithLifecycle(initialValue = null)
     val arrival = rememberArrival(detail != null)
     // The list head's year, count, length and quality once the songs are read; until then what the row that opened the page knew.
-    val head = remember(detail, album) { detail?.let(say::albumCaption) ?: say.albumHintCaption(album.year.toInt(), album.songCount.toInt(), album.duration.toLong()) }
+    val captions = remember(detail, album) {
+        detail?.let(say::albumCaptions) ?: AlbumCaptions(say.albumHintCaption(album.year.toInt(), album.songCount.toInt(), album.duration.toLong()))
+    }
     // A queue started here - its Play, Shuffle or a row - is the album's; its song played from anywhere else is not.
     val from = remember(detail?.queue, album.id, album.source) { detail?.queue?.origin() ?: PageOrigin(OriginKind.ALBUM, album.id, album.source) }
     val queue = rememberPageQueue(from, detail?.queue)
@@ -331,7 +333,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
         actions = {
             if (stars) FavoriteButton(albumStarred) { actions.starAlbum(album, !albumStarred) }
         },
-        headLabel = head,
+        albumCaptions = captions,
         headActions = {
             val share = dev.nori.music.app.vm.ShareItem(dev.nori.music.ffi.ShareKind.ALBUM, dev.nori.music.ffi.model.ItemKey(album.source, album.id), album.name, album.artist, actions.cover(album.coverArt, CoverSize.ROW))
             PageActionGlyphs(PageKind.Album, detail?.songs.orEmpty(), list.downloaded, actions, share = share)
@@ -436,6 +438,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(artist)) },
         title = artist.name,
         titleSize = 32.sp,
+        artistPhoto = true,
         onPlay = ui?.let { ready ->
             if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
                 { actions.play(ready.detail.songs, 0, from = ready.detail.queue.origin()) }

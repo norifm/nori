@@ -89,6 +89,22 @@
   .page {
     padding: var(--top-h) var(--gutter) calc(var(--bar-h) + var(--gap-section));
   }
+  .page:has(:global(.illustrated)) .back,
+  .page:has(:global(.illustrated)) .navi-btn {
+    background: var(--glass);
+    border: var(--hairline) solid var(--outline);
+    -webkit-backdrop-filter: var(--frost);
+    backdrop-filter: var(--frost);
+    width: 38px;
+    height: 38px;
+  }
+  .page:has(:global(.illustrated)) .back {
+    margin-bottom: 12px;
+  }
+  .back, .mobile-bar {
+    position: relative;
+    z-index: 1;
+  }
   .back {
     margin: 0 0 2px -12px;
   }
