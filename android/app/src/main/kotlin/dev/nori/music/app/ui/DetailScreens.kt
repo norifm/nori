@@ -637,14 +637,12 @@ private fun PlaylistPage(
 @Composable
 fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = viewModel()) {
     LaunchedEffect(name) { vm.open(name, source = null) }
-    ScopeScreen(name, remember(name) { PageScope.Genre(name) }, rememberOrigin(OriginKind.GENRE, name), actions, vm) { songs ->
-        if (LocalRules.current.playlists && songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, songs) }
-    }
+    ScopeScreen(name, remember(name) { PageScope.Genre(name) }, rememberOrigin(OriginKind.GENRE, name), actions, vm)
 }
 
-/** A decade's page (`ScopeScreen`), from its first year. Its songs play as the Library's songs list's do. */
+/** A decade's page (`ScopeScreen`), from its first year. Each decade needs its own queue identity for Play and Pause. */
 @Composable
 fun DecadeScreen(start: Int, actions: ActionsViewModel, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel()) {
     LaunchedEffect(start) { vm.open("$start", source = null) }
-    ScopeScreen(remember(start) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, ""), actions, vm)
+    ScopeScreen(remember(start) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, "decade:$start"), actions, vm)
 }

@@ -157,24 +157,6 @@ fun HeroPage(
         dev.nori.music.ffi.look.pageTint(kept.get(), item, offered).also(kept::set).cover
     }
     val palette = if (tinted) rememberCoverPalette(measured) else null
-    // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
-    val player: PlayerViewModel = viewModel()
-    val playerState by player.state.collectAsStateWithLifecycle()
-    // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
-    // when a new queue is set (the core's origin generation), not on every change of the player's state.
-    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
-    // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
-    val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
-        CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
-    }
-    val pausing = bits and 4 != 0
-    val buttons = remember(bits) {
-        dev.nori.music.ffi.library.HeroButtons(
-            shuffleLit = bits and 1 != 0, shuffleEnabled = bits and 2 != 0, shufflePress = heroPress(bits shr 4),
-            pausing = pausing, playEnabled = bits and 8 != 0, playPress = heroPress(bits shr 6),
-        )
-    }
-
     TintedTheme(palette) {
         val scheme = MaterialTheme.colorScheme
         val list = rememberLazyListState()
@@ -262,35 +244,7 @@ fun HeroPage(
                 }
             }
 
-            // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
-            // row is reserved while [awaitingPlay] so the layout does not jump when the taps land.
-            if (awaitingPlay || onPlay != null || onShuffle != null) Row(
-                Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 12.dp),
-                Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
-            ) {
-                val press: (dev.nori.music.ffi.library.HeroPress, (() -> Unit)?) -> Unit = { p, start ->
-                    when (p) {
-                        dev.nori.music.ffi.library.HeroPress.START -> start?.invoke()
-                        dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
-                    }
-                }
-                GlyphButton(
-                    Iconoir.Shuffle, say.shuffle,
-                    enabled = buttons.shuffleEnabled, lit = buttons.shuffleLit,
-                    onClick = { press(buttons.shufflePress, onShuffle) },
-                )
-                PillButton(
-                    if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
-                    { press(buttons.playPress, onPlay) },
-                    Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
-                    prominent = true, enabled = buttons.playEnabled,
-                )
-                // The seal's place is kept on a page without one, so the pill stays in the middle.
-                Row(Modifier.widthIn(min = GLYPH_TARGET), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { actions() }
-            } else Row(
-                Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
-                Arrangement.Center, Alignment.CenterVertically,
-            ) { actions() }
+            HeroPlayback(queue, onPlay, onShuffle, awaitingPlay, actions)
             if (headLabel.isNotEmpty() || albumCaptions != null || headActions != null) ListHead(headLabel, headActions, albumCaptions)
             Spacer(Modifier.height(10.dp))
             }
@@ -497,6 +451,63 @@ private val ARTIST_LINE = 28.dp
 
 /** On its side: the space above the first song, under the status bar. */
 private val WIDE_TOP = 12.dp
+
+@Composable
+internal fun HeroPlayback(
+    queue: dev.nori.music.ffi.library.PageQueue?,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    awaitingPlay: Boolean = false,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
+    val player: PlayerViewModel = viewModel()
+    val playerState by player.state.collectAsStateWithLifecycle()
+    // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
+    // when a new queue is set (the core's origin generation), not on every change of the player's state.
+    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
+    // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
+    val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
+        CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
+    }
+    val pausing = bits and 4 != 0
+    val buttons = remember(bits) {
+        dev.nori.music.ffi.library.HeroButtons(
+            shuffleLit = bits and 1 != 0, shuffleEnabled = bits and 2 != 0, shufflePress = heroPress(bits shr 4),
+            pausing = pausing, playEnabled = bits and 8 != 0, playPress = heroPress(bits shr 6),
+        )
+    }
+
+    // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
+    // row is reserved while [awaitingPlay] so the layout does not jump when the taps land.
+    if (awaitingPlay || onPlay != null || onShuffle != null) Row(
+        Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 12.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+    ) {
+        val press: (dev.nori.music.ffi.library.HeroPress, (() -> Unit)?) -> Unit = { p, start ->
+            when (p) {
+                dev.nori.music.ffi.library.HeroPress.START -> start?.invoke()
+                dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
+            }
+        }
+        GlyphButton(
+            Iconoir.Shuffle, say.shuffle,
+            enabled = buttons.shuffleEnabled, lit = buttons.shuffleLit,
+            onClick = { press(buttons.shufflePress, onShuffle) },
+        )
+        PillButton(
+            if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
+            { press(buttons.playPress, onPlay) },
+            Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
+            prominent = true, enabled = buttons.playEnabled,
+        )
+        // The seal's place is kept on a page without one, so the pill stays in the middle.
+        Row(Modifier.widthIn(min = GLYPH_TARGET), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { actions() }
+    } else Row(
+        Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
+        Arrangement.Center, Alignment.CenterVertically,
+    ) { actions() }
+}
 
 /** Two bits of `HeroButtons::pack`: what a button presses. */
 private fun heroPress(bits: Int) = when (bits and 3) {

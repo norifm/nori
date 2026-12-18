@@ -268,4 +268,33 @@
     min-width: 0;
     padding-inline: 16px;
   }
+  @media (max-width: 719px) {
+    .hero.collection {
+      display: grid;
+      grid-template-columns: 80px minmax(0, 1fr);
+      gap: 4px 16px;
+    }
+    .collection .art {
+      grid-row: 1 / 3;
+      width: 100%;
+    }
+    .collection .text {
+      display: contents;
+    }
+    .collection h1 {
+      align-self: end;
+      overflow-wrap: anywhere;
+    }
+    .collection .label {
+      align-self: start;
+    }
+    .collection .hero-actions {
+      grid-column: 1 / -1;
+      margin-top: 8px;
+    }
+    .collection .pill:not(.shuffle) {
+      flex: 1;
+      max-width: none;
+    }
+  }
 </style>

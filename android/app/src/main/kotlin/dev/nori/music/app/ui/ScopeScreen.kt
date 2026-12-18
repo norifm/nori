@@ -1,7 +1,6 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,13 +68,17 @@ internal inline fun <reified VM : ViewModel> scopedViewModel(scope: PageScope): 
 
 /**
  * The page titled [title], locked to [scope]: [vm] reads its head, [from] is the queue its Play starts, and
- * [afterPlay] stands after Play with its songs.
+ * the save action uses the same songs regardless of the visible tab.
  */
 @Composable
 internal fun ScopeScreen(
     title: String, scope: PageScope, from: PageOrigin, actions: ActionsViewModel, vm: ScopePageViewModel,
-    afterPlay: @Composable RowScope.(List<Song>) -> Unit = {},
 ) {
+    val afterPlay: @Composable RowScope.(List<Song>) -> Unit = { songs ->
+        if (LocalRules.current.playlists && songs.isNotEmpty()) {
+            GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(title, songs) }
+        }
+    }
     val load by vm.ui.collectAsStateWithLifecycle()
     val saved by vm.view.collectAsStateWithLifecycle()
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { page ->
@@ -85,44 +88,47 @@ internal fun ScopeScreen(
         if (summary == null || views.isEmpty()) return@LoadBox SongsAlone(title, page.songs, from, actions, vm, afterPlay)
         val view = remember(saved, summary) { dev.nori.music.ffi.library.songsViewShown(saved, summary) }
         val list = rememberSongListState(actions)
-        // The route draws under the status bar for the hero of a page without lists (`SongsAlone`); this one keeps clear of it.
-        Column(Modifier.windowInsetsPadding(pageRoom)) {
-            ScopeHead(title, summary.covers.mapNotNull { vm.cover(it, CoverSize.CARD) }, page.songs, from, actions, afterPlay) {
-                PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, page.songs, list.downloaded, actions)
-            }
-            SongsViewTabs(views, view, summary, vm::pickView)
-            when (view) {
-                SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
-                SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
-                SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
+        val covers = remember(summary) { summary.covers.mapNotNull { vm.cover(it, CoverSize.CARD) } }
+        val palette = if (LocalPapers.current.coversTint) rememberCoverPalette(covers.firstOrNull()) else null
+        TintedTheme(palette) {
+            PageTint(palette)
+            Column(Modifier.windowInsetsPadding(pageRoom)) {
+                ScopeHead(title, covers, page.songs) {
+                    PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, page.songs, list.downloaded, actions)
+                }
+                val songs = page.songs
+                HeroPlayback(
+                    queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
+                    onPlay = if (songs.isEmpty()) null else { { actions.play(songs, from = from) } },
+                    onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
+                ) { afterPlay(songs) }
+                SongsViewTabs(views, view, summary, vm::pickView)
+                when (view) {
+                    SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
+                    SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
+                    SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
+                }
             }
         }
     }
 }
 
 /** How tall the page's picture stands beside its name. */
-private val SCOPE_PICTURE = 104.dp
+private val SCOPE_PICTURE = 80.dp
 
-/** The page's head: its picture (its tile's mosaic on the All page, drawn as there), its name, Play and Shuffle over all its songs. */
 @Composable
-private fun ScopeHead(title: String, covers: List<String>, songs: List<Song>, from: PageOrigin, actions: ActionsViewModel, afterPlay: @Composable RowScope.(List<Song>) -> Unit, pageActions: @Composable () -> Unit) {
+private fun ScopeHead(title: String, covers: List<String>, songs: List<Song>, pageActions: @Composable () -> Unit) {
+    val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
     Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(SCOPE_PICTURE).clip(RoundedCornerShape(Radius.cover)).background(MaterialTheme.colorScheme.surfaceContainer)) {
             if (covers.isEmpty()) Cover(null, SCOPE_PICTURE, radius = 0.dp) else MixCovers(covers, SCOPE_PICTURE)
         }
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                pageActions()
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val any = songs.isNotEmpty()
-                PillButton(say.play, Iconoir.PlaySolid, { actions.play(songs, from = from) }, prominent = true, enabled = any)
-                GlyphButton(Iconoir.Shuffle, say.shuffle, enabled = any) { actions.shuffle(songs, from) }
-                afterPlay(songs)
-            }
+            Text(title, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(say.listCaption(songs.size, seconds), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        pageActions()
     }
 }
 
