@@ -888,6 +888,8 @@
     <!-- The album grid's and the songs list's orders. -->
     <string name="sort_artist">Artist</string>
     <string name="sort_added">Added</string>
+    <string name="sort_custom">Custom order</string>
+    <string name="sort_length">Length</string>
     <string name="sort_played">Played</string>
     <string name="sort_most_played">Most played</string>
     <string name="sort_year">Year</string>

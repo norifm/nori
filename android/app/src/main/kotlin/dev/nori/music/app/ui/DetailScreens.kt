@@ -573,11 +573,19 @@ private fun PlaylistPage(
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
         if (count > 0) say.listCaption(count, seconds) else ""
     }
-    val shown = rememberMatching(detail?.songs.orEmpty(), filter)
+    // Shown and played in the order picked; edits still name the row the playlist holds (`places`).
+    val order by remember(playlist.id, playlist.source, playlist.mixed) { vm.order(playlist) }.collectAsStateWithLifecycle()
+    val own = detail?.songs.orEmpty()
+    val ordered = remember(own, order) { dev.nori.music.ffi.library.playlistSongsOrdered(own, order) }
+    val inOrder = remember(own, ordered) { ordered.places.map { own[it.toInt()] } }
+    val ownOrder = remember(order) { dev.nori.music.ffi.library.playlistSongOrderOwn(order) }
+    val shown = rememberMatching(inOrder, filter)
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
-    val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
-    val keys = rememberRowKeys(detail?.songs.orEmpty())
-    val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
+    val whole = rememberPageWhole(own, list.downloaded)
+    // Each row keeps its key in every order, so a new order moves the rows to their places.
+    val ownKeys = rememberRowKeys(own)
+    val keys = remember(ownKeys, ordered) { ordered.places.map { ownKeys[it.toInt()] } }
+    val sealed = rememberSealed(inOrder, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
@@ -588,8 +596,8 @@ private fun PlaylistPage(
         // The page's own description: the card that opened it may carry another line there (a provider's, who made it).
         subtitle = remember(detail?.playlist?.comment, prefs.playlistNotes) { dev.nori.music.ffi.library.playlistDescription(detail?.playlist?.comment, prefs.playlistNotes) },
         subtitleAwaited = detail == null && failed == null && remember { dev.nori.music.ffi.library.headLineAwaited(dev.nori.music.ffi.library.Reading.PLAYLIST) },
-        onPlay = detail?.let { d -> { actions.play(d.songs, from = from) } },
-        onShuffle = detail?.let { d -> { actions.shuffle(d.songs, from) } },
+        onPlay = detail?.let { { actions.play(inOrder, from = from) } },
+        onShuffle = detail?.let { { actions.shuffle(inOrder, from) } },
         awaitingPlay = detail == null && failed == null,
         // Its own queue only: a song it shares with another playlist playing from there leaves it alone.
         queue = rememberPageQueue(from, detail?.queue),
@@ -624,12 +632,14 @@ private fun PlaylistPage(
     ) {
         when {
             detail != null -> {
-                item(key = "filter", contentType = "filter") { Box(Modifier.arriving(arrival)) { FilterField(detail.songs.size, filter, onFilter) } }
+                item(key = "filter", contentType = "filter") {
+                    Box(Modifier.arriving(arrival)) { PlaylistBar(ordered.sorts, order, detail.songs.size, filter, onFilter, vm::pickOrder) }
+                }
                 // A row each: a playlist of a thousand songs composes the dozen on screen, not all of them.
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, at) }, keys = keys,
+                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, ordered.places[at].toInt(), ownOrder) }, keys = keys,
                 )
                 if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
@@ -637,6 +647,25 @@ private fun PlaylistPage(
             else -> sketchItem(dev.nori.music.ffi.library.Reading.PLAYLIST)
         }
     }
+}
+
+/**
+ * Over a playlist's songs: the order they show in ([sorts], none for a song or two) and Find where the list is
+ * long enough to filter. Nothing when it offers neither.
+ */
+@Composable
+private fun PlaylistBar(
+    sorts: List<dev.nori.music.ffi.library.PlaylistSongSort>, order: dev.nori.music.ffi.library.PlaylistSongOrder,
+    count: Int, filter: String, onFilter: (String) -> Unit, onOrder: (dev.nori.music.ffi.library.PlaylistSongSort) -> Unit,
+) {
+    val findOffered = remember(count, filter.isNotEmpty()) { dev.nori.music.ffi.library.filterOffered(count.toUInt(), filter.isNotEmpty()) }
+    if (sorts.isEmpty()) {
+        if (findOffered) FilterField(count, filter, onFilter)
+        return
+    }
+    val names = remember(sorts) { sorts.map { say.playlistSongSort(it) } }
+    val way = remember(order) { dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSongSortDirection(order.sort), order.reversed) }
+    OrderBar(names, sorts.indexOf(order.sort).coerceAtLeast(0), way, { onOrder(sorts[it]) }, find = filter.takeIf { findOffered }, onFind = onFilter)
 }
 
 /** A genre's page (`ScopeScreen`): after Play, keep its songs on the account as a playlist, as a mix's page does. */
