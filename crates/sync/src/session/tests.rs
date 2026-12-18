@@ -651,6 +651,7 @@ fn the_newest_device_can_remove_the_founder_while_both_other_devices_are_offline
     ipad.link.drop_connection();
     ipad.link.heard();
     for d in [&mut mac, &mut ipad, &mut pixel] {
+        d.store.writer.flush();
         d.session = Session::open(d.store.clone());
         d.act(|s, l| s.connect(l));
     }

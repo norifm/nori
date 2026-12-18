@@ -1111,7 +1111,9 @@ impl Syncing {
     /// or stops to match. Off closes every connection and forgets nothing.
     pub fn settings_changed(&self) {
         self.with(|s, inner, now| {
-            let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.pair.is_some()));
+            // A group just made is written on the settings' own thread: the session held here says paired
+            // before the database does.
+            let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()));
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner),

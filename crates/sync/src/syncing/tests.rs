@@ -94,6 +94,12 @@ impl Device {
         self.settings.put(prefs);
     }
 
+    /// Whether the device's database says it is paired, once the writes sent so far are in it.
+    fn paired(&self) -> bool {
+        self.settings.writer.flush();
+        crate::paired(&self.settings)
+    }
+
     fn set_sync(&self, on: bool) {
         self.settings.put(StoredPrefs { sync: on, ..self.settings.current().unwrap() });
         self.syncing.settings_changed();
@@ -229,7 +235,7 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
     assert_eq!((mac.syncing.state(), mac.net.open_sockets()), (SyncState::Idle, 0), "off closes every connection");
     assert!(mac.tasks.waits().is_empty(), "and leaves no timer");
     assert_eq!(Arc::strong_count(&mac.tasks), 2, "and no task: the executor is the test's and its maker's alone");
-    assert!(crate::paired(&mac.settings), "and forgets nothing");
+    assert!(mac.paired(), "and forgets nothing");
     assert!(!pixel.syncing.devices()[0].online);
     mac.set_sync(true);
     settle(&[&pixel, &mac]);
@@ -667,6 +673,29 @@ fn a_pairing_screen_lists_every_waiting_device_by_name_and_pairs_it() {
     assert_eq!(pixel.told.changed.load(Ordering::Relaxed), 0, "losing what was not listed changes nothing");
 }
 
+/// A first pairing's group is written on the settings' background thread. The client may say its
+/// settings changed before that write: the device is paired all the same, and sync stays up.
+#[test]
+fn a_settings_change_right_after_a_first_pairing_keeps_sync_running() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    // The Mac's database writes wait behind this one.
+    let (write, waits) = std::sync::mpsc::channel::<()>();
+    mac.settings.writer.run(move || {
+        let _ = waits.recv();
+    });
+    pair(&pixel, &mac);
+    settle(&[&pixel, &mac]);
+    assert!(!crate::paired(&mac.settings), "the group is not written yet");
+    mac.syncing.settings_changed();
+    settle(&[&pixel, &mac]);
+    assert_eq!(mac.syncing.state(), SyncState::Connected);
+    assert_eq!(pixel.syncing.devices().iter().map(|d| (d.name.as_str(), d.online)).collect::<Vec<_>>(), [("MacBook", true)]);
+    drop(write);
+    assert!(mac.paired(), "written once the thread is free");
+}
+
 #[test]
 fn two_devices_with_sync_off_pair_on_one_network() {
     let hub = Hub::new(NOW);
@@ -685,7 +714,7 @@ fn two_devices_with_sync_off_pair_on_one_network() {
     confirm_both(&pixel, &mac, false);
     assert_eq!((pixel.syncing.pairing(), mac.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
     assert_eq!(pixel.net.opened.load(Ordering::Relaxed) + mac.net.opened.load(Ordering::Relaxed), 0, "nothing reached the server");
-    assert!(crate::paired(&pixel.settings) && crate::paired(&mac.settings));
+    assert!(pixel.paired() && mac.paired());
     assert_eq!((pixel.syncing.state(), mac.syncing.state()), (SyncState::Idle, SyncState::Idle), "sync stays off");
     pixel.set_sync(true);
     mac.set_sync(true);
@@ -778,7 +807,7 @@ fn two_devices_pair_through_a_real_pairing_door() {
     settle(&[&pixel, &mac]);
     pixel.told.wait_for(|| pixel.syncing.pairing() == PairingView::Sent);
     mac.told.wait_for(|| mac.syncing.pairing() == PairingView::Paired);
-    assert!(crate::paired(&pixel.settings) && crate::paired(&mac.settings));
+    assert!(pixel.paired() && mac.paired());
     assert!(on_mac.announced().is_none(), "withdrawn once paired");
     assert_eq!(pixel.net.opened.load(Ordering::Relaxed) + mac.net.opened.load(Ordering::Relaxed), 0, "nothing reached the server");
 }
