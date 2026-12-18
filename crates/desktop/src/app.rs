@@ -1000,13 +1000,26 @@ struct Moving {
 enum PageShown {
     Album,
     Artist,
-    /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); and
-    /// whether it follows the link it was imported from.
-    Playlist { editable: Option<nori_core::Playlist>, imported: bool },
+    /// The playlist, once read, while the profile may change it (the core's `playlist_editable`); whether
+    /// it follows the link it was imported from; and, once read, the order its songs show in.
+    Playlist { editable: Option<nori_core::Playlist>, imported: bool, order: Option<Box<PlaylistShown>> },
     /// The mix's id and name, once read: it can be drawn again and kept as a playlist.
     Mix(Option<(String, String)>),
     /// A genre's or a decade's songs.
     Songs,
+}
+
+/// A playlist page's songs in the order picked for them (`browse::playlist_songs_in_order`). `page_songs`
+/// holds them in that order, so a tap, Play and the filter follow it, while an edit names the row the
+/// playlist itself holds (`places`).
+struct PlaylistShown {
+    /// The playlist read, whose order is kept per playlist.
+    playlist: nori_core::Playlist,
+    order: nori_core::browse::PlaylistSongOrder,
+    /// Each shown row's index in the playlist's own list.
+    places: Vec<u32>,
+    /// The orders its menu offers.
+    sorts: Vec<nori_core::browse::PlaylistSongSort>,
 }
 
 /// What the queue's undo would put back.
@@ -2688,6 +2701,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
+    on!(ui.on_page_sort_chosen, h, |a, at| a.sort_page(at as usize));
     on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_library_shelf_opened, h, |a, at| a.library_shelf_opened(at.max(0) as usize));
@@ -3767,14 +3781,14 @@ impl App {
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
-            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::Playlist(id, at) => (Fetch::Playlist(id.clone(), at.clone()), PageShown::Playlist { editable: None, imported: false, order: None }),
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
             PageAsk::Folder(id, source) => (Fetch::Folder(id.clone(), source.clone()), PageShown::Songs),
             PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             PageAsk::DownloadedArtist { id, name, source } => (Fetch::DownloadedArtist { id: id.clone(), name: name.clone(), source: source.clone() }, PageShown::Artist),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false }),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => (Fetch::DownloadedPlaylist { id: id.clone(), source: source.clone(), mixed: *mixed }, PageShown::Playlist { editable: None, imported: false, order: None }),
             _ => return,
         };
         nori_host::page_shown(&ask.shown());
@@ -3809,6 +3823,7 @@ impl App {
         ui.set_page_acts(ModelRc::default());
         ui.set_page_can_save(false);
         ui.set_page_editable(false);
+        ui.set_page_sorts(ModelRc::default());
         ui.set_page_songs(ModelRc::default());
         ui.set_page_filling(false);
         ui.set_page_shelves(ModelRc::default());
@@ -4237,13 +4252,20 @@ impl App {
                 };
                 ui.set_page_caption(caption.into());
                 self.set_page_art(d.playlist.cover_art.clone());
+                // Its songs in the order it was left in, read again with each answer.
+                let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
+                let order = nori_core::browse::playlist_song_order_saved(lists, d.playlist.clone());
+                let ordered = nori_core::browse::playlist_songs_in_order(&d.songs, order);
+                let songs = in_places(d.songs, &ordered.places);
+                let shown = PlaylistShown { playlist: d.playlist.clone(), order, places: ordered.places, sorts: ordered.sorts };
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 let imported = d.imported && editable.is_some();
-                self.page = Some(PageShown::Playlist { editable, imported });
+                self.page = Some(PageShown::Playlist { editable, imported, order: Some(Box::new(shown)) });
                 ui.set_page_filling(d.filling);
-                let moves = self.newer_songs(d.songs);
+                let moves = self.newer_songs(songs);
                 self.page_actions(PageKind::Playlist { imported });
+                self.show_page_sorts();
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Mix(m)) if shown => {
@@ -4404,7 +4426,12 @@ impl App {
             5 => self.redraw_mix(),
             7 => return self.sync_playlist(),
             10 => {
-                let Some(text) = self.page_playlist().and_then(|p| nori_core::m3u::export(p, &self.page_songs)) else {
+                // The file lists the playlist in its own order, whatever order the page shows.
+                let own: Vec<Song> = match self.page_order() {
+                    Some(o) => in_own_order(self.page_songs.iter().cloned(), &o.places),
+                    None => self.page_songs.clone(),
+                };
+                let Some(text) = self.page_playlist().and_then(|p| nori_core::m3u::export(p, &own)) else {
                     return self.say(words::failed(), true);
                 };
                 let tx = self.tx.clone();
@@ -5891,7 +5918,9 @@ impl App {
         });
         let mut lines = self.menu_lines(one, false, page);
         if list == 0 {
-            let edits = nori_core::menus::playlist_edits(i as u32, self.page_songs.len() as u32, self.page_playlist().is_some());
+            // Its place in the playlist's own order; sorted, it only offers removal.
+            let own = self.page_order().is_none_or(|o| o.order.is_own());
+            let edits = self.own_songs(i).map_or_else(Vec::new, |(songs, at)| nori_core::menus::playlist_edits(at as u32, songs.len() as u32, self.page_playlist().is_some(), own));
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
             lines.splice(at..at, edits.into_iter().map(|e| {
                 let (title, kind) = match e {
@@ -6560,10 +6589,61 @@ impl App {
         }
     }
 
-    /// Moves entry `index` of the playlist shown, or takes it out.
-    fn edit_playlist(&self, index: usize, edit: PlaylistEdit) {
+    /// The order the playlist page's songs show in, once read.
+    fn page_order(&self) -> Option<&PlaylistShown> {
+        match &self.page {
+            Some(PageShown::Playlist { order, .. }) => order.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The page's songs as the playlist itself holds them, and where shown row `row` stands among them;
+    /// none for a row the page does not show.
+    fn own_songs(&self, row: usize) -> Option<(Vec<&Song>, usize)> {
+        let Some(o) = self.page_order() else { return (row < self.page_songs.len()).then(|| (self.page_songs.iter().collect(), row)) };
+        let &at = o.places.get(row)?;
+        Some((in_own_order(self.page_songs.iter(), &o.places), at as usize))
+    }
+
+    /// The playlist page's orders in its menu ([`PlaylistShown`]), none on another page or where the core
+    /// offers none.
+    fn show_page_sorts(&self) {
+        use nori_core::browse::playlist_song_sort_direction;
+        let ui = self.ui();
+        let Some(o) = self.page_order() else { return ui.set_page_sorts(ModelRc::default()) };
+        let (labels, ways, at) = sort_menu(&o.sorts, o.order.sort, o.order.reversed, words::playlist_song_sort, playlist_song_sort_direction);
+        ui.set_page_sorts(labels);
+        ui.set_page_sort_ways(ways);
+        ui.set_page_sort(at);
+    }
+
+    /// Order `at` of the playlist page's menu picked: the order shown turns around, another starts its own way
+    /// (`playlist_song_order_picked`), kept for this playlist; the rows slide to their new places.
+    fn sort_page(&mut self, at: usize) {
+        use nori_core::browse::{playlist_song_order_kept, playlist_song_order_picked, playlist_songs_in_order};
+        let Some(PageShown::Playlist { order: Some(o), .. }) = &mut self.page else { return };
+        let Some(&picked) = o.sorts.get(at) else { return };
+        o.order = playlist_song_order_picked(o.order, picked);
+        let kept = playlist_song_order_kept(o.playlist.clone(), o.order);
+        let own = in_own_order(self.page_songs.iter().cloned(), &o.places);
+        let ordered = playlist_songs_in_order(&own, o.order);
+        (o.places, o.sorts) = (ordered.places, ordered.sorts);
+        let songs = in_places(own, &o.places);
+        let settings = &self.root.app.settings;
+        let mut prefs = settings.current().unwrap_or_default();
+        prefs.list_prefs.insert(kept.key, kept.value);
+        settings.put(prefs);
+        let moves = self.newer_songs(songs);
+        self.show_page_sorts();
+        self.show_page_rows(&moves);
+    }
+
+    /// Moves the playlist's entry shown at row `row`, or takes it out. The playlist is changed in its own
+    /// order, whatever order its page shows.
+    fn edit_playlist(&self, row: usize, edit: PlaylistEdit) {
         let Some(p) = self.page_playlist().cloned() else { return };
-        let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
+        let Some((own, index)) = self.own_songs(row) else { return };
+        let songs = own.into_iter().map(|s| s.id.clone()).collect();
         let done = if edit == PlaylistEdit::Remove { words::removed_from_playlist(&p.name) } else { words::moved().into() };
         let change = PlaylistChange::Changed(playlist_ask(&p));
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit }), done, change);
@@ -10492,6 +10572,24 @@ fn order_picked<S: Copy + Eq>(sorts: &[S], current: S, reversed: bool, at: usize
     let now = SortPick { order: sorts.iter().position(|&s| s == current).unwrap_or(0) as u32, reversed };
     let picked = sort_picked(now, at as u32, direction(sort) != SortDirection::Shuffled);
     Some((sort, picked.reversed))
+}
+
+/// `own`, a playlist's songs in its own order, in the order `places` shows them
+/// ([`nori_core::browse::PlaylistSongsOrdered::places`]).
+fn in_places<T>(own: Vec<T>, places: &[u32]) -> Vec<T> {
+    let mut slots: Vec<Option<T>> = own.into_iter().map(Some).collect();
+    places.iter().filter_map(|&at| slots.get_mut(at as usize)?.take()).collect()
+}
+
+/// [`in_places`] undone: the songs `shown` at `places` back in the playlist's own order.
+fn in_own_order<T>(shown: impl IntoIterator<Item = T>, places: &[u32]) -> Vec<T> {
+    let mut slots: Vec<Option<T>> = std::iter::repeat_with(|| None).take(places.len()).collect();
+    for (one, &at) in shown.into_iter().zip(places) {
+        if let Some(slot) = slots.get_mut(at as usize) {
+            *slot = Some(one);
+        }
+    }
+    slots.into_iter().flatten().collect()
 }
 
 /// The songs list's order (a `browse::song_sorts` name) and whether it runs turned around, after order `at`
@@ -17467,6 +17565,65 @@ pub(crate) mod tests {
             current = current.picked(sorts[index as usize], true);
             assert_eq!((current.sort, current.reversed), expected);
         }
+    }
+
+    /// A playlist page shows its songs in the order picked and puts each back in the playlist's own order
+    /// by its place, so an edit of a song listed twice names the entry shown.
+    #[test]
+    fn a_sorted_playlist_keeps_its_own_places() {
+        use nori_core::browse::{playlist_songs_in_order, PlaylistSongOrder, PlaylistSongSort};
+        let song = |id: &str, title: &str| Song { id: id.into(), title: title.into(), ..Default::default() };
+        let own = vec![song("c", "Cedar"), song("a", "Alder"), song("b", "Birch"), song("a", "Alder")];
+        let order = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
+        let places = playlist_songs_in_order(&own, order).places;
+        assert_eq!(places, [1, 3, 2, 0]);
+        let shown = in_places(own.clone(), &places);
+        assert_eq!(shown.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Alder", "Alder", "Birch", "Cedar"]);
+        assert_eq!(in_own_order(shown.iter().cloned(), &places), own, "back in the playlist's order");
+        assert_eq!(places[1], 3, "the second Alder shown is the playlist's last entry, not its first");
+        assert_eq!(in_places(own.clone(), &playlist_songs_in_order(&own, PlaylistSongOrder::OWN).places), own, "its own order is as it stands");
+    }
+
+    /// The playlist page's order pill opens its orders, and picking one says which.
+    #[test]
+    fn a_playlist_page_offers_its_orders() {
+        let ui = shown_window(1280.0, 820.0);
+        let picked = Rc::new(std::cell::Cell::new(None));
+        let seen = picked.clone();
+        ui.on_page_sort_chosen(move |i| seen.set(Some(i)));
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_title("Road trip".into());
+        ui.set_page_caption("4 songs, 15 min".into());
+        let row = |i: usize, t: &str, a: &str, al: &str, time: &str| SongRow { title: t.into(), artist: a.into(), album: al.into(), time: time.into(), index: i as i32, ..Default::default() };
+        let rows = vec![row(0, "Alder", "Paper Moon", "Woods", "3:12"), row(1, "Birch", "Glass Harbour", "Rings", "4:01"), row(2, "Cedar", "Paper Moon", "Woods", "2:58"), row(3, "Dogwood", "Lanterns", "Bloom", "5:20")];
+        ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
+        let sorts = nori_core::browse::playlist_songs_in_order(&[Song::default(), Song::default()], nori_core::browse::PlaylistSongOrder::OWN).sorts;
+        let (labels, ways, at) = sort_menu(&sorts, nori_core::browse::PlaylistSongSort::Title, false, words::playlist_song_sort, nori_core::browse::playlist_song_sort_direction);
+        ui.set_page_sorts(labels);
+        ui.set_page_sort_ways(ways);
+        ui.set_page_sort(at);
+        ui.show().unwrap();
+        keep_shot(&settled(&ui), "playlist-sort");
+        click(&ui, "Title");
+        keep_shot(&settled(&ui), "playlist-sort-menu");
+        let menu: Vec<&str> = sorts.iter().map(|&s| words::playlist_song_sort(s)).collect();
+        assert_eq!(menu, ["Custom order", "Title", "Artist", "Album", "Added", "Length"], "Favorites only where songs say when they were starred");
+        // The menu has a 6 px inset and 32 px lines (as `choose_option`).
+        let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+        let i_slint_core::window::PopupWindowLocation::ChildWindow(menu_at) = inner.active_popups()[0].location else { panic!("the menu is in the window") };
+        press(ui.window(), menu_at.x + 40.0, menu_at.y + 6.0 + 2.0 * 32.0 + 16.0, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        assert_eq!(picked.take(), Some(2), "Artist picked");
+        // A long playlist's filter stands beside it.
+        ui.set_page_filter_offered(true);
+        keep_shot(&settled(&ui), "playlist-sort-filter");
+        assert!(middle(&ui, "Title").is_some() && middle(&ui, "Filter").is_some());
+        // Without orders (another page, or a playlist of one song), the page reads as before.
+        ui.set_page_filter_offered(false);
+        ui.set_page_sorts(ModelRc::default());
+        keep_shot(&settled(&ui), "playlist-no-sorts");
+        assert!(middle(&ui, "Title").is_none());
     }
 
     #[test]
