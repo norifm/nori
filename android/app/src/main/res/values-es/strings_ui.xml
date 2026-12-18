@@ -35,6 +35,7 @@
     <string name="move_up">Subir</string>
     <string name="move_down">Bajar</string>
     <string name="remove_from_playlist">Quitar de la playlist</string>
+    <string name="save_m3u">Guardar M3U</string>
     <string name="save">Guardar</string>
     <string name="add">Añadir</string>
     <string name="copy_it">Copiar</string>

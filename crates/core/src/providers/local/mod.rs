@@ -1,9 +1,9 @@
 //! Music files on this device as a profile: the platform lists them ([`Files`]), a scan reads what
 //! changed into the offline index (scan.rs), and every read answers from that index (reads.rs). There is
 //! no account and nothing is streamed: a song plays from its file ([`Provider::file`]). Its favorites
-//! are the index's, so they follow a song that moved; its playlists are the `.m3u` files beside the
-//! music, read only.
+//! are the index's, so they follow a song that moved; playlist edits stay in the profile database.
 
+mod playlists;
 pub(crate) mod reads;
 mod scan;
 
@@ -147,7 +147,7 @@ fn rules() -> ProfileRules {
     ProfileRules {
         asks: false,
         account: false,
-        playlists: false,
+        playlists: true,
         downloads: false,
         radio: false,
         indexed: true,
@@ -237,7 +237,7 @@ impl Provider for Local {
         match w {
             Write::Star { kind: Starrable::Playlist, .. } => Err(nowhere("place for a saved playlist")),
             Write::Star { kind, id, on } => Ok(reads::star(&client.core, kind, &id, on)?),
-            _ => Err(nowhere("write")),
+            change => playlists::write(&client.core, change),
         }
     }
 
@@ -367,6 +367,62 @@ mod tests {
         let share = |read, of| SyncProgress { read, of: Some(of), unit: SyncUnit::Files }.percent().unwrap();
         assert_eq!([share(0, 10), share(1, 1000), share(500, 1000), share(999, 1000), share(1000, 1000), share(0, 0)], [0, 1, 50, 99, 100, 0]);
         assert_eq!(SyncProgress { read: 5, of: None, unit: SyncUnit::Songs }.percent(), None, "nothing to share of");
+    }
+
+    #[test]
+    fn local_playlist_edits_survive_scans_and_reopening() {
+        use crate::sources::PlaylistChange;
+        let dir = TempDir::new("local-edits");
+        library(&dir);
+        let db = dir.join("profile.db");
+        let open = || opened_at(db.to_str().unwrap(), &dir, Arc::new(nori_local::Disk::folders()));
+        let c = open();
+        block(c.sync_library()).unwrap();
+        let lists = |c: &Client| {
+            let Page::Playlists { v } = read(c, Read::PlaylistList) else { panic!() };
+            v
+        };
+        let detail = |c: &Client, p: &crate::Playlist| {
+            let Page::PlaylistPage { v } = read(c, Read::PlaylistById { id: p.id.clone() }) else { panic!() };
+            v
+        };
+        let file = lists(&c).remove(0);
+        assert!(c.playlist_editable_in(&file, ""));
+        let up = song(&c, "Up");
+        let down = song(&c, "Down");
+        block(c.clone().playlist_create("Trip".into(), vec![up.clone(), down.clone()])).unwrap();
+        let p = lists(&c).into_iter().find(|p| p.name == "Trip").unwrap();
+        let choices = block(c.clone().playlist_choices(vec![up.clone()])).unwrap();
+        assert_eq!(choices.iter().find(|item| item.playlist.id == p.id).unwrap().holds, 1);
+        assert!(block(c.write(Write::AddToPlaylist { id: p.id.clone(), song_ids: vec![up.id.clone(), "ext-missing".into()] })).is_err());
+        assert_eq!(titles(&detail(&c, &p).songs), ["Up", "Down"]);
+        let change = |p: &crate::Playlist, change| block(c.clone().playlist_change(p.clone(), change)).unwrap();
+        change(&p, PlaylistChange::Add { songs: vec![up.clone()] });
+        change(&p, PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone(), up.id.clone()], from: 0, to: 1 });
+        assert_eq!(titles(&detail(&c, &p).songs), ["Down", "Up", "Up"]);
+        change(&p, PlaylistChange::Edit { songs: vec![down.id.clone(), up.id.clone(), up.id.clone()], index: 1, edit: crate::menus::PlaylistEdit::Remove });
+        change(&file, PlaylistChange::Details { name: "Road".into(), cover: None });
+        let d = detail(&c, &p);
+        let text = crate::m3u::export(&d.playlist, &d.songs).unwrap();
+        let mut entries = crate::m3u::m3u_parse(text.clone());
+        entries[0].title = "obsolete title".into();
+        assert_eq!(titles(&block(c.clone().playlist_link_match(entries, 0)).unwrap().found.into_iter().flatten().collect::<Vec<_>>()), ["Down", "Up"]);
+        put(&dir, "lists/export.m3u8", text.as_bytes());
+        drop(c);
+        let c = open();
+        block(c.sync_library()).unwrap();
+        assert_eq!(lists(&c).len(), 3);
+        assert_eq!(detail(&c, &file).playlist.name, "Road");
+        assert_eq!(titles(&detail(&c, &p).songs), ["Down", "Up"]);
+        let exported = lists(&c).into_iter().find(|item| item.id != p.id && item.id != file.id).unwrap();
+        assert_eq!(titles(&detail(&c, &exported).songs), ["Down", "Up"]);
+        for list in [file, p] {
+            block(c.clone().playlist_change(list, PlaylistChange::Delete)).unwrap();
+        }
+        put(&dir, "lists/mix.m3u", b"../Hits/01.flac\n");
+        block(c.sync_library()).unwrap();
+        assert_eq!(lists(&c).len(), 1);
+        assert_eq!(std::fs::read(dir.join("lists/mix.m3u")).unwrap(), b"../Hits/01.flac\n");
     }
 
     #[test]

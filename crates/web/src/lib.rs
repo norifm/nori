@@ -802,6 +802,15 @@ impl Nori {
         Ok(Value::Array(songs.iter().map(|s| pages::song(client.core(), s)).collect()).to_string())
     }
 
+    /// Build the file only when the user asks to save it.
+    pub async fn playlist_m3u(&self, playlist: String) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
+        let at = nori_core::sources::playlist_at(&playlist);
+        let songs = client.playlist_songs_at(playlist.id.clone(), at).await.map_err(net_error)?;
+        nori_core::m3u::export(&playlist, &songs).ok_or_else(|| error("invalid local playlist"))
+    }
+
     /// Imported `playlist` (JSON, as a page read it) synced from its link (`Client::playlist_import_update`):
     /// `{ kind: "done", added, removed, ask: [{ at, entry }] }`, or `{ kind: "unreadable" | "busy" }`.
     pub async fn playlist_import_update(&self, playlist: String) -> Result<String, JsValue> {
