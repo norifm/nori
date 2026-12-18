@@ -985,6 +985,8 @@ fn remove_device_rekeys_both_running_sessions_over_the_wire() {
     assert!(mac.syncing.remove_device(target.clone()));
     settle(&[&pixel, &mac]);
     assert!(mac.syncing.devices().is_empty() && pixel.syncing.devices().is_empty());
+    let unpaired = |d: &Device| d.told.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::Unpaired { name: "MacBook".into() }).count();
+    assert_eq!((unpaired(&pixel), unpaired(&mac)), (1, 0), "the device removed is told who removed it");
     assert!(!mac.syncing.remove_device(target));
     mac.rename("Private");
     settle(&[&pixel, &mac]);

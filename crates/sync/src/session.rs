@@ -150,6 +150,8 @@ pub enum SyncEvent {
     NewDevice { name: String },
     /// `name` left the group: it was paired into another, or its pairing was reset.
     DeviceLeft { name: String },
+    /// Device `name` unpaired this one: it keeps its profiles and music, in a group of its own.
+    Unpaired { name: String },
     /// A device of the group said what only a newer nori reads: this one needs an update.
     UpdateThis,
     /// `name` runs a nori too old to read this one: it needs an update.

@@ -132,6 +132,7 @@ enum Say {
         switch kind {
         case "NewDevice": return LF("New device paired: %@", name)
         case "DeviceLeft": return LF("%@ stopped syncing with this iPod.", name)
+        case "Unpaired": return LF("%@ unpaired this iPod.", name)
         case "UpdateThis": return L("Another device runs a newer nori. Update nori to keep syncing.")
         case "UpdateOther": return LF("%@ needs a newer nori to keep syncing.", name)
         case "Refused": return syncRefused(refused)

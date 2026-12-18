@@ -11,6 +11,7 @@
 "%@ left" = "Zostało %@";
 "%@ needs a newer nori to keep syncing." = "%@ potrzebuje nowszej wersji nori, aby dalej synchronizować.";
 "%@ stopped syncing with this iPod." = "%@ przestało synchronizować się z tym iPodem.";
+"%@ unpaired this iPod." = "%@ odłączyło tego iPoda.";
 "%@ wants to join" = "%@ chce dołączyć";
 "%@ will stop syncing with its %lld other devices." = "%@ przestanie synchronizować się z pozostałymi urządzeniami (%lld).";
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";

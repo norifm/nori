@@ -277,8 +277,13 @@ keys. Older pairings pin the first key received in an authenticated exchange. En
 and the optional encrypted copy carry the device list. On removal, the sender creates a fresh
 group key, seals it separately to every remaining device with authenticated HPKE and encrypts the
 handoff under the old group key. Only the relay's committed handoff moves clients to the new room
-and changes their LAN and library keys. An offline device follows it on reconnect. After the
-handoff expires, pair that device again.
+and changes their LAN and library keys. An offline device follows it on reconnect. The relay
+keeps the handoff for 400 days after the last connection to the old room, far longer than a kept
+copy. After it expires, pair that device again.
+
+The removed device finds no key of its own in the handoff. It keeps its profiles and music in a new
+group of its own and tells its user who unpaired it (`SyncEvent::Unpaired`), also when it was
+offline at the time.
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins

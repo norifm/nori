@@ -2879,6 +2879,7 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
     match e {
         E::NewDevice { name } => format!("New device paired: {name}"),
         E::DeviceLeft { name } => format!("{name} stopped syncing with this computer."),
+        E::Unpaired { name } => format!("{name} unpaired this computer."),
         E::UpdateThis => "Another device runs a newer nori. Update nori to keep syncing.".into(),
         E::UpdateOther { name } => format!("{name} needs a newer nori to keep syncing."),
         E::Refused { reason } => sync_refused(*reason),

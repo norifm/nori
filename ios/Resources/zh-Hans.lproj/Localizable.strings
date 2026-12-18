@@ -11,6 +11,7 @@
 "%@ left" = "剩余 %@";
 "%@ needs a newer nori to keep syncing." = "%@ 需要更新 nori 才能继续同步。";
 "%@ stopped syncing with this iPod." = "%@ 已停止与此 iPod 同步。";
+"%@ unpaired this iPod." = "%@ 已取消与此 iPod 的配对。";
 "%@ wants to join" = "%@ 想加入";
 "%@ will stop syncing with its %lld other devices." = "%@ 将停止与另外 %lld 台设备同步。";
 "%@ will stop syncing with its 1 other device." = "%@ 将停止与另 1 台设备同步。";

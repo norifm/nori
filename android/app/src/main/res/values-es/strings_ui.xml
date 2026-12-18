@@ -1211,6 +1211,7 @@
     <string name="sync_refused_invalid">nori y el servidor de sincronización no se entienden. La sincronización se detiene hasta que nori vuelva a iniciarse.</string>
     <string name="sync_new_device">Nuevo dispositivo vinculado: %1$s</string>
     <string name="sync_device_left">%1$s dejó de sincronizarse con este dispositivo.</string>
+    <string name="sync_unpaired">%1$s desvinculó este dispositivo.</string>
     <string name="sync_update_this">Otro dispositivo usa una versión más reciente de nori. Actualiza nori para seguir sincronizando.</string>
     <string name="sync_update_other">%1$s necesita una versión más reciente de nori para seguir sincronizando.</string>
     <string name="sync_conflict">“%1$s” se cambió en %2$s y en %3$s. Se conservó el de %3$s.</string>

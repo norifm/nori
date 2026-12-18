@@ -1030,6 +1030,7 @@ export const W = localized({
     switch (e.kind) {
       case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
       case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
+      case "Unpaired": return tf("%1$s unpaired this device.", e.name ?? "");
       case "UpdateThis": return t("Another device runs a newer nori. Update nori to keep syncing.");
       case "UpdateOther": return tf("%1$s needs a newer nori to keep syncing.", e.name ?? "");
       case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";

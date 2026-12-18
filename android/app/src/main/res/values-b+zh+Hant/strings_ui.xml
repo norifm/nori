@@ -1189,6 +1189,7 @@
     <string name="sync_refused_invalid">nori 與同步伺服器不兼容。重新啟動 nori 前將暫停同步。</string>
     <string name="sync_new_device">已配對新裝置：%1$s</string>
     <string name="sync_device_left">%1$s 已停止與本裝置同步。</string>
+    <string name="sync_unpaired">%1$s 已取消與本裝置的配對。</string>
     <string name="sync_update_this">另一台裝置的 nori 版本較新。請更新 nori 以繼續同步。</string>
     <string name="sync_update_other">%1$s 需要更新 nori 才能繼續同步。</string>
     <string name="sync_conflict">%2$s 和 %3$s 都修改了「%1$s」。已保留 %3$s 的版本。</string>

@@ -661,6 +661,9 @@ fn the_newest_device_can_remove_the_founder_while_both_other_devices_are_offline
     assert_eq!(mac.session().key(), ipad.session().key());
     assert_ne!(mac.session().key(), pixel.session().key());
     assert!(pixel.session().devices().is_empty());
+    let told = pixel.take_events();
+    assert_eq!(told.iter().filter(|e| matches!(e, SyncEvent::Unpaired { .. })).collect::<Vec<_>>(), [&SyncEvent::Unpaired { name: "iPad".into() }], "told once it is back, by whom");
+    assert!(!mac.take_events().iter().chain(&ipad.take_events()).any(|e| matches!(e, SyncEvent::Unpaired { .. })));
     assert_eq!(mac.session().devices().len(), 1);
     assert_eq!(ipad.session().devices().len(), 1);
     ipad.edit(NOW + 2, |s| s[0].name = "New".into());

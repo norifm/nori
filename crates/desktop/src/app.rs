@@ -8665,7 +8665,7 @@ impl App {
                 match &e {
                     E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::USE_OTHER, Asked::UseOther(id.clone())),
                     E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::RESTORE, Asked::UseOther(id.clone())),
-                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
+                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Unpaired { .. })),
                 }
                 self.settings_shown();
             }

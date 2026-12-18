@@ -1583,6 +1583,7 @@ class Say(private val r: Resources) {
     fun syncEvent(e: dev.nori.music.ffi.sync.SyncEvent): String = when (e) {
         is dev.nori.music.ffi.sync.SyncEvent.NewDevice -> r.getString(R.string.sync_new_device, e.name)
         is dev.nori.music.ffi.sync.SyncEvent.DeviceLeft -> r.getString(R.string.sync_device_left, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.Unpaired -> r.getString(R.string.sync_unpaired, e.name)
         dev.nori.music.ffi.sync.SyncEvent.UpdateThis -> r.getString(R.string.sync_update_this)
         is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name)
         is dev.nori.music.ffi.sync.SyncEvent.Refused -> syncRefusal(e.reason)

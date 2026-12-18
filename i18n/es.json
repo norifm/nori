@@ -3008,6 +3008,8 @@
     "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3.",
     "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.": "No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.",
     "To play these files, connect both devices to the same network and open the shared library": "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida",
-    "To play these files, connect both devices to the same network and open the shared library.": "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida."
+    "To play these files, connect both devices to the same network and open the shared library.": "Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida.",
+    "%1$s unpaired this device.": "%1$s desvinculó este dispositivo.",
+    "%@ unpaired this iPod.": "%@ desvinculó este iPod."
   }
 }

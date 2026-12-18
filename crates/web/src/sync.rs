@@ -135,6 +135,7 @@ impl SyncClient for Told {
         let said = match &event {
             SyncEvent::NewDevice { name } => json!({ "kind": "NewDevice", "name": name }),
             SyncEvent::DeviceLeft { name } => json!({ "kind": "DeviceLeft", "name": name }),
+            SyncEvent::Unpaired { name } => json!({ "kind": "Unpaired", "name": name }),
             SyncEvent::UpdateThis => json!({ "kind": "UpdateThis" }),
             SyncEvent::UpdateOther { name } => json!({ "kind": "UpdateOther", "name": name }),
             SyncEvent::Refused { reason } => json!({ "kind": "Refused", "refused": format!("{reason:?}") }),

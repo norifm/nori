@@ -892,7 +892,7 @@ impl Runner {
             Msg::SyncChanged => return self.sync_read(app),
             Msg::SyncEvent(e) => {
                 use nori_core::sync::SyncEvent as E;
-                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
+                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Unpaired { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
                 app.sync_other = match &e {
                     E::Conflict { id, .. } | E::RemovedWhileChanged { id, .. } => Some(id.clone()),
                     _ => None,

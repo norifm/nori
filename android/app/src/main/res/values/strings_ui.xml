@@ -1274,6 +1274,7 @@
     <!-- What happened in the group, as the app's notice. -->
     <string name="sync_new_device">New device paired: %1$s</string>
     <string name="sync_device_left">%1$s stopped syncing with this device.</string>
+    <string name="sync_unpaired">%1$s unpaired this device.</string>
     <string name="sync_update_this">Another device runs a newer nori. Update nori to keep syncing.</string>
     <string name="sync_update_other">%1$s needs a newer nori to keep syncing.</string>
     <string name="sync_conflict">“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.</string>

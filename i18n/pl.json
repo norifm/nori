@@ -3112,6 +3112,8 @@
     "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.": "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, zaktualizuj go do wersji 3 protokołu.",
     "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.": "Nie udało się odłączyć urządzenia. Sprawdź połączenie i otwórz najnowszą wersję nori na pozostałych urządzeniach. Jeśli masz własny serwer synchronizacji, sprawdź, czy jest dostępna aktualizacja.",
     "To play these files, connect both devices to the same network and open the shared library": "Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę",
-    "To play these files, connect both devices to the same network and open the shared library.": "Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę."
+    "To play these files, connect both devices to the same network and open the shared library.": "Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę.",
+    "%1$s unpaired this device.": "%1$s odłączyło to urządzenie.",
+    "%@ unpaired this iPod.": "%@ odłączyło tego iPoda."
   }
 }
