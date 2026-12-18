@@ -2773,7 +2773,7 @@
     "⏎ stop": "⏎ 停止",
     "Cast to speakers and TVs": "投放到音箱和电视",
     "DLNA and Chromecast devices on your network": "你网络中的 DLNA 和 Chromecast 设备",
-    "Send the original file": "发送原始文件",
+    "Cast the original file": "投放原始文件",
     "No equalizer or AutoMix. The device must reach your server": "不使用均衡器和 AutoMix。设备必须能访问你的服务器"
   }
 }

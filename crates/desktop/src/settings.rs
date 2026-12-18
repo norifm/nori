@@ -467,7 +467,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "localApi" => (tr("Local API"), tr("Let local apps read your library and history and control playback")),
         "remoteControl" => (tr("Remote control and jams"), ""),
         "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
-        "castOriginal" => (tr("Send the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
+        "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),
         "songsAheadWifi" => (tr("Prepare songs ahead"), ""),

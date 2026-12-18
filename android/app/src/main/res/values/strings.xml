@@ -444,7 +444,7 @@
     <string name="settings_remote_control">Remote control and jams</string>
     <string name="settings_cast_devices">Cast to speakers and TVs</string>
     <string name="settings_hint_cast_devices">DLNA and Chromecast devices on your network</string>
-    <string name="settings_cast_original">Send the original file</string>
+    <string name="settings_cast_original">Cast the original file</string>
     <string name="settings_hint_cast_original">No equalizer or AutoMix. The device must reach your server</string>
     <string name="settings_hint_remote_control">Remote control, play on another device, Jam, group session, listen together</string>
     <!-- Settings > Plugins: one switch over every plugin. -->

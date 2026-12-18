@@ -2819,7 +2819,7 @@
     "⏎ stop": "⏎ detener",
     "Cast to speakers and TVs": "Transmitir a altavoces y televisores",
     "DLNA and Chromecast devices on your network": "Dispositivos DLNA y Chromecast de tu red",
-    "Send the original file": "Enviar el archivo original",
+    "Cast the original file": "Transmitir el archivo original",
     "No equalizer or AutoMix. The device must reach your server": "Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor"
   }
 }

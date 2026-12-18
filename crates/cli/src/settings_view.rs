@@ -1481,7 +1481,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateImports" => tr("Sync imported playlists"),
         "remoteControl" => tr("Remote control and jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
-        "castOriginal" => tr("Send the original file"),
+        "castOriginal" => tr("Cast the original file"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
         "songsAheadWifi" => tr("Prepare songs ahead"),

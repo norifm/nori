@@ -387,7 +387,7 @@
     <string name="settings_remote_control">Control remoto y Jam</string>
     <string name="settings_cast_devices">Transmitir a altavoces y televisores</string>
     <string name="settings_hint_cast_devices">Dispositivos DLNA y Chromecast de tu red</string>
-    <string name="settings_cast_original">Enviar el archivo original</string>
+    <string name="settings_cast_original">Transmitir el archivo original</string>
     <string name="settings_hint_cast_original">Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor</string>
     <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo, Jam, sesión en grupo, escuchar juntos</string>
     <string name="settings_headphone_sound">Sonido en auriculares</string>

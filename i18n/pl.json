@@ -2911,7 +2911,7 @@
     "⏎ stop": "⏎ zatrzymaj",
     "Cast to speakers and TVs": "Przesyłaj na głośniki i telewizory",
     "DLNA and Chromecast devices on your network": "Urządzenia DLNA i Chromecast w Twojej sieci",
-    "Send the original file": "Wysyłaj oryginalny plik",
+    "Cast the original file": "Przesyłaj oryginalny plik",
     "No equalizer or AutoMix. The device must reach your server": "Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera"
   }
 }
