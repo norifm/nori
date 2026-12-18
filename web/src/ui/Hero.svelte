@@ -4,7 +4,8 @@
   // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
   // chrome wear the season's paper dyed with the cover except in Midnight. `mosaic`: covers drawn as a mix's in
-  // the cover's place, for a page with no picture of its own (a genre's, a decade's).
+  // the cover's place, for a page with no picture of its own (a genre's, a decade's); `pending` while that page
+  // is read, its picture and what it holds keeping their room until they come.
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
@@ -28,19 +29,20 @@
     actions,
     item,
     record,
-  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
+    pending = false,
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; pending?: boolean } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
   lendCover(() => cover, () => record);
 </script>
 
-<div class="hero" class:collection={!!mosaic} class:circle={round} class:illustrated={!!(record || mosaic) && !!cover && !ui.wide}>
+<div class="hero" class:collection={!!mosaic} class:circle={round} class:pending class:illustrated={!!(record || mosaic) && (!!cover || pending) && !ui.wide}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    {#if label && !ui.wide}<div class="label">{@render held()}</div>{/if}
+    {#if (label || pending) && !ui.wide}<div class="label">{@render held()}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable} data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
@@ -52,9 +54,13 @@
 <!-- On a wide window what the list holds stands on a line of its own over it, as the desktop's. -->
 {#if ui.wide}<div class="info clip">{@render held()}</div>{/if}
 <!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
-{#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label}</span>{/key}{/snippet}
+{#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || (pending ? "\u00a0" : "")}</span>{/key}{/snippet}
 
 <style>
+  /* A picture still on its way: its plate, without the glyph of a page that has none. */
+  .pending .art :global(.cover > *) {
+    visibility: hidden;
+  }
   .hero {
     --hero-art: var(--r-card);
     display: flex;

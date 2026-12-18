@@ -4,7 +4,9 @@
   // underlined (the core's `SongsView`: one choice for every such page, kept by the core, `songs_view`); then the
   // Library's own Albums, Artists or Songs list with the genre or the decade locked in its filter (`scope`),
   // with the Library's bar, orders, Filter and Find. Without an offline index, or with neither albums nor
-  // artists, it lists its songs alone, as it always did. `kind`, `id`: where its songs play from.
+  // artists, it lists its songs alone, as it always did. `kind`, `id`: where its songs play from. With an index it
+  // stands so from the start (`scope_opening`): its name and the list it was left on, its picture, counts and
+  // songs filling in once read, rather than an album's head until then.
   import { ask, read } from "../rpc";
   import { addToPlaylist } from "../state/menus";
   import { reading } from "../state/library.svelte";
@@ -27,7 +29,15 @@
   const summary = $derived(page.data?.summary);
   // By their JSON, so a page read again with the same leaves the list under it as it is.
   const summaryJson = $derived(summary ? JSON.stringify(summary) : "");
-  const scopeJson = $derived(page.data ? JSON.stringify(page.data.scope) : "");
+  /** What its lists are locked to and the view it was left on, before its read; null without an index. */
+  let opening = $state.raw<{ scope: LibraryFilter; shown: SongsView } | null>(null);
+  // Asked once, as its read is: leaving, the page is handed the next one's address before it goes.
+  // svelte-ignore state_referenced_locally
+  void ask<string>("scope_opening", JSON.stringify(asks())).then(
+    (v) => (opening = JSON.parse(v)),
+    () => {},
+  );
+  const scopeJson = $derived(page.data ? JSON.stringify(page.data.scope) : opening ? JSON.stringify(opening.scope) : "");
   const scope = $derived(scopeJson ? (JSON.parse(scopeJson) as LibraryFilter) : undefined);
 
   /** The views the page's summary offers and the one shown (`of`: that summary), as the core says; asked
@@ -48,22 +58,24 @@
   }
   const now = $derived(views?.of === summaryJson ? views : undefined);
   const alone = $derived(!!page.data && (!summary || now?.views.length === 0));
+  /** The view shown: the one its summary picks, and until then the one it was left on. */
+  const shown = $derived(now?.shown ?? opening?.shown);
   const sections = { albums: "Albums", artists: "Artists", songs: "Songs" };
   const seconds = $derived(songs.reduce((n, s) => n + (s.duration ?? 0), 0));
   const play = (shuffle: boolean) => void player.play(songs, 0, shuffle, kind, id);
 </script>
 
-<Page title={alone ? title : ""} back sketch="Grouped" ready={!!page.data && (alone || !!now)} error={page.error} head={alone ? songsHead : undefined}>
+<Page title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} head={alone ? songsHead : undefined}>
   {#if alone}
     <SongList {songs} {kind} {id} />
-  {:else if now && scope}
-    <Hero cover={summary?.covers[0]} mosaic={summary?.covers} {title} label={songs.length ? W.listCaption(songs.length, seconds) : ""} playable={songs.length > 0} onplay={play}>
+  {:else if shown && scope}
+    <Hero cover={summary?.covers[0]} mosaic={summary?.covers ?? []} pending={!page.data} {title} label={songs.length ? W.listCaption(songs.length, seconds) : ""} playable={songs.length > 0} onplay={play}>
       {#snippet actions()}{@render more()}{/snippet}
     </Hero>
     <!-- Another genre's lists start over: their filter and Find were this one's. -->
     {#key scopeJson}
-      {#if now.shown === "albums"}<Albums {scope} {top} lead={tabs} />
-      {:else if now.shown === "artists"}<Artists {scope} {top} lead={tabs} />
+      {#if shown === "albums"}<Albums {scope} {top} lead={tabs} />
+      {:else if shown === "artists"}<Artists {scope} {top} lead={tabs} />
       {:else}<Songs {scope} {top} lead={tabs} />{/if}
     {/key}
   {/if}
@@ -84,6 +96,9 @@
 
 {#snippet tabs()}
   <div class="views" role="tablist" aria-label={title}>
+    <!-- Until its counts come, the room of its tabs as most such pages have them, so what wraps beside them
+         (the Find field on a phone) wraps as it will: none to pick yet. -->
+    {#if !now && shown}{#each Object.values(sections) as s (s)}<span class="chip held" aria-hidden="true">{W.librarySections[s]} 00</span>{/each}{/if}
     {#each now?.views ?? [] as v (v)}<button class="chip" class:on={v === now?.shown} role="tab" aria-selected={v === now?.shown} data-view={v} onclick={() => void pick(v)}>{W.librarySections[sections[v]]} {summary?.[v]}</button>{/each}
   </div>
 {/snippet}
@@ -105,6 +120,9 @@
   }
   .views .chip {
     cursor: pointer;
+  }
+  .views .held {
+    visibility: hidden;
   }
   .views .chip:not(.on):hover {
     color: var(--ink);
