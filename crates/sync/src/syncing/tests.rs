@@ -37,6 +37,15 @@ impl Told {
     }
 }
 
+impl Told {
+    /// Waits for the next `changed`, a moment at most: what another thread brought without saying so is
+    /// looked at again after it.
+    fn wait_a_moment(&self) {
+        let rung = self.bell.0.lock().unwrap();
+        drop(self.bell.1.wait_timeout(rung, std::time::Duration::from_millis(5)).unwrap());
+    }
+}
+
 impl SyncClient for Told {
     fn here(&self) -> Here {
         phone()
@@ -115,6 +124,25 @@ fn settle(devices: &[&Device]) {
         }
     }
     panic!("the devices never went quiet");
+}
+
+/// Lets `d`'s clock pass until `what` holds, a second at a time and each only once a timer of `d`'s waits
+/// for it: for answers that come on other threads while the clock is the test's. A second passed before
+/// such an answer would leave the timer the answer sets waiting for good.
+fn pass_until(d: &Device, all: &[&Device], what: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        settle(all);
+        if what() {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "it never came");
+        if d.tasks.waits().first().is_some_and(|left| *left <= S) {
+            d.tasks.pass(S);
+        } else {
+            d.told.wait_a_moment();
+        }
+    }
 }
 
 /// Pairs `new` into `old`'s group (making it, keeping a copy, if `old` has none) by the camera.
@@ -803,9 +831,8 @@ fn two_devices_pair_through_a_real_pairing_door() {
     assert_eq!(mac.syncing.pairing(), PairingView::Join { name: "Pixel".into(), words: confirmation.words }, "the same words on both");
     pixel.syncing.pair_confirm(false);
     mac.syncing.pair_join();
-    pixel.tasks.pass(S);
-    settle(&[&pixel, &mac]);
-    pixel.told.wait_for(|| pixel.syncing.pairing() == PairingView::Sent);
+    // The Pixel asks the door again a second after each answer, until one says the Mac agreed.
+    pass_until(&pixel, &[&pixel, &mac], || pixel.syncing.pairing() == PairingView::Sent);
     mac.told.wait_for(|| mac.syncing.pairing() == PairingView::Paired);
     assert!(pixel.paired() && mac.paired());
     assert!(on_mac.announced().is_none(), "withdrawn once paired");
