@@ -35,7 +35,7 @@
   lendCover(() => cover, () => record);
 </script>
 
-<div class="hero" class:collection={!!mosaic} class:circle={round} class:illustrated={!!record && !!cover && !ui.wide}>
+<div class="hero" class:collection={!!mosaic} class:circle={round} class:illustrated={!!(record || mosaic) && !!cover && !ui.wide}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
@@ -270,26 +270,37 @@
   }
   @media (max-width: 719px) {
     .hero.collection {
-      display: grid;
-      grid-template-columns: 80px minmax(0, 1fr);
-      gap: 4px 16px;
-    }
-    .collection .art {
-      grid-row: 1 / 3;
-      width: 100%;
-    }
-    .collection .text {
       display: contents;
     }
+    .collection .art {
+      display: none;
+    }
+    .collection.illustrated .art {
+      width: 100vw;
+      display: block;
+      margin-inline: calc(-1 * var(--gutter));
+      margin-bottom: 0;
+      height: clamp(120px, 42vw, 190px);
+    }
+    .collection .text {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding-block: 8px;
+      margin-bottom: 8px;
+      text-align: center;
+      background: var(--page);
+      border-bottom: 1px solid var(--hair);
+    }
     .collection h1 {
-      align-self: end;
       overflow-wrap: anywhere;
     }
     .collection .label {
-      align-self: start;
+      order: 1;
+      text-align: left;
+      margin-top: 8px;
     }
     .collection .hero-actions {
-      grid-column: 1 / -1;
       margin-top: 8px;
     }
     .collection .pill:not(.shuffle) {

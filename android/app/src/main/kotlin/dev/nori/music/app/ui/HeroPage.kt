@@ -380,7 +380,7 @@ fun HeroPage(
  * page's dissolve and its soft edge run over all four at once, which is what makes them read as one picture.
  */
 @Composable
-private fun Mosaic(urls: List<String>, modifier: Modifier) {
+internal fun Mosaic(urls: List<String>, modifier: Modifier) {
     if (urls.size < 4) { Cover(urls.first(), 0.dp, modifier, radius = 0.dp); return }
     Column(modifier) {
         for (row in 0..1) Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -391,7 +391,7 @@ private fun Mosaic(urls: List<String>, modifier: Modifier) {
 
 /** The line over a page's songs: [label] quiet at the left, [actions] at the right, a hairline under. */
 @Composable
-private fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, albumCaptions: AlbumCaptions?) {
+internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, albumCaptions: AlbumCaptions?) {
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {

@@ -1,26 +1,37 @@
 package dev.nori.music.app.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.bundleOf
@@ -43,6 +54,7 @@ import dev.nori.music.ffi.library.ScopeSummary
 import dev.nori.music.ffi.library.SongsView
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.Song
+import kotlin.math.roundToInt
 
 /*
  * A genre's or a decade's page: its picture (its tile's on the All page), its name, Play and Shuffle
@@ -92,16 +104,26 @@ internal fun ScopeScreen(
         val palette = if (LocalPapers.current.coversTint) rememberCoverPalette(covers.firstOrNull()) else null
         TintedTheme(palette) {
             PageTint(palette)
-            Column(Modifier.windowInsetsPadding(pageRoom)) {
-                ScopeHead(title, covers, page.songs) {
-                    PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, page.songs, list.downloaded, actions)
-                }
+            val banner = rememberSaveable(scope.key, saver = BannerScroll.Saver) { BannerScroll() }
+            val illustrated = covers.isNotEmpty() && !LocalWide.current
+            if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { illustrated && banner.fraction < 0.8f }
+            Column(if (illustrated) Modifier.nestedScroll(banner) else Modifier) {
+                if (illustrated) ScopeBanner(covers, banner)
+                Text(
+                    title, Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(horizontal = Space.gutter).padding(top = 8.dp),
+                    style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp)), textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 val songs = page.songs
                 HeroPlayback(
                     queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
                     onPlay = if (songs.isEmpty()) null else { { actions.play(songs, from = from) } },
                     onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
                 ) { afterPlay(songs) }
+                val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
+                ListHead(say.listCaption(songs.size, seconds), {
+                    PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, songs, list.downloaded, actions)
+                }, null)
                 SongsViewTabs(views, view, summary, vm::pickView)
                 when (view) {
                     SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
@@ -113,22 +135,51 @@ internal fun ScopeScreen(
     }
 }
 
-/** How tall the page's picture stands beside its name. */
-private val SCOPE_PICTURE = 80.dp
+// The lists own their scrolling. Take upward motion first and only reveal the picture
+// once the list has returned to its first row. Keep the same position across tabs.
+private class BannerScroll(initial: Float = 0f) : NestedScrollConnection {
+    var fraction by mutableFloatStateOf(initial)
+        private set
+    var range = 0f
+
+    fun move(delta: Float): Float {
+        if (range <= 0f) return 0f
+        val before = fraction
+        fraction = (before - delta / range).coerceIn(0f, 1f)
+        return (before - fraction) * range
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource) =
+        Offset(0f, move(available.y.coerceAtMost(0f)))
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, move(available.y.coerceAtLeast(0f)))
+
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.Saver<BannerScroll, Float>({ it.fraction }, { BannerScroll(it) })
+    }
+}
 
 @Composable
-private fun ScopeHead(title: String, covers: List<String>, songs: List<Song>, pageActions: @Composable () -> Unit) {
-    val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
-    Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(SCOPE_PICTURE).clip(RoundedCornerShape(Radius.cover)).background(MaterialTheme.colorScheme.surfaceContainer)) {
-            if (covers.isEmpty()) Cover(null, SCOPE_PICTURE, radius = 0.dp) else MixCovers(covers, SCOPE_PICTURE)
+private fun ScopeBanner(covers: List<String>, banner: BannerScroll) {
+    val room = pageRoom
+    val drag = rememberScrollableState { banner.move(it) }
+    // Draw through the status bar and let the soft edge overlap the title's top inset.
+    Box(Modifier.fillMaxWidth().scrollable(drag, Orientation.Vertical).layout { measurable, constraints ->
+        val top = room.getTop(this)
+        val height = minOf(constraints.maxWidth / 3, 144.dp.roundToPx())
+        banner.range = height.toFloat()
+        val picture = measurable.measure(Constraints.fixed(constraints.maxWidth, height + top))
+        val hidden = (height * banner.fraction).roundToInt()
+        layout(picture.width, height - hidden) { picture.place(0, -hidden) }
+    }.clipToBounds().graphicsLayer { alpha = 1f - banner.fraction }) {
+        SoftSleeve(Modifier.fillMaxSize()) {
+            Mosaic(covers, Modifier.fillMaxSize().graphicsLayer { translationY = banner.fraction * size.height * 0.25f })
         }
-        Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(title, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(4.dp))
-            Text(say.listCaption(songs.size, seconds), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        pageActions()
+        Box(Modifier.fillMaxSize().drawWithCache {
+            val shade = Brush.verticalGradient(0f to Color.Black.copy(alpha = stage.statusShade), stage.statusShadeTo to Color.Transparent)
+            onDrawBehind { drawRect(shade) }
+        })
     }
 }
 
