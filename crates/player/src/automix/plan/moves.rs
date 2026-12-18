@@ -4,6 +4,7 @@
 //! docs/research/automix-dj.md and automix-software.md (B6 to B14).
 
 use super::*;
+use crate::automix::mixer::deck_gains;
 use crate::types::{Band, BarProfile, Brake, Duck, Glide, HighsIn, MidDip, OutLoop, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
@@ -103,6 +104,11 @@ const EFFECT_SOURCE_DB: f32 = -12.0;
 /// dying fade-out it leaves a hole.
 fn alive(a: &TrackAnalysis, from: f64, to: f64) -> bool {
     mean_over(&a.outro_bars, from - bar_ms(a) + 1.0, to, |b| b.level_db).is_none_or(|l| l >= EFFECT_SOURCE_DB)
+}
+
+/// Each of the outgoing bars from `from` to `to` holds that much music.
+fn sounding(a: &TrackAnalysis, from: f64, to: f64) -> bool {
+    a.outro_bars.iter().filter(|b| (from - bar_ms(a) + 1.0..to).contains(&(b.start_ms as f64))).all(|b| b.level_db >= EFFECT_SOURCE_DB)
 }
 /// Loud enough at the exit for a brake, and a "bursting in" entry.
 const LOUD_DB: f32 = -6.0;
@@ -470,26 +476,84 @@ const FILTER_OUT_BARS: f64 = 2.0;
 const FILTER_OUT_FROM_HZ: f32 = 30.0;
 const FILTER_OUT_TO_HZ: f32 = 1_200.0;
 
-/// The filter ride (B6), or the bass hand-off where both songs carry a kick at the join (B7): a DJ's long blend for
-/// two songs that cannot be locked. Over up to [`RIDE_BARS`] of the outgoing song's last music, under its last lines
-/// too, the incoming one comes up thin and low, its high-pass opening over the second half (its groove against the
-/// outgoing one only in the last bars, its kick only at the end, so one kick plays at a time), done as the outgoing
-/// song leaves after its last line or off its last word, the incoming drop or end of intro landing there where its
-/// opening allows. The lows change hands over a bar there, the faders crossing from a bar before it so the two never
-/// sound louder than one, and the outgoing song plays out its outro, darkening through a low-pass. Two voices
-/// take turns at the exit. A longer ride is worth more.
-pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
+/// The filter ride (B6), or the bass hand-off where both songs carry a kick at the join (B7): a DJ's blend for two
+/// songs that cannot be locked. Over the outgoing song's last music, under its last lines too, the incoming one comes
+/// up thin and low, its high-pass opening over the second half (its kick only at the end, so one kick plays at a
+/// time), done as the outgoing song leaves after its last line or off its last word, the incoming drop or end of
+/// intro landing there where its opening allows. The lows change hands over a bar there, the faders crossing from a
+/// bar before it so the two never sound louder than one, and the outgoing song plays out its outro, darkening through
+/// a low-pass. Two voices take turns at the exit.
+///
+/// Two rides, the better kept: the long one ([`Reach::Long`], up to [`RIDE_BARS`]), worth more the longer it runs, for
+/// an opening with no beat of its own to set against the outgoing one (two grooves heard together unlocked cost,
+/// [`grooves_together`]); and the tight one ([`Reach::Tight`]), the same hand-off over the last [`TIGHT_LEAD_MS`], for
+/// two songs that both drive: a DJ who cannot lock two drummers swaps them at the end of a phrase.
+pub(super) fn filter_ride(p: &Pair) -> Vec<Move> {
+    [Reach::Long, Reach::Tight].into_iter().filter_map(|reach| ride(p, reach)).collect()
+}
+
+/// How far a ride reaches back under the outgoing song.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    Long,
+    Tight,
+}
+
+impl Reach {
+    /// Bars of lead at most, and the most to start on a new outgoing section, of `bar` ms each. A tight ride takes the
+    /// whole bars nearest [`TIGHT_LEAD_MS`].
+    fn bars(self, bar: f64) -> (f64, f64) {
+        match self {
+            Reach::Long => (RIDE_BARS, RIDE_SECTION_BARS),
+            Reach::Tight => {
+                let bars = (TIGHT_LEAD_MS / bar).round().clamp(1.0, TIGHT_MAX_BARS);
+                (bars, bars)
+            }
+        }
+    }
+
+    /// The lead's length, ms: the least and the most.
+    fn span_ms(self) -> (f64, f64) {
+        match self {
+            Reach::Long => (RIDE_MIN_MS, RIDE_MAX_MS),
+            Reach::Tight => (TIGHT_MIN_MS, TIGHT_MAX_MS),
+        }
+    }
+
+    /// Bars of outro the outgoing song plays out after it leaves, at most.
+    fn tail_bars(self) -> f64 {
+        match self {
+            Reach::Long => RIDE_TAIL_BARS,
+            Reach::Tight => 1.0,
+        }
+    }
+
+    /// The most of the incoming opening left out for its arrival to land on the exit, ms: a tight ride plays an
+    /// opening whole unless it is about as long as the lead.
+    fn skip_ms(self, bar: f64) -> f64 {
+        match self {
+            Reach::Long => MAX_SKIP_MS as f64,
+            Reach::Tight => bar.min(MAX_SKIP_MS as f64),
+        }
+    }
+}
+
+fn ride(p: &Pair, reach: Reach) -> Option<Move> {
     let (a, b, s) = (p.a, p.b?, p.s);
     if !s.filter_effects {
         return None;
     }
     let (beat, on_grid) = beat_of(a)?;
     let bar = bar_beats(a) as f64 * beat;
+    let tight = reach == Reach::Tight;
+    let ((bars, section_bars), (min_ms, max_ms)) = (reach.bars(bar), reach.span_ms());
     let (music, _) = entry(Some(b), p.room.in_dur);
     let ending = Ending::of(a, p.room.out_dur);
-    let x = leave(a, p.room.out_dur, beat, 0.0, 0.0, |x| x - RIDE_MIN_MS >= a.silence_start_ms as f64 && x + beat <= p.room.out_dur as f64 && alive(a, x - RIDE_MIN_MS, x))?;
+    // A quick hand-off needs the band still playing in every bar it works on, not only on the whole.
+    let playing = |x: f64| if tight { sounding(a, x - min_ms, x) } else { alive(a, x - min_ms, x) };
+    let x = leave(a, p.room.out_dur, beat, 0.0, 0.0, |x| x - min_ms >= a.silence_start_ms as f64 && x + beat <= p.room.out_dur as f64 && playing(x))?;
     // Leave one beat between the two lines to allow for pickups and the word detector's resolution.
-    let room = |bars: f64| (bars * bar).min(RIDE_MAX_MS).min(p.room.max_len as f64 - bar).min(x.at - a.silence_start_ms as f64);
+    let room = |bars: f64| (bars * bar).min(max_ms).min(p.room.max_len as f64 - bar).min(x.at - a.silence_start_ms as f64);
     let voices = |from: f64| match (a.vocal_end_ms > 0, b.vocal_end_ms > 0) {
         (true, true) => b.vocal_start_ms as f64 - from - beat + (x.at - vocal_release(a) as f64),
         _ => f64::MAX,
@@ -500,7 +564,7 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     // lead; else `most` itself.
     let phrases: Vec<f64> = phrase::sections(&a.outro_bars, false).into_iter().map(|i| x.at - a.outro_bars[i].start_ms as f64).collect();
     let phrased = |most: f64, upto: f64, fits: &dyn Fn(f64) -> bool| {
-        let near = |l: f64| l >= RIDE_MIN_MS.max(most - RIDE_PHRASE_BARS * bar - 0.5 * beat) && l <= upto.max(most) + 0.5 * beat;
+        let near = |l: f64| l >= min_ms.max(most - RIDE_PHRASE_BARS * bar - 0.5 * beat) && l <= upto.max(most) + 0.5 * beat;
         phrases.iter().copied().filter(|&l| near(l) && fits(l)).fold(None, |m: Option<f64>, l| Some(m.map_or(l, |m| m.max(l)))).unwrap_or(most)
     };
     // Where the incoming song arrives (its drop, else the end of its intro) lands on the exit, the song started that
@@ -508,25 +572,25 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     let arrival = [(b.drop_ms, "its drop"), (b.intro_end_ms, "the end of its intro")].into_iter().find(|&(t, _)| t as f64 > music);
     let landed = arrival.and_then(|(t, what)| {
         let t = t as f64;
-        let fits = |lead: f64| t - lead - music <= MAX_SKIP_MS as f64 && !sings_before(b, (t - lead).round()) && voices(t - lead) >= lead;
-        let lead = phrased(whole(room(RIDE_BARS).min(t - music)), room(RIDE_SECTION_BARS).min(t - music), &fits);
+        let fits = |lead: f64| t - lead - music <= reach.skip_ms(bar) && !sings_before(b, (t - lead).round()) && voices(t - lead) >= lead;
+        let lead = phrased(whole(room(bars).min(t - music)), room(section_bars).min(t - music), &fits);
         // A lead on a section may be up to half a beat more than the song has before it arrives: it starts at its top.
-        (lead >= RIDE_MIN_MS && fits(lead)).then_some(((t - lead).max(0.0), lead, what))
+        (lead >= min_ms && fits(lead)).then_some(((t - lead).max(0.0), lead, what))
     });
     let (from, lead, lands) = match landed {
         Some((from, lead, what)) => (from, lead, Some(what)),
-        None => (music, phrased(whole(room(RIDE_BARS).min(voices(music))), room(RIDE_SECTION_BARS).min(voices(music)), &|_| true), None),
+        None => (music, phrased(whole(room(bars).min(voices(music))), room(section_bars).min(voices(music)), &|_| true), None),
     };
-    if lead < RIDE_MIN_MS || (p.room.in_dur as f64) - from < 2.0 * lead {
+    if lead < min_ms || (p.room.in_dur as f64) - from < 2.0 * lead {
         return None;
     }
     // The outro after the exit, played out: to the end of the music, a beat to two bars.
-    let outro = (ending.music_end - x.at).clamp(beat, RIDE_TAIL_BARS * bar).min(p.room.out_dur as f64 - x.at);
+    let outro = (ending.music_end - x.at).clamp(beat, reach.tail_bars() * bar).min(p.room.out_dur as f64 - x.at);
     // A section marker may still be in the quiet pickup. Start that
     // pickup earlier by whole outgoing bars so the band arrives near
     // the exchange. Keep explicit drops, the cue and both lines intact.
-    let rise = if landed.is_some() && b.drop_ms as f64 <= music {
-        let limit = room(RIDE_BARS).min(voices(from)).min(p.room.max_len as f64 - outro);
+    let rise = if landed.is_some() && b.drop_ms as f64 <= music && !tight {
+        let limit = room(bars).min(voices(from)).min(p.room.max_len as f64 - outro);
         let at = from + lead;
         bar_at(&b.intro_bars, at).filter(|x| x.level_db <= EFFECT_SOURCE_DB).and_then(|pickup| {
             let loud = b.intro_bars.iter().find(|y| y.start_ms as f64 > at && y.level_db >= EFFECT_SOURCE_DB && y.level_db - pickup.level_db >= DROP_DB)?;
@@ -555,7 +619,7 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
         // for the two attacks' offsets from their predicted positions.
         let at = new - (old - x.at);
         let keeps_cue = (grid - landing).abs() <= 2.0 || lands.is_none();
-        (keeps_cue && at - from >= RIDE_MIN_MS && at <= landing + 1.0
+        (keeps_cue && at - from >= min_ms && at <= landing + 1.0
             && in_grid((a.outro_grid_from_ms, a.outro_grid_to_ms), x.at - beat, x.at, beat)
             && in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), at - next, at + next, next)
             && bar_at(&b.intro_bars, at + 0.5 * next).is_some_and(kick)).then_some((at, next))
@@ -594,9 +658,10 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
     m.low_pass = Some(Sweep { start_ms: ms(lead), end_ms: ms(close), from_hz: SWEEP_FROM_HZ, to_hz: RIDE_OUT_TO_HZ });
     (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(lead - bar), ms(dur));
     m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-    let what = match (downbeat, kicks) {
-        (Some(_), _) => "downbeat bass hand-off",
-        (_, true) => "bass hand-off",
+    let what = match (downbeat, kicks, tight) {
+        (Some(_), _, _) => "downbeat bass hand-off",
+        (_, true, _) => "bass hand-off",
+        (_, _, true) => "tight filter ride",
         _ => "filter ride",
     };
     let place = if x.word { ", off its last word" } else if x.on_line { ", on the outro phrase" } else { "" };
@@ -610,10 +675,15 @@ pub(super) fn filter_ride(p: &Pair) -> Option<Move> {
 const RIDE_BARS: f64 = 8.0;
 const RIDE_MAX_MS: f64 = 20_000.0;
 const RIDE_MIN_MS: f64 = 8_000.0;
+/// A tight ride's lead: the whole bars nearest 4 s (two at 120 BPM), four at most, within 2.5 to 6 s.
+const TIGHT_LEAD_MS: f64 = 4_000.0;
+const TIGHT_MAX_BARS: f64 = 4.0;
+const TIGHT_MAX_MS: f64 = 6_000.0;
+const TIGHT_MIN_MS: f64 = 2_500.0;
 /// Bars a ride may be shorter than its room to start on a new outgoing section, and the most it may take to.
 const RIDE_PHRASE_BARS: f64 = 2.0;
 const RIDE_SECTION_BARS: f64 = 12.0;
-/// Bars of outro the outgoing song plays out after it leaves, at most.
+/// Bars of outro the outgoing song plays out after a long ride leaves, at most.
 const RIDE_TAIL_BARS: f64 = 2.0;
 /// Per second of lead: the longer two songs ride together, the more it sounds like one set.
 const RIDE_LENGTH_WORTH: f64 = 0.05;
@@ -1064,6 +1134,42 @@ fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
     let i = song.vocals.partition_point(|s| s.end_ms as f64 <= at);
     song.vocals.get(i).is_some_and(|s| s.start_ms as f64 <= at)
 }
+
+/// Seconds of `m` two grooves are heard together unlocked: both songs in a bar with a beat (not [`beatless`]), each
+/// audible on its fader and within [`GROOVE_NEAR_DB`] of the other. A long blend sets one drummer against another for
+/// that long; a blend with a beatless side, a quiet head under a full band or a quick crossing does not. None of a
+/// beat-matched mix or a loop ramp, locked by their making. Faders only: a filter thins one side, its beat still
+/// heard. The loudness match is left out: it brings the two songs to one loudness, which is where their bars' levels
+/// are compared already, so the same pair counts the same with it on or off.
+pub(super) fn grooves_together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    if m.kind.beat_matched() || m.kind == TransitionKind::LoopRamp {
+        return 0.0;
+    }
+    let faders = TransitionPlan { in_gain_db: 0.0, out_gain_db: 0.0, ..m.clone() };
+    let gains = deck_gains(&faders);
+    let groove = |bars: &[BarProfile], at: f64, gain: f64| {
+        let heard = |x: &BarProfile| x.level_db as f64 + 20.0 * gain.max(1e-6).log10();
+        bar_at(bars, at).filter(|x| x.pulse > BEATLESS_PULSE).map(heard).filter(|&db| db >= AUDIBLE_DB as f64)
+    };
+    let end = m.out_heard_until_ms().min(m.duration_ms as f64);
+    let mut t = m.in_heard_ms() as f64;
+    let mut both = 0.0;
+    while t < end {
+        let step = (end - t).min(GROOVE_STEP_MS);
+        let mid = t + 0.5 * step;
+        let (out, inc) = gains(mid);
+        let old = groove(&a.outro_bars, m.out_start_ms as f64 + m.out_heard_ms(mid), out);
+        let new = groove(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(mid), inc);
+        if old.zip(new).is_some_and(|(old, new)| (old - new).abs() <= GROOVE_NEAR_DB) {
+            both += step;
+        }
+        t += step;
+    }
+    both / 1000.0
+}
+
+const GROOVE_NEAR_DB: f64 = 9.0;
+const GROOVE_STEP_MS: f64 = 100.0;
 
 /// Seconds of simultaneous lead parts on the two decks' playback clocks.
 pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
