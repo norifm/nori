@@ -7880,6 +7880,32 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/rmp/rmp-0.8.15.crate",
+    "sha256": "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c",
+    "dest": "cargo/vendor/rmp-0.8.15"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c\", \"files\": {}}",
+    "dest": "cargo/vendor/rmp-0.8.15",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/rmp-serde/rmp-serde-1.3.1.crate",
+    "sha256": "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155",
+    "dest": "cargo/vendor/rmp-serde-1.3.1"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155\", \"files\": {}}",
+    "dest": "cargo/vendor/rmp-serde-1.3.1",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/rowan/rowan-0.17.0.crate",
     "sha256": "14b574c58582fa59fa43a2feb6608b8744184659f08a2e0117e4b8224d95ed61",
     "dest": "cargo/vendor/rowan-0.17.0"
