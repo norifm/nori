@@ -1775,8 +1775,26 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
         if let Some(given) = ask.take_server() {
             tx.send(Msg::ServerGiven(given));
         }
+        if let Some(link) = ask.take_link() {
+            tx.send(Msg::LinkGiven(link));
+        }
         show(ask);
     });
+}
+
+/// Whether nori takes `link` when opened with it: a pairing code or a jam invitation.
+pub fn takes_link(link: &str) -> bool {
+    nori_core::sync::is_pairing_code(link.to_string()) || nori_core::remote::is_invite(link)
+}
+
+/// What hands `app` a link nori was opened with, taken once the app runs; anything else is dropped.
+pub fn link_taker(app: &Rc<RefCell<App>>) -> impl Fn(String) + 'static {
+    let tx = app.borrow().tx.clone();
+    move |link| {
+        if takes_link(&link) {
+            tx.send(Msg::LinkGiven(link));
+        }
+    }
 }
 
 impl nori_mpris::Window for crate::compositor::Remote {
@@ -8328,6 +8346,7 @@ impl App {
                     self.open(p, None);
                 }
             }
+            Msg::LinkGiven(link) => self.link_given(link),
             Msg::Data(req, r) => {
                 self.data(req, r);
                 self.mirror();
@@ -9537,6 +9556,25 @@ impl App {
             crate::pairing::Role::Take => self.sync.pair_cancel(),
         }
         self.pair_shown();
+    }
+
+    /// nori was opened with `link`, as a phone opens one: Pair a device takes a pairing code, where both
+    /// users still compare the words, and Join a Jam joins an invitation and shows what went wrong.
+    fn link_given(&mut self, link: String) {
+        // macOS hands a link to the running app, whose window may be closed; elsewhere the launch that
+        // brought the link has shown it.
+        #[cfg(target_os = "macos")]
+        self.compositor.remote().show(None);
+        if nori_core::sync::is_pairing_code(link.clone()) {
+            self.pair_open();
+            self.pair_role(crate::pairing::Role::Take);
+            self.pair_take(link, nori_core::sync::Came::Link);
+        } else if nori_core::remote::is_invite(&link) {
+            let ui = self.ui();
+            ui.set_join_link(link.as_str().into());
+            ui.set_join_open(true);
+            self.join_jam(link);
+        }
     }
 
     /// Takes another device's code, as it `came`.

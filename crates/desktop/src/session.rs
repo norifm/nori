@@ -221,6 +221,8 @@ pub enum Msg {
     Restored(Result<Box<nori_core::backup::Restored>, nori_host::desktop::BackupFailure>),
     /// A later launch named this server on its command line.
     ServerGiven(nori_host::GivenServer),
+    /// nori was opened with this pairing code or jam invitation: a link clicked outside it.
+    LinkGiven(String),
     /// Sync changed the saved profiles, which the settings now keep.
     ProfilesSynced(nori_core::sync::ProfilesSynced),
     /// Where sync stands or the pairing changed.

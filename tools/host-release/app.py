@@ -111,7 +111,11 @@ def bundle(binary, directory, version, arch=None):
         "NSBluetoothAlwaysUsageDescription": "Plugins control the Bluetooth devices they are made for, such as headphones.",
     }
     if platform.system() == "Darwin":
-        info["CFBundleURLTypes"] = [{"CFBundleURLName": "dev.nori.desktop.widgets", "CFBundleURLSchemes": ["nori-widget"]}]
+        info["CFBundleURLTypes"] = [
+            {"CFBundleURLName": "dev.nori.desktop.widgets", "CFBundleURLSchemes": ["nori-widget"]},
+            # Pairing codes and jam invitations: crates/desktop/src/macos_links.rs takes them.
+            {"CFBundleURLName": "dev.nori.desktop.links", "CFBundleURLSchemes": ["nori"]},
+        ]
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
     if platform.system() == "Darwin":

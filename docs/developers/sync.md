@@ -613,6 +613,14 @@ Android verifies both public domains with their `/.well-known/assetlinks.json`. 
 fingerprints and package names in the web deployment and the relay in sync. The web player's
 **Open in nori** passes the invitation to the native app using `nori://jam`.
 
+The desktop app takes `nori://jam` and `nori://pair` links as Android does: an invitation joins the jam,
+and a pairing code opens Pair a device, where both users still compare the words. The Windows installer,
+the Linux desktop file and the macOS bundle register the scheme. On Windows and Linux the system starts
+nori with the link as its argument, and a running app gets it through the single-instance hand-off
+(`crates/host/src/desktop/instance.rs`). macOS sends the app an Apple event
+(`crates/desktop/src/macos_links.rs`). A build run without installing, such as an AppImage or the
+portable ZIP, registers nothing, so its user pastes the link.
+
 A guest opens the invite as a profile of its own (`nori-jam-room`), with no sign-in, and enters the room.
 The core joins the room when that profile's remote starts.
 
