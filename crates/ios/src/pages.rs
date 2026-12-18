@@ -2052,12 +2052,13 @@ pub unsafe extern "C" fn nori_ios_collection_menu(kind: i32, id: *const c_char) 
         match collection(&core, &client, kind, id) {
             Ok((songs, playlist)) => {
                 let editable = playlist.as_ref().is_some_and(|p| playlist_editable(&client, p));
+                let m3u = playlist.as_ref().and_then(|p| nori_core::m3u::export(p, &songs));
                 let picture = playlist.is_some_and(|p| client.clone().playlist_cover_allowed(p));
                 with_session(|s| {
                     let downloads = entries_of(s, &songs);
                     let album = (matches!(kind, PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM) && s.rules().playlists && !songs.is_empty())
                         .then(|| keep_list(0, songs, None));
-                    action(Ok(json!({ "downloads": downloads, "editable": editable, "picture": picture, "album": album })))
+                    action(Ok(json!({ "downloads": downloads, "editable": editable, "m3u": m3u, "picture": picture, "album": album })))
                 }).unwrap_or(std::ptr::null_mut())
             }
             Err(error) => action(Err::<Value, _>(error)),

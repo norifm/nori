@@ -4321,7 +4321,7 @@ impl App {
         let rules = s.rules();
         let mix = matches!(&self.page_fetch, Some(Fetch::Artist(id, _)) if artist_mix_offered(&rules, id));
         let shares = rules.share_pages && self.page_shared().is_some();
-        let acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, pending as u32, rules.downloads, mix, shares)
+        let mut acts: Vec<i32> = page_actions(kind, ids.len() as u32, missing as u32, pending as u32, rules.downloads, mix, shares)
             .into_iter()
             .filter_map(|a| match a {
                 PageAction::Download { act: DownloadAct::All } => Some(0),
@@ -4337,6 +4337,9 @@ impl App {
                 PageAction::Edit => None,
             })
             .collect();
+        if matches!(kind, PageKind::Playlist { .. }) && self.page_playlist().is_some_and(|p| nori_core::m3u::local_playlist_id(p.id.clone())) {
+            acts.push(10);
+        }
         self.ui().set_page_acts(ModelRc::new(VecModel::from(acts)));
         self.hero_shown();
     }
@@ -4368,6 +4371,20 @@ impl App {
             4 => self.enqueue_page(),
             5 => self.redraw_mix(),
             7 => return self.sync_playlist(),
+            10 => {
+                let Some(text) = self.page_playlist().and_then(|p| nori_core::m3u::export(p, &self.page_songs)) else {
+                    return self.say(words::failed(), true);
+                };
+                let tx = self.tx.clone();
+                nori_host::spawn("nori-export-file", move || {
+                    let dialog = rfd::AsyncFileDialog::new().add_filter("M3U", &["m3u8", "m3u"]).set_file_name("playlist.m3u8");
+                    let Some(file) = pollster::block_on(dialog.save_file()) else { return };
+                    if let Err(e) = std::fs::write(file.path(), text) {
+                        tx.send(Msg::Note { text: e.to_string(), error: true });
+                    }
+                });
+                return;
+            }
             8 => {
                 if let Some((kind, source, id)) = self.page_shared() {
                     let ui = self.ui();

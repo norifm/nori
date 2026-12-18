@@ -817,6 +817,11 @@ class PageController: TablePage {
                             item.ref.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) }
                         }
                     }
+                    if let text = actions["m3u"] as? String {
+                        sheet.add(L("Copy M3U"), glyph: Glyph.draw(Iconoir.playlist, 20)) {
+                            UIPasteboard.general.string = text
+                        }
+                    }
                     if actions["editable"] as? Bool == true {
                         sheet.add(Say.editPlaylist, glyph: Glyph.draw(Iconoir.editPencil, 20)) { [weak self] in
                             let editor = PlaylistEditor(item, picture: actions["picture"] as? Bool == true) { [weak self] in self?.reload() }

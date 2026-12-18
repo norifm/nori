@@ -383,6 +383,7 @@ export const W = localized({
   rename: "Rename",
   editPlaylist: "Edit playlist",
   playlistSaved: "Playlist saved",
+  saveM3u: "Save M3U",
   deletePlaylist: "Delete playlist",
   deleteConfirm: (name: string) => tf("Delete “%1$s”?", name),
   deleteLine: "This can’t be undone.",

@@ -38,6 +38,7 @@ pub enum MenuAct {
     Edit(PlaylistEdit),
     EditPlaylist,
     DeletePlaylist,
+    CopyM3u,
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
     Plugin(nori_plugins::MenuEntry, u8),
 }
@@ -47,11 +48,15 @@ fn offered(a: &SongAction) -> bool {
     !matches!(a, SongAction::AddToLibrary | SongAction::Details)
 }
 
-fn playlist_actions() -> [MenuLine; 2] {
-    [MenuAct::EditPlaylist, MenuAct::DeletePlaylist].map(MenuLine::Act)
-}
-
 impl App {
+    fn playlist_actions(&self, p: &nori_core::Playlist, lines: &mut Vec<MenuLine>) {
+        lines.push(MenuLine::Act(MenuAct::EditPlaylist));
+        if self.own_playlist().is_some_and(|d| d.playlist == *p) && nori_core::m3u::local_playlist_id(p.id.clone()) {
+            lines.push(MenuLine::Act(MenuAct::CopyM3u));
+        }
+        lines.push(MenuLine::Act(MenuAct::DeletePlaylist));
+    }
+
     /// Opens the menu of the song playing (from the full player), or of what is selected.
     pub fn open_menu(&mut self) {
         let from_player = self.full && matches!(self.panel, Panel::Playing | Panel::Lyrics);
@@ -92,10 +97,11 @@ impl App {
                 // A jam guest only asks for songs.
                 let play = (!self.guest()).then_some(MenuLine::Act(MenuAct::Play));
                 let playlist = (matches!(item, Item::Album(_)) && self.rules.playlists).then_some(MenuLine::Act(MenuAct::AddAlbumToPlaylist));
-                let editable = matches!(&item, Item::Playlist(p) if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())));
                 let mut lines: Vec<MenuLine> = play.into_iter().chain([MenuLine::Act(MenuAct::PlayNext), MenuLine::Act(MenuAct::AddToQueue)]).chain(playlist).chain(kind.zip(menu_items(item.clone())).into_iter().flat_map(|(k, items)| self.plugin_lines(k, &items, rating))).collect();
-                if editable {
-                    lines.extend(playlist_actions());
+                if let Item::Playlist(p) = &item {
+                    if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())) {
+                        self.playlist_actions(p, &mut lines);
+                    }
                 }
                 Some(Overlay::Menu { title, item: Box::new(item), lines, folded: Vec::new(), sel: Sel::default() })
             }
@@ -156,8 +162,8 @@ impl App {
         if matches!(page, Page::Mix { .. }) && self.rules.playlists {
             lines.push(MenuLine::Act(MenuAct::SaveMix));
         }
-        if self.own_playlist().is_some() {
-            lines.extend(playlist_actions());
+        if let Some(d) = self.own_playlist() {
+            self.playlist_actions(&d.playlist, &mut lines);
         }
         lines.extend(self.page_actions().into_iter().filter(|a| *a != PageAction::Edit).map(|a| MenuLine::Act(MenuAct::Page(a))));
         lines
@@ -189,6 +195,13 @@ impl App {
             }
             (MenuAct::PlayPage, _) => self.play_page(false),
             (MenuAct::ShufflePage, _) => self.play_page(true),
+            (MenuAct::CopyM3u, _) => {
+                if let Some(text) = self.own_playlist().and_then(|d| nori_core::m3u::export(&d.playlist, &d.songs)) {
+                    self.cmds.push(Cmd::CopyM3u(text));
+                } else {
+                    self.say(crate::i18n_gen::tr("Couldn’t copy to the clipboard"), true);
+                }
+            }
             (MenuAct::SaveMix, _) => self.save_mix(),
             (MenuAct::Page(a), _) => self.page_act(a),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),

@@ -125,6 +125,7 @@ pub enum Cmd {
     /// Opens a page outside nori in the browser.
     OpenLink(String),
     OpenSignInLink(String),
+    CopyM3u(String),
     CopyLink(String),
     CopyCode(String),
     /// Saves a backup to `path`, or restores the one there, with `password`.

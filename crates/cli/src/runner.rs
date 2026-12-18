@@ -1578,6 +1578,7 @@ impl Runner {
                     }
                 });
             }
+            Cmd::CopyM3u(text) => copy(app, text, crate::i18n_gen::tr("M3U copied")),
             Cmd::CopyLink(text) => copy(app, text, crate::text::link_copied()),
             Cmd::CopyCode(text) => copy(app, text, crate::text::code_copied()),
             Cmd::CheckUpdate => s.update_check(true),

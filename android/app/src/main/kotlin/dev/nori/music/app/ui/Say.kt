@@ -156,6 +156,7 @@ class Say(private val r: Resources) {
     val moveUp: String = r.getString(R.string.move_up)
     val moveDown: String = r.getString(R.string.move_down)
     val removeFromPlaylist: String = r.getString(R.string.remove_from_playlist)
+    val saveM3u: String = r.getString(R.string.save_m3u)
     val save: String = r.getString(R.string.save)
     fun serviceKey(service: String): String = r.getString(R.string.settings_service_key, service)
     val betterLyricsKeyAsk: String = r.getString(R.string.settings_betterlyrics_key_ask)

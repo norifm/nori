@@ -25,7 +25,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  type PlaylistRead = { playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
+  type PlaylistRead = { m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
   type Shown = PlaylistRead & { tools: string[] };
   const page = reading(
     "playlist",
@@ -123,7 +123,23 @@
     }
   }
   const more = (e: MouseEvent) => {
-    if (pl) ui.drop(e, playlistActions(at, { title: pl.name, cover: pl.cover }));
+    if (!pl) return;
+    const items = playlistActions(at, { title: pl.name, cover: pl.cover });
+    const playlist = data?.playlist;
+    if (data?.m3u && playlist) items.unshift({ label: W.saveM3u, icon: "download", run: async () => {
+      let text: string;
+      try {
+        text = await ask<string>("playlist_m3u", JSON.stringify(playlist));
+      } catch (e) {
+        return ui.say(W.playlistLoadFailed(e));
+      }
+      const link = document.createElement("a");
+      link.download = "playlist.m3u8";
+      link.href = URL.createObjectURL(new Blob([text], { type: "audio/x-mpegurl;charset=utf-8" }));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } });
+    ui.drop(e, items);
   };
 </script>
 

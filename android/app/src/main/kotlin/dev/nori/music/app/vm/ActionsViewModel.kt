@@ -305,6 +305,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
         if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)
     }
+    fun exportPlaylist(uri: android.net.Uri, playlist: Playlist, songs: List<Song>) = attempt(null) {
+        withContext(Dispatchers.IO) {
+            val text = checkNotNull(dev.nori.music.ffi.library.playlistM3u(playlist, songs))
+            checkNotNull(getApplication<Application>().contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
+        }
+    }
+
     /** A reviewed import of [list], made the playlist [name] of what [picks] chose, following [link] if it came from one. */
     fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) =
         attempt(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }

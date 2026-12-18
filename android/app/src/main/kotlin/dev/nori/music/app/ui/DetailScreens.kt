@@ -606,6 +606,12 @@ private fun PlaylistPage(
         headActions = {
             // Kept downloaded as it changes where a source of the profile keeps it, as the core keeps playlists (`download_playlist`).
             val nav = LocalNav.current
+            if (detail != null && remember(id) { dev.nori.music.ffi.library.localPlaylistId(id) }) {
+                val save = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+                ) { uri -> if (uri != null) actions.exportPlaylist(uri, detail.playlist, detail.songs) }
+                GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launch("playlist.m3u8") }
+            }
             PageActionGlyphs(
                 PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
                 // nori's own playlists live on this phone: no server makes them a link.
