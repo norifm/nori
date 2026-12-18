@@ -24,6 +24,10 @@ pub fn computer(settings: std::sync::Arc<nori_core::settings_store::Settings>, c
     let sync = nori_core::sync::Syncing::native(settings, sockets.clone(), client, reach);
     sockets.tell(&sync);
     NearbyMdns::serve(&sync);
+    // A phone's system says when its network changed. A computer's is asked: a connection that died
+    // with the old network, or while the computer slept, is found out now and not at its next keep-alive.
+    let changed = std::sync::Arc::downgrade(&sync);
+    crate::netwatch::on_change(move || changed.upgrade().map(|sync| sync.network_back()).is_some());
     sync
 }
 

@@ -80,7 +80,8 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
 - A keep-alive goes out after 50 seconds of silence, or after 100 seconds with only outgoing
   traffic. If the socket has not answered within 12 seconds, the next keep-alive wake closes it
-  and starts normal recovery. A network change (Android's callback, a browser's `online` event) ends
+  and starts normal recovery. A network change (Android's callback, a browser's `online` event, a computer's address list
+  through `nori-host`'s `netwatch`, which also covers waking from sleep onto the network) ends
   a transport backoff early and probes apparently open sockets on active devices. So does opening
   the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
   overrides a server refusal.

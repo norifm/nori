@@ -1158,6 +1158,12 @@ impl Handle {
             if let Some(m) = &mdns {
                 m.serve(&r);
             }
+            // On another network the doors of the devices nearby are elsewhere, and what failed is asked again.
+            #[cfg(feature = "desktop")]
+            {
+                let changed = Arc::downgrade(&r);
+                crate::netwatch::on_change(move || changed.upgrade().map(|r| r.network_back()).is_some());
+            }
             // A guest listening along plays its jam's music here.
             if self.guest {
                 r.follow_with(Some(Arc::new(crate::remote::Along { engine: self.engine.clone(), session: self.core.session.clone() })));

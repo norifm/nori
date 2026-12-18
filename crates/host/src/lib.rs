@@ -14,6 +14,8 @@ mod lyrics;
 mod macbt;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 pub use macbt::beside_main_run_loop;
+#[cfg(feature = "desktop")]
+mod netwatch;
 pub mod pages;
 pub mod player;
 #[cfg(feature = "desktop")]
