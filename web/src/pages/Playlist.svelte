@@ -1,6 +1,7 @@
 <script lang="ts">
   // A playlist: its head ("8 songs · 36:28", what the core offers for its songs, its menu: edit, delete),
-  // and its songs, each movable and removable; the menu and the edits only where the account may change
+  // and its songs in the order picked for it, each removable, and movable while they show in its own order;
+  // the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
   import { ask, readShowing } from "../rpc";
@@ -16,6 +17,7 @@
   import { ui, type Item } from "../state/ui.svelte";
   import type { Playlist, PlaylistAt, Song } from "../state/types";
   import { W } from "../words";
+  import CollectionOrder from "../ui/CollectionOrder.svelte";
   import Hero from "../ui/Hero.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
@@ -51,7 +53,45 @@
   $effect(() => {
     if (pl) hostConfig.shown = { id: pl.id, own: !pl.remote };
   });
+  /** The playlist's own list, in its own order: what its changes name rows of. */
   const songs = $derived(data?.songs ?? []);
+  type SongOrder = { name: string; reversed: boolean; own: boolean; way: string; all: string[]; places: number[] };
+  /** The order the songs show and play in (the core's `playlist_song_order`, kept per playlist), found for the
+   * list `of`; `rows` its songs in that order. Until a newer list's is found, the last one's stays shown. */
+  let ordered = $state.raw<{ of: Song[]; order?: SongOrder; rows: Song[] }>();
+  /** `of` in the order kept, or with `pick` that order picked; in its own order, with no choice, if the core
+   * can't tell. Only the fields the orders compare are sent. */
+  const orderOf = async (playlist: Playlist, of: Song[], pick?: string) => {
+    const fields = of.map((s) => ({ title: s.title, artist: s.artist, album: s.album, albumId: s.albumId, discNumber: s.discNumber, track: s.track, duration: s.duration, created: s.created, starredAt: s.starredAt }));
+    try {
+      const order = JSON.parse(await ask<string>("playlist_song_order", JSON.stringify(playlist), JSON.stringify(fields), pick)) as SongOrder;
+      return { of, order, rows: order.places.map((i) => of[i]) };
+    } catch {
+      return { of, rows: of };
+    }
+  };
+  $effect(() => {
+    const [playlist, all] = [data?.playlist, songs];
+    if (!playlist) return void (ordered = undefined);
+    let gone = false;
+    void orderOf(playlist, all).then((o) => !gone && (ordered = o));
+    return () => {
+      gone = true;
+    };
+  });
+  /** What the order control shows and picks (CollectionOrder). */
+  const sorting = {
+    get order() {
+      return ordered?.order;
+    },
+    async choose(name: string) {
+      const [playlist, of] = [data?.playlist, ordered?.of];
+      if (playlist && of) ordered = await orderOf(playlist, of, name);
+    },
+  };
+  /** The songs as shown; the playlist's own order while its row edits move them where they are seen. */
+  const shownSongs = $derived(ordered?.rows ?? []);
+  const ownOrder = $derived(ordered?.order?.own ?? true);
   // The description comes only with the page: its line's room is held with a placeholder until then
   // (the core's `head_line_awaited`), and given back smoothly when there is none.
   let lineAwaited = $state(false);
@@ -61,15 +101,15 @@
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
-  /** The rows the filter keeps, as places in `of`. */
+  /** The rows the filter keeps, as places in `of` (the songs as shown). */
   let kept = $state.raw<{ of: Song[]; rows: number[] } | undefined>(undefined);
-  // Places in the songs they were found in only: a newer list (a song removed) waits for its own.
-  const rows = $derived(kept?.of === songs ? kept.rows : undefined);
+  // Places in the songs they were found in only: a newer list (a song removed, another order) waits for its own.
+  const rows = $derived(kept?.of === shownSongs ? kept.rows : undefined);
   $effect(() => {
     void ask<boolean>("filter_offered", songs.length, filter.trim() !== "").then((o) => (offered = o));
   });
   $effect(() => {
-    const all = songs;
+    const all = shownSongs;
     const f = filter;
     if (!f.trim()) return void (kept = undefined);
     let gone = false;
@@ -81,10 +121,14 @@
 
   /** Where the playlist shown is kept, which its changes go to. */
   const at = $derived<PlaylistAt>(pl ? { id: pl.id, source: pl.source, mixed: !!pl.mixed } : { id, source, mixed });
-  /** What a change made now is about, taken as its control is offered: the playlist where it is kept,
-   * and its rows as shown. A change made later (after a prompt, from a menu opened before) is still about
-   * these. */
-  const shown = () => ({ at, ids: songs.map((s) => s.id), name: pl?.name ?? "" });
+  /** What a change made now is about, taken as its control is offered: the playlist where it is kept, its
+   * own list as the rows shown were found in, where each row shown is in it (`places`; the same row unless
+   * sorted) and whether they show in its own order. A change made later (after a prompt, from a menu
+   * opened before) is still about these. */
+  const shown = () => {
+    const o = ordered;
+    return { at, ids: (o?.of ?? songs).map((s) => s.id), places: o?.order?.places, own: o?.order?.own ?? true };
+  };
   /** Row `from` dragged to `to`, of the rows as they were drawn when it was let go. */
   const moved = (from: number, to: number) => {
     const b = shown();
@@ -94,8 +138,9 @@
    * found them. */
   const edits = async (_: Song, i: number): Promise<Item[]> => {
     const b = shown();
-    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index: i, edit });
-    const offered = JSON.parse(await ask<string>("playlist_edits", i, b.ids.length, !!pl?.editable)) as string[];
+    const index = b.places?.[i] ?? i;
+    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index, edit });
+    const offered = JSON.parse(await ask<string>("playlist_edits", index, b.ids.length, !!pl?.editable, b.own)) as string[];
     const item: Record<string, Item> = {
       MoveUp: { label: W.moveUp, icon: "nav-arrow-up", run: () => edited("MoveUp") },
       MoveDown: { label: W.moveDown, icon: "nav-arrow-down", run: () => edited("MoveDown") },
@@ -153,7 +198,7 @@
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
-      onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}
+      onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id)}
     >
       {#snippet by()}
         {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
@@ -165,11 +210,13 @@
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>
+    <!-- None offered for a song or two in their own order (the core's `playlist_songs_ordered`). -->
+    {#if data && ordered?.order?.all.length}<CollectionOrder page={sorting} labels={W.playlistSongSorts} />{/if}
     {#if offered}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filter} aria-label={W.filter} bind:value={filter} /></label>{/if}
     {#if rows?.length === 0}<p class="empty">{W.nothingMatches(filter)}</p>{/if}
     <Reads ready={!!data || !!page.error} reading="Playlist" known />
     {#if data}
-      {#if songs.length}<SongList {songs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && !rows && !data.filling ? moved : undefined} />
+      {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
       {:else}<p class="empty"><Icon name="music-note" />{W.noSongs}</p>{/if}
       {#if data.filling}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
     {/if}
