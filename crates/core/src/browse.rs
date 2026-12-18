@@ -187,10 +187,11 @@ impl Core {
         }
         let in_scope = if albums && !scope.is_empty() {
             // An album's grouping and moods are those of any of its songs (`albums_filtered_sql`), even one
-            // outside the page's genre or years: the albums in scope, and every song on one of them.
+            // outside the page's genre or years: the albums in scope, and every song on one of them. Not a
+            // CASE: SQLite ran the IN's list again for each song there, 8 s for a decade of a large library.
             let (album, albums_in) = (db::ItemKind::Album as i64, scope_rows(&scope, true));
             format!(
-                "(CASE i.kind WHEN {album} THEN {albums_in} ELSE (i.server, i.album_id) IN (SELECT i.server, i.id FROM items i WHERE {} AND kind={album} AND {albums_in}) END)",
+                "((i.kind={album} AND {albums_in}) OR (i.kind<>{album} AND (i.server, i.album_id) IN (SELECT i.server, i.id FROM items i WHERE {} AND kind={album} AND {albums_in})))",
                 self.indexed_album_rows()
             )
         } else if albums {
@@ -1186,6 +1187,42 @@ pub(crate) mod tests {
         let unindexed = Core::new(String::new(), "u".into(), Default::default()).unwrap();
         unindexed.set_rules(ProfileRules { indexed: false, ..core.rules() });
         assert_eq!(unindexed.scope_summary(genre_scope("Jazz".into())).unwrap(), None, "without an index: the songs alone");
+    }
+
+    /// Steps of SQLite's virtual machine (in 64s) the Filter of a decade's Albums takes, with `albums` albums of
+    /// ten songs each in it and as many outside it.
+    fn decade_album_facets_steps(albums: usize) -> u64 {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut songs = Vec::new();
+        let mut listed = Vec::new();
+        for a in 0..albums * 2 {
+            let year = if a % 2 == 0 { 2012 } else { 1995 };
+            listed.push(crate::Album { id: format!("al-a{a}"), name: format!("A{a}"), year, ..Default::default() });
+            songs.extend((0..10).map(|s| {
+                let mut song = song(&format!("s{a}-{s}"), "Song", "Band", &format!("A{a}"), "", year);
+                song.moods = vec![format!("Mood {}", s % 3)];
+                song
+            }));
+        }
+        db::index(&mut core.db.lock(), &[], &listed, &songs).unwrap();
+        let steps = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = steps.clone();
+        let handler = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        core.db.lock().progress_handler(64, Some(handler)).unwrap();
+        assert_eq!(core.library_facets_in(true, decade_scope(2010)).unwrap().moods, ["Mood 0", "Mood 1", "Mood 2"]);
+        core.db.lock().progress_handler(0, None::<fn() -> bool>).unwrap();
+        steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A decade's Albums Filter reads each song once: a library twice as large takes about twice the steps, not
+    /// four times as each song was checked against every album of the decade (16 s on a 180,000-song library).
+    #[test]
+    fn a_decades_album_filter_grows_with_the_library() {
+        let (small, large) = (decade_album_facets_steps(150), decade_album_facets_steps(300));
+        assert!(large < small * 3, "{small} steps, then {large}");
     }
 
     #[test]
