@@ -925,8 +925,6 @@ class Say(private val r: Resources) {
     fun songs(n: Int): String = counted(songsMade, R.plurals.songs, n)
     /** "1 album", "12 albums": under an artist's name. */
     fun albums(n: Int): String = counted(albumsMade, R.plurals.albums, n)
-    /** "1 artist", "12 artists": a genre's Artists view's pill. */
-    fun artistCount(n: Int): String = r.getQuantityString(R.plurals.artists, n, n)
     fun releases(n: Int): String = r.getQuantityString(R.plurals.releases, n, n)
     fun selected(n: Int): String = r.getString(R.string.selected_count, n)
     /** The count alone, where "12 selected" does not fit. */

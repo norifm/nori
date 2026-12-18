@@ -93,10 +93,10 @@ import dev.nori.music.app.vm.StarredViewModel
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
 
-internal enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
+private enum class FilterField { FAVORITES, GENRE, YEAR, GROUPING, MOOD, RELEASE_TYPE, COMPILATION }
 
 /** The filters on, a removable chip each: the favorites alone where [favorites], then [f]'s. */
-internal fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
+private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pair<FilterField, String>> = buildList {
     if (favorites) add(FilterField.FAVORITES to say.starredFavourites)
     f.genre?.let { add(FilterField.GENRE to it) }
     if (f.yearFrom > 0u) add(FilterField.YEAR to if (f.yearTo > f.yearFrom) "${f.yearFrom}–${f.yearTo}" else "${f.yearFrom}")
@@ -156,7 +156,7 @@ private fun FindBar(find: String, onFind: (String) -> Unit) {
 
 private fun emptyLibraryFacets() = LibraryFacets(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), false)
 
-internal fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
+private fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFilter = when (field) {
     FilterField.FAVORITES -> f
     FilterField.GENRE -> f.copy(genre = null)
     FilterField.YEAR -> f.copy(yearFrom = 0u, yearTo = 0u)
@@ -172,7 +172,7 @@ internal fun removeFilterField(f: LibraryFilter, field: FilterField): LibraryFil
  * at the row's end ([find], see [FindRow]).
  */
 @Composable
-internal fun ListBar(
+private fun ListBar(
     orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit,
     shuffle: (() -> Unit)?,
     bottomGap: Dp = LIST_GAP,
@@ -239,7 +239,7 @@ private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirectio
 
 /** Two-step metadata filter sheet matching Desktop and Web: pick a facet, then a value (or Any). */
 @Composable
-internal fun FilterSheet(
+private fun FilterSheet(
     open: Boolean,
     albums: Boolean,
     facets: LibraryFacets?,
@@ -373,14 +373,14 @@ internal fun FilterSheet(
     }
 }
 
-internal val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
 // The touch area extends into the page gutter so the first label lines up with the covers.
 private val BarInset = 8.dp
 
 /** An unfilled action with stronger ink for the selected order or filter. */
 @Composable
-internal fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(

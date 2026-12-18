@@ -21,10 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,11 +87,10 @@ internal fun ScopeScreen(
         val list = rememberSongListState(actions)
         // The route draws under the status bar for the hero of a page without lists (`SongsAlone`); this one keeps clear of it.
         Column(Modifier.windowInsetsPadding(pageRoom)) {
-            ScopeHead(title, summary.covers.mapNotNull { vm.cover(it, CoverSize.CARD) }, page.songs, from, actions, afterPlay)
-            Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f)) { SongsViewPills(views, view, summary, vm::pickView) }
+            ScopeHead(title, summary.covers.mapNotNull { vm.cover(it, CoverSize.CARD) }, page.songs, from, actions, afterPlay) {
                 PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, page.songs, list.downloaded, actions)
             }
+            SongsViewTabs(views, view, summary, vm::pickView)
             when (view) {
                 SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
                 SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
@@ -110,13 +105,16 @@ private val SCOPE_PICTURE = 104.dp
 
 /** The page's head: its picture (its tile's mosaic on the All page, drawn as there), its name, Play and Shuffle over all its songs. */
 @Composable
-private fun ScopeHead(title: String, covers: List<String>, songs: List<Song>, from: PageOrigin, actions: ActionsViewModel, afterPlay: @Composable RowScope.(List<Song>) -> Unit) {
+private fun ScopeHead(title: String, covers: List<String>, songs: List<Song>, from: PageOrigin, actions: ActionsViewModel, afterPlay: @Composable RowScope.(List<Song>) -> Unit, pageActions: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(SCOPE_PICTURE).clip(RoundedCornerShape(Radius.cover)).background(MaterialTheme.colorScheme.surfaceContainer)) {
             if (covers.isEmpty()) Cover(null, SCOPE_PICTURE, radius = 0.dp) else MixCovers(covers, SCOPE_PICTURE)
         }
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(title, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                pageActions()
+            }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val any = songs.isNotEmpty()
@@ -139,22 +137,20 @@ private fun SongsAlone(title: String, songs: List<Song>, from: PageOrigin, actio
     }
 }
 
-/**
- * The page's views as pills: each says how many it holds ("48 albums", "12 artists", "312 songs"), the one
- * shown raised.
- */
 @Composable
-internal fun SongsViewPills(views: List<SongsView>, shown: SongsView, summary: ScopeSummary, onPick: (SongsView) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        for (view in views) {
-            val label = remember(view, summary) {
-                when (view) {
-                    SongsView.ALBUMS -> say.albums(summary.albums.toInt())
-                    SongsView.ARTISTS -> say.artistCount(summary.artists.toInt())
-                    SongsView.SONGS -> say.songs(summary.songs.toInt())
-                }
-            }
-            BarPill(view == shown, { onPick(view) }, Modifier.semantics { role = Role.Tab; selected = view == shown }) { Text(label, style = BAR_TEXT, maxLines = 1) }
+private fun SongsViewTabs(views: List<SongsView>, shown: SongsView, summary: ScopeSummary, onPick: (SongsView) -> Unit) {
+    val labels = views.map {
+        when (it) {
+            SongsView.ALBUMS -> say.albums
+            SongsView.ARTISTS -> say.artists
+            SongsView.SONGS -> say.songs
         }
     }
+    SectionStrip(labels, views.indexOf(shown), Modifier.padding(top = 8.dp), count = {
+        when (views[it]) {
+            SongsView.ALBUMS -> summary.albums
+            SongsView.ARTISTS -> summary.artists
+            SongsView.SONGS -> summary.songs
+        }.toInt()
+    }) { onPick(views[it]) }
 }

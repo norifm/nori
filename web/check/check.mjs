@@ -496,7 +496,7 @@ if (!only || only.includes("grouped")) {
   const librarySongs = (await comes(".songs li", 1, 100000)) ? (await texts(".songs li")).length : 0;
   await ask("album_order", "alphabeticalByName");
   report.grouped = { pills, hero, picture, grid, albumFacets, typed, albumsFound: albumsFound.length, albumOrder, genreHash, artistRows, artistsBefore, artistsKept, rows, songFacets, year, yearRows, chip, song, songsFound: songsFound.length, view, decadeShown, decadeSongs, decadePills, decadeGrid, libraryAlbums, libraryOrder, libraryArtists, librarySongs };
-  expect(pills.length === 3 && pills.map((p) => p.view).join() === "albums,artists,songs" && pills[0].on && /^\d+ albums?$/.test(pills[0].text) && /^\d+ artists?$/.test(pills[1].text) && /^\d+ songs?$/.test(pills[2].text), "a genre's views as three pills, Albums shown first");
+  expect(pills.length === 3 && pills.map((p) => p.view).join() === "albums,artists,songs" && pills[0].on && /^Albums \d+$/.test(pills[0].text) && /^Artists \d+$/.test(pills[1].text) && /^Songs \d+$/.test(pills[2].text), "a genre's views as three tabs, Albums shown first");
   expect(hero === "Test" && picture, "the genre's head: its picture and name");
   expect(grid > 1 && grid === count("albums"), "the Albums view: the Library's grid, as many albums as its pill says");
   expect(albumFacets.length > 0 && !albumFacets.some((r) => r.includes("Genre")), "the Albums Filter offers no genre: the page's is locked");

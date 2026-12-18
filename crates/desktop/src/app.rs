@@ -456,17 +456,17 @@ impl Scope {
     }
 }
 
-/// A genre's or a decade's page's views as pills over its list ("11 albums", "8 artists", "42 songs"), the one
-/// the Library's view shown is raised.
-fn show_scope_pills(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
+/// The same counted tabs as Search, restricted to the lists available on this page.
+fn show_scope_tabs(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
     use nori_core::browse::{songs_views, SongsView};
     let views = songs_views(summary);
     let label = |v: &SongsView| -> SharedString {
-        match v {
-            SongsView::Albums => words::albums(summary.albums).into(),
-            SongsView::Artists => words::artists(summary.artists).into(),
-            SongsView::Songs => words::songs(summary.songs as usize).into(),
-        }
+        let (name, count) = match v {
+            SongsView::Albums => (crate::i18n_gen::tr("Albums"), summary.albums),
+            SongsView::Artists => (crate::i18n_gen::tr("Artists"), summary.artists),
+            SongsView::Songs => (crate::i18n_gen::tr("Songs"), summary.songs),
+        };
+        format!("{name} {count}").into()
     };
     ui.set_scope_views(ModelRc::new(VecModel::from(views.iter().map(label).collect::<Vec<_>>())));
     ui.set_scope_view(views.iter().position(|v| Some(*v) == scope_view_of(ui.get_view())).map_or(-1, |at| at as i32));
@@ -4611,7 +4611,7 @@ impl App {
         ui.set_artist_chosen("".into());
         ui.set_view(to);
         if let Some(scope) = &self.scope {
-            show_scope_pills(&ui, &scope.summary);
+            show_scope_tabs(&ui, &scope.summary);
         }
         self.read_view(to, false);
     }
@@ -18224,7 +18224,7 @@ pub(crate) mod tests {
     }
 
     /// A genre's or a decade's page offers its albums, its artists and its songs where it has albums and
-    /// artists, each pill saying how many; it shows its albums until left on another view, which every such
+    /// artists, each tab saying how many; it shows its albums until left on another view, which every such
     /// page then shows where it offers it, its songs where not.
     #[test]
     fn a_genres_page_offers_its_views_and_shows_the_one_left_on() {
@@ -18244,12 +18244,12 @@ pub(crate) mod tests {
 
         let ui = shown_window(1280.0, 820.0);
         ui.set_view(View::Artists);
-        show_scope_pills(&ui, &summary);
-        assert_eq!(texts(ui.get_scope_views()), ["11 albums", "8 artists", "42 songs"]);
+        show_scope_tabs(&ui, &summary);
+        assert_eq!(texts(ui.get_scope_views()), ["Albums 11", "Artists 8", "Songs 42"]);
         assert_eq!(ui.get_scope_view(), 1, "the Artists list shown");
         ui.set_view(View::Songs);
-        show_scope_pills(&ui, &loose.summary);
-        assert_eq!((texts(ui.get_scope_views()), ui.get_scope_view()), (vec!["1 artist".to_string(), "3 songs".to_string()], 1));
+        show_scope_tabs(&ui, &loose.summary);
+        assert_eq!((texts(ui.get_scope_views()), ui.get_scope_view()), (vec!["Artists 1".to_string(), "Songs 3".to_string()], 1));
     }
 
     /// Without an offline index (no summary), or with neither albums nor artists, a page offers no views: it
@@ -18289,9 +18289,9 @@ pub(crate) mod tests {
     }
 
     /// A genre's or a decade's page heads the Library's list it shows: its picture, its name, Play and its
-    /// glyphs where the Library's title and places stand, its views as pills in the sections' place, and under
+    /// glyphs where the Library's title and places stand, its views as tabs in the sections' place, and under
     /// them the Library's list lower by what the head takes, without the Shuffle of its bar (the head has one).
-    /// The pills, and `[` and `]`, pick a view. Left, the Library's head and list stand as before. With
+    /// The tabs, and `[` and `]`, pick a view. Left, the Library's head and list stand as before. With
     /// `NORI_DESKTOP_SHOTS` set, each view is saved there.
     #[test]
     fn a_genres_page_heads_the_librarys_lists() {
@@ -18335,7 +18335,7 @@ pub(crate) mod tests {
         ui.set_page_covers(strings(&["alpha-1", "beta-1", "gamma-1", "long"]));
         ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4])));
         let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, covers: Vec::new() };
-        show_scope_pills(ui, &summary);
+        show_scope_tabs(ui, &summary);
         rig.shot("scope-albums");
         assert!(middle(ui, "Playlists").is_none(), "the page's head in the Library's");
         assert_eq!(ui.get_scope_view(), 0);
@@ -18343,20 +18343,20 @@ pub(crate) mod tests {
         assert!(lead > 0.0);
         assert_eq!(filter_y(ui), library + lead, "the list under the page's head");
         assert_eq!(shuffles(ui), 0, "Shuffle is the head's");
-        click(ui, "8 artists");
-        click(ui, "42 songs");
+        click(ui, "Artists 8");
+        click(ui, "Songs 42");
         click(ui, "Play");
         chord(ui, &[], "]");
         assert_eq!(*heard.borrow(), ["view 1", "view 2", "play false", "view 1"]);
 
         ui.set_artists(cards(["Alpha Waves", "Beta Band"].iter().map(|n| Card { id: n.to_lowercase().into(), title: (*n).into(), kind: 1, ..Default::default() })));
         ui.set_view(View::Artists);
-        show_scope_pills(ui, &summary);
+        show_scope_tabs(ui, &summary);
         rig.shot("scope-artists");
         assert_eq!(ui.get_scope_view(), 1);
         ui.set_songs(song_rows(&["Long Track 01", "Long Track 02"]));
         ui.set_view(View::Songs);
-        show_scope_pills(ui, &summary);
+        show_scope_tabs(ui, &summary);
         rig.shot("scope-songs");
         assert_eq!(ui.get_scope_view(), 2);
 

@@ -463,7 +463,6 @@ export const W = localized({
   failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
   albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
-  artistCount: (n: number) => tp("artists", n, "%d artist", "%d artists"),
   /** A list's head: "8 songs · 36:28". */
   /** What plays next in the queue: its song count, then its length when known. */
   nextCaption: (n: number, seconds: number) => (seconds > 0 ? W.listCaption(n, seconds) : W.songCount(n)),

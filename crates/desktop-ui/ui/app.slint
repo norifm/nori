@@ -15355,7 +15355,7 @@ export component AppWindow inherits Window {
 
                 // A genre's or a decade's page heads the Library's list it shows, as Android's: its picture (four
                 // covers two by two, fewer the first, none the plain plate), its name, Play and Shuffle over all its
-                // songs and the core's glyphs for them; then its views as pills in the sections' place.
+                // songs and the core's glyphs for them; then its views as tabs in the sections' place.
                 if root.scope-shown: Art {
                     x: root.page-gutter;
                     y: Frame.title-y;
@@ -15410,21 +15410,14 @@ export component AppWindow inherits Window {
                     y: Frame.library-chips-y;
                     height: 34px;
                     alignment: start;
-                    spacing: 8px;
-                    for v[i] in root.scope-views: BarPill {
-                        raised: i == root.scope-view;
+                    for v[i] in root.scope-views: Chip {
+                        text: v;
+                        lit: i == root.scope-view;
                         accessible-role: tab;
                         accessible-label: v;
                         accessible-checkable: true;
-                        accessible-checked: i == root.scope-view;
+                        accessible-checked: self.lit;
                         clicked => { root.scope-view-picked(i); }
-                        Text {
-                            text: v;
-                            color: i == root.scope-view ? Theme.text : Theme.dim;
-                            font-size: 14px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
                     }
                 }
 

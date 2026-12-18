@@ -1,7 +1,7 @@
 <script lang="ts">
   // A genre's or a decade's page (Genre, Decade), as Android's: under its head (its picture, its name, Play,
-  // Shuffle and ⋯, which take all its songs), its views as pills, each saying how many it holds, the one shown
-  // raised (the core's `SongsView`: one choice for every such page, kept by the core, `songs_view`); then the
+  // Shuffle and ⋯, which take all its songs), its views as tabs, each saying how many it holds, the one shown
+  // underlined (the core's `SongsView`: one choice for every such page, kept by the core, `songs_view`); then the
   // Library's own Albums, Artists or Songs list with the genre or the decade locked in its filter (`scope`),
   // with the Library's bar, orders, Filter and Find. Without an offline index, or with neither albums nor
   // artists, it lists its songs alone, as it always did. `kind`, `id`: where its songs play from.
@@ -48,7 +48,7 @@
   }
   const now = $derived(views?.of === summaryJson ? views : undefined);
   const alone = $derived(!!page.data && (!summary || now?.views.length === 0));
-  const count = (view: SongsView) => (view === "albums" ? W.albumCount(summary?.albums ?? 0) : view === "artists" ? W.artistCount(summary?.artists ?? 0) : W.songCount(summary?.songs ?? 0));
+  const sections = { albums: "Albums", artists: "Artists", songs: "Songs" };
   const seconds = $derived(songs.reduce((n, s) => n + (s.duration ?? 0), 0));
   const play = (shuffle: boolean) => void player.play(songs, 0, shuffle, kind, id);
 </script>
@@ -62,9 +62,9 @@
     </Hero>
     <!-- Another genre's lists start over: their filter and Find were this one's. -->
     {#key scopeJson}
-      {#if now.shown === "albums"}<Albums {scope} {top} lead={pills} />
-      {:else if now.shown === "artists"}<Artists {scope} {top} lead={pills} />
-      {:else}<Songs {scope} {top} lead={pills} />{/if}
+      {#if now.shown === "albums"}<Albums {scope} {top} lead={tabs} />
+      {:else if now.shown === "artists"}<Artists {scope} {top} lead={tabs} />
+      {:else}<Songs {scope} {top} lead={tabs} />{/if}
     {/key}
   {/if}
 </Page>
@@ -82,9 +82,9 @@
   </div>
 {/snippet}
 
-{#snippet pills()}
+{#snippet tabs()}
   <div class="views" role="tablist" aria-label={title}>
-    {#each now?.views ?? [] as v (v)}<button class="chip" class:on={v === now?.shown} role="tab" aria-selected={v === now?.shown} data-view={v} onclick={() => void pick(v)}>{count(v)}</button>{/each}
+    {#each now?.views ?? [] as v (v)}<button class="chip" class:on={v === now?.shown} role="tab" aria-selected={v === now?.shown} data-view={v} onclick={() => void pick(v)}>{W.librarySections[sections[v]]} {summary?.[v]}</button>{/each}
   </div>
 {/snippet}
 
@@ -99,7 +99,8 @@
   }
   .views {
     display: flex;
-    flex-wrap: wrap;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: 8px;
   }
   .views .chip {
