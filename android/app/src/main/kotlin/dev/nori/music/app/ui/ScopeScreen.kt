@@ -107,7 +107,7 @@ internal fun ScopeScreen(
             val banner = rememberSaveable(scope.key, saver = BannerScroll.Saver) { BannerScroll() }
             val illustrated = covers.isNotEmpty() && !LocalWide.current
             if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { illustrated && banner.fraction < 0.8f }
-            Column(if (illustrated) Modifier.nestedScroll(banner) else Modifier) {
+            Column(Modifier.fillMaxSize().heroBackground().then(if (illustrated) Modifier.nestedScroll(banner) else Modifier)) {
                 if (illustrated) ScopeBanner(covers, banner)
                 Text(
                     title, Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(horizontal = Space.gutter).padding(top = 8.dp),

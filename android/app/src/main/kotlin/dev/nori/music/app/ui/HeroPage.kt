@@ -158,7 +158,6 @@ fun HeroPage(
     }
     val palette = if (tinted) rememberCoverPalette(measured) else null
     TintedTheme(palette) {
-        val scheme = MaterialTheme.colorScheme
         val list = rememberLazyListState()
         val coverOnTop = !LocalWide.current && picture != null
         if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { coverOnTop && list.firstVisibleItemIndex == 0 }
@@ -249,14 +248,7 @@ fun HeroPage(
             Spacer(Modifier.height(10.dp))
             }
         }
-        // On its side the page's colour runs out under the camera's strip beside it, which it
-        // leaves as it goes, rather than the app's own colour there showing the page's edges.
-        val outStart = LocalPageStart.current
-        val outEnd = LocalPageEnd.current
-        Box(Modifier.fillMaxSize().drawBehind {
-            val l = outStart.toPx()
-            drawRect(scheme.background, topLeft = Offset(-l, 0f), size = Size(size.width + l + outEnd.toPx(), size.height))
-        }) {
+        Box(Modifier.fillMaxSize().heroBackground()) {
             if (wide) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 // On its side the page stands in two halves, as Apple's does on a wide screen: the cover,
                 // the name and the buttons beside it, and the songs scrolling down the right. Upright, the cover alone
@@ -371,6 +363,18 @@ fun HeroPage(
             // No back button over the artwork: the back gesture is how these pages are left, and a dimmed disc
             // on the cover only covered part of it.
         }
+    }
+}
+
+/** Paint the same color as the list's top fade, including the side insets in landscape. */
+@Composable
+internal fun Modifier.heroBackground(): Modifier {
+    val page = MaterialTheme.colorScheme.background
+    val start = LocalPageStart.current
+    val end = LocalPageEnd.current
+    return drawBehind {
+        val left = start.toPx()
+        drawRect(page, topLeft = Offset(-left, 0f), size = Size(size.width + left + end.toPx(), size.height))
     }
 }
 
