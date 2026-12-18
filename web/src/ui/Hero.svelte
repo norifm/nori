@@ -40,7 +40,7 @@
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    {#if label && (!ui.wide || mosaic)}<div class="label">{@render held()}</div>{/if}
+    {#if label && !ui.wide}<div class="label">{@render held()}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable} data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
@@ -50,7 +50,7 @@
   </div>
 </div>
 <!-- On a wide window what the list holds stands on a line of its own over it, as the desktop's. -->
-{#if ui.wide && !mosaic}<div class="info clip">{@render held()}</div>{/if}
+{#if ui.wide}<div class="info clip">{@render held()}</div>{/if}
 <!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
 {#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label}</span>{/key}{/snippet}
 
@@ -241,32 +241,20 @@
       width: 40px;
     }
   }
-  /* Genre and decade pages leave room for the Library tabs and controls. */
-  .hero.collection {
-    flex-direction: row;
-    align-items: center;
-    text-align: left;
-    gap: 16px;
-    margin-bottom: 12px;
-  }
-  .collection .art {
-    width: clamp(80px, 26vw, 112px);
-  }
-  .collection .text {
-    padding-top: 0;
-  }
-  .collection .hero-actions {
-    padding-top: 0;
-    margin-top: 4px;
-    justify-content: flex-start;
-  }
-  .collection .grow {
-    display: none;
-  }
-  .collection .pill:not(.shuffle) {
-    flex: none;
-    min-width: 0;
-    padding-inline: 16px;
+  /* Genre and decade pages keep the album head's button layout and info bar with a smaller cover. */
+  @media (min-width: 720px) {
+    .hero.collection {
+      margin-bottom: 14px;
+    }
+    .collection .art {
+      width: 144px;
+    }
+    .collection .text {
+      padding-top: 20px;
+    }
+    .hero.collection + .info {
+      margin-bottom: 16px;
+    }
   }
   @media (max-width: 719px) {
     .hero.collection {
