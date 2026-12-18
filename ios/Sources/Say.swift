@@ -139,21 +139,24 @@ enum Say {
     }
 
     /// A long list's order, by the name the core keeps it under: album orders by `AlbumSort::name`,
-    /// song orders by `browse::song_sorts` name, Library > All's by `LibrarySort::name`.
+    /// song orders by `browse::song_sorts` name, Library > All's by `LibrarySort::name`, a playlist's songs'
+    /// by `PlaylistSongSort::name`.
     static func sort(_ name: String) -> String {
         switch name {
         case "favorite": return L("Favorites")
         case "alphabeticalByName": return L("Title")
         case "name": return L("Name")
-        case "alphabeticalByArtist", "artistRows", "ARTIST": return L("Artist")
-        case "newest", "ADDED": return L("Added")
+        case "alphabeticalByArtist", "artistRows", "ARTIST", "artist": return L("Artist")
+        case "newest", "ADDED", "added": return L("Added")
         case "recent", "RECENT": return L("Played")
         case "frequent", "PLAYS": return L("Most played")
         case "byYear", "YEAR": return L("Year")
         case "random": return L("Random")
-        case "TITLE": return L("Title")
-        case "ALBUM": return L("Album")
+        case "TITLE", "title": return L("Title")
+        case "ALBUM", "album": return L("Album")
         case "LONGEST": return L("Longest")
+        case "length": return L("Length")
+        case "custom": return L("Custom order")
         default: return name
         }
     }

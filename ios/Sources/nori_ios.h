@@ -477,6 +477,9 @@ void nori_ios_season_now(int64_t unix_s, int32_t offset_min, const char *zone, N
 char *nori_ios_sorts(int32_t kind);
 /* Keeps the chosen order. Picking the active order again in Library > All reverses it. */
 void nori_ios_sort(int32_t kind, const char *name);
+/* Keeps the chosen order of the playlist list `list` shows (its page head's `sorts`); picking the active
+   order again reverses it. Its orders now, JSON {now, all, ways} to free; NULL when `list` is no playlist. */
+char *nori_ios_playlist_sort(uint64_t list, const char *name);
 /* The built-in equalizer curves by PresetKind code, a JSON array to free. */
 char *nori_ios_presets(void);
 /* Applies curve `index` of nori_ios_presets; 1 when the sound changed. */

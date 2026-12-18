@@ -282,7 +282,38 @@ class PageController: TablePage {
         tableView.addSubview(header.head)
         header.paint(hero: heroBits())
         place(header)
+        sorts = sortRow(head)
         navigationController?.setNeedsStatusBarAppearanceUpdate()
+    }
+
+    /// A playlist's order over its songs (its head's `sorts`), as the Library's lists offer theirs.
+    private var sorts: UIView?
+    private static let sortRowHeight: CGFloat = 48
+
+    /// The bar of a playlist's orders, in the page's colors: a pick keeps it for this playlist and reads
+    /// the page again in it.
+    private func sortRow(_ head: [String: Any]) -> UIView? {
+        guard kind == NORI_PAGE_PLAYLIST else { return nil }
+        let keep = { [weak self] (name: String) -> [String: Any]? in
+            guard let list = self?.list else { return nil }
+            return takenJSON(name.withCString { nori_ios_playlist_sort(list, $0) }) as? [String: Any]
+        }
+        guard let bar = SortBar(orders: head["sorts"] as? [String: Any], reversible: true, keep: keep, look: look,
+                                changed: { [weak self] in self?.reload() }, asking: { [weak self] in self?.present($0, animated: true) }) else { return nil }
+        let row = UIView()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            bar.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+        ])
+        return row
+    }
+
+    /// The playlist's orders stand over its songs.
+    private func sorted(_ section: Int) -> UIView? {
+        rows[section].section.key == "songs" ? sorts : nil
     }
 
     /// The page's colors came: the page and its rows wear them.
@@ -603,6 +634,7 @@ class PageController: TablePage {
     }
 
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        if let sorts = sorted(section) { return sorts }
         guard let words = heading(section) else { return nil }
         let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: SectionHeading.id) as? SectionHeading
             ?? SectionHeading(reuseIdentifier: SectionHeading.id)
@@ -613,7 +645,8 @@ class PageController: TablePage {
     }
 
     override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        heading(section) == nil ? .leastNormalMagnitude : UITableView.automaticDimension
+        if sorted(section) != nil { return PageController.sortRowHeight }
+        return heading(section) == nil ? .leastNormalMagnitude : UITableView.automaticDimension
     }
 
     override func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
