@@ -306,6 +306,9 @@ class PluginHost(
         _decidesButtons.value = plugins.decidesButtons()
     }
 
+    /** Reads again whether the devices sheet looks for devices: nori's own casting was switched on or off. */
+    suspend fun findsOutputsAgain() = withContext(Dispatchers.IO) { _findsOutputs.value = plugins.findsOutputs() }
+
     /** The notification's buttons while queued song [song] plays, given nori's own: the deciding plugin's, its labels in the app's language. */
     suspend fun notificationButtons(song: dev.nori.music.ffi.model.ItemKey?, own: dev.nori.music.ffi.model.SessionButtons, repeat: dev.nori.music.ffi.plugins.Repeat): List<dev.nori.music.ffi.plugins.NotificationButton> =
         withContext(Dispatchers.IO) { plugins.notificationButtons(song, own, repeat, lang) }

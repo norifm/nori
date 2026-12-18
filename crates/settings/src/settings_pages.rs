@@ -504,6 +504,11 @@ impl Page<'_> {
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
         }
+        // Casting runs over the plugin host's LAN, which a browser doesn't have.
+        if !self.web() {
+            devices.push(self.setting("castDevices"));
+            devices.push(self.setting("castOriginal").under().shown(self.p.cast_devices));
+        }
         match self.client {
             SettingsClient::Phone => devices.push(self.setting("queueOffer")),
             SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),

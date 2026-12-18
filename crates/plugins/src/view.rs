@@ -336,6 +336,12 @@ impl Plugins {
 
     /// Runs action row `row` of plugin `id`.
     pub fn act(&self, id: String, row: String) {
+        if crate::casters::builtin(&id) {
+            if let Some(me) = self.me.upgrade() {
+                self.casters.tell(&me, &id, crate::casters::Job::Action(row));
+            }
+            return;
+        }
         if let Some(w) = self.worker(&id) {
             w.post(move |s, p| p.nori_plugin_lifecycle().call_action(s, &row));
         }
@@ -343,6 +349,9 @@ impl Plugins {
 
     /// Plugin `id`'s word `key` in `lang`.
     pub fn word(&self, id: String, key: String, lang: String) -> Option<String> {
+        if crate::casters::builtin(&id) {
+            return crate::casters::word(&key, &lang);
+        }
         words(&self.folder(&id), &lang).remove(&key)
     }
 }

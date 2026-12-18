@@ -1054,6 +1054,14 @@ pub struct StoredPrefs {
     /// Let local applications access the open desktop session over a Unix socket.
     #[setting("localApi", FLAG, default = false, show = K::Switch)]
     pub local_api: bool,
+    /// The devices list offers DLNA renderers and Chromecasts on the network, looked for only while it
+    /// is open (nori_plugins' casters).
+    #[setting("castDevices", FLAG, default = true, show = K::Switch)]
+    pub cast_devices: bool,
+    /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
+    /// sound: the phone does almost no work, without the equalizer and AutoMix.
+    #[setting("castOriginal", FLAG, default = false, show = K::Switch)]
+    pub cast_original: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
     #[setting("pluginsOff", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]

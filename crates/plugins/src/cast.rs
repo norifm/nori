@@ -95,18 +95,8 @@ impl lan_serve::Host for Host {
 }
 
 impl Host {
-    /// `url` as another device on the LAN reaches it: as it is, or through the door when it is this
-    /// device's own (a server on localhost).
     fn reachable_url(&self, url: String) -> Result<String, types::Error> {
-        let host = crate::host::host_of(&url).ok_or_else(|| error(types::ErrorKind::Other, "not an http(s) URL"))?;
-        let here = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if !here {
-            return Ok(url);
-        }
-        if !url.starts_with("http://") {
-            return Err(error(types::ErrorKind::Unsupported, "only plain HTTP is proxied"));
-        }
-        self.lan.proxy(&self.id, url).ok_or_else(|| error(types::ErrorKind::Network, "not on a LAN"))
+        self.lan.reachable_url(&self.id, url).map_err(|(kind, why)| error(kind, why))
     }
 
     fn media(&self) -> Result<Arc<dyn Media>, types::Error> {

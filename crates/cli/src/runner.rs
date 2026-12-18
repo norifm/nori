@@ -1190,6 +1190,10 @@ impl Runner {
                     }
                 }
                 prefs_changed(app);
+                // nori's own casting may have been switched: the devices button follows it.
+                if name == "castDevices" {
+                    app.devices.finds = self.root.plugins().host.finds_outputs();
+                }
                 // Remote control or jams may have come or gone.
                 self.remote_read(app);
                 return;

@@ -282,6 +282,11 @@ Every address for a private hostname must qualify.
 - `audio-out` supplies a `Sink` to `Plugins::set_cards`. By default a dedicated thread sends
   audio about half a second ahead through the plugin socket or HTTP `/a/<encoding>`.
 
+nori's own DLNA and Chromecast casters (`crates/plugins/src/casters`) use the same host as a
+plugin under the ids `nori.dlna` and `nori.chromecast`. Each runs native code on its own thread. It
+hears the output picker only while `castDevices` is on. It hears the player only while it casts.
+The DLNA caster stands aside while the `community.dlna` plugin is on, so a renderer is offered once.
+
 With `Card::Elsewhere` the local output goes silent while the queue tracks the remote device.
 Resume locally at the remote position when casting ends. A sink disables phone offload.
 Android shows the target in its media session and holds a Wi-Fi lock during streaming.

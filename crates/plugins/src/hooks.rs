@@ -45,8 +45,10 @@ impl Press {
 /// What the hooks keep between events.
 #[derive(Default)]
 pub(crate) struct Live {
-    /// The enabled plugins' hooks, one bit per [`Hook`].
+    /// The hooks heard: the enabled plugins' and the casters', one bit per [`Hook`].
     heard: AtomicU32,
+    /// The enabled plugins' alone.
+    plugins_heard: AtomicU32,
     /// Some enabled plugin reads what is playing or hears an event about it.
     follows: AtomicBool,
     /// The last moment, and when it was said on the executor's clock (µs).
@@ -92,7 +94,7 @@ impl Plugins {
     pub(crate) fn refresh(&self) {
         let on = self.running();
         let heard = on.iter().flat_map(|i| Hook::ALL.into_iter().filter(|h| i.manifest.hears(*h))).fold(0, |b, h| b | bit(h));
-        self.live.heard.store(heard, Ordering::Relaxed);
+        self.live.plugins_heard.store(heard, Ordering::Relaxed);
         self.live.follows.store(heard != 0 || on.iter().any(|i| i.manifest.may(Permission::PlaybackRead)), Ordering::Relaxed);
         for i in self.installed().iter().filter(|i| !on.iter().any(|o| o.manifest.id == i.manifest.id)) {
             self.timers.stop_all(&i.manifest.id);
@@ -100,12 +102,20 @@ impl Plugins {
         }
         self.gate.changed.notify();
         self.watch_screen();
+        self.rehear();
+        self.wake_again();
+        self.rewatch();
+    }
+
+    /// The hooks heard, after the enabled plugins changed or a caster's cast started or ended; the
+    /// settings' changes watched only while one hears them.
+    pub(crate) fn rehear(&self) {
+        let casters = self.casters.hooks().iter().fold(0, |b, h| b | bit(*h));
+        self.live.heard.store(self.live.plugins_heard.load(Ordering::Relaxed) | casters, Ordering::Relaxed);
         let settings = self.hears(Hook::SettingChanged);
         if self.live.watching_settings.swap(settings, Ordering::Relaxed) != settings {
             self.side.watch_settings(settings);
         }
-        self.wake_again();
-        self.rewatch();
     }
 
     /// Tells the client whether a timer needs the screen's state, when that changed.
@@ -118,6 +128,12 @@ impl Plugins {
 
     /// Hands `event` to plugin `id`'s hooks, starting its instance if it has none.
     pub(crate) fn tell_one(&self, id: &str, event: Event) {
+        if crate::casters::builtin(id) {
+            if let Some(me) = self.me.upgrade() {
+                self.casters.tell(&me, id, crate::casters::Job::Event(event));
+            }
+            return;
+        }
         if !self.running().iter().any(|i| i.manifest.id == id && i.manifest.extends("hooks")) {
             return;
         }
@@ -136,7 +152,8 @@ impl Plugins {
         if !self.hears(hook) {
             return;
         }
-        let hearing: Vec<String> = self.running().into_iter().filter(|i| i.manifest.hears(hook) && !told.contains(&i.manifest.id)).map(|i| i.manifest.id.clone()).collect();
+        let mut hearing: Vec<String> = self.running().into_iter().filter(|i| i.manifest.hears(hook) && !told.contains(&i.manifest.id)).map(|i| i.manifest.id.clone()).collect();
+        hearing.extend(self.casters.hearing(self, hook).into_iter().map(str::to_string).filter(|id| !told.contains(id)));
         if hearing.is_empty() {
             return;
         }
@@ -230,15 +247,16 @@ impl Plugins {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Plugins {
-    /// Whether an enabled plugin hears `hook`: a client checks before it builds the event.
+    /// Whether an enabled plugin or one of nori's own casters hears `hook`: a client checks before it
+    /// builds the event.
     pub fn hears(&self, hook: Hook) -> bool {
-        self.live.heard.load(Ordering::Relaxed) & bit(hook) != 0
+        self.live.heard.load(Ordering::Relaxed) & bit(hook) != 0 || (hook == Hook::OutputPicker && self.casters.on(self))
     }
 
-    /// Whether an enabled plugin follows the player, or a cast's device plays the songs: only then does
-    /// a client say its [`Moment`]s.
+    /// Whether an enabled plugin or a caster's cast follows the player, or a cast's device plays the
+    /// songs: only then does a client say its [`Moment`]s.
     pub fn follows(&self) -> bool {
-        self.live.follows.load(Ordering::Relaxed) || self.lan.cast().is_some_and(|c| c.kind == crate::CastKind::Target)
+        self.live.follows.load(Ordering::Relaxed) || self.casters.casting() || self.lan.cast().is_some_and(|c| c.kind == crate::CastKind::Target)
     }
 
     /// The player as it is now: playing or paused, the song, the queue, the route; said when any of

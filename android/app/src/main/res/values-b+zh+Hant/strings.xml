@@ -376,6 +376,10 @@
     <string name="settings_hint_licences">開源程式庫、字型和資料及其條款</string>
     <string name="settings_section_devices">其他裝置</string>
     <string name="settings_remote_control">遙控和 Jam</string>
+    <string name="settings_cast_devices">投放到喇叭和電視</string>
+    <string name="settings_hint_cast_devices">你網路中的 DLNA 和 Chromecast 裝置</string>
+    <string name="settings_cast_original">傳送原始檔案</string>
+    <string name="settings_hint_cast_original">不使用等化器和 AutoMix。裝置必須能連到你的伺服器</string>
     <string name="settings_hint_remote_control">遙控、在其他裝置播放、Jam、群組工作階段、一起聽</string>
     <string name="settings_headphone_sound">耳機音效</string>
     <string name="settings_headphone_natural">自然</string>

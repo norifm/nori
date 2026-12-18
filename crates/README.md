@@ -24,7 +24,7 @@ for how the crates work together and [where to change things](../docs/developers
 | devices | Outputs, per-device profiles and AutoEQ |
 | covers, look | Artwork cache and decoding, colors, themes and lyric pacing |
 | perf | Performance recorder and reports |
-| plugins | Wasmtime host, stores, settings overrides, sound stages and plugin pages |
+| plugins | Wasmtime host, stores, settings overrides, sound stages and plugin pages; the LAN cast host and nori's own DLNA and Chromecast casters |
 | plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
 | sink-protocol | Frames exchanged with deep cast speakers |
 | remote | LAN and relay protocols, device rules and jam membership |

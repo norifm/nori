@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::cast::{Card, Cards, Media};
+use crate::runtime::types::ErrorKind;
 use crate::timers::{Active, Gate};
 use crate::door::Door;
 use crate::host::Side;
@@ -364,6 +365,20 @@ impl Lan {
         self.keep_door(&mut i);
         drop(i);
         Some(format!("{}/m/{at}", self.base()?))
+    }
+
+    /// `url` as another device on the LAN reaches it, for plugin `id`: as it is, or through the door
+    /// when it is this device's own (a server on localhost).
+    pub(crate) fn reachable_url(&self, id: &str, url: String) -> Result<String, (ErrorKind, &'static str)> {
+        let host = crate::host::host_of(&url).ok_or((ErrorKind::Other, "not an http(s) URL"))?;
+        let here = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if !here {
+            return Ok(url);
+        }
+        if !url.starts_with("http://") {
+            return Err((ErrorKind::Unsupported, "only plain HTTP is proxied"));
+        }
+        self.proxy(id, url).ok_or((ErrorKind::Network, "not on a LAN"))
     }
 
     /// Plugin `id`'s audio served at the door from now on; its URL.

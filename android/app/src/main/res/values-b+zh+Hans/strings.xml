@@ -376,6 +376,10 @@
     <string name="settings_hint_licences">开源库、字体和数据及其条款</string>
     <string name="settings_section_devices">其他设备</string>
     <string name="settings_remote_control">遥控和 Jam</string>
+    <string name="settings_cast_devices">投放到音箱和电视</string>
+    <string name="settings_hint_cast_devices">你网络中的 DLNA 和 Chromecast 设备</string>
+    <string name="settings_cast_original">发送原始文件</string>
+    <string name="settings_hint_cast_original">不使用均衡器和 AutoMix。设备必须能访问你的服务器</string>
     <string name="settings_hint_remote_control">遥控、在其他设备播放、Jam、群组会话、一起听</string>
     <string name="settings_headphone_sound">耳机音效</string>
     <string name="settings_headphone_natural">自然</string>

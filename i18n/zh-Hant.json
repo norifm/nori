@@ -2770,6 +2770,10 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ 新增 · d 拒絕",
     "⏎ listen": "⏎ 收聽",
-    "⏎ stop": "⏎ 停止"
+    "⏎ stop": "⏎ 停止",
+    "Cast to speakers and TVs": "投放到喇叭和電視",
+    "DLNA and Chromecast devices on your network": "你網路中的 DLNA 和 Chromecast 裝置",
+    "Send the original file": "傳送原始檔案",
+    "No equalizer or AutoMix. The device must reach your server": "不使用等化器和 AutoMix。裝置必須能連到你的伺服器"
   }
 }
