@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -993,6 +992,26 @@ private const val MIX_SLIDE = 2
  */
 private const val SLEEVE = 0.56f
 
+/**
+ * The most of the window's height the sleeve may take: what [SLEEVE] makes of a 19.5:9 phone, the widest
+ * common one. [SLEEVE] alone is a share of the width, so on a wider screen (16:9, a foldable's inner or cover
+ * screen, a tablet held upright) the sleeve grew taller than the controls left room for, and the column
+ * rose (footOnScreen) until only the bottom of the cover was on screen. Capped here, a wider screen gets
+ * a squarer sleeve that shows the cover whole instead; 19.5:9 and taller are unchanged.
+ */
+private const val SLEEVE_SHARE = 9f / 19.5f / SLEEVE
+
+/**
+ * The upright sleeve's height for a [width] wide sleeve in a [window] tall window, in pixels: [SLEEVE] of the
+ * width, at most [SLEEVE_SHARE] of the window and never less than the width - the sleeve is the square
+ * cropped at the sides, never above and below, which the cover's flight to it relies on (FlyingCover).
+ */
+internal fun sleeveHeight(width: Int, window: Int): Int {
+    val tall = (width / SLEEVE).roundToInt()
+    if (window <= 0) return tall
+    return minOf(tall, (window * SLEEVE_SHARE).roundToInt()).coerceAtLeast(width)
+}
+
 /** How far the title block rises into the sleeve: the cover runs on a good way behind the words. */
 private val PLAYER_RISE = Space.titleRise + 98.dp
 
@@ -1022,13 +1041,19 @@ private fun Artwork(
      */
     placed: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
 ) {
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
     Box(Modifier.fillMaxWidth(), Alignment.TopCenter) {
         Box(
             // Not square. Measure `w4` and Apple's sleeve runs from the very top edge of the screen down
             // to about half of it - 977 wide by roughly 1050 tall - so it is the cover scaled to fill and
             // cropped a little at the sides. That is how it manages to have no top edge *and* reach down
             // behind the title; a full-width square can only do one or the other. Cover crops already.
-            Modifier.bleed().then(if (LocalWide.current) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(SLEEVE))
+            Modifier.bleed().then(if (LocalWide.current) Modifier.fillMaxSize() else Modifier.fillMaxWidth().layout { measurable, constraints ->
+                val w = constraints.maxWidth
+                val h = sleeveHeight(w, window)
+                val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+                layout(w, h) { placeable.place(0, 0) }
+            })
                 .onGloballyPositioned(placed),
         ) {
             val answered by vm.answered.collectAsStateWithLifecycle()
