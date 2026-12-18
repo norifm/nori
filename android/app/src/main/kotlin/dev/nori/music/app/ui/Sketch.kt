@@ -113,7 +113,7 @@ fun SketchShown(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
 fun SketchLine(style: TextStyle, share: Float, modifier: Modifier = Modifier) = SketchShown(modifier) { LineBar(style, share, align = Alignment.Center) }
 
 /** A plate of [shape] in the page's quiet ink, the shimmer's band passing over it left to right. */
-private fun Modifier.plate(shape: Shape): Modifier = composed {
+internal fun Modifier.plate(shape: Shape): Modifier = composed {
     val sheen = LocalSheen.current
     val look = LocalLook.current
     drawWithCache {

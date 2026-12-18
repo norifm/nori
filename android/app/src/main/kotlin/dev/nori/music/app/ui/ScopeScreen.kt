@@ -29,6 +29,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -46,6 +47,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
+import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.SCOPE_DECADE
 import dev.nori.music.app.vm.SCOPE_GENRE
 import dev.nori.music.app.vm.ScopePageViewModel
@@ -59,8 +61,9 @@ import kotlin.math.roundToInt
 /*
  * A genre's or a decade's page: its picture (its tile's on the All page), its name, Play and Shuffle
  * over all its songs, and the Library's own Albums, Artists or Songs list with the genre or the decade locked
- * in its filter (`browse::scoped`), each with the Library's bar, orders and Filter. Without an offline index
- * the page lists its songs alone, as it always did.
+ * in its filter (`browse::scoped`), each with the Library's bar, orders and Filter. With an index it stands so
+ * from the start, its picture, counts and songs filling in once read, rather than as an album's page until
+ * then. Without one the page lists its songs alone, as it always did.
  */
 
 /** What a page is locked to, for the Library lists' view models it makes: a genre by name, or a decade by its first year. */
@@ -93,43 +96,47 @@ internal fun ScopeScreen(
     }
     val load by vm.ui.collectAsStateWithLifecycle()
     val saved by vm.view.collectAsStateWithLifecycle()
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { page ->
-        val summary = page.summary
-        val views = remember(summary) { summary?.let { dev.nori.music.ffi.library.songsViews(it) }.orEmpty() }
-        // Without an index, or with neither albums nor artists: its songs, as the page always showed them.
-        if (summary == null || views.isEmpty()) return@LoadBox SongsAlone(title, page.songs, from, actions, vm, afterPlay)
-        val view = remember(saved, summary) { dev.nori.music.ffi.library.songsViewShown(saved, summary) }
-        val list = rememberSongListState(actions)
-        val covers = remember(summary) { summary.covers.mapNotNull { vm.cover(it, CoverSize.CARD) } }
-        val palette = if (LocalPapers.current.coversTint) rememberCoverPalette(covers.firstOrNull()) else null
-        TintedTheme(palette) {
-            PageTint(palette)
-            val banner = rememberSaveable(scope.key, saver = BannerScroll.Saver) { BannerScroll() }
-            val illustrated = covers.isNotEmpty() && !LocalWide.current
-            if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { illustrated && banner.fraction < 0.8f }
-            Column(Modifier.fillMaxSize().heroBackground().then(if (illustrated) Modifier.nestedScroll(banner) else Modifier)) {
-                if (illustrated) ScopeBanner(covers, banner)
-                Text(
-                    title, Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(horizontal = Space.gutter).padding(top = 8.dp),
-                    style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp)), textAlign = TextAlign.Center,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                val songs = page.songs
-                HeroPlayback(
-                    queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
-                    onPlay = if (songs.isEmpty()) null else { { actions.play(songs, from = from) } },
-                    onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
-                ) { afterPlay(songs) }
-                val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
-                ListHead(say.listCaption(songs.size, seconds), {
-                    PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, songs, list.downloaded, actions)
-                }, null)
-                SongsViewTabs(views, view, summary, vm::pickView)
-                when (view) {
-                    SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
-                    SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
-                    SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
-                }
+    val page = (load as? Load.Ready)?.data
+    val summary = page?.summary
+    val views = remember(summary) { summary?.let { dev.nori.music.ffi.library.songsViews(it) }.orEmpty() }
+    // Without an index, or read with neither albums nor artists: its songs, as the page always showed them.
+    if (!LocalRules.current.indexed || load is Load.Failed || (page != null && views.isEmpty())) {
+        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { SongsAlone(title, it.songs, from, actions, vm, afterPlay) }
+        return
+    }
+    // Until read: the list it was left on, reading its own items, under its name; the rest keeps its room.
+    val view = remember(saved, summary) { summary?.let { dev.nori.music.ffi.library.songsViewShown(saved, it) } ?: saved }
+    val list = rememberSongListState(actions)
+    val covers = remember(summary) { summary?.covers.orEmpty().mapNotNull { vm.cover(it, CoverSize.CARD) } }
+    val palette = if (LocalPapers.current.coversTint) rememberCoverPalette(covers.firstOrNull()) else null
+    TintedTheme(palette) {
+        PageTint(palette)
+        val banner = rememberSaveable(scope.key, saver = BannerScroll.Saver) { BannerScroll() }
+        val illustrated = (page == null || covers.isNotEmpty()) && !LocalWide.current
+        if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { illustrated && banner.fraction < 0.8f }
+        Column(Modifier.fillMaxSize().heroBackground().then(if (illustrated) Modifier.nestedScroll(banner) else Modifier)) {
+            if (illustrated) ScopeBanner(covers, banner)
+            Text(
+                title, Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(horizontal = Space.gutter).padding(top = 8.dp),
+                style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp)), textAlign = TextAlign.Center,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            val songs = page?.songs.orEmpty()
+            HeroPlayback(
+                queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
+                onPlay = if (songs.isEmpty()) null else { { actions.play(songs, from = from) } },
+                onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
+                awaitingPlay = page == null,
+            ) { afterPlay(songs) }
+            val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
+            ListHead(if (page == null) "" else say.listCaption(songs.size, seconds), {
+                PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, songs, list.downloaded, actions)
+            }, null)
+            if (summary != null) SongsViewTabs(views, view, summary, vm::pickView) else HeldTabs(view)
+            when (view) {
+                SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
+                SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
+                SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
             }
         }
     }
@@ -174,7 +181,9 @@ private fun ScopeBanner(covers: List<String>, banner: BannerScroll) {
         layout(picture.width, height - hidden) { picture.place(0, -hidden) }
     }.clipToBounds().graphicsLayer { alpha = 1f - banner.fraction }) {
         SoftSleeve(Modifier.fillMaxSize()) {
-            Mosaic(covers, Modifier.fillMaxSize().graphicsLayer { translationY = banner.fraction * size.height * 0.25f })
+            // Before its covers are read, the room they take.
+            if (covers.isEmpty()) Box(Modifier.fillMaxSize().plate(androidx.compose.ui.graphics.RectangleShape))
+            else Mosaic(covers, Modifier.fillMaxSize().graphicsLayer { translationY = banner.fraction * size.height * 0.25f })
         }
         Box(Modifier.fillMaxSize().drawWithCache {
             val shade = Brush.verticalGradient(0f to Color.Black.copy(alpha = stage.statusShade), stage.statusShadeTo to Color.Transparent)
@@ -192,6 +201,16 @@ private fun SongsAlone(title: String, songs: List<Song>, from: PageOrigin, actio
     SongListPage(title, songs, list.downloaded, from, actions, afterPlay = { afterPlay(songs) }) {
         songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
     }
+}
+
+/** The room of the views' tabs until their counts are read, [shown] the one it shows: none to pick yet. */
+@Composable
+private fun HeldTabs(shown: SongsView) {
+    val views = SongsView.entries
+    SectionStrip(
+        listOf(say.albums, say.artists, say.songs), views.indexOf(shown),
+        Modifier.padding(top = 8.dp).graphicsLayer { alpha = 0f }.clearAndSetSemantics {}, count = { 0 },
+    ) {}
 }
 
 @Composable
