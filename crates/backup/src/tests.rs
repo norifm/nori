@@ -283,7 +283,7 @@ fn an_older_backups_pins_are_sealed_here() {
     a.settings.put(StoredPrefs { servers: vec![member], active_server_id: "s1".into(), ..StoredPrefs::default() });
     let mut settings = a.settings.backed_up();
     settings.insert("pinnedPlaylists".into(), serde_json::json!({ "s": "p2\u{1f}s1\np1\u{1f}s1" }));
-    let contents = Contents { settings, sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() };
+    let contents = Contents { settings, sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new(), paired: false };
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-pins");
