@@ -885,6 +885,8 @@
     <string name="shelf_other">Inne</string>
     <string name="sort_artist">Wykonawca</string>
     <string name="sort_added">Dodano</string>
+    <string name="sort_custom">Własna kolejność</string>
+    <string name="sort_length">Długość</string>
     <string name="sort_played">Odtwarzane</string>
     <string name="sort_most_played">Najczęściej grane</string>
     <string name="sort_year">Rok</string>

@@ -153,6 +153,7 @@
 "Crossfade (seconds)" = "Fundido (segundos)";
 "Crossfade, Automix, queue" = "Fundido, Automix, cola";
 "Currency" = "Moneda";
+"Custom order" = "Orden personalizado";
 "Czech Koruna" = "Corona checa";
 "DJ" = "DJ";
 "Danish Krone" = "Corona danesa";
@@ -270,6 +271,7 @@
 "Left only" = "Solo izquierda";
 "Left out" = "Omitida";
 "Legacy authentication" = "Autenticación antigua";
+"Length" = "Duración";
 "Less" = "Menos";
 "Letter" = "Letra";
 "Level" = "Nivel";

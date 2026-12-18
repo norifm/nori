@@ -843,6 +843,8 @@
     <string name="shelf_other">Otros</string>
     <string name="sort_artist">Artista</string>
     <string name="sort_added">Añadido</string>
+    <string name="sort_custom">Orden personalizado</string>
+    <string name="sort_length">Duración</string>
     <string name="sort_played">Escuchado</string>
     <string name="sort_most_played">Lo más escuchado</string>
     <string name="sort_year">Año</string>
