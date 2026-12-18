@@ -185,23 +185,27 @@ impl Core {
         if !self.rules().indexed {
             return Ok(LibraryFacets::default());
         }
-        let in_scope = if albums && !scope.is_empty() {
+        let (album, song) = (db::ItemKind::Album as i64, db::ItemKind::Song as i64);
+        // Before the lock: a group's rows (`copy_view`) take it.
+        let own_rows = if albums { self.indexed_album_rows() } else { self.indexed_song_rows() };
+        let c = self.db.lock();
+        let (rows, _scope) = if scope.is_empty() {
+            (own_rows, None)
+        } else if albums {
             // An album's grouping and moods are those of any of its songs (`albums_filtered_sql`), even one
             // outside the page's genre or years: the albums in scope, and every song on one of them.
-            let (album, albums_in) = (db::ItemKind::Album as i64, scope_rows(&scope, true));
-            format!(
-                "(CASE i.kind WHEN {album} THEN {albums_in} ELSE (i.server, i.album_id) IN (SELECT i.server, i.id FROM items i WHERE {} AND kind={album} AND {albums_in}) END)",
-                self.indexed_album_rows()
-            )
-        } else if albums {
-            "1".into()
+            let albums_in = format!("SELECT i.rowid FROM items i WHERE {own_rows} AND kind={album} AND {}", scope_rows(&scope, true));
+            // In this order: left to choose, SQLite went through every song and, for each, every item of its server.
+            let their_songs = format!(
+                "SELECT s.rowid FROM temp.scope_items t CROSS JOIN items i CROSS JOIN items s WHERE i.rowid=t.row AND s.server=i.server AND s.kind={song} AND s.album_id=i.id"
+            );
+            (IN_SCOPE.to_string(), Some(ScopeItems::fill(&c, &[albums_in, their_songs])?))
         } else {
-            scope_rows(&scope, false)
+            let songs_in = format!("SELECT i.rowid FROM items i WHERE {own_rows} AND kind={song} AND {}", scope_rows(&scope, false));
+            (IN_SCOPE.to_string(), Some(ScopeItems::fill(&c, &[songs_in])?))
         };
-        let rows = format!("{} AND {in_scope}", if albums { self.indexed_album_rows() } else { self.indexed_song_rows() });
-        let c = self.db.lock();
-        let kind = if albums { db::ItemKind::Album as i64 } else { db::ItemKind::Song as i64 };
-        let song_kind = db::ItemKind::Song as i64;
+        let kind = if albums { album } else { song };
+        let song_kind = song;
         let query_strings = |sql: &str| -> rusqlite::Result<Vec<String>> {
             let mut st = c.prepare(sql)?;
             let rows = st.query_map([], |r| r.get::<_, String>(0))?;
@@ -331,16 +335,16 @@ impl Core {
             return Ok(None);
         }
         let (song, album) = (db::ItemKind::Song as i64, db::ItemKind::Album as i64);
-        let (songs_in, albums_in) = (scope_rows(&scope, false), scope_rows(&scope, true));
-        let (song_rows, album_rows) = (self.indexed_song_rows(), self.indexed_album_rows());
+        let (selects, album_rows) = (self.scope_selects(&scope), self.indexed_album_rows());
         let c = self.db.lock();
+        let _scope = ScopeItems::fill(&c, &selects)?;
         let count = |sql: String| c.query_row(&sql, [], |r| r.get::<_, u32>(0));
-        let songs = count(format!("SELECT count(*) FROM items i WHERE {song_rows} AND kind={song} AND {songs_in}"))?;
-        let albums = count(format!("SELECT count(*) FROM items i WHERE {album_rows} AND kind={album} AND {albums_in}"))?;
-        let artists = artists_in_scope(&c, &scope, &song_rows, &album_rows)?.len() as u32;
+        let songs = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={song}"))?;
+        let albums = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={album}"))?;
+        let artists = artists_in_scope(&c, &album_rows)?.len() as u32;
         // Its picture is its tile's on the All page (`overview::mosaic`): its albums' covers, the most played first.
         let per_album = format!(
-            "SELECT sum({}), count(*), max(cover_art) FROM items i WHERE {song_rows} AND kind={song} AND {songs_in} GROUP BY i.album_id",
+            "SELECT sum({}), count(*), max(cover_art) FROM items i WHERE {IN_SCOPE} AND kind={song} GROUP BY i.album_id",
             crate::overview::SONG_PLAYS
         );
         let mut st = c.prepare(&per_album)?;
@@ -357,24 +361,66 @@ impl Core {
         if !self.rules().indexed {
             return Ok(Vec::new());
         }
-        let (song_rows, album_rows) = (self.indexed_song_rows(), self.indexed_album_rows());
-        artists_in_scope(&self.db.lock(), &scope, &song_rows, &album_rows)
+        let (selects, album_rows) = (self.scope_selects(&scope), self.indexed_album_rows());
+        let c = self.db.lock();
+        let _scope = ScopeItems::fill(&c, &selects)?;
+        artists_in_scope(&c, &album_rows)
     }
 }
 
-/// The indexed artists credited with a song or an album in `scope` (`song_rows` and `album_rows` the
-/// profile's): a song's lead artist and every artist it credits, a guest too, and an album's artist. The
-/// credits are packed in one column (`db::items::credited_ids`), so they are gathered here and the artists
-/// kept by them.
-fn artists_in_scope(c: &rusqlite::Connection, scope: &LibraryFilter, song_rows: &str, album_rows: &str) -> Result<Vec<crate::Artist>> {
+// Outside the exported block above: its Kotlin bindings take every function in it, a private one too.
+impl Core {
+    /// What [`ScopeItems`] holds of `scope`: its songs and its albums. Built before the database is locked,
+    /// as a group's rows (`copy_view`) lock it.
+    fn scope_selects(&self, scope: &LibraryFilter) -> [String; 2] {
+        let (song, album) = (db::ItemKind::Song as i64, db::ItemKind::Album as i64);
+        [
+            format!("SELECT i.rowid FROM items i WHERE {} AND kind={song} AND {}", self.indexed_song_rows(), scope_rows(scope, false)),
+            format!("SELECT i.rowid FROM items i WHERE {} AND kind={album} AND {}", self.indexed_album_rows(), scope_rows(scope, true)),
+        ]
+    }
+}
+
+/// Keeps the items in [`ScopeItems`].
+const IN_SCOPE: &str = "i.rowid IN temp.scope_items";
+
+/// The items of a page locked to a scope, found once, as rowids in the connection's `temp.scope_items`:
+/// its counts and its Filter's values each read those alone ([`IN_SCOPE`]) rather than checking every song's
+/// genres again (35 ms a time on a 90,000-song library). Emptied when dropped.
+struct ScopeItems<'c>(&'c rusqlite::Connection);
+
+impl<'c> ScopeItems<'c> {
+    /// The items each of `selects` (a query of rowids) finds.
+    fn fill(c: &'c rusqlite::Connection, selects: &[String]) -> Result<Self> {
+        c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS scope_items(row INTEGER PRIMARY KEY); DELETE FROM temp.scope_items;")?;
+        let items = ScopeItems(c);
+        for select in selects {
+            c.execute(&format!("INSERT OR IGNORE INTO temp.scope_items(row) {select}"), [])?;
+        }
+        Ok(items)
+    }
+}
+
+impl Drop for ScopeItems<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.execute("DELETE FROM temp.scope_items", []) {
+            crate::alog::info(&format!("core: scope items kept: {e}"));
+        }
+    }
+}
+
+/// The indexed artists (of `album_rows`, the profile's) credited with a song or an album in [`ScopeItems`]: a
+/// song's lead artist and every artist it credits, a guest too, and an album's artist. The credits are packed in
+/// one column (`db::items::credited_ids`), so they are gathered here and the artists kept by them.
+fn artists_in_scope(c: &rusqlite::Connection, album_rows: &str) -> Result<Vec<crate::Artist>> {
     let mut credited: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id, i.artists FROM items i WHERE {song_rows} AND kind={} AND {}", db::ItemKind::Song as i64, scope_rows(scope, false)))?;
+    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id, i.artists FROM items i WHERE {IN_SCOPE} AND kind={}", db::ItemKind::Song as i64))?;
     let songs = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?;
     for (server, lead, packed) in db::decoded(songs, "credits in scope")? {
         credited.extend(packed.as_deref().into_iter().flat_map(db::items::credited_ids).map(|id| (server.clone(), id.to_owned())));
         credited.extend(lead.map(|id| (server, id)));
     }
-    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id FROM items i WHERE {album_rows} AND kind={} AND {} AND i.artist_id IS NOT NULL", db::ItemKind::Album as i64, scope_rows(scope, true)))?;
+    let mut st = c.prepare(&format!("SELECT i.server, i.artist_id FROM items i WHERE {IN_SCOPE} AND kind={} AND i.artist_id IS NOT NULL", db::ItemKind::Album as i64))?;
     credited.extend(db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?, "album artists in scope")?);
     let mut st = c.prepare(&format!("SELECT i.server, {} FROM items i WHERE {album_rows} AND kind={}", db::items::ARTIST, db::ItemKind::Artist as i64))?;
     let artists = db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, db::items::artist(r, 1)?)))?, "artists in scope")?;
@@ -1186,6 +1232,42 @@ pub(crate) mod tests {
         let unindexed = Core::new(String::new(), "u".into(), Default::default()).unwrap();
         unindexed.set_rules(ProfileRules { indexed: false, ..core.rules() });
         assert_eq!(unindexed.scope_summary(genre_scope("Jazz".into())).unwrap(), None, "without an index: the songs alone");
+    }
+
+    /// Steps of SQLite's virtual machine (in 64s) the Filter of a decade's Albums takes, with `albums` albums of
+    /// ten songs each in it and as many outside it.
+    fn decade_album_facets_steps(albums: usize) -> u64 {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut songs = Vec::new();
+        let mut listed = Vec::new();
+        for a in 0..albums * 2 {
+            let year = if a % 2 == 0 { 2012 } else { 1995 };
+            listed.push(crate::Album { id: format!("al-a{a}"), name: format!("A{a}"), year, ..Default::default() });
+            songs.extend((0..10).map(|s| {
+                let mut song = song(&format!("s{a}-{s}"), "Song", "Band", &format!("A{a}"), "", year);
+                song.moods = vec![format!("Mood {}", s % 3)];
+                song
+            }));
+        }
+        db::index(&mut core.db.lock(), &[], &listed, &songs).unwrap();
+        let steps = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = steps.clone();
+        let handler = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        core.db.lock().progress_handler(64, Some(handler)).unwrap();
+        assert_eq!(core.library_facets_in(true, decade_scope(2010)).unwrap().moods, ["Mood 0", "Mood 1", "Mood 2"]);
+        core.db.lock().progress_handler(0, None::<fn() -> bool>).unwrap();
+        steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A decade's Albums Filter reads each song once: a library twice as large takes about twice the steps, not
+    /// four times as each song was checked against every album of the decade (16 s on a 180,000-song library).
+    #[test]
+    fn a_decades_album_filter_grows_with_the_library() {
+        let (small, large) = (decade_album_facets_steps(150), decade_album_facets_steps(300));
+        assert!(large < small * 3, "{small} steps, then {large}");
     }
 
     #[test]

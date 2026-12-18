@@ -1321,6 +1321,29 @@ impl Nori {
         Ok(json!({ "views": views, "shown": songs_view_shown(saved, &summary).name() }).to_string())
     }
 
+    /// A genre's or a decade's page (`page` as its read asks for it: `{ kind: "genre", name }` or `{ kind:
+    /// "decade", start }`) as it opens with an offline index, before its read: what its lists are locked to
+    /// (`browse::genre_scope`, `decade_scope`) and the view such pages were left on (`browse::songs_view_saved`),
+    /// so it stands as it will rather than as an album's page until its answer. `null` without an index: it
+    /// lists its songs alone.
+    pub fn scope_opening(&self, page: String) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        enum Page {
+            Genre { name: String },
+            Decade { start: u32 },
+        }
+        if self.client().is_none() || !self.rules().indexed {
+            return Ok("null".into());
+        }
+        let scope = match serde_json::from_str(&page).map_err(error)? {
+            Page::Genre { name } => nori_core::browse::genre_scope(name),
+            Page::Decade { start } => nori_core::browse::decade_scope(start),
+        };
+        let shown = nori_core::browse::songs_view_saved(self.app.settings.current().unwrap_or_default().list_prefs);
+        Ok(json!({ "scope": scope, "shown": shown.name() }).to_string())
+    }
+
     /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
     /// values `query` keeps, by position (`browse::filter_value_matches`): `{ offered, kept }`.
     pub fn filter_values(&self, labels: Vec<String>, query: String) -> String {

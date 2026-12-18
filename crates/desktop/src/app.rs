@@ -414,20 +414,37 @@ struct Scope {
     filter: LibraryFilter,
     summary: nori_core::browse::ScopeSummary,
     library: LibraryAside,
+    /// Opened before its answer ([`Scope::opening`]): its views and counts still to come.
+    reading: bool,
 }
 
 impl Scope {
     /// Page `page` (a genre's or a decade's) holding `summary`, where it offers views; none without an offline
     /// index (no summary), or with neither albums nor artists: it lists its songs alone.
     fn of(page: PageAsk, summary: Option<nori_core::browse::ScopeSummary>) -> Option<Scope> {
-        use nori_core::browse::{decade_scope, genre_scope, songs_views};
-        let summary = summary.filter(|s| !songs_views(s).is_empty())?;
+        let summary = summary.filter(|s| !nori_core::browse::songs_views(s).is_empty())?;
+        Some(Scope { reading: false, summary, ..Scope::opening(page)? })
+    }
+
+    /// Page `page` (a genre's or a decade's) as it opens with an offline index, before its answer: its head and
+    /// the list such pages were left on stand where they will, its views and counts to come.
+    fn opening(page: PageAsk) -> Option<Scope> {
+        use nori_core::browse::{decade_scope, genre_scope};
         let filter = match &page {
             PageAsk::Genre(name) => genre_scope(name.clone()),
             PageAsk::Decade(start) => decade_scope(*start),
             _ => return None,
         };
-        Some(Scope { page, filter, summary, library: LibraryAside::default() })
+        Some(Scope { page, filter, summary: Default::default(), library: LibraryAside::default(), reading: true })
+    }
+
+    /// Its name: the genre's, or the decade's.
+    fn title(&self) -> String {
+        match &self.page {
+            PageAsk::Genre(name) => name.clone(),
+            PageAsk::Decade(start) => words::decade(*start),
+            _ => String::new(),
+        }
     }
 
     /// The view it shows, with the list settings `prefs`: the one such pages were left on, where it offers it.
@@ -3596,7 +3613,7 @@ impl App {
     fn load(&mut self, req: Req) {
         if self.session.is_none() { return; }
         let ui = self.ui();
-        let parts = self.scope_sketch(&req).unwrap_or_else(|| sketch(&req));
+        let parts = sketch(&req);
         if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(true);
             ui.set_artist_sketch(ModelRc::new(VecModel::from(parts)));
@@ -3818,7 +3835,15 @@ impl App {
             PageAsk::Artist(id, source) => Some(PageAsk::ArtistAbout(id.clone(), source.clone())),
             _ => None,
         };
-        self.load(Req::Page(ask));
+        // A genre's or a decade's page with an offline index opens as it will stand, rather than under an album's
+        // head until its answer.
+        match self.session.as_ref().filter(|s| s.rules().indexed).and_then(|_| Scope::opening(ask.clone())) {
+            Some(scope) => {
+                self.scope_open(scope);
+                self.request(Req::Page(ask));
+            }
+            None => self.load(Req::Page(ask)),
+        }
         // After the page: a provider answers both from one read of the artist.
         if let Some(about) = about {
             self.load(Req::Page(about));
@@ -3998,7 +4023,10 @@ impl App {
                 return;
             }
         }
-        let shown = self.want.contains(&req);
+        // A genre's or a decade's page opened before its answer waits for it whatever list it shows, what stands in
+        // for that list kept until the list is read.
+        let awaited = self.scope.as_ref().is_some_and(|s| s.reading && req == Req::Page(s.page.clone()));
+        let shown = self.want.contains(&req) || awaited;
         if shown && matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(false);
         } else if let Req::Page(PageAsk::Folder(id, source)) = &req {
@@ -4010,7 +4038,7 @@ impl App {
             if self.folders.selected() == Some(&key) {
                 ui.set_folder_reading(false);
             }
-        } else if shown && !matches!(req, Req::Page(PageAsk::ArtistAbout(..))) {
+        } else if shown && !awaited && !matches!(req, Req::Page(PageAsk::ArtistAbout(..))) {
             ui.set_loading(false);
         }
         let d = match r {
@@ -4020,6 +4048,10 @@ impl App {
                     Req::Page(PageAsk::Folder(id, source)) if ui.get_view() == View::Folders => self.folders.selected().is_some_and(|(s, i)| i == id && s == source),
                     _ => true,
                 };
+                // Its list waited on it: the failure shows in its place.
+                if awaited {
+                    ui.set_loading(false);
+                }
                 if self.page_failed(&req) && shown && show_err {
                     ui.set_failed(e.into());
                 }
@@ -4570,13 +4602,63 @@ impl App {
         self.set_page_art(covers.first().cloned().or_else(|| songs.iter().find_map(|s| s.cover_art.clone())));
         self.page_songs = songs;
         self.page_actions(PageKind::Playlist { imported: false });
+        if self.scope.as_ref().is_some_and(|s| s.reading && s.page == page) {
+            return self.scope_answered(summary);
+        }
         let Some(mut scope) = Scope::of(page, summary) else { return self.show_page_songs() };
         // The page opens with nothing else holding the Library's lists (`show_page` left any before).
         self.scope_left();
         self.swap_library(&mut scope.library);
         let view = scope.view(self.root.app.settings.current().unwrap_or_default().list_prefs);
         self.scope = Some(scope);
-        self.show_scope_view(view);
+        self.show_scope_view(view, true);
+    }
+
+    /// A genre's or a decade's page opens before its answer ([`Scope::opening`]): its name over the Library's
+    /// lists locked to it, on the one such pages were left on, which stands in for it until then.
+    fn scope_open(&mut self, mut scope: Scope) {
+        use nori_core::{browse::SongsView, sketch::Reading};
+        let ui = self.ui();
+        ui.set_page_title(scope.title().into());
+        ui.set_scope_reading(true);
+        self.swap_library(&mut scope.library);
+        let view = nori_core::browse::songs_view_saved(self.root.app.settings.current().unwrap_or_default().list_prefs);
+        self.scope = Some(scope);
+        // The lists shown are still the Library's: drawn again from the page's, empty until read.
+        self.narrowed();
+        // Its list is read once the answer says which it offers (`scope_answered`); read now, its pages, each
+        // drawn on this thread, held the window still halfway through its fade.
+        self.show_scope_view(view, false);
+        let reading = match view {
+            SongsView::Albums => Reading::Albums,
+            SongsView::Artists => Reading::Artists,
+            SongsView::Songs => Reading::Songs,
+        };
+        ui.set_loading(true);
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch_of(Some(reading)))));
+    }
+
+    /// The answer of the page opened before it came, `summary` its views and counts: the list it offers, read;
+    /// without views (no index, or no albums and no artists) its songs alone.
+    fn scope_answered(&mut self, summary: Option<nori_core::browse::ScopeSummary>) {
+        let ui = self.ui();
+        ui.set_scope_reading(false);
+        let Some(summary) = summary.filter(|s| !nori_core::browse::songs_views(s).is_empty()) else {
+            self.scope_left();
+            ui.set_view(View::Page);
+            ui.set_loading(false);
+            return self.show_page_songs();
+        };
+        let prefs = self.root.app.settings.current().unwrap_or_default().list_prefs;
+        let Some(scope) = self.scope.as_mut() else { return };
+        (scope.summary, scope.reading) = (summary, false);
+        let view = scope.view(prefs);
+        if scope_view_of(ui.get_view()) != Some(view) {
+            return self.show_scope_view(view, true);
+        }
+        // Opened on it already: read where it stands, a place Back returned to kept.
+        show_scope_tabs(&ui, &scope.summary);
+        self.read_view(ui.get_view(), false);
     }
 
     /// The Library's lists and Filter given to a genre's or a decade's page for the ones in `aside`, or back.
@@ -4598,14 +4680,15 @@ impl App {
         let Some(mut scope) = self.scope.take() else { return };
         self.swap_library(&mut scope.library);
         self.ui().set_scope_views(ModelRc::default());
+        self.ui().set_scope_reading(false);
         // The lists shown are still the page's: drawn again from the Library's own, as the refresh that follows
         // redraws only what it finds changed.
         self.narrowed();
     }
 
     /// The genre's or decade's page shows the Library's `view` locked to it, from its top, read as the Library
-    /// reads it.
-    fn show_scope_view(&mut self, view: nori_core::browse::SongsView) {
+    /// reads it (`read`; not before the page's answer).
+    fn show_scope_view(&mut self, view: nori_core::browse::SongsView, read: bool) {
         use nori_core::browse::SongsView;
         let to = match view {
             SongsView::Albums => View::Albums,
@@ -4630,7 +4713,9 @@ impl App {
         if let Some(scope) = &self.scope {
             show_scope_tabs(&ui, &scope.summary);
         }
-        self.read_view(to, false);
+        if read {
+            self.read_view(to, false);
+        }
     }
 
     /// The `at`th of the page's views picked: shown, and kept for every genre's and decade's page.
@@ -4645,7 +4730,7 @@ impl App {
         let mut prefs = settings.current().unwrap_or_default();
         prefs.list_prefs.insert(kept.key, kept.value);
         settings.put(prefs);
-        self.show_scope_view(view);
+        self.show_scope_view(view, true);
     }
 
     /// `filter` as the list shown reads it ([`Scope::locked`]).
@@ -4659,15 +4744,6 @@ impl App {
 
     fn facets_req(&self, albums: bool) -> Req {
         Req::Page(Scope::facets(self.scope.as_ref(), albums))
-    }
-
-    /// What a genre's or a decade's page stands in with while it reads, where it is likely to show its albums:
-    /// left on them, with an offline index to list them from.
-    fn scope_sketch(&self, req: &Req) -> Option<Vec<SketchPart>> {
-        use nori_core::browse::{songs_view_saved, SongsView};
-        let Req::Page(PageAsk::Genre(_) | PageAsk::Decade(_)) = req else { return None };
-        let albums = songs_view_saved(self.root.app.settings.current().unwrap_or_default().list_prefs) == SongsView::Albums;
-        (albums && self.session.as_ref().is_some_and(|s| s.rules().indexed)).then(|| sketch_of(Some(nori_core::sketch::Reading::Grouped)))
     }
 
     /// The view shown as far as a page is concerned: a genre's or a decade's page shows one of the Library's.
@@ -18297,6 +18373,10 @@ pub(crate) mod tests {
         assert_eq!(years(Scope::locked(Some(&decade), &calm)), (2000, 2009), "the decade's years");
         let picked = LibraryFilter { year_from: 2003, year_to: 2003, ..Default::default() };
         assert_eq!(years(Scope::locked(Some(&decade), &picked)), (2003, 2003), "a year of it picked");
+        let opening = Scope::opening(PageAsk::Decade(2000)).expect("a decade opens before its answer");
+        assert!(opening.reading && nori_core::browse::songs_views(&opening.summary).is_empty(), "its views to come");
+        assert_eq!(Scope::locked(Some(&opening), &picked), Scope::locked(Some(&decade), &picked), "its lists locked as once answered");
+        assert!(Scope::opening(PageAsk::Mix("m".into())).is_none(), "only a genre or a decade");
         assert_eq!(Scope::artists(Some(&genre)), PageAsk::ScopeArtists(genre_scope("Test".into())));
         assert_eq!(Scope::artists(Some(&decade)), PageAsk::ScopeArtists(decade_scope(2000)));
         assert_eq!(Scope::artists(None), PageAsk::Artists);
@@ -18351,8 +18431,19 @@ pub(crate) mod tests {
         ui.set_page_title("Test".into());
         ui.set_page_covers(strings(&["alpha-1", "beta-1", "gamma-1", "long"]));
         ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4])));
+        // Opened before its answer: its head and list stand where they will, its Play waiting for its songs.
+        ui.set_scope_reading(true);
+        rig.settle();
+        rig.shot("scope-reading");
+        let (reading, lead) = (filter_y(ui), ui.global::<crate::Frame>().get_lead());
+        assert!(middle(ui, "Playlists").is_none() && middle(ui, "Test").is_some(), "the page's head, before its answer");
+        click(ui, "Play");
+        assert!(heard.borrow().is_empty(), "nothing to play yet");
+        ui.set_scope_reading(false);
         let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, covers: Vec::new() };
         show_scope_tabs(ui, &summary);
+        rig.settle();
+        assert_eq!((filter_y(ui), ui.global::<crate::Frame>().get_lead()), (reading, lead), "nothing moves as the answer comes");
         rig.shot("scope-albums");
         assert!(middle(ui, "Playlists").is_none(), "the page's head in the Library's");
         assert_eq!(ui.get_scope_view(), 0);

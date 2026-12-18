@@ -80,4 +80,6 @@ nori-local = { path = "../local", features = ["testing"] }
 nori-player = { path = "../player", features = ["synth"] }
 # A test's own directory, for a settings database.
 nori-testdir = { path = "../testdir" }
+# Counting a query's SQLite steps (a progress handler).
+rusqlite = { version = "0.40", features = ["hooks"] }
 # The YouTube Music provider's tests answer with the crate's own trimmed real answers.

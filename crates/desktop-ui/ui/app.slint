@@ -10773,7 +10773,9 @@ export component AppWindow inherits Window {
     in property <[string]> scope-views;
     in property <int> scope-view;
     callback scope-view-picked(int);
-    property <bool> scope-shown: root.scope-views.length > 0 && (root.view == View.albums || root.view == View.artists || root.view == View.songs);
+    // The page opened before its answer: its head and list stand already, its views and counts to come.
+    in property <bool> scope-reading;
+    property <bool> scope-shown: (root.scope-views.length > 0 || root.scope-reading) && (root.view == View.albums || root.view == View.artists || root.view == View.songs);
     changed scope-shown => { Frame.scoped = self.scope-shown; }
     // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
     // subfolders and songs on the right. Folder actions live in the right-click context menu.
@@ -15382,6 +15384,7 @@ export component AppWindow inherits Window {
                         alignment: start;
                         spacing: 2px;
                         PageActions {
+                            on: !root.scope-reading;
                             shuffle-lit: root.page-shuffle-lit;
                             pausing: root.page-pausing;
                             can-save: root.page-can-save;

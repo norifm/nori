@@ -538,6 +538,11 @@ mod tests {
             assert_eq!(g.core.genre_tiles(10).unwrap()[0].song_count, 3);
             let filter = crate::browse::LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
             assert_eq!(g.core.songs_filtered("TITLE".into(), false, false, filter, 0).unwrap().songs, page.songs);
+            for scope in [crate::browse::genre_scope("Jazz".into()), crate::browse::decade_scope(2000)] {
+                assert_eq!(g.core.scope_summary(scope.clone()).unwrap().unwrap().songs, 3);
+                assert_eq!(g.core.library_facets_in(false, scope.clone()).unwrap().years, [2001]);
+                assert_eq!(g.core.artists_in(scope).unwrap().len(), 0, "no artists indexed");
+            }
             page.songs.into_iter().map(|s| s.id).collect::<Vec<_>>()
         };
         for (i, title) in ["A", "B", "C"].into_iter().enumerate() {
