@@ -385,6 +385,16 @@ pub struct HighsIn {
     pub hz: f32,
 }
 
+/// The incoming song's drums are held `db` down until `at_ms`, where they come in at once. Two songs that cannot be
+/// locked are two drummers out of time, so over a long blend only the incoming song's notes play under the outgoing
+/// band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DrumsIn {
+    pub at_ms: i64,
+    pub db: f32,
+}
+
 /// Echo on the outgoing deck. The delay follows the outgoing beat, a
 /// subdivision before a drop or the incoming rhythm across a tempo gap.
 /// Feedback (0..1) sets what each repeat keeps, wet_db the repeats' level.
@@ -695,6 +705,9 @@ pub struct TransitionPlan {
     /// Relative.
     #[cfg_attr(feature = "serde", serde(default))]
     pub highs_in: Option<HighsIn>,
+    /// Relative.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub drums_in: Option<DrumsIn>,
     /// Relative. Low-pass sweep on the outgoing track.
     pub low_pass: Option<Sweep>,
     /// Relative. High-pass sweep on the outgoing track (DJ "filter open").
@@ -770,6 +783,9 @@ impl TransitionPlan {
         if let Some(h) = self.highs_in.as_mut() {
             at(&mut h.at_ms);
             at(&mut h.len_ms);
+        }
+        if let Some(d) = self.drums_in.as_mut() {
+            at(&mut d.at_ms);
         }
         for s in [self.low_pass.as_mut(), self.high_pass.as_mut(), self.in_low_pass.as_mut(), self.in_high_pass.as_mut()].into_iter().flatten() {
             at(&mut s.start_ms);
@@ -853,6 +869,7 @@ impl TransitionPlan {
             room_tail_ms,
             bass_swap,
             highs_in,
+            drums_in,
             low_pass,
             high_pass,
             echo,
@@ -877,7 +894,7 @@ impl TransitionPlan {
             && *opening == o.opening
             && *fader_ride == o.fader_ride && *room_tail_ms == o.room_tail_ms
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
-            && (*in_loop, *bend, *highs_in) == (o.in_loop, o.bend, o.highs_in)
+            && (*in_loop, *bend, *highs_in, *drums_in) == (o.in_loop, o.bend, o.highs_in, o.drums_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*in_delay_ms, *out_glide, *brake, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.in_key)
             && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)

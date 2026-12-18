@@ -32,7 +32,9 @@ popular ones, every ordered pair:
   on a phrase start (DJustify: ratings 2.0 → 5.0 when fixed; Bittner).
 - Tempo: fold octaves; split a change between both songs, slowing weighed 1.31× speeding (Ishizaki); glide, at most
   about 1 % a beat; listeners object from about ±10 % a song. Beyond what that covers, do not overlap two grooves:
-  overlap only where one side is beatless, or hand over with a move whose shared audio has no beat of A's under B's.
+  overlap only where one side is beatless, hold B's drums back until A leaves so only its notes ride under A's band
+  (Mosaikbox: muting B's drums where the rhythms differ raised ratings from 3.08 to 3.46), or hand over with a move
+  whose shared audio has no beat of A's under B's.
 - One bass at a time, swapped on a downbeat (instant or one bar); B's highs before the bass; B rises early, A holds
   until the swap; flat summed energy; mids only dip, on a timbre clash or two voices.
 - Length comes from the material: locked instrumental blends run long (8–32 bars, more over loops), anything with a
@@ -70,6 +72,9 @@ The constant end grid stays as the summary the planner already reads, measured b
 
 New per transition (all allocation-free once configured, all off unless a plan asks):
 - **filters on B**: low-pass and high-pass sweeps on the incoming deck ("filter in", the filter ride);
+- **drums held** on B: median-filter harmonic/percussive separation (Fitzgerald 2010) takes B's hits about 12 dB
+  down for 4 dB of level until a set moment, where B crosses to itself in 30 ms. It plays B 93 ms late until then
+  and costs 0.4 % of one core of an M4 Pro (stereo, 44.1 kHz: 43 ms for a 12 s mix, 3 ms without). Used by the long filter ride when B's opening drives;
 - **mid dip** on both decks (a peaking cut shaped over the overlap) for Smooth's three-band blend and voice clashes;
 - **echo** repeats a filtered slice of the outgoing song. When the slice ends before the first repeat, the
   taps alternate between left and right. Their sum stays the same when played in mono.
@@ -205,7 +210,7 @@ A pure function, as now: candidates of every technique the pair allows, each sco
 | blend | loop tempo ramp | steady grids, clean loops on both, keys not clashing | DJ |
 | blend | beatless blend (intro under outro at any tempo) | a beatless end carrying the overlap | both |
 | blend | three-band natural fade (bass handed over, mid dip, highs crossed) | nothing | Smooth's fallback |
-| handover | filter ride; bass hand-off (two kicks) | A's beat | DJ |
+| handover | filter ride (B's drums held to the exit where its opening drives; tight where there is no room); bass hand-off (two kicks) | A's beat | DJ |
 | handover | echo bridge across a tempo gap | two measured attacks, an instrumental exit and a clear first bar after the landing | DJ |
 | handover | echo out; filter out | A's beat, an unsung last beat (echo) | DJ |
 | handover | brake; reverb wash (marked) | energy at A's exit, an energy drop | DJ, budgeted |

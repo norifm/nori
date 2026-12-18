@@ -5,13 +5,14 @@
 //!   grids replace the classical intro and outro grids where it is sure.
 //! - `plan`: two analyses and the settings to a `TransitionPlan`; `curve`: an end's beats as a tempo curve for it;
 //!   `phrase`: where an end's phrases start.
-//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan.
+//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `drums`: the incoming song's drums held back for it.
 //! - `vocal`: the vocal activity curve synced lyrics are checked against.
 //! - `synth`, `eval` (tests and `synth`): synthetic songs the analysis and plans are scored on.
 
 pub mod analysis;
 pub mod beats;
 mod curve;
+mod drums;
 pub mod loudness;
 pub mod mixer;
 mod phrase;

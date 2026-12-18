@@ -490,8 +490,9 @@ Details worth knowing:
   runtime, and only when a setting is on. Measure CPU seconds per transition with
   `tools/perf-host.sh` before committing to it. The first rules to apply (Mosaikbox style): never two
   lead vocals at once; carry B's drums under A's vocals at the end; swap bass on a downbeat.
-- **The cheap version of stems already exists in nori's engine:** a low-shelf bass swap on a downbeat
-  and a band-limited crossfade. Do these with the Section 1 lock first; much of the benefit of stems
+- **The cheap version of stems already exists in nori's engine:** a low-shelf bass swap on a downbeat,
+  a band-limited crossfade, and the incoming drums held back by median-filter harmonic/percussive
+  separation (no model: two FFTs a hop; see `crates/player/src/automix/drums.rs`). Do these with the Section 1 lock first; much of the benefit of stems
   in published systems comes from avoiding bass and vocal clashes, which these address.
 - **Style choice for rock.** Long beatmatched blends are an EDM idiom. For rock, choose by measurement:
   a long blend only when both ends have a steady curve (Section 1), low vocal activity, and a phrase

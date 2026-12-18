@@ -81,6 +81,7 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         fader_ride: None,
         bass_swap: None,
         highs_in: None,
+        drums_in: None,
         low_pass: None,
         high_pass: None,
         echo: None,
@@ -752,10 +753,19 @@ const KEY_RAMP_BEATS: f64 = 32.0;
 /// Play in a compatible key only when the return to the recorded pitch fits before the first
 /// line. It starts after the tail and follows the incoming deck's clock through loops and bends.
 fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> bool {
+    let Some(ramp_ms) = key_returns(p, st, b, duration) else { return false };
+    p.in_key = Some(KeyShift { semitones: st as f32, ramp_ms });
+    p.reason += &format!(", in key: {st:+} semitone{}", if st.abs() == 1 { "" } else { "s" });
+    true
+}
+
+/// How long the incoming song takes to glide back from `st` semitones off after `p`, ms, where it is back in its
+/// own key in time ([`in_key`]).
+fn key_returns(p: &TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> Option<i64> {
     let ramp_ms = (KEY_RAMP_BEATS * st.abs() as f64 * 60_000.0 / b.bpm).round() as i64;
     let restored = p.in_start_ms as f64 + p.in_song_ms(p.duration_ms as f64 + ramp_ms as f64);
     if sings_before(b, restored) || restored > duration as f64 {
-        return false;
+        return None;
     }
     // A synth can play in the matched key, but a slow bend back to
     // concert pitch is exposed if its lead continues past the handoff.
@@ -764,11 +774,9 @@ fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> 
         let start = bar.start_ms as f64;
         start < restored && start + bar_ms(b) > return_at && moves::lead_voice(&b.intro_bars, start)
     }) {
-        return false;
+        return None;
     }
-    p.in_key = Some(KeyShift { semitones: st as f32, ramp_ms });
-    p.reason += &format!(", in key: {st:+} semitone{}", if st.abs() == 1 { "" } else { "s" });
-    true
+    Some(ramp_ms)
 }
 
 /// Reserve a little room for the line after a matched drum exit. The
@@ -1097,7 +1105,8 @@ fn faded_out(p: &TransitionPlan) -> (i64, f64) {
 /// stops, and for two locked grooves no further than where it slows), [`TAIL_MAX_MS`] at most and within the longest
 /// mix. Not where it stops before then anyway: after a brake, under a loop of its bars, or where an echo or a reverb
 /// rings on for it. Nor, unlocked, where it would set its groove against the incoming one's (`b`) for more than
-/// [`TAIL_GROOVES_S`]: an opening held back is no louder than an ending left on low.
+/// [`TAIL_GROOVES_S`]: an opening held back is no louder than an ending left on low. Nor where the incoming song,
+/// in a matched key until the mix ends, could then not glide back to its own in time.
 fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &AutoMixSettings) {
     // A loop round to the mix's end leaves nothing of the song to play out; one released goes on to it.
     if p.brake.is_some() || p.out_loop.is_some_and(|l| l.rounds.is_none()) || p.duration_ms <= 0 {
@@ -1138,6 +1147,10 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>
     tailed.lengthen(tail_end);
     if let Some(b) = b.filter(|_| !p.kind.beat_matched()) {
         if moves::grooves_together(&tailed, a, b) - moves::grooves_together(p, a, b) > TAIL_GROOVES_S {
+            return;
+        }
+        // A song in a matched key stays in it to the end of the mix: not past where it can still glide back in time.
+        if p.in_key.is_some_and(|k| key_returns(&tailed, k.semitones as i32, b, room.in_dur).is_none()) {
             return;
         }
     }
@@ -1939,6 +1952,9 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
         at(&mut h.at_ms);
         len(&mut h.len_ms);
     }
+    if let Some(d) = p.drums_in.as_mut() {
+        at(&mut d.at_ms);
+    }
     for sw in [p.low_pass.as_mut(), p.high_pass.as_mut(), p.in_low_pass.as_mut(), p.in_high_pass.as_mut()].into_iter().flatten() {
         at(&mut sw.start_ms);
         at(&mut sw.end_ms);
@@ -2252,6 +2268,9 @@ fn bend(p: &mut TransitionPlan, k: &Lock, from: f64) {
         let end = at(h.at_ms + h.len_ms);
         h.at_ms = at(h.at_ms);
         h.len_ms = end - h.at_ms;
+    }
+    if let Some(d) = p.drums_in.as_mut() {
+        d.at_ms = at(d.at_ms);
     }
     for sw in [p.low_pass.as_mut(), p.high_pass.as_mut()].into_iter().flatten() {
         (sw.start_ms, sw.end_ms) = (at(sw.start_ms), at(sw.end_ms));
@@ -3832,36 +3851,68 @@ mod tests {
 
     /// Both songs carrying a kick where the bass changes hands, the incoming grid too short to loop together: the bass hand-off,
     /// a ride whose incoming kick comes in only as its high-pass opens at the exit, and whose outgoing song darkens only
-    /// once the lows are changing hands. Two bands that both drive all through: a tight one, over the last two bars.
+    /// once the lows are changing hands. Two bands that both drive all through: the incoming drums come in there too.
     #[test]
     fn two_kicks_hand_the_bass_off() {
-        let bar: f64 = 4.0 * 60_000.0 / 128.0;
         let (a, b) = (profiled(track(128.0), band), profiled(loose(TrackAnalysis { key: camelot(6, false), ..track(170.0) }), band));
         let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
         assert!(p.kind == TransitionKind::FilterRide && p.reason.contains("bass hand-off"), "{}", p.reason);
         let (lp, swap, hp) = (p.low_pass.expect(&p.reason), p.bass_swap.expect(&p.reason), p.in_high_pass.expect(&p.reason));
         assert!(lp.start_ms >= swap.at_ms && hp.end_ms <= swap.at_ms + swap.len_ms, "{p:?}");
-        assert!((p.in_fade_end_ms as f64 - 2.0 * bar).abs() <= 1.0 && p.out_fade_start_ms as f64 >= bar - 1.0, "{p:?}");
+        let drums = p.drums_in.expect(&p.reason);
+        assert!((swap.at_ms..=swap.at_ms + swap.len_ms).contains(&drums.at_ms) && drums.at_ms == p.in_fade_end_ms, "{p:?}");
+        // Where its beats were measured, on its own beat nearest the exit, a moment ahead.
+        let beat = 60_000.0 / 170.0;
+        let hits = (0..96).map(|k| crate::types::Beat { at_ms: (b.beat_offset_ms + k as f64 * beat + 20.0).round() as i64, downbeat: k % 4 == 0, sure: true });
+        let measured = TrackAnalysis { intro_beats: hits.collect(), ..b.clone() };
+        let p = plan(Some(&a), Some(&measured), 240_000, 240_000, &dj());
+        let drums = p.drums_in.expect(&p.reason);
+        assert!(((drums.at_ms - p.in_fade_end_ms) as f64).abs() <= 0.5 * beat + 15.0, "{p:?}");
+        let on = p.in_start_ms + drums.at_ms + 15;
+        assert!(measured.intro_beats.iter().any(|x| (x.at_ms - on).abs() <= 1), "{on}: {p:?}");
     }
 
     /// Two bands that both drive, too far apart in tempo to lock: one drummer is not set against the other for bars on
-    /// end. A DJ's ride is the tight one, about 4 s of lead, and what is heard of the two together stays within a
-    /// hand-off; an opening held back under the outgoing band still gets the long ride. Smooth does not melt one into
-    /// the other.
+    /// end. A DJ's ride is still the long one, the incoming drums held until the exit, so only its notes play under
+    /// the outgoing band; an opening held back under that band needs no hold. Where the long ride has no room it is
+    /// the tight one, about 4 s of lead. Either way what is heard of the two grooves together stays within a hand-off.
+    /// Smooth does not melt one into the other.
     #[test]
     fn two_grooves_are_not_ridden_together() {
         let a = profiled(track(128.0), band);
         let opening = |f: fn(usize) -> BarProfile| profiled(loose(TrackAnalysis { key: camelot(6, false), ..track(170.0) }), f);
         let (driving, soft) = (opening(band), opening(held_back));
         let p = plan(Some(&a), Some(&driving), 240_000, 240_000, &dj());
-        assert_eq!(p.kind, TransitionKind::FilterRide, "{}", p.reason);
-        assert!((2_500..=6_000).contains(&p.in_fade_end_ms), "{p:?}");
+        assert!(p.kind == TransitionKind::FilterRide && p.in_fade_end_ms >= 8_000, "{p:?}");
+        assert!(p.drums_in.is_some_and(|d| (d.at_ms - p.in_fade_end_ms).abs() <= 200), "{p:?}");
         assert!(moves::grooves_together(&p, &a, &driving) <= GROOVES_FREE_S, "{p:?}");
+        let unheld = TransitionPlan { drums_in: None, ..p.clone() };
+        assert!(moves::grooves_together(&unheld, &a, &driving) > GROOVES_FREE_S + 2.0, "{}", moves::grooves_together(&unheld, &a, &driving));
         let long = plan(Some(&a), Some(&soft), 240_000, 240_000, &dj());
-        assert!(long.kind == TransitionKind::FilterRide && long.in_fade_end_ms >= 8_000, "{long:?}");
+        assert!(long.kind == TransitionKind::FilterRide && long.in_fade_end_ms >= 8_000 && long.drums_in.is_none(), "{long:?}");
         assert!(moves::grooves_together(&long, &a, &soft) <= GROOVES_FREE_S, "{long:?}");
+        // Mixes of eight seconds at most leave no room to ride for eight.
+        let tight = plan(Some(&a), Some(&driving), 240_000, 240_000, &AutoMixSettings { max_transition_s: 8.0, ..dj() });
+        assert_eq!(tight.kind, TransitionKind::FilterRide, "{}", tight.reason);
+        assert!((2_500..=6_000).contains(&tight.in_fade_end_ms) && tight.drums_in.is_none(), "{tight:?}");
+        assert!(moves::grooves_together(&tight, &a, &driving) <= GROOVES_FREE_S, "{tight:?}");
         let smooth = plan(Some(&a), Some(&driving), 240_000, 240_000, &AutoMixSettings::default());
         assert!(!smooth.reason.contains("melt") && moves::grooves_together(&smooth, &a, &driving) <= GROOVES_FREE_S, "{smooth:?}");
+    }
+
+    /// The hold leaves the incoming song's notes, so over clashing keys it plays in one that fits and glides back
+    /// after; where it cannot (no pitch-keeping stretch), the drums are not held and the two swap in a tight hand-off.
+    #[test]
+    fn held_drums_keep_clashing_keys_apart() {
+        let a = profiled(TrackAnalysis { key: camelot(0, false), key_confidence: 0.9, ..track(128.0) }, band);
+        let b = profiled(loose(TrackAnalysis { key: camelot(6, false), key_confidence: 0.9, ..track(170.0) }), band);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind == TransitionKind::FilterRide && p.drums_in.is_some(), "{p:?}");
+        let k = p.in_key.expect(&p.reason);
+        assert!(key_distance(a.key, crate::automix::structure::transposed_key(b.key, k.semitones as i32)).is_some_and(|d| d <= 1), "{k:?}");
+        let vari = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { keep_pitch: false, ..dj() });
+        assert!(vari.drums_in.is_none() && vari.in_key.is_none(), "{vari:?}");
+        assert!(moves::grooves_together(&vari, &a, &b) <= GROOVES_FREE_S, "{vari:?}");
     }
 
     /// What counts as two grooves together: both songs in a bar with a beat, near each other in level. Not a beatless

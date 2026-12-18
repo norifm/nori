@@ -7,6 +7,7 @@
 //! the remaining gain and room decay onto the solo deck. [`Mixer::prepare`]
 //! sizes the buffers so mixing allocates nothing.
 
+use super::drums::DrumHold;
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
 use crate::types::{FadeCurve, Opening, TransitionPlan, BRAKE_POWER};
@@ -25,6 +26,10 @@ const OPEN_LOW_PASS_HZ: f64 = 18_000.0;
 const OPEN_HIGH_PASS_HZ: f64 = 25.0;
 /// Q of the band-pass the vocal duck and the mid dip subtract: 3 dB down at about 300 Hz and 3.3 kHz around 1 kHz.
 const VOX_Q: f64 = 0.35;
+/// The incoming song crosses from its drums held to itself over this long, done where they come in.
+const DRUMS_IN_MS: f64 = 30.0;
+/// Frames of the held song made at a time.
+const HELD_RUN: usize = 64;
 /// An echo's or reverb's send window opens and closes over this long, so the repeats do not click.
 const SEND_RAMP_MS: f64 = 10.0;
 /// Freeverb's comb and all-pass lengths at 44.1 kHz, scaled to the rate, with two shorter all-passes for a denser onset.
@@ -1056,6 +1061,9 @@ pub struct Mixer {
     highs_in: Option<(Span, f64)>,
     highs_shelf: Shelf,
     highs_state: [[f64; 2]; MAX_CHANNELS],
+    /// The incoming song without its drums, played until the span and crossed to the song itself over it.
+    drums: Option<Box<DrumHold>>,
+    drums_in: Option<Span>,
     high_pass: Option<SweepFilter>,
     low_pass: Option<SweepFilter>,
     in_high_pass: Option<SweepFilter>,
@@ -1112,6 +1120,8 @@ impl Mixer {
             hold_shelf: Shelf::default(),
             hold_state: [[[0.0; 2]; MAX_CHANNELS]; 2],
             highs_in: None,
+            drums: None,
+            drums_in: None,
             highs_shelf: Shelf::default(),
             highs_state: [[0.0; 2]; MAX_CHANNELS],
             high_pass: None,
@@ -1159,6 +1169,9 @@ impl Mixer {
         }
         if p.reverb.is_some() {
             self.room.size(self.rate);
+        }
+        if p.drums_in.is_some() && self.drums.is_none() {
+            self.drums = Some(Box::new(DrumHold::new(self.rate, self.ch)));
         }
         if let Some(b) = p.brake {
             let need = brake_kept(self.frames(b.len_ms as f64).max(1)) * self.ch;
@@ -1264,6 +1277,11 @@ impl Mixer {
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
             self.highs_shelf = Shelf::at(rate, h.hz as f64);
             (from(h.at_ms, h.len_ms), db_to_gain((h.db as f64).clamp(-30.0, 0.0)))
+        });
+        self.drums_in = p.drums_in.filter(|d| d.db < 0.0 && d.at_ms > 0).zip(self.drums.as_mut()).map(|(d, hold)| {
+            hold.restart(d.db.max(-60.0));
+            let end = frames(d.at_ms as f64).min(len);
+            Span { start: end.saturating_sub(frames(DRUMS_IN_MS)), end }
         });
         // An incoming deck is filtered from where it comes in: heard whole before its sweep, it would thin as that starts.
         let (comes_in, entry) = (self.in_fade.start, frames(SWEEP_ENTRY_MS).max(1));
@@ -1397,6 +1415,9 @@ impl Mixer {
     pub fn seek(&mut self, frames: u64) {
         self.pos = frames.min(self.len);
         self.fades = FadeRun::default();
+        if let Some(hold) = self.drums.as_mut().filter(|_| self.drums_in.is_some()) {
+            hold.clear();
+        }
         if let Some(bass) = &mut self.bass {
             bass.energy.fill(0.0);
             bass.state = [[[0.0; 2]; MAX_CHANNELS]; 2];
@@ -1435,7 +1456,7 @@ impl Mixer {
 
     /// Mixes `inc` into `out` in place.
     pub fn process<T: Sample>(&mut self, out: &mut [T], inc: &[T]) {
-        self.mix(out, inc, T::FULL, T::to_f64, T::from_f64);
+        self.mix_held(out, inc, T::FULL, T::to_f64, T::from_f64);
     }
 
     /// [`Mixer::process`] over little-endian PCM bytes.
@@ -1447,20 +1468,55 @@ impl Mixer {
     }
 
     fn process_le<const W: usize>(&mut self, out: &mut [u8], inc: &[u8], full: f64, load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) {
-        self.mix(out.as_chunks_mut::<W>().0, inc.as_chunks::<W>().0, full, load, store);
+        self.mix_held(out.as_chunks_mut::<W>().0, inc.as_chunks::<W>().0, full, load, store);
     }
 
-    /// Mixes samples `inc` into `out` in place, each read with `load` and written with `store`.
+    /// [`Mixer::mix`] with the incoming song's drums held ([`DrumsIn`](crate::types::DrumsIn)): until they come in, the
+    /// song goes through the hold a few frames at a time; from there it is mixed as it is.
     #[inline(always)]
-    fn mix<S: Copy>(&mut self, out: &mut [S], inc: &[S], full: f64, load: impl Fn(S) -> f64, store: impl Fn(f64) -> S) {
+    fn mix_held<S: Copy>(&mut self, out: &mut [S], inc: &[S], full: f64, load: impl Fn(S) -> f64, store: impl Fn(f64) -> S) {
+        let (ch, mut at) = (self.ch, 0);
+        let frames = (out.len() / ch).min(inc.len() / ch);
+        if let Some((span, mut hold)) = self.drums_in.filter(|s| self.pos < s.end).and_then(|s| Some((s, self.drums.take()?))) {
+            let mut held = [0f64; HELD_RUN * MAX_CHANNELS];
+            while at < frames && self.pos < span.end {
+                let n = (frames - at).min(HELD_RUN).min((span.end - self.pos) as usize);
+                for (k, (frame, live)) in held.chunks_exact_mut(ch).zip(inc[at * ch..].chunks_exact(ch)).take(n).enumerate() {
+                    for (y, &x) in frame.iter_mut().zip(live) {
+                        *y = load(x);
+                    }
+                    hold.run(frame);
+                    let pos = self.pos + k as u64;
+                    if pos >= span.start {
+                        // The two are a delay apart: unlike enough to cross at equal power.
+                        let (sin, cos) = (0.5 * PI * span.progress(pos)).sin_cos();
+                        for (y, &x) in frame.iter_mut().zip(live) {
+                            *y = *y * cos + load(x) * sin;
+                        }
+                    }
+                }
+                self.mix(&mut out[at * ch..(at + n) * ch], &held[..n * ch], full, &load, |x| x, &store, &store);
+                at += n;
+            }
+            self.drums = Some(hold);
+        }
+        self.mix(&mut out[at * ch..], &inc[at * ch..], full, &load, &load, |x| x, &store);
+    }
+
+    /// Mixes samples `inc` into `out` in place, each read with `load` or `load_inc` and written with `store`; past the
+    /// transition `inc` is `pass`ed as it is.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn mix<S: Copy, I: Copy>(&mut self, out: &mut [S], inc: &[I], full: f64, load: impl Fn(S) -> f64, load_inc: impl Fn(I) -> f64, pass: impl Fn(I) -> S, store: impl Fn(f64) -> S) {
         let ch = self.ch;
         let frames = (out.len() / ch).min(inc.len() / ch);
         if frames == 0 {
             return;
         }
         if self.pos >= self.len {
-            let n = frames * ch;
-            out[..n].copy_from_slice(&inc[..n]);
+            for (o, &i) in out.iter_mut().zip(&inc[..frames * ch]) {
+                *o = pass(i);
+            }
             self.pos += frames as u64;
             return;
         }
@@ -1474,7 +1530,9 @@ impl Mixer {
             let mut at = 0;
             while at < frames {
                 if self.pos >= self.len {
-                    out_s[at..].copy_from_slice(&inc_s[at..]);
+                    for (o, &i) in out_s[at..].iter_mut().zip(&inc_s[at..]) {
+                        *o = i.map(&pass);
+                    }
                     self.pos += (frames - at) as u64;
                     return;
                 }
@@ -1484,7 +1542,7 @@ impl Mixer {
                 let n = ((self.fades.end - self.pos) as usize).min(frames - at);
                 for (k, (&fo, &fi)) in out_s[at..at + n].iter().zip(&inc_s[at..at + n]).enumerate() {
                     o[k] = [load(fo[0]), load(fo[1])];
-                    i[k] = [load(fi[0]), load(fi[1])];
+                    i[k] = [load_inc(fi[0]), load_inc(fi[1])];
                 }
                 self.mix_stereo_run(&mut o[..n], &mut i[..n]);
                 for (fo, &v) in out_s[at..at + n].iter_mut().zip(&o[..n]) {
@@ -1497,7 +1555,7 @@ impl Mixer {
         let (mut o, mut i) = ([0f64; MAX_CHANNELS], [0f64; MAX_CHANNELS]);
         for (fo, fi) in out.chunks_exact_mut(ch).zip(inc.chunks_exact(ch)) {
             for c in 0..ch {
-                (o[c], i[c]) = (load(fo[c]), load(fi[c]));
+                (o[c], i[c]) = (load(fo[c]), load_inc(fi[c]));
             }
             self.mix_frame(&mut o, &mut i, full, per_full);
             for c in 0..ch {
@@ -1957,6 +2015,7 @@ mod tests {
             fader_ride: None,
             bass_swap: None,
             highs_in: None,
+            drums_in: None,
             low_pass: None,
             high_pass: None,
             echo: None,
@@ -2609,6 +2668,59 @@ mod tests {
         assert!(level(&hats, 4800, 19200) < 0.2, "hats held down before: {}", level(&hats, 4800, 19200));
         assert!((level(&hats, 30000, 48000) - 1.0).abs() < 0.02, "whole after");
         assert!((level(&mids, 4800, 19200) - 1.0).abs() < 0.05, "the mids untouched: {}", level(&mids, 4800, 19200));
+    }
+
+    /// A note with a click every quarter second, 5 ms of noise, and the clicks alone.
+    fn note_and_clicks(frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut seed = 0x2545_f491u32;
+        let clicks: Vec<f32> = (0..frames).map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 12_000 < 240 { 0.5 * (seed as f32 / u32::MAX as f32 - 0.5) } else { 0.0 }
+        }).collect();
+        (sine(220.0, frames).iter().zip(&clicks).map(|(a, b)| 0.5 * a + b).collect(), clicks)
+    }
+
+    #[test]
+    fn incoming_drums_are_held_until_they_come_in() {
+        let mut plain = plan();
+        plain.duration_ms = 4000;
+        (plain.out_fade_start_ms, plain.out_fade_end_ms, plain.in_fade_start_ms, plain.in_fade_end_ms) = (0, 0, 0, 0);
+        let held = TransitionPlan { drums_in: Some(crate::types::DrumsIn { at_ms: 3000, db: -24.0 }), ..plain.clone() };
+        let n = 5 * 48000;
+        let zeros = vec![0f32; n];
+        let (song, clicks) = note_and_clicks(n);
+        let note: Vec<f32> = song.iter().zip(&clicks).map(|(a, b)| a - b).collect();
+        let (y, y_note, whole) = (mix(&held, &zeros, &song), mix(&held, &zeros, &note), mix(&plain, &zeros, &song));
+        // What is left of the hits is the output less the note's own.
+        let left: Vec<f32> = y.iter().zip(&y_note).map(|(a, b)| a - b).collect();
+        let fall = 20.0 * (rms(&left[48000..2 * 48000 + 24000]) / rms(&clicks[48000..2 * 48000 + 24000])).log10();
+        assert!(fall < -15.0, "the hits fell {fall:.1} dB");
+        let kept = rms(&y_note[48000..2 * 48000]) / rms(&note[48000..2 * 48000]);
+        assert!((kept - 1.0).abs() < 0.05, "the note keeps {kept:.3} of its level");
+        // From where the drums come in the song is itself, to the sample.
+        assert!(y[3 * 48000..] == whole[3 * 48000..]);
+        // However the audio arrives.
+        let mut m = Mixer::new(RATE as u32, 1);
+        m.configure(&held);
+        let mut pieces = zeros.clone();
+        let mut at = 0;
+        for len in [1usize, 63, 64, 65, 1000, 4096, 7].iter().cycle() {
+            let to = (at + len).min(n);
+            m.process(&mut pieces[at..to], &song[at..to]);
+            at = to;
+            if at == n {
+                break;
+            }
+        }
+        assert!(pieces == y);
+        // A mix landed in starts the hold over rather than play what another had left in it.
+        m.configure(&held);
+        m.seek(48000);
+        let mut late = vec![0f32; n - 48000];
+        m.process(&mut late, &song[48000..]);
+        assert!(late[..2048].iter().all(|v| *v == 0.0) && late[2 * 48000..] == whole[3 * 48000..]);
     }
 
     #[test]
@@ -3424,6 +3536,7 @@ mod tests {
             ("echo", TransitionPlan { echo: Some(Echo { delay_ms: 500, feedback: 0.4, wet_db: -6.0, send: None, band: None, duck: None }), ..trimmed.clone() }),
             ("sweeps", TransitionPlan { low_pass: Some(Sweep { start_ms: 2_000, end_ms: 10_000, from_hz: 18_000.0, to_hz: 300.0 }), high_pass: Some(Sweep { start_ms: 0, end_ms: 12_000, from_hz: 20.0, to_hz: 400.0 }), ..trimmed.clone() }),
             ("filter ride", TransitionPlan { low_pass: Some(Sweep { start_ms: 0, end_ms: 12_000, from_hz: 7_000.0, to_hz: 300.0 }), in_high_pass: Some(Sweep { start_ms: 0, end_ms: 9_000, from_hz: 1_200.0, to_hz: 20.0 }), ..trimmed.clone() }),
+            ("drums held", TransitionPlan { drums_in: Some(crate::types::DrumsIn { at_ms: 10_000, db: -24.0 }), ..trimmed.clone() }),
             ("mid dip", TransitionPlan { mid_dip: Some(MidDip { window: Window { start_ms: 0, end_ms: 12_000 }, db: -6.0, hz: 1_000.0, outgoing: true, incoming: true }), ..trimmed.clone() }),
             ("echo, band, duck, swap", TransitionPlan { echo: Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck: Some(Duck { at_ms: 8_000, len_ms: 500, db: -12.0 }) }), bass_swap: Some(BassSwap { at_ms: 4_000, len_ms: 2_000, cut_hz: 180.0 }), ..trimmed.clone() }),
             ("reverb", TransitionPlan { reverb: Some(Reverb { send: Window { start_ms: 0, end_ms: 12_000 }, decay_s: 3.5, wet_db: -3.0, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: 250.0 }), ..trimmed }),

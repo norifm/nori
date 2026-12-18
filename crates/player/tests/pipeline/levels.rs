@@ -240,11 +240,19 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
             after: None,
         },
         Kind {
-            name: "bass hand-off (DJ)",
+            name: "bass hand-off, drums held, stretched into a matched key (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
             a: kicking(&keyed(&a, 1)),
             b: kicking(&keyed(&measured("b", 160.0, lufs_b), 7)),
-            logged: &["FilterRide", "hand-off"],
+            logged: &["FilterRide", "hand-off", "drums held", "in key"],
+            after: None,
+        },
+        Kind {
+            name: "bass hand-off, drums held (DJ)",
+            prefs: TransitionPrefs { style: MixStyle::Dj, ..automix_prefs() },
+            a: kicking(&keyed(&a, 1)),
+            b: kicking(&keyed(&measured("b", 160.0, lufs_b), 2)),
+            logged: &["FilterRide", "hand-off", "drums held"],
             after: None,
         },
         Kind {
