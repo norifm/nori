@@ -403,6 +403,10 @@
     <string name="settings_hint_licences">Biblioteki open source, czcionki i dane oraz ich licencje</string>
     <string name="settings_section_devices">Inne urządzenia</string>
     <string name="settings_remote_control">Pilot i Jam</string>
+    <string name="settings_cast_devices">Przesyłaj na głośniki i telewizory</string>
+    <string name="settings_hint_cast_devices">Urządzenia DLNA i Chromecast w Twojej sieci</string>
+    <string name="settings_cast_original">Przesyłaj oryginalny plik</string>
+    <string name="settings_hint_cast_original">Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera</string>
     <string name="settings_hint_remote_control">Pilot, graj na innym urządzeniu, Jam, wspólna sesja, słuchajcie razem</string>
     <string name="settings_headphone_sound">Dźwięk w słuchawkach</string>
     <string name="settings_headphone_natural">Naturalny</string>

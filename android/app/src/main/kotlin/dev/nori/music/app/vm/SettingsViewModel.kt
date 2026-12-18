@@ -319,6 +319,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val change = nori.settings.core.settingSet(name, value) ?: return false
         apply(change)
         nori.downloads.offerOnSwitch(before, change.prefs.autoMix)
+        // The devices button shows while nori may look for speakers and TVs to cast to.
+        if (name == "castDevices") viewModelScope.launch { logged("plugins: outputs") { nori.plugins.findsOutputsAgain() } }
         return true
     }
 

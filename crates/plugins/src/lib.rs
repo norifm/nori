@@ -12,6 +12,7 @@ mod automix;
 mod bluetooth;
 mod cache;
 mod cast;
+mod casters;
 pub mod convert;
 mod deciders;
 pub mod deep;
@@ -216,6 +217,8 @@ pub struct Plugins {
     paused: Mutex<Vec<String>>,
     /// The notification's buttons last decided.
     buttons: notification::Decided,
+    /// nori's own casters (DLNA, Chromecast), over the same LAN as a plugin's cast.
+    casters: casters::Casters,
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
@@ -298,6 +301,7 @@ impl Plugins {
             safe_start: Mutex::new(safe_start),
             paused: Mutex::new(paused),
             buttons: Default::default(),
+            casters: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
         if crashed {

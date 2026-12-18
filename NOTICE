@@ -63,6 +63,8 @@ The plugin host and backups (crates/plugins, crates/backup; the Android app, the
     LLVM exception
   zip (plugin packages and backups) — Copyright (c) 2014 Mathijs van de Nes, MIT
   argon2, chacha20poly1305 (a backup sealed with its password) — RustCrypto Developers, MIT or Apache-2.0
+  nori-dlna (casting to DLNA renderers, ported into crates/plugins/src/casters) — Copyright (c) 2026
+    Askamov, MIT (full text: crates/plugins/src/casters/LICENSE-nori-dlna)
 
 The desktop client (crates/desktop, crates/desktop-ui, nori-desktop; not part of the Android app)
   Slint — Copyright © SixtyFPS GmbH, GNU General Public License v3.0 (GPL-3.0-only, one of the licenses

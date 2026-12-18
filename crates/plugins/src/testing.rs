@@ -44,6 +44,11 @@ impl crate::Client for Quiet {
     }
 }
 
+/// Has nori's DLNA caster search at `to` instead of SSDP's group: a test's renderer answers there.
+pub fn dlna_search_at(plugins: &crate::Plugins, to: std::net::SocketAddr) {
+    plugins.casters.search_at(to);
+}
+
 /// Marks `plugins` as calling plugin `id` from now on, as when nori stops in one of its calls.
 pub fn stop_in_a_call(plugins: &crate::Plugins, id: &str) {
     plugins.marks.mark(id, crate::safe::Caller::Worker).set(crate::safe::CALLING, 1);

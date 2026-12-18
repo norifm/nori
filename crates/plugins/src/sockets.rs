@@ -177,6 +177,17 @@ impl sockets::HostTcp for Host {
     }
 }
 
+/// TLS to a device on the LAN that has only its own certificate (a Chromecast's): any certificate,
+/// its handshake's signatures still checked against it.
+pub(crate) fn lan_tls() -> Result<Arc<ClientConfig>, rustls::Error> {
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Accepts { only: None }))
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

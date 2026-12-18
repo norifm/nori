@@ -183,6 +183,7 @@ const CORE: &[Entry] = &[
     entry(&[A, W, D, T], &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
     entry(&[A, W, D, T], &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["zip"], "zip", "Plugin packages and backups", "Copyright (c) 2014 Mathijs van de Nes", "MIT", MIT),
+    entry(PLUGIN_HOSTS, &["nori-plugins"], "nori-dlna", "Casting to DLNA speakers and TVs", "Copyright (c) 2026 Askamov", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["argon2", "chacha20poly1305"], "argon2 and chacha20poly1305", "Sealing a backup with its password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
 ];
 

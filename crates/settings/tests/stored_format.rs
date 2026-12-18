@@ -118,6 +118,8 @@ fn sample() -> StoredPrefs {
         update_beta: true,
         remote_control: false,
         local_api: true,
+        cast_devices: false,
+        cast_original: true,
         plugins_off: true,
         profile_per_output: false,
         auto_eq_auto: true,

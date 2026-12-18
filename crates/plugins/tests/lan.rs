@@ -60,8 +60,9 @@ struct Session {
 }
 
 impl Side for Session {
-    fn stored(&self, _: &str) -> Option<Value> {
-        None
+    /// nori's own casters off: what is browsed and offered here is the plugin's alone.
+    fn stored(&self, key: &str) -> Option<Value> {
+        (key == "castDevices").then_some(Value::Switch(false))
     }
     fn effective(&self, _: &str) -> Option<Value> {
         None

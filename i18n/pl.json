@@ -2908,6 +2908,10 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ dodaj · d nie",
     "⏎ listen": "⏎ słuchaj",
-    "⏎ stop": "⏎ zatrzymaj"
+    "⏎ stop": "⏎ zatrzymaj",
+    "Cast to speakers and TVs": "Przesyłaj na głośniki i telewizory",
+    "DLNA and Chromecast devices on your network": "Urządzenia DLNA i Chromecast w Twojej sieci",
+    "Cast the original file": "Przesyłaj oryginalny plik",
+    "No equalizer or AutoMix. The device must reach your server": "Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera"
   }
 }
