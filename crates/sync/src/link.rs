@@ -70,6 +70,11 @@ const OPEN_TIMEOUT_US: i64 = 15_000_000;
 const RETRY_US: (i64, i64) = (1_000_000, 5_000_000);
 /// The longest wait while connecting keeps failing.
 const RETRY_MAX_US: i64 = 5 * 60 * 1_000_000;
+/// A connection that held this long was a good one: lost to its route or to the server restarting, it is
+/// tried again quickly, once, before the waits above. One that ends sooner may end every time.
+const HELD_US: i64 = 30 * 1_000_000;
+/// The wait before that quick try is random between these.
+const QUICK_RETRY_US: (i64, i64) = (100_000, 600_000);
 /// The wait after too many rooms were opened from this network address.
 const ROOMS_WAIT_US: i64 = 60 * 1_000_000;
 /// How much past midnight UTC a device tries again after the daily wall, at most: spread out, so the
@@ -94,6 +99,8 @@ struct Room {
     queued: Option<Vec<Queued>>,
     /// Connections in a row that failed, which the wait before the next grows with.
     failures: u32,
+    /// When the connection now open was welcomed, on the link's clock.
+    welcomed_us: Option<i64>,
     members: BTreeSet<u16>,
     time_requests: Vec<i64>,
     /// The last traffic either way, on the link's clock.
@@ -374,6 +381,7 @@ impl Link {
                     r.can_retire = w.version >= 3;
                     r.state = RoomState::Open;
                     r.failures = 0;
+                    r.welcomed_us = Some(now);
                     r.members = w.members.iter().copied().collect();
                     todo.extend(r.queued.take().into_iter().flatten().map(|q| match q {
                         Queued::Frame(f) => Do::Send(id, f),
@@ -439,6 +447,7 @@ impl Link {
                 return;
             }
             r.time_requests.clear();
+            let held = r.welcomed_us.take().is_some_and(|at| now - at >= HELD_US);
             let members = std::mem::take(&mut r.members);
             let code = match &how {
                 Ended::Closed { code } => Code::of(*code),
@@ -466,6 +475,11 @@ impl Link {
                 // An urgent probe has already waited. Spread its first retry a little.
                 // A failed new handshake has no outstanding probe and backs off normally.
                 _ if matches!(how, Ended::Dropped) && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us) => between(25_000, 125_000),
+                // The quick try counts as no failure: when it fails, the waits start where they always did.
+                (None, None) if held => {
+                    r.state = RoomState::Waiting { until: now + between(QUICK_RETRY_US.0, QUICK_RETRY_US.1), refused: None };
+                    return s.lost(&name, members, None);
+                }
                 _ => r.retry_delay(),
             };
             r.wait(now + wait, refused);
@@ -552,7 +566,7 @@ impl Relay for Link {
         self.run(|s, now, todo| {
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
             {
                 todo.push(Do::Close(old.socket));
             }

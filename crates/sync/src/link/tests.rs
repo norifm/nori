@@ -155,6 +155,38 @@ fn a_dropped_connection_comes_back_after_a_random_short_wait_that_grows_while_co
     assert!(until - link.now() <= RETRY_US.1, "a welcome starts the waits afresh");
 }
 
+/// A blip on a connection that held costs well under a second. The quick try is one per held connection:
+/// a server that welcomes and drops every time is not asked several times a second.
+#[test]
+fn a_connection_that_held_is_tried_again_quickly_once_before_the_usual_waits() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    let mut id = opened(&sockets.take());
+    let wait = || {
+        let Some(RoomState::Waiting { until, refused: None }) = link.room(&room) else { panic!("waiting") };
+        until - link.now()
+    };
+    let again = |link: &Link| {
+        link.at(link.due_at().unwrap());
+        link.tick();
+        opened(&sockets.take())
+    };
+    for (how, held_for, quickly) in [(Ended::Dropped, HELD_US, true), (Ended::Closed { code: 1012 }, HELD_US, true), (Ended::Dropped, HELD_US - 1, false)] {
+        link.frame(id, &welcome(1, vec![2]));
+        link.at(link.now() + held_for);
+        link.ended(id, how.clone());
+        if quickly {
+            assert!((QUICK_RETRY_US.0..=QUICK_RETRY_US.1).contains(&wait()), "{how:?}: {} ms", wait() / 1000);
+            // The network is not back yet. The usual first wait follows, not a doubled one.
+            id = again(&link);
+            link.ended(id, Ended::Dropped);
+        }
+        assert!((RETRY_US.0..=RETRY_US.1).contains(&wait()), "{how:?} after {held_for}: {} ms", wait() / 1000);
+        id = again(&link);
+    }
+}
+
 #[test]
 fn a_refusal_is_a_state_with_the_time_to_try_again() {
     let room = room();
