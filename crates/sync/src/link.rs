@@ -224,8 +224,9 @@ impl Link {
         self.state.lock().expect("not poisoned").rooms.get(room).is_some_and(|r| r.state == RoomState::Open && r.can_retire)
     }
 
-    /// A platform network change ends a transport backoff. Server refusals,
-    /// including the daily limit, keep their original deadlines.
+    /// The network changed, or the user acts and waits: an open connection is checked now, and one
+    /// waiting out a transport backoff connects at once. Server refusals, including the daily limit,
+    /// keep their original deadlines.
     pub(crate) fn network_back(&self) {
         self.run(|s, now, todo| {
             let mut retry = Vec::new();
@@ -268,6 +269,27 @@ impl Link {
                 s.connect(&server, &name, now, todo);
             }
         });
+    }
+
+    /// When a check the user waits for ([`Link::network_back`], [`Relay::probe`]) runs out. It is
+    /// timed wherever the device stands, also where keep-alives ride on the audio's wakes or rest.
+    pub fn urgent_at(&self) -> Option<i64> {
+        let s = self.state.lock().expect("not poisoned");
+        s.rooms.values().filter(|r| r.state == RoomState::Open).filter_map(|r| r.probe.as_ref().filter(|p| p.urgent).map(|p| p.due_us)).min()
+    }
+
+    /// Ends the connections whose urgent check ran out unanswered: they connect again at once.
+    pub fn check_urgent(&self) {
+        let mut expired = Vec::new();
+        self.run(|s, now, todo| {
+            for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us)) {
+                expired.push(r.socket);
+                todo.push(Do::Close(r.socket));
+            }
+        });
+        for id in expired {
+            self.ended(id, Ended::Dropped);
+        }
     }
 
     /// When an open connection has been quiet long enough for a keep-alive.

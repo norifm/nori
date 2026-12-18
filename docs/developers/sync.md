@@ -78,9 +78,13 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
 - A keep-alive goes out after 50 seconds of silence, or after 100 seconds with only outgoing
   traffic. If the socket has not answered within 12 seconds, the next keep-alive wake closes it
-  and starts normal recovery. An Android network change ends a transport backoff early and probes
-  apparently open sockets on active devices. It never overrides a server refusal.
-- A local profile edit, kept-copy change or unpair request probes the connection immediately.
+  and starts normal recovery. A network change (Android's callback, a browser's `online` event) ends
+  a transport backoff early and probes apparently open sockets on active devices. So does opening
+  the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
+  overrides a server refusal.
+- A local profile edit, kept-copy change, unpair request or a press for another device
+  (`Syncing::acted`) probes the connection immediately, and a press also ends a transport backoff.
+  The probe's deadline has a timer of its own, also on a phone whose keep-alives ride on the audio.
   Edits share a single probe. Its timeout starts at twice the connection setup time, then
   tracks four round trips, bounded between 750 ms and 6 seconds. If the probe expires,
   the first retry waits 25 to 125 ms. Further failures use the normal backoff.
@@ -429,15 +433,30 @@ then tells it, through `RemoteRoom`:
 | `ready` | A peer answered its challenge and can receive the current playback state |
 | `in_room(Entered)` | The device is in the group room, and the profile syncs |
 | `in_room(Renamed)` | The profile's sync identity changed, as when two profiles merge at a pairing |
-| `in_room(Left)` | The connection dropped, the profile stopped syncing, or the device left the group |
+| `in_room(Dropped)` | The connection dropped and is coming back by itself |
+| `in_room(Left)` | The profile stopped syncing, the device left or rekeyed the group, or a phone let go |
 | `heard` | A device with the same sync identity open said something |
-| `left` | That device's connection left the room |
+| `left` | That device's connection ended. It may be back in a moment |
+| `gone` | That device left the group |
 | `keyed` | `lan_secret` changed |
 | `clock_changed` | The first time reply arrived or a faster reply improved the estimate |
 
 Entered, the remote says who it is (`GroupSaid::Here`) and asks the others. Renamed, it says so again
 and keeps the devices it heard: they hear it once their own identity changed too. Left, every device
 heard there is gone. Keyed, the LAN door admits and announces by the new key.
+
+A reconnect takes a second or two, and happens on every network change and whenever the server
+restarts. The remote rides through it. After `in_room(Dropped)` or a device's `left`, the devices
+concerned stay listed as last heard for 10 seconds (`AWAY_US`), out of reach. A device controlled
+stays the one controlled, paused or playing. Each must say `Here` again to stay: back in the room,
+it has at least 3 seconds to. A device that said `Gone` or left the group goes at once.
+
+A command through the room has an answer (`Body::Ack`). Until it comes, the remote keeps the command
+and says it again when the device's `Here` gives it a route again. The device takes a command it
+already has only once (`Inner::taken`), so saying it twice is safe. A command for a device in reach
+is given up after 3 seconds, as its foresight is. One for a device away waits for it to be back or
+go, and shows as foreseen meanwhile. So a press on a connection that died silently arrives about a
+second later, and a press during a reconnect arrives after it.
 
 `remote_say` sends whether a remote is attached or not, so a stopped remote's `Gone` still goes. Each
 `Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may

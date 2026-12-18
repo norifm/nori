@@ -111,6 +111,15 @@ const SWITCH_WAIT_US: i64 = 20_000_000;
 /// carried it out: an older device never says, and one that could not hear it falls back to its state.
 const FORESEEN_US: i64 = 3_000_000;
 
+/// How long a device whose connection to the group's room ended, or every device when this one's did,
+/// stays listed as last heard, µs. A reconnect takes from under a second to a few (crates/sync's link
+/// tries once quickly, then waits 1 to 5 s): through it the device controlled stays the one controlled.
+const AWAY_US: i64 = 10_000_000;
+/// The least a device has to say it is here once this one is back in the room, µs.
+const BACK_US: i64 = 3_000_000;
+/// Commands kept to say again ([`Inner::unanswered`]).
+const UNANSWERED_KEPT: usize = 32;
+
 /// What the platform's player does for the remote control.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait RemotePlayer: Send + Sync {
@@ -1273,6 +1282,15 @@ struct Inner {
     /// The group id of each device heard in the group's room, by its remote's id: where to say what
     /// is for it.
     routes: HashMap<String, String>,
+    /// The devices of `group` out of reach for the moment, each with when it stops being listed, on
+    /// this device's clock ([`AWAY_US`]).
+    away: HashMap<String, i64>,
+    /// A task lets the devices away go as their time ends ([`Remote::end_away`]).
+    ending_away: bool,
+    /// This device's commands through the group's room that no answer came for yet. One is said again
+    /// when its device is heard in the room again, until its foresight would end: the device takes a
+    /// command it already has only once ([`Inner::taken`]).
+    unanswered: Vec<Unanswered>,
     /// The latest instance of each device's remote heard in the group's room.
     instances: HashMap<String, u64>,
     /// When each other member's state last changed here, on this device's clock.
@@ -1331,6 +1349,17 @@ struct Inner {
     jam_host: Option<String>,
     /// A device asked to open this profile, and what waits for it to be here.
     switching: Option<Switching>,
+}
+
+/// A command waiting for its answer.
+struct Unanswered {
+    /// The device it is for, by its remote's id.
+    to: String,
+    id: u64,
+    outgoing: Outgoing,
+    /// When it is given up with its device in reach, on this device's clock. A device away keeps it
+    /// until it is back or goes ([`Inner::away`]).
+    until: i64,
 }
 
 /// A device of the group asked to open this profile first ([`Remote::pick`], [`Remote::hand_over`]).
@@ -1519,6 +1548,70 @@ impl Inner {
     /// Where to reach device `id` through the sync server: its group id.
     fn route(&self, id: &str) -> Option<String> {
         self.routes.get(id).cloned()
+    }
+
+    /// Keeps the devices of `gone` listed as last heard until [`AWAY_US`] from `now`, unreachable.
+    fn set_away(&mut self, gone: impl IntoIterator<Item = String>, now: i64) {
+        for id in gone {
+            self.away.entry(id).or_insert(now + AWAY_US);
+        }
+        self.hold_foreseen();
+    }
+
+    /// Forgets device `id` for good, as when it said it is gone.
+    fn forget_far(&mut self, id: &str) {
+        self.group.retain(|m| m.id != id);
+        self.away.remove(id);
+        self.unanswered.retain(|u| u.to != id);
+    }
+
+    /// Keeps command `id` for device `to`, which goes by `link`, to say again if it goes through the
+    /// group's room, where no answer means it may never have arrived, or waits for a device away.
+    /// A door answers or fails by itself. Whether it was kept: the user waits for that connection.
+    fn keep_unanswered(&mut self, to: &str, id: u64, link: Option<&Link>, op: &Op, now: i64) -> bool {
+        let far = matches!(link, Some(Link::Group(_))) || link.is_none() && self.away.contains_key(to);
+        if far {
+            self.give_up(now);
+            if self.unanswered.len() == UNANSWERED_KEPT {
+                self.unanswered.remove(0);
+            }
+            let outgoing = Outgoing { to: Some(to.to_string()), body: Some(Body::Command { id, op: Box::new(op.clone()) }), ..Default::default() };
+            self.unanswered.push(Unanswered { to: to.to_string(), id, outgoing, until: now + FORESEEN_US });
+            self.hold_foreseen();
+        }
+        far
+    }
+
+    /// Drops the commands given up at `now`: unanswered in time by a device in reach.
+    fn give_up(&mut self, now: i64) {
+        let away = &self.away;
+        self.unanswered.retain(|u| u.until > now || away.contains_key(&u.to));
+    }
+
+    /// While the mirrored device is away, the commands waiting for it show as foreseen for as long as
+    /// it stays listed: what they come to is known once it is back, or gone.
+    fn hold_foreseen(&mut self) {
+        let Some(m) = self.active.mirror_mut() else { return };
+        let Some(listed) = self.away.get(&m.id).copied() else { return };
+        for f in m.foreseen.iter_mut().filter(|f| self.unanswered.iter().any(|u| u.id == f.id && u.to == m.id)) {
+            f.until = f.until.map(|until| until.max(listed));
+        }
+    }
+
+    /// The commands for device `id` still waiting for an answer at `now`, to say again now that it is
+    /// heard: each shows as foreseen until its answer has had the time to come.
+    fn again(&mut self, id: &str, now: i64) -> Vec<Outgoing> {
+        self.give_up(now);
+        let again: Vec<&mut Unanswered> = self.unanswered.iter_mut().filter(|u| u.to == id).collect();
+        if let Some(m) = self.active.mirror_mut().filter(|m| m.id == id) {
+            for f in m.foreseen.iter_mut().filter(|f| again.iter().any(|u| u.id == f.id)) {
+                f.until = f.until.map(|_| now + BACK_US);
+            }
+        }
+        again.into_iter().map(|u| {
+            u.until = now + BACK_US;
+            u.outgoing.clone()
+        }).collect()
     }
 
     /// How a send to device `id` goes: through its door when it is near, the group's room otherwise;
@@ -1818,7 +1911,13 @@ impl RemoteRoom for GroupRoom {
 
     fn left(&self, device: String) {
         if let Some(r) = self.0.upgrade() {
-            r.group_left(&device);
+            r.group_left(&device, false);
+        }
+    }
+
+    fn gone(&self, device: String) {
+        if let Some(r) = self.0.upgrade() {
+            r.group_left(&device, true);
         }
     }
 
@@ -4544,13 +4643,18 @@ impl Remote {
                 foreseen = true;
             }
             i.refused.remove(&device);
-            let Some(link) = i.link_to(&device) else { return };
-            link
+            let link = i.link_to(&device);
+            let far = i.keep_unanswered(&device, id, link.as_ref(), &sent, self.now());
+            (link, far)
         };
         if foreseen {
             self.end_foresight();
         }
-        self.out(Out::send(link, Outgoing { to: Some(device), body: Some(Body::Command { id, op: Box::new(sent) }), ..Default::default() }));
+        let (link, far) = link;
+        self.acted(far);
+        if let Some(link) = link {
+            self.out(Out::send(link, Outgoing { to: Some(device), body: Some(Body::Command { id, op: Box::new(sent) }), ..Default::default() }));
+        }
         self.shown.changed();
     }
 
@@ -4627,15 +4731,22 @@ impl Remote {
         }
         let id = self.next_id();
         let rev = self.client.core.session.playlist(|p| p.rev());
-        let link = {
-            let mut i = self.inner.lock();
-            let Some(link) = i.link_to(&from) else { return };
-            i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
-            link
-        };
         let sources = self.naming().into_iter().flat_map(|n| n.sources.into_iter().map(|(_, shared)| shared)).collect();
         let op = Op::Transfer { to: self.id.clone(), listen_handoff: true, sources };
-        self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(op) }), ..Default::default() }));
+        let (link, far) = {
+            let mut i = self.inner.lock();
+            let link = i.link_to(&from);
+            let far = i.keep_unanswered(&from, id, link.as_ref(), &op, self.now());
+            if link.is_none() && !far {
+                return;
+            }
+            i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
+            (link, far)
+        };
+        self.acted(far);
+        if let Some(link) = link {
+            self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(op) }), ..Default::default() }));
+        }
         self.keep_polling();
         let me = self.clone();
         self.spawn(async move {
@@ -4936,11 +5047,32 @@ impl Remote {
     /// there before are gone. In it, it says who it is, with a state just made, and asks the others.
     /// Out of it while the room stays open (its profile stopped syncing), it says it is gone.
     fn group_room(self: &Arc<Self>, now: InRoom) {
-        let open = now != InRoom::Left;
+        let open = !matches!(now, InRoom::Left | InRoom::Dropped);
         {
             let mut i = self.inner.lock();
+            let at = self.now();
+            match now {
+                InRoom::Renamed => {}
+                // The connection comes back by itself: the devices stay listed as last heard meanwhile.
+                InRoom::Dropped => {
+                    let all: Vec<String> = i.group.iter().map(|m| m.id.clone()).collect();
+                    i.set_away(all, at);
+                }
+                // Back in the room: the devices kept through the drop say they are here again, or go.
+                InRoom::Entered => {
+                    let i = &mut *i;
+                    i.away.retain(|_, until| *until > at);
+                    i.away.values_mut().for_each(|until| *until = (*until).max(at + BACK_US));
+                    i.group.retain(|m| i.away.contains_key(&m.id));
+                    i.hold_foreseen();
+                }
+                InRoom::Left => {
+                    i.group.clear();
+                    i.away.clear();
+                    i.unanswered.clear();
+                }
+            }
             if now != InRoom::Renamed {
-                i.group.clear();
                 i.routes.clear();
                 i.catalogs.disconnected();
                 i.file_routes.clear();
@@ -4955,10 +5087,61 @@ impl Remote {
         }
         match now {
             InRoom::Left => self.out(Out::Group { to: None, said: Box::new(GroupSaid::Gone { id: self.id.clone(), instance: self.instance }) }),
+            InRoom::Dropped => {}
             _ => self.say_here(None, true),
         }
+        self.end_away();
         self.follow_active();
         self.shown.changed();
+    }
+
+    /// The user pressed something for a device reached through the group's room (`far`) and waits: a
+    /// connection that died unseen is found out now, not at its next keep-alive.
+    fn acted(&self, far: bool) {
+        if let Some(group) = self.group.as_ref().filter(|_| far) {
+            group.acted();
+        }
+    }
+
+    /// Lets each device away go once its time ended without it being heard again, in a task that runs
+    /// while there are any.
+    fn end_away(self: &Arc<Self>) {
+        {
+            let mut i = self.inner.lock();
+            if i.ending_away || i.away.is_empty() {
+                return;
+            }
+            i.ending_away = true;
+        }
+        let me = self.clone();
+        self.spawn(async move {
+            loop {
+                let wait = {
+                    let mut i = me.inner.lock();
+                    let Some(until) = i.away.values().min().copied() else {
+                        i.ending_away = false;
+                        return;
+                    };
+                    Duration::from_micros((until - me.now()).max(0) as u64)
+                };
+                me.wait_timing(wait, |i| i.stopped).await;
+                let gone: Vec<String> = {
+                    let mut i = me.inner.lock();
+                    if i.stopped {
+                        i.ending_away = false;
+                        return;
+                    }
+                    let now = me.now();
+                    let gone: Vec<String> = i.away.iter().filter(|(_, until)| **until <= now).map(|(id, _)| id.clone()).collect();
+                    gone.iter().for_each(|id| i.forget_far(id));
+                    gone
+                };
+                if !gone.is_empty() {
+                    me.follow_active();
+                    me.shown.changed();
+                }
+            }
+        });
     }
 
     /// Device `device` (a group id) said `said` in the group's room.
@@ -4976,6 +5159,7 @@ impl Remote {
         let mut commands = Vec::new();
         let mut answer = false;
         let mut switched = None;
+        let mut again = Vec::new();
         {
             let mut i = self.inner.lock();
             match said {
@@ -4997,6 +5181,11 @@ impl Remote {
                     switched = i.switching.take_if(|s| s.id == member.id).filter(|s| received - s.at <= SWITCH_WAIT_US);
                     i.catalogs.announce(&device, catalogs);
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
+                    // Read while it still counts as away: what waited for it was kept for this.
+                    if new {
+                        again = i.again(&member.id, received).into_iter().map(|o| (device.clone(), o)).collect();
+                    }
+                    i.away.remove(&member.id);
                     let before = previous.and_then(|at| i.group.remove(at).state);
                     if before.as_ref() != member.state.as_ref() {
                         i.received.insert(member.id.clone(), received);
@@ -5015,7 +5204,7 @@ impl Remote {
                     if i.older(&id, instance) {
                         return;
                     }
-                    i.group.retain(|m| m.id != id);
+                    i.forget_far(&id);
                     if i.routes.get(&id) == Some(&device) {
                         i.catalogs.left(&device);
                         i.routes.remove(&id);
@@ -5034,6 +5223,9 @@ impl Remote {
         if answer {
             self.say_here(Some(device), false);
         }
+        for (device, outgoing) in again {
+            self.out(Out::send(Link::Group(device), outgoing));
+        }
         for (from, (id, op)) in commands {
             self.obey(Via::Group, from, id, op, received);
         }
@@ -5046,16 +5238,23 @@ impl Remote {
         }
     }
 
-    /// Device `device` (a group id) left the group's room.
-    fn group_left(self: &Arc<Self>, device: &str) {
+    /// Device `device` (a group id) left the group's room: `for_good` when it left the group, else
+    /// its connection ended and it stays listed as last heard for [`AWAY_US`], unreachable.
+    fn group_left(self: &Arc<Self>, device: &str, for_good: bool) {
         {
             let mut i = self.inner.lock();
             let gone: Vec<String> = i.routes.iter().filter(|(_, d)| *d == device).map(|(id, _)| id.clone()).collect();
-            i.group.retain(|m| !gone.contains(&m.id));
+            if for_good {
+                gone.iter().for_each(|id| i.forget_far(id));
+            } else {
+                let listed: Vec<String> = gone.iter().filter(|id| i.group.iter().any(|m| m.id == **id)).cloned().collect();
+                i.set_away(listed, self.now());
+            }
             i.file_routes.retain(|(id, _), _| !gone.contains(id));
             i.routes.retain(|_, d| d != device);
             i.catalogs.left(device);
         }
+        self.end_away();
         self.follow_active();
         self.shown.changed();
     }
@@ -5291,6 +5490,7 @@ fn timed(i: &mut Inner, from: &str, exchange: clock::Exchange) {
 /// Device `from` answered command `id`; a refusal ends its foresight, and the wait for the queue it was
 /// asked for.
 fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) {
+    i.unanswered.retain(|u| u.id != id || u.to != from);
     match refusal {
         Some(r) => {
             i.refused.insert(from.to_string(), r);

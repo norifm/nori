@@ -381,7 +381,7 @@ impl RemoteRoom for RoomLog {
         self.0.lock().unwrap().push("ready".into());
     }
     fn in_room(&self, now: InRoom) {
-        self.0.lock().unwrap().push(match now { InRoom::Entered => "in", InRoom::Renamed => "renamed", InRoom::Left => "out" }.into());
+        self.0.lock().unwrap().push(match now { InRoom::Entered => "in", InRoom::Renamed => "renamed", InRoom::Left => "out", InRoom::Dropped => "dropped" }.into());
     }
     fn keyed(&self) {}
     fn clock_changed(&self) {}
@@ -476,11 +476,15 @@ fn remote_control_leaves_the_room_with_its_connection_and_learns_the_clock_again
     assert_eq!(on_mac.take(), ["in"]);
     mac.net.drop_all();
     settle(&[&pixel, &mac]);
-    assert_eq!((on_mac.take(), mac.syncing.server_clock()), (vec!["left".to_string(), "out".to_string()], None));
+    // A connection that comes back by itself is told apart from a room left.
+    assert_eq!((on_mac.take(), mac.syncing.server_clock()), (vec!["left".to_string(), "dropped".to_string()], None));
     mac.tasks.pass(5 * S);
     settle(&[&pixel, &mac]);
     assert_eq!(on_mac.take(), ["in", "ready"]);
     assert!(mac.syncing.server_clock().is_some());
+    mac.set_sync(false);
+    settle(&[&pixel, &mac]);
+    assert_eq!(on_mac.take(), ["out"], "sync turned off leaves the room for good");
 }
 
 #[test]
@@ -981,6 +985,62 @@ fn a_change_of_network_shortens_transport_backoff_and_resyncs_once() {
         assert!(desk.syncing.devices()[0].online);
     }
     assert!(phone.told.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_phone_opened_again_checks_the_connection_it_held_in_the_background() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    phone.syncing.foreground(false);
+    phone.net.blackhole(true);
+    phone.tasks.pass(60 * S);
+    settle(&[&desk, &phone]);
+    assert_eq!((phone.net.pings.load(Ordering::Relaxed), phone.syncing.state()), (0, SyncState::Connected), "paused in a pocket, nothing is sent and nothing noticed");
+    let opened = phone.net.opened.load(Ordering::Relaxed);
+    phone.syncing.foreground(true);
+    phone.syncing.foreground(true);
+    assert_eq!(phone.net.pings.load(Ordering::Relaxed), 1, "opening the app checks the connection once, at once");
+    phone.tasks.pass(Duration::from_millis(750));
+    settle(&[&desk, &phone]);
+    phone.net.blackhole(false);
+    phone.tasks.pass(Duration::from_millis(125));
+    settle(&[&desk, &phone]);
+    assert_eq!((phone.net.opened.load(Ordering::Relaxed), phone.syncing.state()), (opened + 1, SyncState::Connected), "connected again within a second of opening");
+}
+
+#[test]
+fn acting_on_another_device_checks_a_silent_connection_wherever_the_phone_stands() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    // Playing with the screen off, keep-alives ride on the audio's wakes: none comes in this test.
+    phone.syncing.playing(true);
+    phone.syncing.foreground(false);
+    let opened = phone.net.opened.load(Ordering::Relaxed);
+    phone.net.blackhole(true);
+    phone.syncing.acted();
+    phone.syncing.acted();
+    assert_eq!(phone.net.pings.load(Ordering::Relaxed), 1);
+    phone.tasks.pass(Duration::from_millis(750));
+    settle(&[&desk, &phone]);
+    assert!(matches!(phone.syncing.state(), SyncState::Offline { .. }), "the check ran out on a timer of its own");
+    phone.net.blackhole(false);
+    phone.tasks.pass(Duration::from_millis(125));
+    settle(&[&desk, &phone]);
+    assert_eq!((phone.net.opened.load(Ordering::Relaxed), phone.syncing.state()), (opened + 1, SyncState::Connected));
+
+    // A connection waiting to try again does so at once.
+    phone.net.drop_all();
+    settle(&[&desk, &phone]);
+    assert!(matches!(phone.syncing.state(), SyncState::Offline { .. }));
+    phone.syncing.acted();
+    settle(&[&desk, &phone]);
+    assert_eq!(phone.syncing.state(), SyncState::Connected);
 }
 
 #[test]

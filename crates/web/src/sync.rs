@@ -156,6 +156,17 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
     let sockets = BrowserSockets::new();
     let syncing = Syncing::new(settings, Arc::new(sockets.clone()), Arc::new(Told { tell: OneThread(tell) }), Reach::Computer, Box::new(|| Arc::new(Local) as Arc<dyn Tasks>));
     *sockets.0.0.sync.borrow_mut() = Arc::downgrade(&syncing);
+    // A browser says when it has a network again. A socket that still looks open is checked then, not
+    // at its next keep-alive. The listener lives as long as the worker, as its one sync does.
+    let back = OneThread(Arc::downgrade(&syncing));
+    let online = Closure::<dyn FnMut()>::new(move || {
+        if let Some(s) = back.0.upgrade() {
+            s.network_back();
+        }
+    });
+    let scope: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+    let _ = scope.add_event_listener_with_callback("online", online.as_ref().unchecked_ref());
+    online.forget();
     syncing
 }
 

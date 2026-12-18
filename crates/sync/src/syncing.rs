@@ -61,8 +61,13 @@ pub trait RemoteRoom: Send + Sync {
     fn ready(&self, device: String);
     /// Device `device` (its group id) with the same synced profile open said `message`.
     fn heard(&self, device: String, message: serde_json::Value);
-    /// Device `device` left the room.
+    /// Device `device`'s connection to the room ended. It may be back in a moment: a reconnect takes
+    /// a second or two.
     fn left(&self, device: String);
+    /// Device `device` left the group itself: it is not coming back.
+    fn gone(&self, device: String) {
+        self.left(device);
+    }
     /// A device of the group opened another profile for remote control, or none: those with this
     /// profile and another open ([`Syncing::remote_elsewhere`]) may have changed.
     fn elsewhere(&self);
@@ -80,6 +85,9 @@ pub enum InRoom {
     Renamed,
     /// Out of it: what was heard there is gone.
     Left,
+    /// Its connection dropped and comes back by itself: the devices heard may be there again in a
+    /// moment, and [`InRoom::Entered`] follows when they can be.
+    Dropped,
 }
 
 /// The time requests a device sends when it enters its group room for remote control: the shortest
@@ -110,6 +118,7 @@ enum ToRemote {
     Changed,
     Heard { device: String, message: serde_json::Value },
     Left { device: String },
+    Gone { device: String },
     Elsewhere,
     Follow(String),
 }
@@ -601,7 +610,7 @@ impl Syncing {
         let r = inner.running.as_ref()?;
         let p = &inner.presence;
         let pings = p.pings() == Pings::Timer;
-        let link_due = |l: &Link| [l.due_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
+        let link_due = |l: &Link| [l.due_at(), l.urgent_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
         let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), p.let_go_at()].into_iter().flatten().min());
         let pair = r.pair.as_ref().map(|pair| {
             let next = match pair {
@@ -612,7 +621,7 @@ impl Syncing {
         });
         let jam = r.jam.as_ref().filter(|j| !j.resting).and_then(|j| {
             let ping = jam_pings(p, j).then(|| j.link.ping_at()).flatten();
-            [j.link.due_at(), ping, p.let_go_at()].into_iter().flatten().min()
+            [j.link.due_at(), j.link.urgent_at(), ping, p.let_go_at()].into_iter().flatten().min()
         });
         [session, pair, jam].into_iter().flatten().min()
     }
@@ -637,6 +646,7 @@ impl Syncing {
             let p = &inner.presence;
             for link in running.links() {
                 link.tick();
+                link.check_urgent();
             }
             for link in running.paired.iter().map(|p| &p.link).chain(running.pair.iter().filter_map(Pair::link)) {
                 if p.pings() == Pings::Timer {
@@ -721,7 +731,8 @@ impl Syncing {
                 RemoteHeard::Ready { device } => ToRemote::Ready(device),
                 RemoteHeard::Said { profile, device, message } if profile == *ours => ToRemote::Heard { device, message },
                 RemoteHeard::Said { .. } => continue,
-                RemoteHeard::Left { device } => ToRemote::Left { device },
+                RemoteHeard::Left { device, for_good: false } => ToRemote::Left { device },
+                RemoteHeard::Left { device, for_good: true } => ToRemote::Gone { device },
                 RemoteHeard::Opened => ToRemote::Elsewhere,
                 RemoteHeard::Follow { previous, local } if previous == *ours && !a.playing => ToRemote::Follow(local),
                 RemoteHeard::Follow { .. } => continue,
@@ -746,10 +757,19 @@ impl Syncing {
         let Some(a) = inner.remote.as_mut() else { return };
         let in_room = open.and_then(|p| Some((p.session.sync_id(&a.local)?.to_string(), p.session.room())));
         let lan_secret = paired.and_then(|p| Some(p.session.key().lan_secret(p.session.sync_id(&a.local)?)));
+        // The same room on a connection that is coming back: a rekeyed group, a phone letting go and a
+        // refusal are not.
+        let returning = |was: &(String, RoomName)| {
+            paired.is_some_and(|p| {
+                let retried = matches!(p.link.room(&was.1), Some(RoomState::Opening | RoomState::Waiting { refused: None, .. }));
+                !p.resting && retried && p.session.room() == was.1 && p.session.sync_id(&a.local) == Some(was.0.as_str())
+            })
+        };
         let now = match (&a.in_room, &in_room) {
             (None, Some(_)) => Some(InRoom::Entered),
             (Some((_, was)), Some((_, room))) if was != room => Some(InRoom::Entered),
             (Some((was, _)), Some((id, _))) if was != id => Some(InRoom::Renamed),
+            (Some(was), None) if returning(was) => Some(InRoom::Dropped),
             (Some(_), None) => Some(InRoom::Left),
             _ => None,
         };
@@ -758,7 +778,7 @@ impl Syncing {
                 (0..TIME_ASKS).for_each(|_| p.link.ask_time(&p.session.room()));
             }
             tells.push(Tell::Remote(a.room.clone(), ToRemote::InRoom(now)));
-            a.left_as = if now == InRoom::Left { a.in_room.take().map(|(id, _)| id) } else { None };
+            a.left_as = if matches!(now, InRoom::Left | InRoom::Dropped) { a.in_room.take().map(|(id, _)| id) } else { None };
             a.in_room = in_room;
         }
         if lan_secret != a.lan_secret {
@@ -1139,11 +1159,15 @@ impl Syncing {
         });
     }
 
-    /// nori is on screen, or no longer.
+    /// nori is on screen, or no longer. Coming on screen, a connection held meanwhile is checked at
+    /// once: a phone's dies unseen in a pocket, and the first press must not be the one to find out.
     pub fn foreground(&self, on: bool) {
         self.with(|s, inner, now| {
-            inner.presence.foreground(on, now);
+            let came = inner.presence.foreground(on, now);
             s.come_back(inner, now);
+            if came {
+                inner.running.iter().flat_map(Running::links).for_each(Link::network_back);
+            }
         });
     }
 
@@ -1515,6 +1539,18 @@ impl Syncing {
 
 /// Remote control's side of the group room, for the core.
 impl Syncing {
+    /// The user acted on another device of the group and waits for it. The connection is checked now
+    /// rather than at its next keep-alive, and one waiting to connect again does so at once, so a press
+    /// never waits out a connection that died silently. It costs one keep-alive, and none while a check
+    /// is under way.
+    pub fn acted(&self) {
+        self.with(|_, inner, _| {
+            if let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting) {
+                p.link.network_back();
+            }
+        });
+    }
+
     /// Shows the jam this device hosts to people nearby, as hosted by `host` with invite `link`, or stops
     /// (None): announced while shown, wherever this device has a local network.
     pub fn jam_nearby(&self, shown: Option<(String, String)>) {
@@ -1797,6 +1833,7 @@ impl Syncing {
                 Tell::Remote(room, ToRemote::Changed) => room.changed(),
                 Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
+                Tell::Remote(room, ToRemote::Gone { device }) => room.gone(device),
                 Tell::Remote(room, ToRemote::Elsewhere) => room.elsewhere(),
                 Tell::Remote(room, ToRemote::Follow(local)) => room.follow_if_idle(local),
                 Tell::Jam(jam, heard) => jam.heard(heard),

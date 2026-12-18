@@ -186,8 +186,9 @@ pub enum RemoteHeard {
     Ready { device: String },
     /// Device `device` (its group id) said `message` for synced profile `profile`.
     Said { device: String, profile: String, message: Value },
-    /// Device `device` left the room.
-    Left { device: String },
+    /// Device `device` left the room; `for_good` when it left the group itself, and is not only a
+    /// connection that ended.
+    Left { device: String, for_good: bool },
     /// A device opened another profile for remote control, or none.
     Opened,
     /// The sender moved from our shared profile to another one we can open here.
@@ -641,7 +642,7 @@ impl Session {
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 self.save();
-                Outcome { remote: vec![RemoteHeard::Left { device: card.device }], ..Outcome::default() }
+                Outcome { remote: vec![RemoteHeard::Left { device: card.device, for_good: false }], ..Outcome::default() }
             }
             Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
             Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
@@ -814,7 +815,7 @@ impl Session {
                     self.kept.group.pins.remove(&card.device);
                     self.kept.group.seen.retain(|s| s.device != card.device);
                     self.save();
-                    out.remote.push(RemoteHeard::Left { device: card.device.clone() });
+                    out.remote.push(RemoteHeard::Left { device: card.device.clone(), for_good: true });
                     out.events.push(SyncEvent::DeviceLeft { name: card.name });
                     if self.keeps_copy() {
                         out.events.extend(self.put_copy(relay));

@@ -55,8 +55,11 @@ impl Presence {
         }
     }
 
-    pub(crate) fn foreground(&mut self, on: bool, now: i64) {
+    /// Whether nori came on screen just now.
+    pub(crate) fn foreground(&mut self, on: bool, now: i64) -> bool {
+        let came = on && !self.foreground;
         self.told(now, |p| p.foreground = on);
+        came
     }
 
     pub(crate) fn playing(&mut self, on: bool, now: i64) {

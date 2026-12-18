@@ -2341,16 +2341,26 @@ fn a_controller_returning_mid_song_shows_the_audible_position() {
     phone.remote.clone().serve(true);
     desk.remote.clone().discover_active(true);
     desk.until("the phone playing", |r| r.active());
+    let off = |m: nori_core::remote::Mirror| {
+        let now = relay.sim.now_us();
+        m.position_at(now) - heard_at(5_000, said, now)
+    };
+    let seq = |r: &Remote| r.devices().into_iter().find_map(|d| d.state).map(|s| s.seq);
     // The phone publishes on entering the room, before it knows the server's clock.
+    let before = seq(&desk.remote);
     phone.group.as_ref().unwrap().1.drop_all();
-    desk.until("the phone gone", |r| r.active().is_none().then_some(()));
-    desk.until("the phone back", |r| r.active());
+    relay.sim.settle();
+    let held = off(desk.remote.active().expect("the phone stays shown through its short drop"));
+    assert!(held.abs() <= 5, "the controller is {held} ms off while the phone reconnects");
+    desk.until("the phone back", |r| (seq(r) > before).then_some(()));
     relay.sim.pass(Duration::from_secs(45));
-    desk.group.as_ref().unwrap().1.drop_all();
-    desk.until("disconnected", |r| r.active().is_none().then_some(()));
-    let m = desk.until("following again", |r| r.active());
-    let now = relay.sim.now_us();
-    let off = m.position_at(now) - heard_at(5_000, said, now);
+    let (sync, net) = desk.group.as_ref().unwrap();
+    net.drop_all();
+    relay.sim.settle();
+    assert!(desk.remote.mirroring() && sync.state() != SyncState::Connected, "and through this device's own");
+    desk.until("connected again", |_| (sync.state() == SyncState::Connected).then_some(()));
+    relay.sim.settle();
+    let off = off(desk.remote.active().expect("following on"));
     assert!(off.abs() <= 5, "the controller is {off} ms off after reconnecting");
     relay.close();
 }
@@ -2483,10 +2493,10 @@ fn a_device_made_again_at_once_stays_listed() {
     relay.close();
 }
 
-/// A device whose connection to the sync server dropped leaves the lists, and is listed again once it
-/// is back.
+/// A device whose connection to the sync server dropped stays listed as last heard while it comes back,
+/// which takes a second or two. A drop that lasts hides it, and it is listed again once it is back.
 #[test]
-fn far_devices_are_hidden_while_their_connection_is_down() {
+fn far_devices_stay_listed_through_a_short_drop_and_are_hidden_by_one_that_lasts() {
     let relay = Relay::new();
     let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
@@ -2495,14 +2505,28 @@ fn far_devices_are_hidden_while_their_connection_is_down() {
     let phone_id = phone.remote.id();
     desk.remote.clone().watch(true);
     let listed = |r: &Remote| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state);
-    desk.until("the phone", listed);
+    let first = desk.until("the phone", listed);
 
-    desk.group.as_ref().unwrap().1.drop_all();
-    desk.until("the phone hidden", |r| r.devices().is_empty().then_some(()));
-    desk.until("the phone again", listed);
-    phone.group.as_ref().unwrap().1.drop_all();
-    desk.until("the phone hidden while its connection is down", |r| r.devices().is_empty().then_some(()));
-    desk.until("and again once it is back", listed);
+    for dropped in [&desk, &phone] {
+        let (sync, net) = dropped.group.as_ref().unwrap();
+        net.drop_all();
+        relay.sim.settle();
+        assert_ne!(sync.state(), SyncState::Connected);
+        assert!(listed(&desk.remote).is_some(), "listed as last heard while a connection comes back");
+        desk.until("connected again", |_| (sync.state() == SyncState::Connected).then_some(()));
+        // Listed, and in reach again: what is said to it arrives.
+        desk.remote.clone().send(phone_id.clone(), Op::Pause);
+        assert_eq!(phone.told(), Op::Pause);
+        assert!(listed(&desk.remote).is_some());
+    }
+    assert!(listed(&desk.remote).unwrap().seq > first.seq, "the phone said its state again once it was back");
+
+    let (_, net) = desk.group.as_ref().unwrap();
+    net.blackhole(true);
+    net.drop_all();
+    desk.until("the phone hidden while this device stays out of reach", |r| r.devices().is_empty().then_some(()));
+    net.blackhole(false);
+    desk.until("and listed again once it is back", listed);
     relay.close();
 }
 
@@ -2528,6 +2552,93 @@ fn a_mirrored_device_that_leaves_the_lists_is_no_longer_mirrored() {
         desk.until(&format!("the phone no longer mirrored once it {how}"), |r| r.active().is_none().then_some(()));
         relay.close();
     }
+}
+
+/// A reconnect takes a second or two. The device this one controls stays picked through it, paused or
+/// playing, and a press made meanwhile arrives once the room is back.
+#[test]
+fn a_short_drop_keeps_the_picked_device_and_delivers_a_press_made_meanwhile() {
+    for how in ["drops here", "drops there"] {
+        let relay = Relay::new();
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        desk.queued(&["s1", "s2"]);
+        desk.remote.clone().serve(true);
+        let desk_id = desk.remote.id();
+        phone.remote.clone().watch(true);
+        phone.until("the paused desk", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        phone.until("the desk mirrored", |r| r.active());
+
+        let dropped = if how == "drops here" { &phone } else { &desk };
+        dropped.group.as_ref().unwrap().1.drop_all();
+        relay.sim.settle();
+        assert!(phone.remote.mirroring(), "the paused desk is still shown while the connection {how}");
+        phone.remote.clone().send(desk_id.clone(), Op::Play);
+        assert_eq!(desk.told(), Op::Play, "the press arrives once the connection that {how} is back");
+        assert!(phone.remote.mirroring(), "and the desk is still the one controlled");
+        relay.close();
+    }
+}
+
+/// A connection that died without a word (a phone leaving Wi-Fi, a laptop waking up) still looks open.
+/// A press finds that out at once instead of at the next keep-alive, and arrives over the new
+/// connection, once; what it was foreseen to do shows the whole time.
+#[test]
+fn a_press_on_a_silently_dead_connection_arrives_once_it_is_found_out() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    let desk_id = desk.remote.id();
+    phone.remote.clone().watch(true);
+    phone.until("the desk playing", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+    phone.remote.clone().pick(Some(desk_id.clone()));
+    assert!(phone.until("the desk mirrored", |r| r.active()).playing);
+    relay.sim.settle();
+
+    let (sync, net) = phone.group.as_ref().unwrap();
+    let (opened, pings) = (net.opened.load(Ordering::Relaxed), net.pings.load(Ordering::Relaxed));
+    net.blackhole(true);
+    let pressed = relay.sim.now_us();
+    phone.remote.clone().send(desk_id.clone(), Op::Pause);
+    relay.sim.settle();
+    assert_eq!(net.pings.load(Ordering::Relaxed), pings + 1, "the press checks the connection");
+    assert!(desk.ops.try_recv().is_err(), "nothing arrives over the dead connection");
+    relay.sim.pass(Duration::from_millis(750));
+    assert_ne!(sync.state(), SyncState::Connected, "found out");
+    assert!(!phone.remote.active().expect("the desk stays the one controlled").playing, "and shown paused, as pressed");
+    net.blackhole(false);
+    assert_eq!(desk.told(), Op::Pause);
+    let took_ms = (relay.sim.now_us() - pressed) / 1000;
+    assert!(took_ms < 1_500, "the press took {took_ms} ms to arrive");
+    assert_eq!(net.opened.load(Ordering::Relaxed), opened + 1);
+    desk.remote.clone().played(Playing { playing: false, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(desk.ops.try_recv().is_err(), "carried out once");
+    assert!(!phone.remote.active().expect("still mirrored").playing);
+    relay.close();
+}
+
+/// A drop that lasts is told: the device controlled leaves the lists and the controls come back here.
+#[test]
+fn a_drop_that_lasts_ends_the_mirror() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.queued(&["s1", "s2"]);
+    desk.remote.clone().serve(true);
+    let desk_id = desk.remote.id();
+    phone.remote.clone().watch(true);
+    phone.until("the paused desk", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+    phone.remote.clone().pick(Some(desk_id.clone()));
+    phone.until("the desk mirrored", |r| r.active());
+
+    relay.offline(&[&phone, &desk]);
+    phone.until("the desk gone", |r| r.active().is_none().then_some(()));
+    assert!(phone.remote.devices().is_empty(), "a device out of reach is not listed");
+    relay.close();
 }
 
 #[derive(Clone, Copy, Debug)]
