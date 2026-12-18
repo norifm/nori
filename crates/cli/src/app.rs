@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
-use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, ScopeSummary, SongsView, SortedList};
+use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, PlaylistSongOrder, ProfileRules, ScopeSummary, SongsView, SortedList};
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
@@ -559,8 +559,10 @@ pub enum Page {
     DownloadedPlaylist { id: String, source: Option<String>, mixed: bool, detail: Load<Box<PlaylistDetail>>, sel: Sel },
     /// `about`: its about part once read, and whether its biography shows whole.
     Artist { id: String, source: Option<String>, known: Option<Box<nori_core::Artist>>, detail: Load<Box<ArtistDetail>>, about: Option<Box<ArtistAbout>>, whole: bool, sel: Sel },
-    /// A playlist where it is kept; `editable` once its page says the profile may change it.
-    Playlist { id: String, at: PlaylistAt, known: Option<Box<nori_core::Playlist>>, detail: Load<Box<PlaylistDetail>>, editable: bool, sel: Sel, filter: Filter },
+    /// A playlist where it is kept; `editable` once its page says the profile may change it. `order`: how
+    /// its songs show and play, the one kept for it; `places`: its own rows in that order, once read
+    /// (`browse::playlist_songs_in_order`), kept here so a long playlist is not sorted on each frame.
+    Playlist { id: String, at: PlaylistAt, known: Option<Box<nori_core::Playlist>>, detail: Load<Box<PlaylistDetail>>, editable: bool, sel: Sel, filter: Filter, order: PlaylistSongOrder, places: Vec<u32> },
     /// One of the core's mixes, or the favorites.
     Mix { id: String, detail: Load<Box<MixSheet>>, sel: Sel },
     /// A genre's page, by its name: its songs and what its lists hold, then the Library's Albums, Artists or
@@ -624,7 +626,7 @@ impl Page {
             Page::DownloadedArtist { detail, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, None).len() }),
             Page::DownloadedPlaylist { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
             Page::Artist { detail, about, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, about.as_deref()).len() }),
-            Page::Playlist { detail, filter, .. } => detail.ready().map_or(0, |d| filter.songs(&d.songs).len()),
+            Page::Playlist { detail, filter, places, .. } => detail.ready().map_or(0, |d| filter.songs_in(&d.songs, places).len()),
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
             Page::Genre { songs, .. } | Page::Decade { songs, .. } => match self.scoped() {
                 Some((scoped, view)) => scoped.lists.lines(view, &scoped.find).len(),
@@ -708,6 +710,18 @@ impl Page {
     pub fn decade(start: u32, prefs: &HashMap<String, String>) -> Page {
         let scoped = Box::new(Scoped::saved(nori_core::browse::decade_scope(start), prefs));
         Page::Decade { start, songs: Load::Loading, scoped, sel: Sel::default() }
+    }
+
+    /// Playlist `p`'s page, to read, in the order it was left in.
+    pub fn playlist(p: nori_core::Playlist, sel: Sel, prefs: &HashMap<String, String>) -> Page {
+        let order = nori_core::browse::playlist_song_order_saved(prefs.clone(), p.clone());
+        Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(&p), known: Some(Box::new(p)), detail: Load::Loading, editable: false, sel, filter: Filter::default(), order, places: Vec::new() }
+    }
+
+    /// A playlist page's songs as shown: in its order, for Play and Shuffle and a tapped row to play.
+    pub fn playlist_shown(&self) -> Option<Vec<Song>> {
+        let Page::Playlist { detail: Load::Ready(d), places, .. } = self else { return None };
+        Some(places.iter().map(|&i| d.songs[i as usize].clone()).collect())
     }
 }
 
@@ -1062,6 +1076,12 @@ impl Filter {
     pub fn songs(&self, songs: &[Song]) -> Vec<usize> {
         let find = nori_core::pages::Find::new(&self.text);
         (0..songs.len()).filter(|&i| find.keeps_song(&songs[i])).collect()
+    }
+
+    /// The places in `songs` it keeps, in the order `places` shows them (a playlist's).
+    pub fn songs_in(&self, songs: &[Song], places: &[u32]) -> Vec<usize> {
+        let find = nori_core::pages::Find::new(&self.text);
+        places.iter().map(|&i| i as usize).filter(|&i| find.keeps_song(&songs[i])).collect()
     }
 
 }
@@ -3227,7 +3247,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn open_playlist(&mut self, p: &nori_core::Playlist) {
-        self.open_page(Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(p), known: Some(Box::new(p.clone())), detail: Load::Loading, editable: false, sel: Sel::default(), filter: Filter::default() });
+        self.open_page(Page::playlist(p.clone(), Sel::default(), &self.prefs.list_prefs));
     }
 
     /// Opens the page of entry `item` (an album, artist or playlist), which shows what the entry knew until it
@@ -3237,7 +3257,7 @@ impl App {
         match item {
             Item::Album(a) => self.open_page(Page::Album { id: a.id.clone(), source: a.source.clone(), known: Some(Box::new(a)), detail: Load::Loading, sel }),
             Item::Artist(a) => self.open_page(Page::Artist { id: a.id.clone(), source: a.source.clone(), known: Some(Box::new(a)), detail: Load::Loading, about: None, whole: false, sel }),
-            Item::Playlist(p) => self.open_page(Page::Playlist { id: p.id.clone(), at: nori_core::sources::playlist_at(&p), known: Some(Box::new(p)), detail: Load::Loading, editable: false, sel, filter: Filter::default() }),
+            Item::Playlist(p) => self.open_page(Page::playlist(p, sel, &self.prefs.list_prefs)),
             _ => {}
         }
     }
@@ -3949,7 +3969,10 @@ impl App {
                             }
                             *detail = Load::Ready(d);
                         }
-                        (Page::Playlist { detail, editable, .. }, Ok(Data::Playlist(d, may))) => (*detail, *editable) = (Load::Ready(d), may),
+                        (Page::Playlist { detail, editable, order, places, .. }, Ok(Data::Playlist(d, may))) => {
+                            *places = nori_core::browse::playlist_songs_in_order(&d.songs, *order).places;
+                            (*detail, *editable) = (Load::Ready(d), may);
+                        }
                         (Page::DownloadedPlaylist { detail, .. }, Ok(Data::Playlist(d, _))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Ok(Data::Mix(d))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Err(e)) => *detail = Load::Failed(e),
@@ -5949,7 +5972,11 @@ impl App {
         }
         if let Some(p) = self.page() {
             return match p {
-                Page::Playlist { sel, filter, .. } => p.songs().and_then(|s| filter.songs(s).get(sel.at).map(|&i| Item::Song(s.to_vec(), i))),
+                // The songs as shown, from the row: the menu's edits find its own row through `places`.
+                Page::Playlist { sel, filter, places, detail, .. } => {
+                    let own = *filter.songs_in(&detail.ready()?.songs, places).get(sel.at)?;
+                    Some(Item::Song(p.playlist_shown()?, places.iter().position(|&i| i as usize == own)?))
+                }
                 // The row of the Library's list it shows, as the Library's.
                 Page::Genre { .. } | Page::Decade { .. } if p.scoped().is_some() => {
                     let (scoped, view) = p.scoped()?;
@@ -6177,11 +6204,34 @@ impl App {
         }
     }
 
+    /// Change the order of the playlist page shown, as the Library's lists change theirs: Sort steps to the
+    /// next order it offers, Reverse sort turns the one shown around. The row selected stays selected, and
+    /// the order is kept for that playlist.
+    fn sort_playlist(&mut self, action: Action) {
+        use nori_core::browse::{playlist_song_order_kept, playlist_song_order_picked, playlist_songs_in_order};
+        let Some(Page::Playlist { detail: Load::Ready(d), order, places, filter, sel, .. }) = self.pages.last_mut() else { return self.dirty = false };
+        let sorts = playlist_songs_in_order(&d.songs, *order).sorts;
+        // A song or two in their own order offer no order to change to.
+        let Some(&first) = sorts.first() else { return self.dirty = false };
+        let picked = match action {
+            Action::ReverseSort => order.sort,
+            _ => sorts.iter().position(|&s| s == order.sort).map_or(first, |i| sorts[(i + 1) % sorts.len()]),
+        };
+        let selected = filter.songs_in(&d.songs, places).get(sel.at).copied();
+        *order = playlist_song_order_picked(*order, picked);
+        *places = playlist_songs_in_order(&d.songs, *order).places;
+        sel.at = selected.and_then(|own| filter.songs_in(&d.songs, places).iter().position(|&i| i == own)).unwrap_or(0);
+        self.cmds.push(Cmd::Keep(playlist_song_order_kept(d.playlist.clone(), *order)));
+    }
+
     /// Change the open section's order, or that of the Library's list a genre's or a decade's page shows (the
     /// Library's, one for both), and keep it for next time.
     fn sort_list(&mut self, action: Action) {
         if self.full {
             return self.dirty = false;
+        }
+        if matches!(self.page(), Some(Page::Playlist { .. })) {
+            return self.sort_playlist(action);
         }
         let view = match self.page() {
             None => self.view,
@@ -6666,9 +6716,9 @@ impl App {
                 Some(Page::Import { .. }) if !shuffle => self.import_create(),
                 Some(Page::Import { .. }) => self.dirty = false,
                 Some(p) => {
-                    if let Some(songs) = p.songs() {
+                    if let Some(songs) = p.playlist_shown().or_else(|| p.songs().map(<[Song]>::to_vec)) {
                         let from = self.origin_here();
-                        self.cmds.push(Cmd::Play { songs: songs.to_vec(), start: 0, shuffle, from });
+                        self.cmds.push(Cmd::Play { songs, start: 0, shuffle, from });
                     }
                 }
                 None => {}

@@ -241,7 +241,7 @@ fn song(id: &str, title: &str, secs: u32) -> Song {
 
 /// Opens playlist `id`'s page, as its address would.
 fn open_playlist(a: &mut App, id: &str) {
-    a.open_page(crate::app::Page::Playlist { id: id.into(), at: nori_core::sources::PlaylistAt::Source { source: None }, editable: false, known: None, detail: crate::app::Load::Loading, sel: Default::default(), filter: Default::default() });
+    a.open_page(crate::app::Page::Playlist { id: id.into(), at: nori_core::sources::PlaylistAt::Source { source: None }, editable: false, known: None, detail: crate::app::Load::Loading, sel: Default::default(), filter: Default::default(), order: nori_core::browse::PlaylistSongOrder::OWN, places: Vec::new() });
 }
 
 fn album(id: &str, name: &str) -> Album {
@@ -1767,6 +1767,71 @@ fn a_playlist_filling_in_grows_in_place() {
     a.handle(page(&["One", "Two"], false));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");
+}
+
+/// A playlist sorted by title shows and plays in that order, keeps it for that playlist, and a row's menu
+/// still names the row the playlist holds: only Remove, as Move up and down act on its own order.
+#[test]
+fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
+    use crate::menu::{MenuAct, MenuLine};
+    use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
+    use nori_core::menus::PlaylistEdit;
+    let pl = nori_core::Playlist { id: "own-1".into(), name: "Rain".into(), ..Default::default() };
+    let mut a = app();
+    a.open_playlist(&pl);
+    let songs = vec![song("c", "Cherry", 100), song("a", "Apple", 300), song("b", "Banana", 200)];
+    let detail = nori_core::PlaylistDetail::new(pl.clone(), songs.clone());
+    a.handle(Msg::Data(Req::Playlist("own-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true))));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Sort by  Custom order ↑") && s.find("Cherry") < s.find("Apple"), "untouched, its own order: {s}");
+    // Cherry stays selected while the order changes under it.
+    key(&mut a, KeyCode::Char('S'));
+    let title = PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false };
+    assert_eq!(a.cmds.last(), Some(&Cmd::Keep(nori_core::browse::playlist_song_order_kept(pl.clone(), title))));
+    let s = draw(&mut a, 120, 30);
+    dump("terminal-after", &s);
+    assert!(s.contains("Sort by  Title ↑") && s.find("Apple") < s.find("Banana") && s.find("Banana") < s.find("Cherry"), "{s}");
+    assert!(matches!(a.selected(), Some(Item::Song(v, 2)) if v == [songs[1].clone(), songs[2].clone(), songs[0].clone()]), "Cherry, third as shown");
+    // Banana: shown second, third in the playlist.
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Char('m'));
+    let Some(Overlay::Menu { lines, .. }) = &a.overlay else { panic!("no menu") };
+    assert!(!lines.iter().any(|l| matches!(l, MenuLine::Act(MenuAct::Edit(PlaylistEdit::MoveUp | PlaylistEdit::MoveDown)))), "{lines:?}");
+    let remove = lines.iter().position(|l| *l == MenuLine::Act(MenuAct::Edit(PlaylistEdit::Remove))).expect("Remove offered");
+    if let Some(Overlay::Menu { sel, .. }) = &mut a.overlay {
+        sel.at = remove;
+    }
+    key(&mut a, KeyCode::Enter);
+    let ids = vec!["c".to_string(), "a".into(), "b".into()];
+    let change = nori_host::session::PlaylistChange::Edit { songs: ids, index: 2, edit: PlaylistEdit::Remove };
+    assert!(a.cmds.contains(&Cmd::EditPlaylist { playlist: pl.clone(), change, said: crate::text::removed_from("Rain") }), "{:?}", a.cmds);
+    // A row plays the songs as shown from it, and Play all from the first shown.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    let shown: Vec<&str> = vec!["a", "b", "c"];
+    assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 1, from: Some(_), .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
+    key(&mut a, KeyCode::Char('x'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, start: 0, .. }) if songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>() == shown), "{:?}", a.cmds);
+    // V turns it around; reopened, the playlist shows the order kept for it.
+    key(&mut a, KeyCode::Char('V'));
+    assert!(draw(&mut a, 120, 30).contains("Sort by  Title ↓"));
+    let Some(Cmd::Keep(kept)) = a.cmds.last().cloned() else { panic!("{:?}", a.cmds) };
+    a.prefs.list_prefs.insert(kept.key, kept.value);
+    let reopened = crate::app::Page::playlist(pl.clone(), Default::default(), &a.prefs.list_prefs);
+    assert!(matches!(reopened, crate::app::Page::Playlist { order, .. } if order == PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: true }));
+}
+
+/// A playlist of one song offers no order to change to: S leaves it as it is.
+#[test]
+fn a_playlist_of_one_song_has_no_order_to_pick() {
+    let pl = nori_core::Playlist { id: "own-1".into(), name: "Rain".into(), ..Default::default() };
+    let mut a = app();
+    a.open_playlist(&pl);
+    let detail = nori_core::PlaylistDetail::new(pl.clone(), vec![song("a", "Apple", 300)]);
+    a.handle(Msg::Data(Req::Playlist("own-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(detail), true))));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('S'));
+    assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Keep(_))), "{:?}", a.cmds);
 }
 
 /// The account's own playlist: a row's menu moves it or takes it out, the page's renames it; another

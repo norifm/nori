@@ -491,14 +491,15 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         return h::FILTERING;
     }
     if let Some(p) = app.page() {
-        let offered = matches!(p, Page::Playlist { detail: Load::Ready(d), filter, .. } if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()));
+        if let Page::Playlist { detail: Load::Ready(d), filter, .. } = p {
+            return if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()) { h::FILTERED_PLAYLIST } else { h::PLAYLIST };
+        }
         // A genre's or a decade's page showing one of the Library's lists: its keys, as the Library's.
         return match p.scoped().map(|(_, view)| view) {
             Some(View::Albums) if app.library.album_order.sort != AlbumSort::Random => h::SCOPE_ALBUMS,
             Some(View::Albums) => h::SCOPE_SORTED,
             Some(View::Artists) => h::SCOPE_ARTISTS,
             Some(_) => h::SCOPE_SONGS,
-            None if offered => h::FILTERED_PAGE,
             None => h::PAGE,
         };
     }
@@ -1428,6 +1429,17 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             f.render_widget(Paragraph::new(line), bar);
         }
     }
+    // A playlist's order, under its actions as the Library's lists show theirs: S and V change it.
+    if let Page::Playlist { detail: Load::Ready(_), order, .. } = p {
+        use nori_core::browse::{playlist_song_sort_direction, sort_way, SortDirection};
+        let arrow = match sort_way(playlist_song_sort_direction(order.sort), order.reversed) {
+            SortDirection::Ascending => " ↑",
+            SortDirection::Descending => " ↓",
+            SortDirection::Shuffled => "",
+        };
+        let sort = format!("{}  {}{arrow} ", crate::text::sort_by(), crate::text::playlist_song_sort(order.sort));
+        put(f, Paragraph::new(spread(Vec::new(), Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 3));
+    }
     let mut body = below(area, 4);
     if let Page::Artist { about: Some(a), whole, detail: Load::Ready(_), .. } = p {
         body = about(f, body, a, *whole, hits, t);
@@ -1441,14 +1453,15 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 song_line(&songs[i], &marks, if n > 0 { n } else { i + 1 }, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), false)
             });
         }
-        Page::Playlist { detail: Load::Ready(d), sel, filter, .. } => {
+        Page::Playlist { detail: Load::Ready(d), sel, filter, places, .. } => {
             let songs = &d.songs;
             let mut body = body;
             if filter.shown() {
                 filter_line(f, row_of(body, 0), filter, t);
                 body = below(body, 2);
             }
-            let kept = filter.songs(songs);
+            // Each row keeps its number in the playlist's own order, whichever order shows it.
+            let kept = filter.songs_in(songs, places);
             if kept.is_empty() && !songs.is_empty() {
                 return empty(f, body, t, tr("Nothing matches"));
             }
