@@ -181,7 +181,7 @@ fn the_page_draws_the_cores_layout_and_a_kind_picked_whole() {
     let ui = &r.ui;
     show(&r, answered("alpha", None));
     r.settle();
-    assert_eq!(ui.get_search_chips().iter().map(|c| c.to_string()).collect::<Vec<_>>(), ["All", "Songs", "Albums", "Artists"], "the kinds found, in their order");
+    assert_eq!(ui.get_search_chips().iter().map(|c| c.to_string()).collect::<Vec<_>>(), ["All", "Songs  8", "Albums  2", "Artists  1"], "tabs count the complete answer, including the top result");
     assert_eq!((ui.get_search_chip(), ui.get_search_picked()), (0, -1));
     assert!(ui.get_search_has_top());
     assert_eq!((ui.get_search_top().title.to_string(), ui.get_search_top_kind().to_string()), ("Alpha Waves".to_string(), "ARTIST".to_string()));
@@ -213,13 +213,16 @@ fn search_library_keeps_cloud_results_but_blocks_their_actions() {
     let record = actions.clone();
     r.ui.on_search_top_open(move || record.borrow_mut().push("top"));
     let record = actions.clone();
+    r.ui.on_search_top_play(move || record.borrow_mut().push("play"));
+    let record = actions.clone();
     r.ui.on_song(move |_, _, _, _| record.borrow_mut().push("song"));
     let click = |x, y| super::tests::press(r.ui.window(), x, y, slint::platform::PointerEventButton::Left);
     show(&r, session.view());
     r.shot("desktop-mixed");
     click(230.0, 240.0);
+    click(372.0, 375.0); // Play on the featured result is separate from opening it.
     click(630.0, 215.0);
-    assert_eq!(*actions.borrow(), ["top", "song"]);
+    assert_eq!(*actions.borrow(), ["top", "play", "song"]);
     assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&r.ui, "ToggleLine").next().is_none());
     actions.borrow_mut().clear();
     session.library_only = true;
@@ -227,6 +230,7 @@ fn search_library_keeps_cloud_results_but_blocks_their_actions() {
     r.shot("desktop-library");
     assert_eq!(r.ui.get_search_songs().row_count(), 4);
     click(230.0, 240.0);
+    click(372.0, 375.0); // Play on the featured result is separate from opening it.
     click(630.0, 215.0);
     assert!(actions.borrow().is_empty());
     click(630.0, 271.0);

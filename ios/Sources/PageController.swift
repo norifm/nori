@@ -591,7 +591,8 @@ class PageController: TablePage {
         case "artistRow":
             let id = s.raw["artistId"] as? String ?? ""
             return id.isEmpty ? nil : { push(PageController(kind: NORI_PAGE_ARTIST, arg: id, title: words)) }
-        case "release", "mixes", "feed":
+        case "mixes": return nil
+        case "release", "feed":
             return { push(PageController(title: words, sections: [Section(key: s.key, grid: true, items: s.items)])) }
         case "albums" where kind == NORI_PAGE_GENRE, "artists" where kind == NORI_PAGE_GENRE:
             return { push(PageController(title: words, sections: [Section(key: s.key, grid: true, items: s.items)])) }
@@ -624,7 +625,7 @@ class PageController: TablePage {
         switch r.layout {
         case .list: return UITableView.automaticDimension
         case .shelf: return ShelfCell.height(r.section.items, side: shelfSide(r.section)) + Space.tight
-        case .grid: return PairCell.height(in: tableView.bounds.width, mixes: r.section.items.first?.kind == "mix")
+        case .grid: return PairCell.height(in: tableView.bounds.width)
         }
     }
 

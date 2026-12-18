@@ -3,11 +3,7 @@
   // then what it shows. While it reads, its sketch stands in (bare lines for a page of words).
   // If the read failed, it says why. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
-  // (the core's `LibrarySection`), as Android's: the page is the Library, and under its title a row of the
-  // places it keeps, then a chip per section, All first, the chosen one lit. The section shows the same room
-  // under the chips as there is between the two rows. `inner`: a Library list shown on another page (a
-  // genre's): no title or room of its own; over it a row of that page's `lead` (its views) and the list's own
-  // controls at the end, as the Library's title and its controls.
+  // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -29,6 +25,18 @@
   /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
   const headBelow = $derived(!!section && !ui.wide);
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
+  let strip = $state<HTMLDivElement>();
+  $effect(() => {
+    if (!strip || !section || !chips.length) return;
+    // Keep a restored selection visible without scrolling the page underneath the header.
+    const active = strip.querySelector('[aria-selected="true"]');
+    if (!active) return;
+    const box = active.getBoundingClientRect();
+    const row = strip.getBoundingClientRect();
+    const gutter = parseFloat(getComputedStyle(strip).paddingInlineStart);
+    if (box.left < row.left + gutter) strip.scrollLeft += box.left - row.left - gutter;
+    else if (box.right > row.right - gutter) strip.scrollLeft += box.right - row.right + gutter;
+  });
 </script>
 
 {#if inner}
@@ -55,6 +63,13 @@
           {@render head?.()}
         </div>
       {/if}
+      {#if section && !ui.wide && places.length}
+        <div class="places">
+          {#each places as p (p)}
+            <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+          {/each}
+        </div>
+      {/if}
       {#if !ui.wide && hostConfig.navidromeUi}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
       {/if}
@@ -62,12 +77,7 @@
   {/if}
   {#if section && sections.length}
     <div class="library-rows">
-      {#if !ui.wide && places.length}
-        <div class="places">
-          {#each places as p (p)}<a class="chip edged place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
-        </div>
-      {/if}
-      <div class="chips library-chips" role="tablist" aria-label={W.library}>
+      <div bind:this={strip} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
       </div>
     </div>
@@ -87,6 +97,22 @@
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {
     padding: var(--top-h) var(--gutter) calc(var(--bar-h) + var(--gap-section));
+  }
+  .page:has(:global(.illustrated)) .back,
+  .page:has(:global(.illustrated)) .navi-btn {
+    background: var(--glass);
+    border: var(--hairline) solid var(--outline);
+    -webkit-backdrop-filter: var(--frost);
+    backdrop-filter: var(--frost);
+    width: 38px;
+    height: 38px;
+  }
+  .page:has(:global(.illustrated)) .back {
+    margin-bottom: 12px;
+  }
+  .back, .mobile-bar {
+    position: relative;
+    z-index: 1;
   }
   .back {
     margin: 0 0 2px -12px;
@@ -122,11 +148,24 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+  .head-end:empty {
+    display: none;
+  }
+  .head-end:has(:global(#continue)) {
+    order: 2;
+    width: 100%;
+    min-width: 0;
+  }
+  @media (min-width: 860px) {
+    .head-end:has(:global(#continue)) {
+      width: min(54%, 540px);
+    }
+  }
   h1 {
     font-size: 34px;
     line-height: 42px;
   }
-  /* The Library's two rows, the same room between them as under them, over the section. */
+  /* Leave room for the section controls under the tabs. */
   .library-rows {
     --rows-gap: 12px;
     display: flex;
@@ -180,6 +219,10 @@
   @media (max-width: 719px) {
     .page {
       padding-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
+    }
+    .places {
+      margin-inline-start: auto;
+      gap: 0;
     }
     h1 {
       font-size: 31px;

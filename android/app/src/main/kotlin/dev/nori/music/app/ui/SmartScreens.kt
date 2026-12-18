@@ -48,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -138,46 +140,52 @@ private fun MixArt(card: MixCard, size: androidx.compose.ui.unit.Dp) {
 private val MIX_COVERS_FADE = FadeTimes(inMs = stage.fadeMs.toFloat(), outMs = stage.fadeMs.toFloat(), under = true)
 
 private val MIX_CARD_WIDTH = 142.dp
-private val ART_FADE = androidx.compose.ui.graphics.Brush.verticalGradient(0.45f to androidx.compose.ui.graphics.Color.Black, 1f to androidx.compose.ui.graphics.Color.Transparent)
-private val MIX_CARD_HEIGHT = 166.dp
+private val MIX_FADE = Brush.verticalGradient(
+    0.52f to Color.Black, 0.65f to Color.Black.copy(alpha = 0.84f),
+    0.87f to Color.Black.copy(alpha = 0.16f), 1f to Color.Transparent,
+)
 
-/**
- * A mix on Home: a portrait card on the season's paper dyed with the mix's colour, its art a square on
- * top running into that paper, and its name low on the paper, over the end of the fade, in the card's
- * own ink. [fill]: as wide as the cell it is in, the same proportions.
- */
+/** Favorites keeps its seal even when the first cover is blank. */
 @Composable
-internal fun MixCardView(card: MixCard, papers: Papers, modifier: Modifier = Modifier, fill: Boolean = false, onClick: () -> Unit) {
-    if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { MixCardBody(card, papers, maxWidth, Modifier, onClick) }
-    else MixCardBody(card, papers, MIX_CARD_WIDTH, modifier, onClick)
-}
-
-@Composable
-private fun MixCardBody(card: MixCard, papers: Papers, width: androidx.compose.ui.unit.Dp, modifier: Modifier, onClick: () -> Unit) {
+private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) {
+    val width = MIX_CARD_WIDTH
+    val papers = LocalPapers.current
+    val seal = card.favourites
+    val tint = if (seal) null else rememberCoverPalette(card.covers.firstOrNull())
     val dyed = remember(card.id, papers) {
         cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
     }
-    // The page of the mix opened from this card wears its first cover's colours (HeroPage), so the card
-    // fades into the same ones when they are known; until then, the mix's own dyed paper.
-    val tint = rememberCoverPalette(card.covers.firstOrNull())
-    val page = tint?.background ?: androidx.compose.ui.graphics.Color(dyed.page.toInt())
-    val ink = tint?.let { androidx.compose.ui.graphics.Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: androidx.compose.ui.graphics.Color(dyed.ink.toInt())
+    val page = if (seal) Color(0xfffaf3e6) else tint?.background ?: Color(dyed.page.toInt())
+    val ink = if (seal) Color(0xff52281d) else tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
-    Box(modifier.size(width, width * (MIX_CARD_HEIGHT / MIX_CARD_WIDTH)).clip(TileShape).background(page).combinedClickable(onClick = onClick, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) })) {
-        // The art is rubbed out into the card's paper rather than painted over with it: a painted edge
-        // let the covers show through as a light line wherever it fell between pixels (an overscroll stretch).
+    val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }
+    val press = remember { MutableInteractionSource() }
+    val down by press.collectIsPressedAsState()
+    Box(
+        modifier.size(width, width + 30.dp).remoteRing(TileShape).clip(TileShape).background(page)
+            .secondaryClick(menu).combinedClickable(interactionSource = press, indication = null, onClick = onClick, onLongClick = menu),
+    ) {
+        // Fade the artwork itself. Painting over it leaves hairlines when the shelf stretches.
         Box(
             Modifier.size(width)
                 .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                .drawWithContent { drawContent(); drawRect(ART_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) }
-                .background(seed),
-        ) { MixCovers(card.covers, width) }
+                .drawWithContent { drawContent(); drawRect(MIX_FADE, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) }
+                .background(if (seal) page else seed),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = Color(0xffbd3b24))
+                card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.size(width * 0.32f), tint = Color.White)
+                else -> MixCovers(card.covers, width)
+            }
+        }
         Text(
-            card.title, Modifier.align(Alignment.BottomStart).padding(start = 13.dp, end = 13.dp, bottom = 12.dp),
-            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)),
+            card.title, Modifier.align(Alignment.BottomStart).padding(start = Space.row, end = Space.row, bottom = Space.row),
+            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)),
             color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
+        if (down) Box(Modifier.fillMaxSize().background(page.copy(alpha = 0.18f)))
     }
 }
 
@@ -186,9 +194,8 @@ private fun MixCardBody(card: MixCard, papers: Papers, width: androidx.compose.u
 fun MixTiles(vm: MixesViewModel = viewModel()) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val papers = LocalPapers.current
     LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(cards.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(cards, key = { it.id }) { c -> MixCardView(c, papers, itemMotion()) { nav.mix(c.id) } }
+        items(cards, key = { it.id }) { c -> MixCardView(c, itemMotion()) { nav.mix(c.id) } }
     }
 }
 

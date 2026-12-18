@@ -97,6 +97,7 @@
     <string name="retry">Ponów</string>
     <string name="automatic">Automatycznie</string>
     <string name="chosen">Wybrane</string>
+    <string name="show_current_song">Pokaż bieżący utwór</string>
     <string name="now_playing_bar">Pasek odtwarzania</string>
     <string name="not_in_library_yet">Jeszcze nie w bibliotece</string>
     <string name="nothing_matches">Brak wyników</string>

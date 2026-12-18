@@ -87,9 +87,9 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         }
         val graphic = p.eqMode == EqMode.GRAPHIC
         // Two equalizers, each with its own settings: the one picked here is the one that plays.
-        Row(Modifier.padding(horizontal = Space.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(say.eqGraphic, graphic) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
-            Chip(say.eqParametric, !graphic) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
+        SectionStrip(listOf(say.eqGraphic, say.eqParametric), if (graphic) 0 else 1, Modifier.padding(vertical = 3.dp)) {
+            val mode = if (it == 0) EqMode.GRAPHIC else EqMode.PARAMETRIC
+            if (mode != p.eqMode) vm.setEqMode(mode)
         }
         // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
         // move, the limiter says it is on, and nothing whatsoever happens to the sound.

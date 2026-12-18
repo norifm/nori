@@ -372,7 +372,7 @@ button.group-row:active:enabled {
   line-height: 17px;
 }
 
-/* A choice: the one chosen raised on the surface with a hairline edge and in ink, the others quiet words. */
+/* Underline single choices. Independent toggles keep their filled state. */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -387,9 +387,25 @@ button.group-row:active:enabled {
   flex: none;
 }
 
-.chip.on {
-  background: var(--surface);
+.chip.on:is([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts]) {
+  position: relative;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.chip.on:is([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts])::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  inset-inline: 14px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.chip.on:where(:not([role="tab"], [role="radio"], .chips-line > button, [data-share-lasts])) {
   border-color: var(--hair);
+  background: var(--surface);
   color: var(--ink);
 }
 
@@ -760,11 +776,34 @@ dialog.card .end {
 
 /* The one outline: the page blurred inside it, a hairline round it, no shadow. Without a blur the page
    is thicker, not absent. */
+:root {
+  --feedback: 160ms var(--move-ease, ease-out);
+  --frost: blur(24px);
+}
+
+@media (max-width: 719px) {
+  :root {
+    --frost: blur(24px) contrast(.74) brightness(1.19) saturate(1.2);
+  }
+  :root.dark {
+    --frost: blur(24px) brightness(.68) saturate(1.2);
+  }
+  .soft-edge::after {
+    content: "";
+    position: absolute;
+    inset: 45% 0 0;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    mask-image: linear-gradient(transparent, black 72%);
+  }
+}
+
 .chrome {
   background: var(--glass);
   border: var(--hairline) solid var(--chrome);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: var(--frost);
+  backdrop-filter: var(--frost);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {

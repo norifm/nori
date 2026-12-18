@@ -217,8 +217,8 @@ final class PlayerCard: UIViewController {
         (melt.layer as? CAGradientLayer)?.locations = look.stops.map { NSNumber(value: Double($0)) }
         songTitle.textColor = look.ink
         songTitle.fadeColor = look.page
-        artist.textColor = look.ink.withAlphaComponent(0.6)
-        album.textColor = look.ink.withAlphaComponent(0.45)
+        artist.textColor = look.ink.withAlphaComponent(0.8)
+        album.textColor = look.quiet
         for l in [elapsed, remaining, mixing] { l.textColor = look.quiet }
         seek.minimumTrackTintColor = look.ink
         seek.paint(look)

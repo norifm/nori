@@ -20,6 +20,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,7 +102,13 @@ private fun Inset(content: @Composable () -> Unit) {
  * Navigation as the screens see it; they never touch the NavController. Going anywhere puts the player
  * away first, the way an artist tapped on Apple's player drops it and opens the artist underneath.
  */
-class Nav(private val c: NavHostController, private val sheet: PlayerSheet, private val pages: Pages) {
+class Nav(
+    private val c: NavHostController, private val sheet: PlayerSheet, private val pages: Pages,
+    section: MutableState<dev.nori.music.ffi.settings.LibrarySection?>,
+) {
+    // Switching tabs pops the detail pages. Keep the library's own choices with the tab controller.
+    var libraryTab by section
+
     fun go(route: String) { if (sheet.isOpen) sheet.close(); c.navigate(route) }
 
     /**
@@ -171,7 +178,7 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     }
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
-    /** The bigger view of a home row: a [HomeRow] name, `feed-<place>-<kind>` or the mixes. */
+    /** The bigger view of a home row: a [HomeRow] name or `feed-<place>-<kind>`. */
     var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
         private set
     fun homeRow(key: String, filtered: dev.nori.music.ffi.model.FeedShelf? = null) {
@@ -200,12 +207,10 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun pluginBrowser() = go("plugin-browser")
     fun pluginRepos() = go("plugin-repos")
     fun homeRows() = go("home-rows")
-    /** A section the Library page has a chip for is chosen there; the others are pages of their own. */
+    /** A section the Library page has a tab for is chosen there; the others are pages of their own. */
     fun librarySection(s: dev.nori.music.ffi.settings.LibrarySection) {
-        if (s.onLibraryPage()) { libraryAsked = s; tab("library") } else go("library/${s.name}")
+        if (s.onLibraryPage()) { libraryTab = s; tab("library") } else go("library/${s.name}")
     }
-    /** The section [librarySection] asked the Library page for, until it arrives there. */
-    var libraryAsked: dev.nori.music.ffi.settings.LibrarySection? = null
     fun autoEq() = go("autoeq")
     fun back() { if (sheet.isOpen) sheet.close() else pages.back() }
     /**
@@ -392,7 +397,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 if (open) keyboard?.hide()
             }
         }
-        val nav = remember(controller) { Nav(controller, sheet, pages) }
+        val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
+        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab) }
         // A jam just joined opens on it: the player, turned to the queue with the jam over it.
         if (guest) {
             var arrived by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -652,7 +658,15 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
                 PageStack(controller, pages, home) {
                     page("home") { HomeScreen(actions, settings) }
-                    page("home/{row}") { HomeRowScreen(it.arguments!!.getString("row")!!, actions) }
+                    page("home/{row}") { entry ->
+                        val row = entry.arguments!!.getString("row")!!
+                        // Older saved stacks can contain the retired mixes grid. It has no HomeRow enum.
+                        if (row == "mixes") {
+                            if (controller.currentBackStackEntryAsState().value == entry) {
+                                LaunchedEffect(entry) { controller.popBackStack() }
+                            }
+                        } else HomeRowScreen(row, actions)
+                    }
                     page("search") { SearchScreen(actions) }
                     page("library") { LibraryScreen(actions) }
                     page("settings") { SettingsScreen(settings) }

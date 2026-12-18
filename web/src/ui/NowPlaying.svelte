@@ -10,7 +10,7 @@
   import { goItem, itemHref, type ItemPage } from "../state/route.svelte";
   import { looks, RECOLOR_MS, worn } from "../state/theme.svelte";
   import { beside, pointer, ui, type Pane } from "../state/ui.svelte";
-  import { remote } from "../state/remote.svelte";
+  import { motion, still } from "./motion";
   import { W } from "../words";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
@@ -69,7 +69,6 @@
     canvas.height = w.height;
     canvas.getContext("2d")?.putImageData(w, 0, 0);
   }
-  const still = () => document.documentElement.classList.contains("still");
 </script>
 
 <div class="full tinted recolors" class:wide={ui.wide} class:paned={!!pane} class:queued={pane === "queue"} role="dialog" aria-modal="true" aria-label={s.title} id="full" style={look?.vars ?? worn.vars}>
@@ -102,7 +101,14 @@
   {:else}
     <section class="main">
       {#if !pane}
-        <div class="art" class:held={!player.playing}><Cover src={s.cover} radius="var(--r-card)" /><Sleeve song={s.key} /></div>
+        <div class="art-space">
+          <div class="art">
+            {#key cover}
+              <div class="sleeve soft-edge" transition:fade={{ duration: still() ? 0 : motion.moveMs }}><Cover src={cover} radius="0" /></div>
+            {/key}
+            <Sleeve song={s.key} />
+          </div>
+        </div>
       {:else}
         <!-- The queue shows the song playing as its own first row, and the song's name stays under it, as on
              Android; another pane keeps the song at its head. -->
@@ -118,25 +124,23 @@
         <div class="names">
           <span class="name clip">{s.title}</span>
           {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
+          {#if s.albumId}<a class="album clip" href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else if s.album}<span class="album clip">{s.album}</span>{/if}
         </div>
         {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
         <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
       <Seek />
+      <div class="pane-tabs">
+        <button class="glyph quiet" class:on={pane === "lyrics"} aria-pressed={pane === "lyrics"} aria-label={W.lyrics} title={W.lyrics} data-pane="lyrics" onclick={() => ui.show("lyrics")}><Icon name="quote-message" /></button>
+        <Controls big ends={false} />
+        <button class="glyph quiet" class:on={pane === "queue"} aria-pressed={pane === "queue"} aria-label={W.queue} title={W.queue} data-pane="queue" onclick={() => ui.show("queue")}><Icon name="playlist" /></button>
+      </div>
       <div class="badges">
         {#if !n?.asks}<OutputButton named />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
         {#if n?.jam}<span class="badge">{W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
-      <Controls big />
-      <nav class="pane-tabs">
-        {#each [["lyrics", "quote-message", W.lyrics], ["devices", "computer", W.devices], ["queue", "playlist", W.queue]] as [p, icon, label] (p)}
-          {#if p !== "devices" || remote.devices.on}
-            <button class="glyph quiet" class:on={pane === p} aria-pressed={pane === p} aria-label={label} title={label} data-pane={p} onclick={() => (ui.pane = ui.pane === p ? null : (p as Pane))}><Icon name={icon} /></button>
-          {/if}
-        {/each}
-      </nav>
     </section>
   {/if}
 </div>
@@ -166,15 +170,17 @@
   }
   .close {
     position: absolute;
-    top: 8px;
-    left: 8px;
+    top: calc(8px + env(safe-area-inset-top));
+    left: 12px;
     z-index: 1;
     display: grid;
     place-items: center;
     width: 36px;
     height: 36px;
     border-radius: 50%;
-    background: color-mix(in srgb, var(--page) 60%, transparent);
+    background: var(--glass);
+    -webkit-backdrop-filter: var(--frost);
+    backdrop-filter: var(--frost);
     border: 1px solid var(--outline);
     color: var(--ink);
   }
@@ -245,11 +251,12 @@
   .line {
     font-size: 15px;
     line-height: 21px;
-    color: color-mix(in srgb, var(--ink) 60%, transparent);
+    color: color-mix(in srgb, var(--ink) 80%, transparent);
   }
   .album {
-    color: color-mix(in srgb, var(--ink) 45%, transparent);
+    color: var(--ink2);
   }
+  .names a:hover,
   .line a:hover {
     color: var(--ink);
   }
@@ -310,6 +317,8 @@
     top: var(--toolbar-y);
     left: 16px;
     background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     border: none;
   }
   .wide .close:hover {
@@ -349,7 +358,7 @@
   .full:not(.wide) {
     display: flex;
     justify-content: center;
-    padding: 56px var(--gutter) calc(16px + env(safe-area-inset-bottom));
+    padding: 0 var(--gutter) max(20px, env(safe-area-inset-bottom));
   }
   .main {
     position: relative;
@@ -360,14 +369,47 @@
     gap: 14px;
     min-height: 0;
   }
-  .main .art {
-    width: 100%;
-    max-width: min(420px, 52vh);
-    margin: auto auto 8px;
-    transition: transform 500ms cubic-bezier(0.3, 1.35, 0.6, 1);
+  /* Leave the controls their natural height, even on a short phone. */
+  .art-space {
+    flex: 1;
+    min-height: 0;
+    container-type: size;
+    display: grid;
+    place-items: center;
   }
-  .main .art.held {
-    transform: scale(0.9);
+  .main .art {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .sleeve {
+    position: absolute;
+    inset: 0;
+  }
+  .sleeve :global(.cover) {
+    height: 100%;
+  }
+  .main .art :global([data-sleeve]) {
+    border-radius: 0;
+  }
+  .paned .main {
+    padding-top: calc(52px + env(safe-area-inset-top));
+  }
+  @media (max-width: 529px), (min-height: 541px) {
+    .art-space {
+      align-self: center;
+      width: 100vw;
+      max-height: 100vw;
+      margin-bottom: -48px;
+      mask-image: linear-gradient(black 62%, transparent);
+    }
+    .main:has(.art-space) {
+      justify-content: space-between;
+    }
+    .phone-title {
+      position: relative;
+    }
   }
   .small-head {
     display: flex;
@@ -406,13 +448,17 @@
     flex-direction: column;
   }
   .name {
-    font: 700 24px/1.25 var(--display);
+    font: 700 clamp(24px, 6.7vw, 29px)/1.25 var(--display);
     letter-spacing: -0.3px;
   }
   .artist {
     font-size: 17px;
     font-weight: 500;
-    color: color-mix(in srgb, var(--ink) 60%, transparent);
+    color: color-mix(in srgb, var(--ink) 80%, transparent);
+  }
+  .names .album {
+    font-size: 15px;
+    line-height: 21px;
   }
   .phone-title :global(.seal) {
     color: var(--ink);
@@ -430,20 +476,106 @@
     justify-content: center;
     align-items: center;
     min-height: 32px;
-    margin: -6px 0 -4px;
+    margin-top: 2px;
   }
   .badges :global(.output.named) {
-    height: 32px;
+    height: 40px;
     font-size: 14px;
   }
   .badges :global(.output .icon) {
     width: 20px;
     height: 20px;
   }
+  .pane-tabs .on {
+    color: var(--accent);
+  }
+  @media (max-height: 680px) {
+    .main {
+      gap: 8px;
+    }
+  }
   .pane-tabs {
     display: flex;
-    justify-content: space-around;
-    margin-top: auto;
-    padding-top: 6px;
+    align-items: center;
+    justify-content: space-between;
+    margin: 8px -12px 0;
+  }
+  .pane-tabs :global(.controls) {
+    flex: 1;
+    max-width: 236px;
+    justify-content: space-evenly;
+    gap: 0;
+  }
+  .pane-tabs :global(.skip .icon) {
+    width: 38px;
+    height: 38px;
+  }
+  /* A landscape phone has room beside the transport for the artwork or a scrollable pane. */
+  @media (min-width: 530px) and (max-width: 719px) and (max-height: 540px) {
+    .full:not(.wide) {
+      padding-block: 10px max(10px, env(safe-area-inset-bottom));
+      overflow-y: auto;
+    }
+    .paned .main {
+      padding-top: 0;
+    }
+    .main {
+      max-width: none;
+      min-height: 290px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) max(252px, 46%);
+      grid-template-rows: auto auto auto auto auto;
+      column-gap: 20px;
+      align-items: center;
+    }
+    .art-space, .pane-phone {
+      grid-area: 1 / 1 / -1 / 2;
+      align-self: stretch;
+      margin: 42px 0 0;
+      padding: 0;
+    }
+    .main .art {
+      width: min(100%, 100cqh);
+      height: auto;
+      aspect-ratio: 1;
+      border-radius: var(--r-card);
+    }
+    .paned:not(.queued) .phone-title {
+      display: flex;
+    }
+    .small-head {
+      display: none;
+    }
+    .pane-tabs {
+      margin-block: 0;
+    }
+    .pane-tabs > .glyph {
+      width: 42px;
+      height: 42px;
+    }
+  }
+  /* A short desktop window keeps its volume slider and both panels within reach. */
+  @media (min-width: 720px) and (max-height: 570px) {
+    .left {
+      --column: clamp(248px, 36vw, 360px);
+      top: 0;
+      height: 100%;
+      padding-block: 12px;
+      transform: none;
+      overflow-y: auto;
+    }
+    .left > * {
+      flex: none;
+    }
+    .wide .art {
+      width: clamp(62px, 100vh - 274px, 100%);
+      margin: auto auto 12px;
+    }
+    .volume {
+      margin-bottom: auto;
+    }
+    .seek, .transport, .volume {
+      margin-top: 8px;
+    }
   }
 </style>

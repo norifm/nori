@@ -209,7 +209,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
             let value = q["value"] as? String ?? ""
             let label = labels[name] ?? name
             let words = NSMutableAttributedString(string: label + ": ", attributes: [.font: Fonts.font(12, .regular, .footnote), .foregroundColor: Theme.Card.secondary])
-            words.append(NSAttributedString(string: Say.choice(name, value), attributes: [.font: Fonts.font(12, .semibold, .footnote), .foregroundColor: on ? Theme.Card.label : Theme.Card.secondary]))
+            words.append(NSAttributedString(string: Say.choice(name, value), attributes: [.font: Fonts.font(12, .semibold, .footnote), .foregroundColor: on ? Theme.Card.accent : Theme.Card.secondary]))
             let button = UIButton(type: .custom)
             button.setAttributedTitle(words, for: .normal)
             button.accessibilityTraits = on ? [.button, .selected] : .button
@@ -561,7 +561,7 @@ final class QueueCell: UITableViewCell {
         cover.showSource(item.mark)
         title.text = item.title.isEmpty ? item.id : item.title
         detail.text = note ?? ([item.subtitle, item.by].filter { !$0.isEmpty }.joined(separator: " · "))
-        title.font = Fonts.font(16, playing ? .semibold : .regular)
+        title.font = Fonts.font(16, playing ? .semibold : .medium)
         title.textColor = playing ? Theme.Card.accent : Theme.Card.label.withAlphaComponent(played ? 0.45 : 1)
         selectedBackgroundView?.backgroundColor = Theme.Card.track
         detail.textColor = Theme.Card.secondary.withAlphaComponent(played ? 0.6 : 1)

@@ -91,6 +91,7 @@
     <string name="retry">重试</string>
     <string name="automatic">自动</string>
     <string name="chosen">已选</string>
+    <string name="show_current_song">显示当前歌曲</string>
     <string name="now_playing_bar">正在播放栏</string>
     <string name="not_in_library_yet">尚未在音乐库中</string>
     <string name="nothing_matches">无匹配结果</string>

@@ -1,11 +1,9 @@
 <script lang="ts">
   // The queue another device or app left on the server, offered at the top of Home as Android offers it:
-  // a card on the season's paper dyed with the song's cover, the song, where it stands, Resume and a close.
+  // the song, its queue position, Resume and a close.
   // The core keeps it while it stands; taken or closed, that queue is not offered again.
   import { ask } from "../rpc";
-  import { coverLook } from "../state/coverLook";
   import { player } from "../state/player.svelte";
-  import { looks, worn } from "../state/theme.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -13,7 +11,6 @@
 
   type Offer = { songs: Song[]; index: number; positionMs: number };
   let offer = $state.raw<Offer | null>(null);
-  let vars = $state("");
   // Asked each time Home is drawn, while nothing plays here: as the server last answered, so the card is
   // there with the page, then as it answers now.
   const shown = [player.playing, player.song?.key ?? null] as const;
@@ -28,13 +25,6 @@
     if (offer) void ask<boolean>("queue_offer_still", here, playing).then((s) => !s && (offer = null));
   });
   const song = $derived(offer?.songs[offer.index]);
-  $effect(() => {
-    void looks.rev;
-    const src = song?.cover;
-    let gone = false;
-    if (src) void coverLook(src).then((l) => !gone && (vars = l?.vars ?? ""));
-    return () => (gone = true);
-  });
 
   function done() {
     offer = null;
@@ -52,8 +42,8 @@
 {#if offer && song}
   {@const o = offer}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="continue tinted recolors" style={vars || worn.vars} onclick={() => void take(o)} id="continue">
-    <div class="art"><Cover src={song.cover} radius="0" /></div>
+  <div class="continue" onclick={() => void take(o)} id="continue">
+    <div class="art"><Cover src={song.cover} radius="0px" /></div>
     <div class="words">
       <span class="label">{W.continueLabel}</span>
       <span class="title">{song.title}</span>
@@ -76,27 +66,19 @@
   .continue {
     position: relative;
     display: flex;
-    height: 160px;
-    margin-top: 16px;
-    /* Three of the shelves' columns wide, on their grid. */
-    max-width: calc(3 * 176px + 2 * var(--grid-gap));
+    height: 122px;
+    background: var(--surface);
     border-radius: var(--r-tile);
     overflow: hidden;
-    background: var(--page);
+    width: 100%;
+    min-width: 0;
     color: var(--ink);
     cursor: pointer;
   }
-  /* The cover, going into the card over its right half. */
   .art {
-    position: relative;
-    width: 160px;
+    width: 122px;
     flex: none;
-  }
-  .art::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(to right, transparent 55%, var(--page));
+    mask-image: linear-gradient(to right, black 55%, transparent);
   }
   .art :global(.cover) {
     height: 100%;
@@ -106,9 +88,13 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 16px 16px 14px 6px;
+    padding: 9px 10px 0 6px;
   }
   .label {
+    padding-right: 32px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 11.5px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -116,12 +102,13 @@
     color: color-mix(in srgb, var(--ink) 65%, transparent);
   }
   .title {
+    padding-right: 16px;
     margin-top: 6px;
     font: 600 21px/24px var(--display);
     letter-spacing: -0.3px;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -137,10 +124,9 @@
     align-items: center;
     gap: 6px;
     height: 38px;
-    padding: 0 14px;
+    padding: 0 14px 0 0;
     border-radius: 999px;
-    background: var(--ink);
-    color: var(--page);
+    color: var(--ink);
     font-size: 14px;
     font-weight: 600;
   }
@@ -162,10 +148,24 @@
     width: 18px;
     height: 18px;
   }
-  /* The desktop's on a wide window: centered on the page, 22 px under its title. */
+  .resume:hover, .close:hover {
+    opacity: 0.8;
+  }
+  @media (max-width: 410px) {
+    .art {
+      width: min(112px, 35%);
+      align-self: stretch;
+    }
+    .title {
+      font-size: 19px;
+      line-height: 22px;
+      padding-right: 0;
+    }
+  }
+  /* Line up the offer with the heading and the first card on the shelf. */
   @media (min-width: 720px) {
     .continue {
-      margin: 6px auto 0;
+      margin: 6px 0 0;
     }
     .close {
       top: 2px;

@@ -405,6 +405,7 @@ export const W = localized({
   queue: "Queue",
   playingNext: "Playing next",
   history: "History",
+  showCurrentSong: t("Show current song"),
   queueFrom: (album: string) => tf("From %1$s", album),
   noLyrics: "No lyrics",
   lyricsFailed: "Couldn’t check lyrics. Reopen Lyrics to try again.",
