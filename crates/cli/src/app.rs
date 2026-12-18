@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
-use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, SortedList};
+use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, ScopeSummary, SongsView, SortedList};
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
@@ -562,10 +562,11 @@ pub enum Page {
     Playlist { id: String, at: PlaylistAt, known: Option<Box<nori_core::Playlist>>, detail: Load<Box<PlaylistDetail>>, editable: bool, sel: Sel, filter: Filter },
     /// One of the core's mixes, or the favorites.
     Mix { id: String, detail: Load<Box<MixSheet>>, sel: Sel },
-    /// A genre's songs, by its name.
-    Genre { name: String, songs: Load<Vec<Song>>, sel: Sel },
-    /// A decade's songs, by its first year.
-    Decade { start: u32, songs: Load<Vec<Song>>, sel: Sel },
+    /// A genre's page, by its name: its songs and what its lists hold, then the Library's Albums, Artists or
+    /// Songs list locked to it (`scoped`); its songs alone (`sel` theirs) without an index.
+    Genre { name: String, songs: Load<Box<ScopePage>>, scoped: Box<Scoped>, sel: Sel },
+    /// A decade's page, by its first year, as a genre's.
+    Decade { start: u32, songs: Load<Box<ScopePage>>, scoped: Box<Scoped>, sel: Sel },
     /// One level of the folder tree: subfolders first, then its songs.
     Folder { id: String, source: Option<String>, detail: Load<Box<nori_core::Directory>>, sel: Sel },
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
@@ -604,7 +605,13 @@ impl Page {
         })
     }
 
-    fn sel(&mut self) -> &mut Sel {
+    pub(crate) fn sel(&mut self) -> &mut Sel {
+        // A genre's or a decade's page: the selection of the list it shows.
+        if let Some(view) = self.songs_view().map(list_view) {
+            if let Page::Genre { scoped, .. } | Page::Decade { scoped, .. } = self {
+                return scoped.lists.sel_mut(view);
+            }
+        }
         match self {
             Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Folder { sel, .. } | Page::Row { sel, .. } | Page::Import { sel, .. } => sel,
         }
@@ -618,7 +625,10 @@ impl Page {
             Page::Artist { detail, about, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, about.as_deref()).len() }),
             Page::Playlist { detail, filter, .. } => detail.ready().map_or(0, |d| filter.songs(&d.songs).len()),
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
-            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map_or(0, Vec::len),
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => match self.scoped() {
+                Some((scoped, view)) => scoped.lists.lines(view, &scoped.find).len(),
+                None => songs.ready().map_or(0, |p| p.songs.len()),
+            },
             Page::Folder { detail, .. } => detail.ready().map_or(0, |d| d.folders.len() + d.songs.len()),
             Page::Row { items, .. } => items.len(),
             Page::Import { review, .. } => review.ready().map_or(0, |r| r.picks.len()),
@@ -632,10 +642,403 @@ impl Page {
             Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Mix { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
-            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(Vec::as_slice),
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(|g| g.songs.as_slice()),
             Page::Folder { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
             Page::Row { .. } | Page::Import { .. } => None,
+        }
+    }
+
+    /// The view a genre's or a decade's page shows once read (`browse::songs_view_shown`): the one its
+    /// pages were left in where it offers it, else its songs; None where it offers none, listing its songs
+    /// alone.
+    pub fn songs_view(&self) -> Option<SongsView> {
+        match self {
+            Page::Genre { songs, scoped, .. } | Page::Decade { songs, scoped, .. } => {
+                let summary = songs.ready()?.summary.as_ref()?;
+                (!nori_core::browse::songs_views(summary).is_empty()).then(|| nori_core::browse::songs_view_shown(scoped.view, summary))
+            }
+            _ => None,
+        }
+    }
+
+    /// The views a genre's or a decade's page offers once read, in their order; none without an index, or
+    /// with neither albums nor artists.
+    pub fn songs_views(&self) -> Vec<SongsView> {
+        match self {
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().and_then(|p| p.summary.as_ref()).map_or_else(Vec::new, nori_core::browse::songs_views),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A genre's or a decade's page showing one of the Library's lists, and which.
+    pub fn scoped(&self) -> Option<(&Scoped, View)> {
+        let view = list_view(self.songs_view()?);
+        match self {
+            Page::Genre { scoped, .. } | Page::Decade { scoped, .. } => Some((scoped, view)),
+            _ => None,
+        }
+    }
+
+    fn scoped_mut(&mut self) -> Option<(&mut Scoped, View)> {
+        let view = list_view(self.songs_view()?);
+        match self {
+            Page::Genre { scoped, .. } | Page::Decade { scoped, .. } => Some((scoped, view)),
+            _ => None,
+        }
+    }
+
+    /// The find typed into the list in front, where it has one: a playlist's, or the list a genre's or a
+    /// decade's page shows.
+    pub fn find(&self) -> Option<&Filter> {
+        match self {
+            Page::Playlist { filter, .. } => Some(filter),
+            _ => self.scoped().map(|(s, _)| &s.find),
+        }
+    }
+
+    /// A genre's page, to read, showing the list its pages were left in.
+    pub fn genre(name: String, prefs: &HashMap<String, String>) -> Page {
+        let scoped = Box::new(Scoped::saved(nori_core::browse::genre_scope(name.clone()), prefs));
+        Page::Genre { name, songs: Load::Loading, scoped, sel: Sel::default() }
+    }
+
+    /// A decade's page, from its first year, to read.
+    pub fn decade(start: u32, prefs: &HashMap<String, String>) -> Page {
+        let scoped = Box::new(Scoped::saved(nori_core::browse::decade_scope(start), prefs));
+        Page::Decade { start, songs: Load::Loading, scoped, sel: Sel::default() }
+    }
+}
+
+/// A genre's or a decade's page as read: its songs, for Play and all it lists without an index, and what
+/// its lists hold (`Core::scope_summary`; None without an index).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopePage {
+    pub songs: Vec<Song>,
+    pub summary: Option<ScopeSummary>,
+}
+
+/// The Library's list a genre's or a decade's page shows as `view`.
+pub fn list_view(view: SongsView) -> View {
+    match view {
+        SongsView::Albums => View::Albums,
+        SongsView::Artists => View::Artists,
+        SongsView::Songs => View::Songs,
+    }
+}
+
+/// What a genre's or a decade's page shows of the Library's lists: the one chosen (one choice for every such
+/// page, kept as it was left), its own Albums, Artists and Songs lists locked to its genre or years, and Find
+/// over the one shown.
+pub struct Scoped {
+    pub view: SongsView,
+    pub lists: Lists,
+    pub find: Filter,
+}
+
+impl Scoped {
+    /// Locked to `scope` (`browse::genre_scope`, `decade_scope`), on the view pages were left in, nothing read.
+    pub fn saved(scope: LibraryFilter, prefs: &HashMap<String, String>) -> Self {
+        Scoped { view: nori_core::browse::songs_view_saved(prefs.clone()), lists: Lists { scope: Some(scope), ..Lists::default() }, find: Filter::default() }
+    }
+}
+
+/// The Library's orders, shared by its lists and those of a genre's or a decade's page.
+pub struct Orders {
+    pub album: AlbumOrder,
+    pub song: String,
+}
+
+/// The Library's Albums, Artists and Songs lists, each what it has read and its pages, its selection, and
+/// Albums' and Songs' Favorites, Filter and the Filter's choices. The Library keeps one; a genre's or a
+/// decade's page another, locked to its genre or years (`scope`), whose reads ask the Library's with that
+/// locked in their filter (`Req::Scoped`). Both list in the Library's orders ([`Orders`]).
+pub struct Lists {
+    /// None for the Library's own.
+    pub scope: Option<LibraryFilter>,
+    pub albums: Load<Vec<Album>>,
+    /// The albums' pages, from an offset.
+    pub album_pages: Paged<u32>,
+    pub albums_sel: Sel,
+    /// Whether only the favorite albums are listed.
+    pub albums_favorites: bool,
+    pub albums_filter: LibraryFilter,
+    pub albums_facets: Option<LibraryFacets>,
+    /// In Artist order, where each artist's shelf starts (`browse::artist_rows`).
+    pub album_shelves: Vec<u32>,
+    pub artists: Load<Vec<Artist>>,
+    pub artists_sel: Sel,
+    pub songs: Load<Vec<Song>>,
+    pub song_pages: Paged<u32>,
+    pub songs_sel: Sel,
+    pub songs_favorites: bool,
+    pub songs_filter: LibraryFilter,
+    pub songs_facets: Option<LibraryFacets>,
+}
+
+impl Default for Lists {
+    fn default() -> Self {
+        Lists {
+            scope: None,
+            albums: Load::Idle,
+            album_pages: Paged::new(0),
+            albums_sel: Sel::default(),
+            albums_favorites: false,
+            albums_filter: LibraryFilter::default(),
+            albums_facets: None,
+            album_shelves: Vec::new(),
+            artists: Load::Idle,
+            artists_sel: Sel::default(),
+            songs: Load::Idle,
+            song_pages: Paged::new(0),
+            songs_sel: Sel::default(),
+            songs_favorites: false,
+            songs_filter: LibraryFilter::default(),
+            songs_facets: None,
+        }
+    }
+}
+
+/// What an answer to one of a [`Lists`]' reads did.
+enum Took {
+    /// Nothing: for an order or a filter left since, or a page already in.
+    Stale,
+    /// A page of list `View` came; the next to read follow.
+    Listed(View, Vec<Req>),
+    /// Kept: a failure, the Filter's choices.
+    Kept,
+}
+
+impl Lists {
+    /// `req` as these lists ask it: the Library's own, or locked to their page's scope.
+    fn req(&self, req: Req) -> Req {
+        match &self.scope {
+            Some(scope) => Req::Scoped(scope.clone(), Box::new(req)),
+            None => req,
+        }
+    }
+
+    /// Whether list `view` was asked for.
+    fn read(&self, view: View) -> bool {
+        match view {
+            View::Albums => !matches!(self.albums, Load::Idle),
+            View::Artists => !matches!(self.artists, Load::Idle),
+            View::Songs => !matches!(self.songs, Load::Idle),
+            _ => false,
+        }
+    }
+
+    /// Whether list `view` has something to show.
+    fn ready(&self, view: View) -> bool {
+        match view {
+            View::Albums => self.albums.ready().is_some(),
+            View::Artists => self.artists.ready().is_some(),
+            View::Songs => self.songs.ready().is_some(),
+            _ => false,
+        }
+    }
+
+    /// How many list `view` holds as read.
+    fn len(&self, view: View) -> usize {
+        match view {
+            View::Albums => self.albums.ready().map_or(0, Vec::len),
+            View::Artists => self.artists.ready().map_or(0, Vec::len),
+            View::Songs => self.songs.ready().map_or(0, Vec::len),
+            _ => 0,
+        }
+    }
+
+    pub fn sel(&self, view: View) -> Sel {
+        match view {
+            View::Albums => self.albums_sel,
+            View::Artists => self.artists_sel,
+            _ => self.songs_sel,
+        }
+    }
+
+    pub fn sel_mut(&mut self, view: View) -> &mut Sel {
+        match view {
+            View::Albums => &mut self.albums_sel,
+            View::Artists => &mut self.artists_sel,
+            _ => &mut self.songs_sel,
+        }
+    }
+
+    /// The lines of list `view` that `find` keeps: in Artist order the albums under a line for each artist.
+    pub fn lines(&self, view: View, find: &Filter) -> Vec<LibLine> {
+        let found = nori_core::pages::Find::new(&find.text);
+        let keeps = |k: usize| {
+            find.text.is_empty()
+                || match view {
+                    View::Albums => self.albums.ready().is_some_and(|v| found.keeps(&[&v[k].name, &v[k].artist])),
+                    View::Artists => self.artists.ready().is_some_and(|v| found.keeps(&[&v[k].name])),
+                    _ => self.songs.ready().is_some_and(|v| found.keeps_song(&v[k])),
+                }
+        };
+        let entries = self.len(view);
+        if view != View::Albums || self.album_shelves.is_empty() {
+            return (0..entries).filter(|&k| keeps(k)).map(LibLine::Entry).collect();
+        }
+        let mut out = Vec::new();
+        let starts: Vec<usize> = self.album_shelves.iter().map(|s| *s as usize).filter(|s| *s < entries).collect();
+        for (k, &start) in starts.iter().enumerate() {
+            let end = starts.get(k + 1).copied().unwrap_or(entries);
+            let kept: Vec<usize> = (start..end).filter(|&k| keeps(k)).collect();
+            if !kept.is_empty() {
+                out.push(LibLine::Shelf(start));
+                out.extend(kept.into_iter().map(LibLine::Entry));
+            }
+        }
+        out
+    }
+
+    /// What `line` of list `view` stands for: an entry, or an artist's shelf, which opens the artist.
+    fn item(&self, view: View, line: LibLine) -> Option<Item> {
+        match line {
+            LibLine::Shelf(start) => {
+                let a = self.albums.ready()?.get(start)?;
+                Some(Item::Artist(Artist { id: a.artist_id.clone()?, name: a.artist.clone(), source: a.source.clone(), ..Default::default() }))
+            }
+            LibLine::Entry(i) => match view {
+                View::Albums => self.albums.ready()?.get(i).cloned().map(Item::Album),
+                View::Artists => self.artists.ready()?.get(i).cloned().map(Item::Artist),
+                _ => self.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
+            },
+            LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) => None,
+        }
+    }
+
+    /// List `view` to be read again when next shown.
+    fn forget(&mut self, view: View) {
+        match view {
+            View::Albums => self.albums = Load::Idle,
+            View::Artists => self.artists = Load::Idle,
+            View::Songs => self.songs = Load::Idle,
+            _ => {}
+        }
+    }
+
+    /// List `view` to be read: what it shows stays until the first page replaces it.
+    fn loading(&mut self, view: View) {
+        match view {
+            View::Albums => self.albums.replace_list(),
+            View::Artists => self.artists.replace_list(),
+            View::Songs => self.songs.replace_list(),
+            _ => {}
+        }
+    }
+
+    /// List `view` to be read again from its top in a new order or filter.
+    fn reload(&mut self, view: View) {
+        self.loading(view);
+        *self.sel_mut(view) = Sel::default();
+    }
+
+    /// The reads of list `view` from its first page, in `orders` and its own Favorites and Filter.
+    fn reads(&mut self, view: View, orders: &Orders) -> Vec<Req> {
+        let reqs: Vec<Req> = match view {
+            View::Albums => {
+                self.album_pages.reset();
+                let (order, favorites, filter) = (orders.album, self.albums_favorites, self.albums_filter.clone());
+                self.album_pages.ask().map(|offset| Req::Albums { order, favorites, filter, offset }).into_iter().collect()
+            }
+            View::Artists => vec![Req::Artists],
+            View::Songs => {
+                self.song_pages.reset();
+                let (starred, filter) = (self.songs_favorites, self.songs_filter.clone());
+                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred, filter, offset }).into_iter().collect()
+            }
+            _ => Vec::new(),
+        };
+        reqs.into_iter().map(|r| self.req(r)).collect()
+    }
+
+    /// The next page of list `view` (Albums or Songs) once the selection nears its end.
+    fn more(&mut self, view: View, orders: &Orders) -> Option<Req> {
+        let ask = match view {
+            View::Albums if self.albums_sel.at + 50 >= self.len(view) => {
+                self.album_pages.ask().map(|offset| Req::Albums { order: orders.album, favorites: self.albums_favorites, filter: self.albums_filter.clone(), offset })
+            }
+            View::Songs if self.songs_sel.at + 50 >= self.len(view) => {
+                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred: self.songs_favorites, filter: self.songs_filter.clone(), offset })
+            }
+            _ => None,
+        };
+        ask.map(|r| self.req(r))
+    }
+
+    /// The read of what Albums' or Songs' Filter offers, where it is not read yet.
+    fn facets_req(&self, view: View) -> Option<Req> {
+        let albums = match view {
+            View::Albums if self.albums_facets.is_none() => true,
+            View::Songs if self.songs_facets.is_none() => false,
+            _ => return None,
+        };
+        Some(self.req(Req::LibraryFacets { albums }))
+    }
+
+    /// Takes the answer `r` to `req`, one of these lists' reads (its inner read, for a page's).
+    fn took(&mut self, req: Req, r: Result<Data, String>, orders: &Orders) -> Took {
+        match (req, r) {
+            // An order or filter left since is not shown.
+            (Req::Albums { order, favorites, ref filter, .. }, _) if (order, favorites, filter) != (orders.album, self.albums_favorites, &self.albums_filter) => Took::Stale,
+            (Req::Albums { order, favorites, filter, offset }, Ok(Data::Albums(v))) => {
+                // The Library's favorites alone are read whole from the server; a page's from the index.
+                let whole = favorites && filter.is_empty() && self.scope.is_none();
+                if !self.album_pages.answered(&offset, nori_core::browse::next_album_page(order.sort, whole, offset, ALBUM_PAGE, v.len() as u32)) {
+                    return Took::Stale;
+                }
+                let mut next = Vec::new();
+                if self.albums.page_in(offset, v, self.album_pages.more()) {
+                    next.extend(self.album_pages.ask().map(|offset| self.req(Req::Albums { order, favorites, filter: filter.clone(), offset })));
+                }
+                self.album_shelves = if order.sort == AlbumSort::ArtistRows { nori_core::browse::artist_rows(self.albums.ready().cloned().unwrap_or_default()) } else { Vec::new() };
+                Took::Listed(View::Albums, next)
+            }
+            (Req::Albums { offset, .. }, Err(e)) => {
+                self.album_pages.failed(&offset);
+                // A later page's failure keeps what is listed; scrolling on asks for it again.
+                if offset == 0 {
+                    self.albums = Load::Failed(e);
+                }
+                Took::Kept
+            }
+            (Req::Artists, Ok(Data::Artists(v))) => {
+                self.artists = Load::Ready(v);
+                Took::Listed(View::Artists, Vec::new())
+            }
+            (Req::Artists, Err(e)) => {
+                self.artists = Load::Failed(e);
+                Took::Kept
+            }
+            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_filter) => Took::Stale,
+            (Req::Songs { offset, .. }, Ok(Data::Songs(v, exhausted))) => {
+                if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
+                    return Took::Stale;
+                }
+                let mut next = Vec::new();
+                if self.songs.page_in(offset, v, self.song_pages.more()) {
+                    let (sort, starred, filter) = (orders.song.clone(), self.songs_favorites, self.songs_filter.clone());
+                    next.extend(self.song_pages.ask().map(|offset| self.req(Req::Songs { sort, starred, filter, offset })));
+                }
+                Took::Listed(View::Songs, next)
+            }
+            (Req::Songs { offset, .. }, Err(e)) => {
+                self.song_pages.failed(&offset);
+                if offset == 0 {
+                    self.songs = Load::Failed(e);
+                }
+                Took::Kept
+            }
+            (Req::LibraryFacets { albums }, Ok(Data::LibraryFacets(facets))) => {
+                if albums {
+                    self.albums_facets = Some(facets);
+                } else {
+                    self.songs_facets = Some(facets);
+                }
+                Took::Kept
+            }
+            _ => Took::Stale,
         }
     }
 }
@@ -888,19 +1291,10 @@ impl Home {
 }
 
 pub struct Library {
-    pub albums: Load<Vec<Album>>,
-    /// The albums' pages, from an offset.
-    pub album_pages: Paged<u32>,
-    pub albums_sel: Sel,
-    /// The albums' order, whether only the favorites are listed, and in Artist order where each artist's
-    /// shelf starts (`browse::artist_rows`).
+    /// Its Albums, Artists and Songs lists.
+    pub lists: Lists,
+    /// The albums' order.
     pub album_order: AlbumOrder,
-    pub albums_favorites: bool,
-    pub albums_filter: LibraryFilter,
-    pub albums_facets: Option<LibraryFacets>,
-    pub album_shelves: Vec<u32>,
-    pub artists: Load<Vec<Artist>>,
-    pub artists_sel: Sel,
     /// The filter over the section open.
     pub find: Filter,
     pub playlists: Load<Vec<Playlist>>,
@@ -910,18 +1304,12 @@ pub struct Library {
     pub genres_sel: Sel,
     pub folders: Load<Vec<Artist>>,
     pub folders_sel: Sel,
-    pub songs: Load<Vec<Song>>,
-    pub song_pages: Paged<u32>,
-    pub songs_sel: Sel,
     /// The artists' order (`browse::artist_sorts`).
     pub artist_sort: nori_core::browse::ArtistSort,
     /// The playlists' order (`browse::playlist_sorts`).
     pub playlist_sort: nori_core::browse::PlaylistSort,
-    /// The songs' order, one of `browse::song_sorts`, and whether only the favorites are listed.
+    /// The songs' order, one of `browse::song_sorts`.
     pub song_sort: String,
-    pub songs_favorites: bool,
-    pub songs_filter: LibraryFilter,
-    pub songs_facets: Option<LibraryFacets>,
     pub playlists_sel: Sel,
     /// The All list.
     pub all: Load<Vec<AllShelf>>,
@@ -941,19 +1329,18 @@ pub struct Library {
     pub downloads_bytes: Option<i64>,
 }
 
+impl Library {
+    /// The orders its lists and those of genres' and decades' pages list in.
+    pub fn orders(&self) -> Orders {
+        Orders { album: self.album_order, song: self.song_sort.clone() }
+    }
+}
+
 impl Default for Library {
     fn default() -> Self {
         Library {
-            albums: Load::Idle,
-            album_pages: Paged::new(0),
-            albums_sel: Sel::default(),
+            lists: Lists::default(),
             album_order: AlbumOrder::saved(Default::default(), false),
-            albums_favorites: false,
-            albums_filter: LibraryFilter::default(),
-            albums_facets: None,
-            album_shelves: Vec::new(),
-            artists: Load::Idle,
-            artists_sel: Sel::default(),
             find: Filter::default(),
             artist_sort: nori_core::browse::artist_sort_saved(Default::default()),
             playlists: Load::Idle,
@@ -963,13 +1350,7 @@ impl Default for Library {
             genres_sel: Sel::default(),
             folders: Load::Idle,
             folders_sel: Sel::default(),
-            songs: Load::Idle,
-            song_pages: Paged::new(0),
-            songs_sel: Sel::default(),
             song_sort: nori_core::browse::song_sort_saved(Default::default()),
-            songs_favorites: false,
-            songs_filter: LibraryFilter::default(),
-            songs_facets: None,
             playlists_sel: Sel::default(),
             all: Load::Idle,
             all_sel: Sel::default(),
@@ -1825,10 +2206,18 @@ pub enum Target {
     SupportCurrency,
     /// What to do with the monthly payment: its card and receipts, stopping it or keeping it going.
     SupportMonthly,
-    /// Metadata filter category picker for Albums (`albums`) or Songs (`!albums`).
-    FilterMenu { albums: bool },
-    /// Metadata filter value picker for one facet of Albums or Songs.
-    FilterValue { albums: bool, field: FilterField, query: String, searching: bool },
+    /// Metadata filter category picker for list `of`.
+    FilterMenu { of: FilterOf },
+    /// Metadata filter value picker for one facet of list `of`.
+    FilterValue { of: FilterOf, field: FilterField, query: String, searching: bool },
+}
+
+/// A list with Favorites and a Filter: Albums (which also filter by release type and compilation) or Songs,
+/// the Library's or those of the genre's or the decade's page in front (`page`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterOf {
+    pub albums: bool,
+    pub page: bool,
 }
 
 /// The visible entries of an `Overlay::Picker`, narrowed when a long list has a query.
@@ -2068,6 +2457,8 @@ pub enum Button {
     StatsPeriod(u8),
     /// Closes the repair notice.
     CloseRepair,
+    /// A genre's or a decade's page by album or as songs.
+    SongsView(SongsView),
 }
 
 /// Layout facts from the last frame: the full player's panel width, whether a clock shows, and the
@@ -2365,69 +2756,63 @@ impl App {
     /// albums under a line for each artist.
     pub fn library_lines(&self) -> Vec<LibLine> {
         let l = &self.library;
-        let entries = match self.view {
-            View::All => l.all.ready().map_or(0, |v| v.iter().map(|s| s.items.len()).sum()),
-            View::Albums => l.albums.ready().map_or(0, Vec::len),
-            View::Artists => l.artists.ready().map_or(0, Vec::len),
-            View::Songs => l.songs.ready().map_or(0, Vec::len),
-            View::Playlists => l.playlists.ready().map_or(0, Vec::len),
-            View::Genres => l.genres.ready().map_or(0, Vec::len),
-            View::Folders => l.folders.ready().map_or(0, Vec::len),
-            _ => 0,
-        };
-        let find = nori_core::pages::Find::new(&l.find.text);
-        let keeps = |k: usize| {
-            l.find.text.is_empty()
-                || match self.view {
-                    View::Albums => l.albums.ready().is_some_and(|v| find.keeps(&[&v[k].name, &v[k].artist])),
-                    View::Artists => l.artists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
-                    View::Songs => l.songs.ready().is_some_and(|v| find.keeps_song(&v[k])),
-                    View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
-                    View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
-                    View::Folders => l.folders.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
-                    _ => true,
-                }
-        };
         let mut out: Vec<LibLine> = self.shuffles(self.view).then_some(LibLine::Place(Place::Shuffle)).into_iter().collect();
-        if !out.is_empty() && entries > 0 {
+        // Its own lines, and whether it has any before the filter.
+        let (lines, any) = match self.view {
+            View::Albums | View::Artists | View::Songs => (l.lists.lines(self.view, &l.find), l.lists.len(self.view) > 0),
+            View::All => {
+                // Each shelf under its heading, the entries numbered across the page.
+                let (mut lines, mut at) = (Vec::new(), 0);
+                for (k, shelf) in l.all.ready().map_or(&[][..], Vec::as_slice).iter().enumerate() {
+                    if k > 0 {
+                        lines.push(LibLine::Gap);
+                    }
+                    lines.push(LibLine::Section(k));
+                    lines.extend((at..at + shelf.items.len()).map(LibLine::Entry));
+                    at += shelf.items.len();
+                }
+                (lines, at > 0)
+            }
+            View::Playlists | View::Genres | View::Folders => {
+                let entries = match self.view {
+                    View::Playlists => l.playlists.ready().map_or(0, Vec::len),
+                    View::Genres => l.genres.ready().map_or(0, Vec::len),
+                    _ => l.folders.ready().map_or(0, Vec::len),
+                };
+                let find = nori_core::pages::Find::new(&l.find.text);
+                let keeps = |k: usize| {
+                    l.find.text.is_empty()
+                        || match self.view {
+                            View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                            View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                            View::Folders => l.folders.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                            _ => true,
+                        }
+                };
+                let mut lines = Vec::new();
+                if self.view == View::Playlists && l.playlists_shared_at < entries {
+                    let mine: Vec<usize> = (0..l.playlists_shared_at).filter(|&k| keeps(k)).collect();
+                    let shared: Vec<usize> = (l.playlists_shared_at..entries).filter(|&k| keeps(k)).collect();
+                    if !mine.is_empty() {
+                        lines.push(LibLine::PlaylistSection(false));
+                        lines.extend(mine.into_iter().map(LibLine::Entry));
+                        lines.push(LibLine::Gap);
+                    }
+                    if !shared.is_empty() {
+                        lines.push(LibLine::PlaylistSection(true));
+                        lines.extend(shared.into_iter().map(LibLine::Entry));
+                    }
+                } else {
+                    lines.extend((0..entries).filter(|&k| keeps(k)).map(LibLine::Entry));
+                }
+                (lines, entries > 0)
+            }
+            _ => (Vec::new(), false),
+        };
+        if !out.is_empty() && any {
             out.push(LibLine::Gap);
         }
-        if self.view == View::All {
-            // Each shelf under its heading, the entries numbered across the page.
-            let mut at = 0;
-            for (k, shelf) in l.all.ready().map_or(&[][..], Vec::as_slice).iter().enumerate() {
-                if k > 0 {
-                    out.push(LibLine::Gap);
-                }
-                out.push(LibLine::Section(k));
-                out.extend((at..at + shelf.items.len()).map(LibLine::Entry));
-                at += shelf.items.len();
-            }
-        } else if self.view == View::Albums && !l.album_shelves.is_empty() {
-            let starts: Vec<usize> = l.album_shelves.iter().map(|s| *s as usize).filter(|s| *s < entries).collect();
-            for (k, &start) in starts.iter().enumerate() {
-                let end = starts.get(k + 1).copied().unwrap_or(entries);
-                let kept: Vec<usize> = (start..end).filter(|&k| keeps(k)).collect();
-                if !kept.is_empty() {
-                    out.push(LibLine::Shelf(start));
-                    out.extend(kept.into_iter().map(LibLine::Entry));
-                }
-            }
-        } else if self.view == View::Playlists && l.playlists_shared_at < entries {
-            let mine: Vec<usize> = (0..l.playlists_shared_at).filter(|&k| keeps(k)).collect();
-            let shared: Vec<usize> = (l.playlists_shared_at..entries).filter(|&k| keeps(k)).collect();
-            if !mine.is_empty() {
-                out.push(LibLine::PlaylistSection(false));
-                out.extend(mine.into_iter().map(LibLine::Entry));
-                out.push(LibLine::Gap);
-            }
-            if !shared.is_empty() {
-                out.push(LibLine::PlaylistSection(true));
-                out.extend(shared.into_iter().map(LibLine::Entry));
-            }
-        } else {
-            out.extend((0..entries).filter(|&k| keeps(k)).map(LibLine::Entry));
-        }
+        out.extend(lines);
         out
     }
 
@@ -2445,9 +2830,9 @@ impl App {
         let l = &mut self.library;
         let (sel, has) = match view {
             View::All => (&mut l.all_sel, l.all.ready().is_some_and(|v| !v.is_empty())),
-            View::Albums => (&mut l.albums_sel, l.albums.ready().is_some_and(|v| !v.is_empty())),
-            View::Artists => (&mut l.artists_sel, l.artists.ready().is_some_and(|v| !v.is_empty())),
-            View::Songs => (&mut l.songs_sel, l.songs.ready().is_some_and(|v| !v.is_empty())),
+            View::Albums => (&mut l.lists.albums_sel, l.lists.albums.ready().is_some_and(|v| !v.is_empty())),
+            View::Artists => (&mut l.lists.artists_sel, l.lists.artists.ready().is_some_and(|v| !v.is_empty())),
+            View::Songs => (&mut l.lists.songs_sel, l.lists.songs.ready().is_some_and(|v| !v.is_empty())),
             View::Playlists => (&mut l.playlists_sel, l.playlists.ready().is_some_and(|v| !v.is_empty())),
             View::Genres => (&mut l.genres_sel, l.genres.ready().is_some_and(|v| !v.is_empty())),
             View::Folders => (&mut l.folders_sel, l.folders.ready().is_some_and(|v| !v.is_empty())),
@@ -2468,9 +2853,9 @@ impl App {
         let l = &self.library;
         let sel = match self.view {
             View::All => l.all_sel,
-            View::Albums => l.albums_sel,
-            View::Artists => l.artists_sel,
-            View::Songs => l.songs_sel,
+            View::Albums => l.lists.albums_sel,
+            View::Artists => l.lists.artists_sel,
+            View::Songs => l.lists.songs_sel,
             View::Playlists => l.playlists_sel,
             View::Genres => l.genres_sel,
             View::Folders => l.folders_sel,
@@ -2557,19 +2942,9 @@ impl App {
                 l.library_reversed = nori_core::browse::sort_reversed_saved(self.prefs.list_prefs.clone(), SortedList::Library);
                 self.read_list(view);
             }
-            View::Albums if matches!(l.albums, Load::Idle) => {
-                l.albums = Load::Loading;
-                l.album_order = AlbumOrder::saved(self.prefs.list_prefs.clone(), self.rules.indexed);
-                self.read_list(view);
-            }
-            View::Artists if matches!(l.artists, Load::Idle) => {
-                l.artists = Load::Loading;
-                l.artist_sort = nori_core::browse::artist_sort_saved(self.prefs.list_prefs.clone());
-                self.read_list(view);
-            }
-            View::Songs if matches!(l.songs, Load::Idle) => {
-                l.songs = Load::Loading;
-                l.song_sort = nori_core::browse::song_sort_saved(self.prefs.list_prefs.clone());
+            View::Albums | View::Artists | View::Songs if !l.lists.read(view) => {
+                l.lists.loading(view);
+                self.order_saved(view);
                 self.read_list(view);
             }
             // Plays change it: the list shown stays until the answer.
@@ -2632,11 +3007,19 @@ impl App {
     fn read_list(&mut self, view: View) {
         self.read_rows(view);
         if self.rules.indexed {
-            match view {
-                View::Albums if self.library.albums_facets.is_none() => self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true })),
-                View::Songs if self.library.songs_facets.is_none() => self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false })),
-                _ => {}
-            }
+            self.cmds.extend(self.library.lists.facets_req(view).map(Cmd::Load));
+        }
+    }
+
+    /// The Library's order of list `view` as the settings keep it, for when it is first read (by the Library
+    /// or by a genre's or a decade's page).
+    fn order_saved(&mut self, view: View) {
+        let (l, prefs) = (&mut self.library, &self.prefs.list_prefs);
+        match view {
+            View::Albums => l.album_order = AlbumOrder::saved(prefs.clone(), self.rules.indexed),
+            View::Artists => l.artist_sort = nori_core::browse::artist_sort_saved(prefs.clone()),
+            View::Songs => l.song_sort = nori_core::browse::song_sort_saved(prefs.clone()),
+            _ => {}
         }
     }
 
@@ -2644,16 +3027,9 @@ impl App {
         let l = &mut self.library;
         match view {
             View::Home => self.cmds.push(Cmd::Load(Req::Home)),
-            View::Albums => {
-                l.album_pages.reset();
-                let filter = l.albums_filter.clone();
-                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { order: l.album_order, favorites: l.albums_favorites, filter: filter.clone(), offset })));
-            }
-            View::Artists => self.cmds.push(Cmd::Load(Req::Artists)),
-            View::Songs => {
-                l.song_pages.reset();
-                let filter = l.songs_filter.clone();
-                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
+            View::Albums | View::Artists | View::Songs => {
+                let orders = l.orders();
+                self.cmds.extend(l.lists.reads(view, &orders).into_iter().map(Cmd::Load));
             }
             View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
             View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, reversed: l.library_reversed, seed: l.all_seed })),
@@ -3379,36 +3755,30 @@ impl App {
                 self.home.settle(true);
             }
             (Req::Home, Err(e)) => self.home.shelves = Load::Failed(e),
-            // An order or filter left since is not shown.
-            (Req::Albums { order, favorites, ref filter, .. }, _) if (order, favorites, filter) != (self.library.album_order, self.library.albums_favorites, &self.library.albums_filter) => self.dirty = false,
-            (Req::Albums { order, favorites, filter, offset }, Ok(Data::Albums(v))) => {
-                let l = &mut self.library;
-                if !l.album_pages.answered(&offset, nori_core::browse::next_album_page(order.sort, favorites && filter.is_empty(), offset, ALBUM_PAGE, v.len() as u32)) {
-                    return self.dirty = false;
-                }
-                if l.albums.page_in(offset, v, l.album_pages.more()) {
-                    self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { order, favorites, filter: filter.clone(), offset })));
-                }
-                l.album_shelves = if order.sort == AlbumSort::ArtistRows {
-                    nori_core::browse::artist_rows(l.albums.ready().cloned().unwrap_or_default())
-                } else {
-                    Vec::new()
-                };
-                self.onto_entries(View::Albums);
-            }
-            (Req::Albums { offset, .. }, Err(e)) => {
-                let l = &mut self.library;
-                l.album_pages.failed(&offset);
-                // A later page's failure keeps what is listed; scrolling on asks for it again.
-                if offset == 0 {
-                    l.albums = Load::Failed(e);
+            // The Library's Albums, Artists and Songs lists, and those of the genre's or the decade's page asking.
+            (req @ (Req::Albums { .. } | Req::Artists | Req::Songs { .. } | Req::LibraryFacets { .. }), r) => {
+                let orders = self.library.orders();
+                match self.library.lists.took(req, r, &orders) {
+                    Took::Stale => self.dirty = false,
+                    Took::Listed(view, next) => {
+                        self.cmds.extend(next.into_iter().map(Cmd::Load));
+                        self.onto_entries(view);
+                    }
+                    Took::Kept => {}
                 }
             }
-            (Req::Artists, Ok(Data::Artists(v))) => {
-                self.library.artists = Load::Ready(v);
-                self.onto_entries(View::Artists);
+            (Req::Scoped(scope, req), r) => {
+                let orders = self.library.orders();
+                let lists = self.pages.iter_mut().rev().find_map(|p| match p {
+                    Page::Genre { scoped, .. } | Page::Decade { scoped, .. } if scoped.lists.scope.as_ref() == Some(&scope) => Some(&mut scoped.lists),
+                    _ => None,
+                });
+                match lists.map(|l| l.took(*req, r, &orders)) {
+                    None | Some(Took::Stale) => self.dirty = false,
+                    Some(Took::Listed(_, next)) => self.cmds.extend(next.into_iter().map(Cmd::Load)),
+                    Some(Took::Kept) => {}
+                }
             }
-            (Req::Artists, Err(e)) => self.library.artists = Load::Failed(e),
             (Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mut mine, shared }))) => {
                 self.library.playlists_shared_at = mine.len();
                 mine.extend(shared);
@@ -3466,33 +3836,6 @@ impl App {
             }
             (Req::Favorites, Ok(Data::Favorites(v))) => self.library.favorites = Load::Ready(v),
             (Req::Favorites, Err(e)) => self.library.favorites = Load::Failed(e),
-            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&self.library.song_sort, self.library.songs_favorites, &self.library.songs_filter) => self.dirty = false,
-            (Req::Songs { offset, .. }, Ok(Data::Songs(v, exhausted))) => {
-                if !self.library.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
-                    return self.dirty = false;
-                }
-                let l = &mut self.library;
-                if l.songs.page_in(offset, v, l.song_pages.more()) {
-                    let filter = l.songs_filter.clone();
-                    self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
-                }
-                self.onto_entries(View::Songs);
-            }
-            (Req::Songs { offset, .. }, Err(e)) => {
-                let l = &mut self.library;
-                l.song_pages.failed(&offset);
-                if offset == 0 {
-                    l.songs = Load::Failed(e);
-                }
-            }
-            (Req::LibraryFacets { albums }, Ok(Data::LibraryFacets(facets))) => {
-                if albums {
-                    self.library.albums_facets = Some(facets);
-                } else {
-                    self.library.songs_facets = Some(facets);
-                }
-            }
-            (Req::LibraryFacets { .. }, Err(_)) => self.dirty = false,
             (Req::History(after), Ok(Data::History(page))) => {
                 let l = &mut self.library;
                 if !l.history_pages.answered(&after, page.next.map(Some)) {
@@ -3580,7 +3923,9 @@ impl App {
                 }
             }
             (req, r) => {
-                for page in self.pages.iter_mut().rev() {
+                // A genre's or a decade's page read: the list it shows, read with it.
+                let mut scoped = None;
+                for (at, page) in self.pages.iter_mut().enumerate().rev() {
                     if page.req().as_ref() != Some(&req) {
                         continue;
                     }
@@ -3594,7 +3939,7 @@ impl App {
                     if let Ok(Data::Mix(d)) = &r {
                         self.cmds.push(Cmd::ReadDownloads(d.songs.iter().map(nori_core::Keyed::key).collect()));
                     }
-                    match (page, r) {
+                    match (&mut *page, r) {
                         (Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. }, Ok(Data::Album(d))) => *detail = Load::Ready(d),
                         (Page::Artist { detail, sel, .. } | Page::DownloadedArtist { detail, sel, .. }, Ok(Data::Artist(d))) => {
                             // The first album, under its shelf's name.
@@ -3607,8 +3952,10 @@ impl App {
                         (Page::DownloadedPlaylist { detail, .. }, Ok(Data::Playlist(d, _))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Ok(Data::Mix(d))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Err(e)) => *detail = Load::Failed(e),
-                        (Page::Genre { songs, .. }, Ok(Data::Genre(v))) => *songs = Load::Ready(v),
-                        (Page::Decade { songs, .. }, Ok(Data::Decade(v))) => *songs = Load::Ready(v),
+                        (Page::Genre { songs, .. }, Ok(Data::Genre(v))) | (Page::Decade { songs, .. }, Ok(Data::Decade(v))) => {
+                            *songs = Load::Ready(v);
+                            scoped = Some(at);
+                        }
                         (Page::Genre { songs, .. } | Page::Decade { songs, .. }, Err(e)) => *songs = Load::Failed(e),
                         (Page::Folder { detail, .. }, Ok(Data::Folder(d))) => *detail = Load::Ready(d),
                         (Page::Folder { detail, .. }, Err(e)) => *detail = Load::Failed(e),
@@ -3618,6 +3965,9 @@ impl App {
                         _ => {}
                     }
                     break;
+                }
+                if let Some(at) = scoped {
+                    self.read_scoped(at, true);
                 }
             }
         }
@@ -3889,23 +4239,27 @@ impl App {
         }
     }
 
-    /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), or the
-    /// artists'.
+    /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), a
+    /// genre's or a decade's, or the library's.
     pub fn filter_mut(&mut self) -> Option<&mut Filter> {
         if self.full || self.focus != Focus::Main || self.overlay.is_some() {
             return None;
         }
         if !self.pages.is_empty() {
-            return match self.pages.last_mut()? {
+            let page = self.pages.last_mut()?;
+            if page.scoped().is_some() {
+                // The Library's list it shows, once read, as the Library's.
+                let (scoped, view) = page.scoped_mut()?;
+                return scoped.lists.ready(view).then_some(&mut scoped.find);
+            }
+            return match page {
                 Page::Playlist { detail: Load::Ready(d), filter, .. } if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()) => Some(filter),
                 _ => None,
             };
         }
         let l = &self.library;
         let loaded = match self.view {
-            View::Albums => l.albums.ready().is_some(),
-            View::Artists => l.artists.ready().is_some(),
-            View::Songs => l.songs.ready().is_some(),
+            View::Albums | View::Artists | View::Songs => l.lists.ready(self.view),
             View::Playlists => l.playlists.ready().is_some(),
             View::Genres => l.genres.ready().is_some(),
             View::Folders => l.folders.ready().is_some(),
@@ -4664,9 +5018,9 @@ impl App {
                                     self.set_download_location(parent, value == "move");
                                     None
                                 }
-                                Target::FilterMenu { albums } => self.filter_menu_picked(albums, &value),
-                                Target::FilterValue { albums, field, .. } => {
-                                    self.filter_value_picked(albums, field, &value);
+                                Target::FilterMenu { of } => self.filter_menu_picked(of, &value),
+                                Target::FilterValue { of, field, .. } => {
+                                    self.filter_value_picked(of, field, &value);
                                     None
                                 }
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
@@ -5126,6 +5480,13 @@ impl App {
                 let to = if a == Action::GroupOn { (at + 1).min(all.len() - 1) } else { at.saturating_sub(1) };
                 self.stats_choose(all[to], self.stats.source);
             }
+            Action::GroupBack | Action::GroupOn if self.page().is_some_and(|p| !p.songs_views().is_empty()) && !self.full => {
+                let p = self.page().expect("a page of songs");
+                let (views, shown) = (p.songs_views(), p.songs_view().unwrap_or(SongsView::Songs));
+                let at = views.iter().position(|v| *v == shown).unwrap_or(0);
+                let to = if a == Action::GroupOn { (at + 1).min(views.len() - 1) } else { at.saturating_sub(1) };
+                self.songs_view_pick(views[to]);
+            }
             Action::GroupBack | Action::GroupOn => {
                 // The library's section before or after, from one of them.
                 let sections = self.sections();
@@ -5369,13 +5730,13 @@ impl App {
         }
         let l = &mut self.library;
         if !shown(View::Albums) {
-            l.albums = Load::Idle;
+            l.lists.albums = Load::Idle;
         }
         if !shown(View::Artists) {
-            l.artists = Load::Idle;
+            l.lists.artists = Load::Idle;
         }
         if !shown(View::Songs) {
-            l.songs = Load::Idle;
+            l.lists.songs = Load::Idle;
         }
         if !shown(View::Playlists) {
             l.playlists = Load::Idle;
@@ -5392,7 +5753,7 @@ impl App {
         if !shown(View::Favorites) {
             l.favorites = Load::Idle;
         }
-        (l.albums_facets, l.songs_facets) = (None, None);
+        (l.lists.albums_facets, l.lists.songs_facets) = (None, None);
         if let Some(view) = open {
             self.read_list(view);
         }
@@ -5449,9 +5810,9 @@ impl App {
         let l = &self.library;
         let (favorites, history) = (self.favorite_places().len(), l.history.ready().map_or(0, Vec::len));
         Some(match self.view {
-            View::Albums => (&mut self.library.albums_sel, lines),
-            View::Artists => (&mut self.library.artists_sel, lines),
-            View::Songs => (&mut self.library.songs_sel, lines),
+            View::Albums => (&mut self.library.lists.albums_sel, lines),
+            View::Artists => (&mut self.library.lists.artists_sel, lines),
+            View::Songs => (&mut self.library.lists.songs_sel, lines),
             View::Playlists => (&mut self.library.playlists_sel, lines),
             View::All => (&mut self.library.all_sel, lines),
             View::Genres => (&mut self.library.genres_sel, lines),
@@ -5554,25 +5915,17 @@ impl App {
             }
             return;
         }
-        if self.page().is_some() {
+        let orders = self.library.orders();
+        // The Library's list a genre's or a decade's page shows, as the Library's.
+        if let Some(p) = self.pages.last_mut() {
+            if let Some((scoped, view)) = p.scoped_mut() {
+                self.cmds.extend(scoped.lists.more(view, &orders).map(Cmd::Load));
+            }
             return;
         }
         let l = &mut self.library;
         match self.view {
-            View::Albums => {
-                let len = l.albums.ready().map_or(0, Vec::len);
-                if l.albums_sel.at + 50 >= len {
-                    let filter = l.albums_filter.clone();
-                    self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { order: l.album_order, favorites: l.albums_favorites, filter: filter.clone(), offset })));
-                }
-            }
-            View::Songs => {
-                let len = l.songs.ready().map_or(0, Vec::len);
-                if l.songs_sel.at + 50 >= len {
-                    let filter = l.songs_filter.clone();
-                    self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
-                }
-            }
+            View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders).map(Cmd::Load)),
             View::History => {
                 let len = l.history.ready().map_or(0, Vec::len);
                 if l.history_sel.at + 30 >= len {
@@ -5596,6 +5949,12 @@ impl App {
         if let Some(p) = self.page() {
             return match p {
                 Page::Playlist { sel, filter, .. } => p.songs().and_then(|s| filter.songs(s).get(sel.at).map(|&i| Item::Song(s.to_vec(), i))),
+                // The row of the Library's list it shows, as the Library's.
+                Page::Genre { .. } | Page::Decade { .. } if p.scoped().is_some() => {
+                    let (scoped, view) = p.scoped()?;
+                    let line = *scoped.lists.lines(view, &scoped.find).get(scoped.lists.sel(view).at)?;
+                    scoped.lists.item(view, line)
+                }
                 Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
                 Page::Folder { detail, sel, .. } => detail.ready().and_then(|d| {
                     if sel.at < d.folders.len() {
@@ -5620,25 +5979,18 @@ impl App {
             };
         }
         let l = &self.library;
-        // An artist's shelf stands for the artist, as its line opens their page.
-        let shelf = |start: usize| {
-            let a = l.albums.ready()?.get(start)?;
-            Some(Item::Artist(Artist { id: a.artist_id.clone()?, name: a.artist.clone(), source: a.source.clone(), ..Default::default() }))
-        };
         match self.view {
             View::Home => self.home.item(),
-            View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => match self.library_line()? {
-                LibLine::Shelf(start) => shelf(start),
+            // An artist's shelf stands for the artist, as its line opens their page.
+            View::Albums | View::Artists | View::Songs => l.lists.item(self.view, self.library_line()?),
+            View::All | View::Playlists | View::Genres | View::Folders => match self.library_line()? {
                 LibLine::Entry(i) => match self.view {
                     View::All => l.all.ready()?.iter().flat_map(|s| &s.items).nth(i).cloned(),
-                    View::Albums => l.albums.ready()?.get(i).cloned().map(Item::Album),
-                    View::Artists => l.artists.ready()?.get(i).cloned().map(Item::Artist),
-                    View::Songs => l.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
                     View::Genres => l.genres.ready()?.get(i).cloned().map(Item::Genre),
                     View::Folders => l.folders.ready()?.get(i).cloned().map(Item::Folder),
                     _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
                 },
-                LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) => None,
+                LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) | LibLine::Shelf(_) => None,
             },
             View::Favorites => {
                 let kept: Vec<Song> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
@@ -5772,9 +6124,9 @@ impl App {
             (Action::Open, Item::DownloadedPlaylist(p)) => self.open_page(Page::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, item @ (Item::Artist(_) | Item::Playlist(_))) => self.open_known(item),
             (Action::Open, Item::Mix(m)) => self.open_page(Page::Mix { id: m.id, detail: Load::Loading, sel: Sel::default() }),
-            (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::Genre(g)) => self.open_page(Page::genre(g.name, &self.prefs.list_prefs)),
             (Action::Open, Item::Folder(f)) => self.open_page(Page::Folder { id: f.id, source: f.source, detail: Load::Loading, sel: Sel::default() }),
-            (Action::Open, Item::Decade(d)) => self.open_page(Page::Decade { start: d.start, songs: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::Decade(d)) => self.open_page(Page::decade(d.start, &self.prefs.list_prefs)),
             (Action::Enqueue | Action::PlayNext, item) => {
                 let next = a == Action::PlayNext;
                 match item {
@@ -5824,13 +6176,21 @@ impl App {
         }
     }
 
-    /// Change the open section's order and keep it for next time.
+    /// Change the open section's order, or that of the Library's list a genre's or a decade's page shows (the
+    /// Library's, one for both), and keep it for next time.
     fn sort_list(&mut self, action: Action) {
-        if self.page().is_some() || self.full {
+        if self.full {
             return self.dirty = false;
         }
+        let view = match self.page() {
+            None => self.view,
+            Some(p) => match p.scoped() {
+                Some((_, view)) => view,
+                None => return self.dirty = false,
+            },
+        };
         let l = &mut self.library;
-        match self.view {
+        match view {
             View::All => {
                 use nori_core::browse::{library_sort_direction, library_sort_kept, library_sorts, sort_picked, sort_reversed_kept, SortDirection, SortPick};
                 let all = library_sorts();
@@ -5888,42 +6248,113 @@ impl App {
             }
             _ => return self.dirty = false,
         }
-        self.reload_list();
+        if self.pages.is_empty() {
+            self.reload_list();
+        } else {
+            self.order_changed(view);
+        }
     }
 
-    /// The open section (albums or songs) listing only the favorites, or everything again, in the same order.
+    /// Every list `view` read (the Library's, and those of genres' and decades' pages) read again from its top,
+    /// in the order now the Library's.
+    fn order_changed(&mut self, view: View) {
+        let orders = self.library.orders();
+        let scoped = self.pages.iter_mut().filter_map(|p| match p {
+            Page::Genre { scoped, .. } | Page::Decade { scoped, .. } => Some(&mut scoped.lists),
+            _ => None,
+        });
+        for lists in std::iter::once(&mut self.library.lists).chain(scoped) {
+            if lists.read(view) {
+                lists.reload(view);
+                self.cmds.extend(lists.reads(view, &orders).into_iter().map(Cmd::Load));
+            }
+        }
+    }
+
+    /// The list in front with Favorites and a Filter: the Library's Albums or Songs, or that a genre's or a
+    /// decade's page shows of them.
+    fn filter_of(&self) -> Option<FilterOf> {
+        if self.full {
+            return None;
+        }
+        let (view, page) = match self.page() {
+            Some(p) => (p.scoped()?.1, true),
+            None => (self.view, false),
+        };
+        match view {
+            View::Albums | View::Songs => Some(FilterOf { albums: view == View::Albums, page }),
+            _ => None,
+        }
+    }
+
+    /// The lists `of` is one of: the Library's, or those of the page in front.
+    fn lists_of(&self, of: FilterOf) -> Option<&Lists> {
+        if !of.page {
+            return Some(&self.library.lists);
+        }
+        self.page()?.scoped().map(|(s, _)| &s.lists)
+    }
+
+    fn lists_of_mut(&mut self, of: FilterOf) -> Option<&mut Lists> {
+        if !of.page {
+            return Some(&mut self.library.lists);
+        }
+        self.pages.last_mut()?.scoped_mut().map(|(s, _)| &mut s.lists)
+    }
+
+    /// What list `of` offers to filter by (None while the index's are unread), its filter and whether it
+    /// lists only the favorites. A genre's or a decade's page offers what its own items carry.
+    fn filter_state(&self, of: FilterOf) -> Option<(Option<LibraryFacets>, &LibraryFilter, bool)> {
+        let l = self.lists_of(of)?;
+        Some(if of.albums { (l.albums_facets.clone(), &l.albums_filter, l.albums_favorites) } else { (l.songs_facets.clone(), &l.songs_filter, l.songs_favorites) })
+    }
+
+    /// List `of`'s filter and whether it lists only the favorites, to change.
+    fn filter_state_mut(&mut self, of: FilterOf) -> Option<(&mut LibraryFilter, &mut bool)> {
+        let l = self.lists_of_mut(of)?;
+        Some(if of.albums { (&mut l.albums_filter, &mut l.albums_favorites) } else { (&mut l.songs_filter, &mut l.songs_favorites) })
+    }
+
+    /// List `of` from its top, as its filter now has it.
+    fn filtered(&mut self, of: FilterOf) {
+        if !of.page {
+            return self.reload_list();
+        }
+        let orders = self.library.orders();
+        let view = if of.albums { View::Albums } else { View::Songs };
+        if let Some(lists) = self.lists_of_mut(of) {
+            lists.reload(view);
+            let reads = lists.reads(view, &orders);
+            self.cmds.extend(reads.into_iter().map(Cmd::Load));
+        }
+    }
+
+    /// The open list (albums or songs, a genre's or a decade's view) listing only the favorites, or
+    /// everything again, in the same order.
     fn favorites_toggle(&mut self) {
-        if self.page().is_some() || self.full || !self.rules.stars {
-            return self.dirty = false;
+        let Some(of) = self.filter_of().filter(|_| self.rules.stars) else { return self.dirty = false };
+        if let Some((_, favorites)) = self.filter_state_mut(of) {
+            *favorites = !*favorites;
         }
-        let l = &mut self.library;
-        match self.view {
-            View::Albums => l.albums_favorites = !l.albums_favorites,
-            View::Songs => l.songs_favorites = !l.songs_favorites,
-            _ => return self.dirty = false,
-        }
-        self.reload_list();
+        self.filtered(of);
     }
 
-    /// Opens the filter picker for the open Albums or Songs list: its favorites, then its metadata.
+    /// Opens the filter picker for the open list (the library's Albums or Songs, a genre's or a decade's
+    /// view): its favorites, then its metadata.
     fn open_filter(&mut self) {
         let r = &self.rules;
-        if self.page().is_some() || self.full || !(r.indexed || r.stars) {
+        let Some(of) = self.filter_of() else { return self.dirty = false };
+        if !(r.indexed || r.stars) {
             return self.dirty = false;
         }
-        let albums = match self.view {
-            View::Albums => true,
-            View::Songs => false,
-            _ => return self.dirty = false,
-        };
-        let l = &self.library;
-        let (facets, filter, favorites) = if albums { (&l.albums_facets, &l.albums_filter, l.albums_favorites) } else { (&l.songs_facets, &l.songs_filter, l.songs_favorites) };
+        let albums = of.albums;
+        let Some((facets, filter, favorites)) = self.filter_state(of) else { return self.dirty = false };
         if self.rules.indexed && facets.is_none() {
-            self.cmds.push(Cmd::Load(Req::LibraryFacets { albums }));
+            let lists = self.lists_of(of).expect("the list filtered");
+            self.cmds.extend(lists.facets_req(if albums { View::Albums } else { View::Songs }).map(Cmd::Load));
             return;
         }
-        let empty = LibraryFacets::default();
-        let facets = facets.as_ref().unwrap_or(&empty);
+        let facets = facets.unwrap_or_default();
         if !self.rules.stars && facets.is_empty() && filter.is_empty() {
             self.say(crate::text::no_metadata_filters(), false);
             return;
@@ -5957,18 +6388,16 @@ impl App {
         if !filter.is_empty() || favorites {
             options.push((crate::text::clear_filters().into(), "clear".into()));
         }
-        let title = if albums { crate::text::filter_albums() } else { crate::text::filter_songs() }.into();
-        self.overlay = Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::FilterMenu { albums } });
+        let title = if albums { crate::text::filter_albums() } else { crate::text::filter_songs() };
+        self.overlay = Some(Overlay::Picker { title: title.into(), options, sel: Sel::default(), target: Target::FilterMenu { of } });
     }
 
-    fn filter_menu_picked(&mut self, albums: bool, value: &str) -> Option<Overlay> {
+    fn filter_menu_picked(&mut self, of: FilterOf, value: &str) -> Option<Overlay> {
         if value == "clear" {
-            if albums {
-                (self.library.albums_filter, self.library.albums_favorites) = (LibraryFilter::default(), false);
-            } else {
-                (self.library.songs_filter, self.library.songs_favorites) = (LibraryFilter::default(), false);
+            if let Some((filter, favorites)) = self.filter_state_mut(of) {
+                (*filter, *favorites) = (LibraryFilter::default(), false);
             }
-            self.reload_list();
+            self.filtered(of);
             return None;
         }
         if value == "favorites" {
@@ -5984,11 +6413,8 @@ impl App {
             "compilation" => (FilterField::Compilation, tr("Compilation")),
             _ => return None,
         };
-        let (facets, filter) = if albums {
-            (self.library.albums_facets.as_ref()?, &self.library.albums_filter)
-        } else {
-            (self.library.songs_facets.as_ref()?, &self.library.songs_filter)
-        };
+        let (facets, filter, _) = self.filter_state(of)?;
+        let facets = facets?;
         let mut options = vec![(crate::text::any().to_string(), String::new())];
         let current = match field {
             FilterField::Genre => {
@@ -6026,12 +6452,12 @@ impl App {
             title: title.into(),
             options,
             sel: Sel { at, ..Sel::default() },
-            target: Target::FilterValue { albums, field, query: String::new(), searching: false },
+            target: Target::FilterValue { of, field, query: String::new(), searching: false },
         })
     }
 
-    fn filter_value_picked(&mut self, albums: bool, field: FilterField, value: &str) {
-        let filter = if albums { &mut self.library.albums_filter } else { &mut self.library.songs_filter };
+    fn filter_value_picked(&mut self, of: FilterOf, field: FilterField, value: &str) {
+        let Some((filter, _)) = self.filter_state_mut(of) else { return };
         let opt = (!value.is_empty()).then(|| value.to_string());
         match field {
             FilterField::Genre => filter.genre = opt,
@@ -6048,25 +6474,14 @@ impl App {
                 _ => None,
             },
         }
-        self.reload_list();
+        self.filtered(of);
     }
 
     /// Read the open section from the top with its current order and filter.
     pub(crate) fn reload_list(&mut self) {
         let l = &mut self.library;
         match self.view {
-            View::Albums => {
-                l.albums.replace_list();
-                l.albums_sel = Sel::default();
-            }
-            View::Songs => {
-                l.songs.replace_list();
-                l.songs_sel = Sel::default();
-            }
-            View::Artists => {
-                l.artists.replace_list();
-                l.artists_sel = Sel::default();
-            }
+            View::Albums | View::Songs | View::Artists => l.lists.reload(self.view),
             View::Playlists => {
                 l.playlists.replace_list();
                 l.playlists_sel = Sel::default();
@@ -6109,6 +6524,52 @@ impl App {
             pages.end();
         }
         self.open_page(Page::Row { title, items, row, pages, sel: Sel::default() });
+    }
+
+    /// Shows genres' and decades' pages as `view` from now on: this one and those under it, and the next
+    /// one opened (kept as the settings keep a list's order). Its Find starts empty; its list is read the
+    /// first time it shows, and kept as it was left after.
+    fn songs_view_pick(&mut self, view: SongsView) {
+        if self.page().and_then(Page::songs_view) == Some(view) || self.page().is_none_or(|p| !p.songs_views().contains(&view)) {
+            return self.dirty = false;
+        }
+        for p in &mut self.pages {
+            if let Page::Genre { scoped, .. } | Page::Decade { scoped, .. } = p {
+                scoped.view = view;
+            }
+        }
+        if let Some(Page::Genre { scoped, .. } | Page::Decade { scoped, .. }) = self.page_mut() {
+            scoped.find = Filter::default();
+        }
+        self.read_scoped(self.pages.len() - 1, false);
+        self.cmds.push(Cmd::Keep(nori_core::browse::songs_view_kept(view)));
+    }
+
+    /// Reads the Library's list that page `at` (a genre's or a decade's) shows, locked to it, and what its
+    /// Filter offers: where it is not read yet, or `again` (the page read again), in place. The Library's
+    /// order of it is the saved one where the Library has not read it yet.
+    fn read_scoped(&mut self, at: usize, again: bool) {
+        let Some((scoped, view)) = self.pages.get(at).and_then(Page::scoped) else { return };
+        if scoped.lists.read(view) && !again {
+            return;
+        }
+        if !scoped.lists.read(view) && !self.library.lists.read(view) {
+            self.order_saved(view);
+        }
+        let orders = self.library.orders();
+        let Some((scoped, view)) = self.pages[at].scoped_mut() else { return };
+        let lists = &mut scoped.lists;
+        if again {
+            (lists.albums_facets, lists.songs_facets) = (None, None);
+            // The others when next shown.
+            for other in [View::Albums, View::Artists, View::Songs].into_iter().filter(|v| *v != view) {
+                lists.forget(other);
+            }
+        }
+        lists.loading(view);
+        let mut reads = lists.reads(view, &orders);
+        reads.extend(lists.facets_req(view));
+        self.cmds.extend(reads.into_iter().map(Cmd::Load));
     }
 
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
@@ -6173,7 +6634,7 @@ impl App {
                 self.typed();
             }
             Browsed::Genres => self.go(View::Genres),
-            Browsed::Decade(start) => self.open_page(Page::Decade { start, songs: Load::Loading, sel: Sel::default() }),
+            Browsed::Decade(start) => self.open_page(Page::decade(start, &self.prefs.list_prefs)),
         }
         true
     }
@@ -7092,6 +7553,7 @@ impl App {
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
             Button::CloseRepair => self.close_repair(),
+            Button::SongsView(v) => self.songs_view_pick(v),
         }
     }
 

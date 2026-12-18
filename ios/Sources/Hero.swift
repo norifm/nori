@@ -48,7 +48,8 @@ final class HeroHeader: UIView {
         shuffleButton.look = look
         let covers = head["covers"] as? [String] ?? []
         let cover = head["c"] as? String ?? ""
-        if kind == "mix" && !covers.isEmpty {
+        // A mix's covers, or a genre's mosaic: four as a mosaic, fewer as the first alone.
+        if (kind == "mix" || kind == "genre") && !covers.isEmpty {
             picture = Collage(covers: covers, side: width)
         } else if !cover.isEmpty {
             let one = CoverView()

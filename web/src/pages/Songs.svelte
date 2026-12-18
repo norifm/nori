@@ -1,7 +1,10 @@
 <script lang="ts">
   // The library's songs in the order picked, under a bar as the Albums page's: the order and which way it
   // runs, which opens the others (the core's `song_sorts`; picking the one in use turns it around, kept by
-  // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs.
+  // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs. With `scope`,
+  // a genre's or a decade's page's (ScopePage): the same list locked to it, the Filter offering its songs'
+  // tags, Find after the page's `lead`, no Play or Shuffle of its own; `top` names the page for a check.
+  import type { Snippet } from "svelte";
   import { ask, read } from "../rpc";
   import { found } from "../state/find.svelte";
   import { library, reading } from "../state/library.svelte";
@@ -15,6 +18,7 @@
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
+  let { scope, top = "songs", lead }: { scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
   type Sort = { name: string; reversed: boolean; way: string };
   let sorts = $state<string[]>([]);
   let sort = $state<Sort>();
@@ -32,7 +36,7 @@
     metaFilter = {};
     facets = null;
     let gone = false;
-    void ask<string>("library_facets", false).then((f) => !gone && (facets = JSON.parse(f)), () => {});
+    void ask<string>("library_facets", false, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
     return () => {
       gone = true;
     };
@@ -40,10 +44,12 @@
   const chips = $derived(filterChips(metaFilter));
   const filtered = $derived(favorites || !filterEmpty(metaFilter));
   // Read once the order is known, and again whenever it or the filter changes; not shown before.
-  const page = reading("songs", () => "songs", () => {
-    const [by, starred, filter] = [sort, favorites, metaFilter];
+  // The page's name for a check: it does not change while the page is shown.
+  // svelte-ignore state_referenced_locally
+  const page = reading(top, () => "songs", () => {
+    const [by, starred, filter, locked] = [sort, favorites, metaFilter, scope];
     if (!by) return new Promise<Song[]>(() => {});
-    return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter }).then((p) => p.songs ?? []);
+    return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter, scope: locked }).then((p) => p.songs ?? []);
   });
 
   let find = $state("");
@@ -54,11 +60,13 @@
   }
 </script>
 
-<Page section="Songs" sketch="Songs" ready={!!page.data} error={page.error}>
+<Page section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <div class="actions">
-      <button class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" />{W.play}</button>
-      <button class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" />{W.shuffle}</button>
+      {#if !scope}
+        <button class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" />{W.play}</button>
+        <button class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" />{W.shuffle}</button>
+      {/if}
       <FindField bind:value={find} label={W.find} />
     </div>
   {/snippet}

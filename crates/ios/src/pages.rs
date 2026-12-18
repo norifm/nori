@@ -409,6 +409,53 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, about: Option<&nori_core
     })
 }
 
+/// What a genre's page lists over its songs, read from the offline index with the genre locked in as the
+/// Library's lists read theirs: its picture and counts (`Core::scope_summary`), its artists A to Z, and its
+/// albums in the Library's albums order. None without an index.
+struct GenreShelves {
+    summary: nori_core::browse::ScopeSummary,
+    artists: Vec<Artist>,
+    albums: Vec<Album>,
+}
+
+/// `name`'s shelves as `core` keeps them, albums in `order`.
+fn genre_shelves(core: &nori_core::Core, name: &str, order: AlbumOrder) -> Result<Option<GenreShelves>, nori_core::CoreError> {
+    let scope = nori_core::browse::genre_scope(name.into());
+    let Some(summary) = core.scope_summary(scope.clone())? else { return Ok(None) };
+    let artists = core.artists_in_order(core.artists_in(scope.clone())?, nori_core::browse::ArtistSort::ByName, false)?;
+    // All its albums: a heading's arrow opens the whole shelf as a grid.
+    let albums = if summary.albums > 0 { core.albums_filtered(order.sort, order.reversed, false, scope, 0, summary.albums)? } else { Vec::new() };
+    Ok(Some(GenreShelves { summary, artists, albums }))
+}
+
+/// A genre's page, the classic iPod's way down a genre: its artists and its albums (`shelves`, each heading's
+/// arrow opening the whole list as a grid), then all its songs under its hero, as a mix's page has them, kept
+/// for `token` to play from a tap and for Play and Shuffle. Its picture is its tile's mosaic on the All page
+/// (four covers, fewer the first), else `cover`. The iPod has no orders or filters on a page, so it
+/// keeps no choice of views. Without an index, its songs alone.
+fn genre_page(token: u64, name: &str, songs: Vec<Song>, shelves: Option<GenreShelves>, cover: Option<String>) -> Value {
+    let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
+    let mut sections = Vec::new();
+    let mut covers = Vec::new();
+    if let Some(GenreShelves { summary, artists, albums }) = shelves {
+        if !artists.is_empty() {
+            sections.push(section("artists", true, artists.iter().map(artist_json).collect()));
+        }
+        if !albums.is_empty() {
+            sections.push(section("albums", true, albums.iter().map(album_json).collect()));
+        }
+        covers = summary.covers;
+    }
+    sections.push(songs_section("songs", &songs, 0));
+    let cover = covers.first().cloned().or(cover);
+    let v = json!({
+        "head": { "k": "genre", "id": name, "t": name, "c": cover, "covers": covers, "n": songs.len(), "count": songs.len(), "sec": seconds },
+        "sections": sections,
+    });
+    let list = keep_list(token, songs, Some(PageOrigin::new(OriginKind::Genre, name)));
+    with_list(v, list)
+}
+
 fn album_page(v: &nori_core::AlbumDetail) -> Value {
     let a = &v.album;
     json!({
@@ -1126,17 +1173,17 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             })),
             _ => None,
         }),
-        // A genre's songs under its hero, as a mix's page: a cover of them, Play and Shuffle.
+        // A genre's artists and albums over its songs, under its hero ([`genre_page`]).
         PAGE_GENRE => match nori_core::transport::block_on(client.genre_songs(arg.clone())) {
             Ok(songs) => {
-                let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
-                let cover = core.genre_cover(arg.clone()).ok().flatten();
-                let v = json!({
-                    "head": { "k": "genre", "id": arg, "t": arg, "c": cover, "n": songs.len(), "count": songs.len(), "sec": seconds },
-                    "sections": [songs_section("songs", &songs, 0)],
+                let order = AlbumOrder::saved(list_prefs(), core.rules().indexed);
+                let shelves = genre_shelves(&core, &arg, order).unwrap_or_else(|e| {
+                    nori_core::alog::info(&format!("ios: a genre's shelves unread, its songs alone: {e}"));
+                    None
                 });
-                let list = keep_list(token, songs, Some(PageOrigin::new(OriginKind::Genre, arg.as_str())));
-                send(token, &with_list(v, list));
+                // Its picture, the summary's; the genre's cover without an index.
+                let cover = if shelves.is_none() { core.genre_cover(arg.clone()).ok().flatten() } else { None };
+                send(token, &genre_page(token, &arg, songs, shelves, cover));
             }
             Err(e) => send_error(token, &e),
         },
@@ -1829,7 +1876,8 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
             PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => Reading::Artist,
             PAGE_PLAYLIST | PAGE_DOWNLOADED_PLAYLIST => Reading::Playlist,
-            PAGE_MIX | PAGE_SMART | PAGE_GENRE | PAGE_FOLDER => Reading::Mix,
+            PAGE_MIX | PAGE_SMART | PAGE_FOLDER => Reading::Mix,
+            PAGE_GENRE => Reading::Grouped,
             _ => return std::ptr::null_mut(),
         };
         let part = |s: Sketch| {
@@ -3123,6 +3171,68 @@ mod tests {
         assert_eq!((kept.len(), origin), (2, Some(PageOrigin::new(OriginKind::Artist, "yt-UC1"))));
         let server = artist_page(79, &nori_core::ArtistDetail::new(artist, vec![], vec![]), None);
         assert_eq!(server["sections"].as_array().map(Vec::len), Some(0), "no songs, no section");
+    }
+
+    /// A genre's page goes down to its artists, A to Z, and its albums, read from the offline index with the
+    /// genre locked in as the Library's lists read theirs (an album of the genre by one of its songs too), over
+    /// all its songs, which Play plays from the genre; its picture is its tile's mosaic. Without an
+    /// index, its songs alone under the genre's cover.
+    #[test]
+    fn a_genres_page_offers_its_artists_and_albums_over_its_songs() {
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
+        let dir = nori_testdir::TempDir::new("ios-genre");
+        let path = dir.path().join("nori.db").to_string_lossy().into_owned();
+        let core = nori_core::Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let s = |id: &str, artist: &str, album: &str, genre: &str| {
+            Song {
+                id: id.into(),
+                title: format!("Song {id}"),
+                artist: artist.into(),
+                artist_id: Some(format!("ar-{artist}")),
+                album: album.into(),
+                album_id: Some(format!("al-{album}")),
+                cover_art: Some(format!("cv-{album}")),
+                genre: Some(genre.into()),
+                ..Song::default()
+            }
+            .dressed()
+        };
+        let songs = vec![s("1", "Zoot", "Zed", "Jazz"), s("2", "Bird", "Bebop", "Jazz"), s("3", "Bird", "Bebop", "Jazz"), s("4", "Band", "Loud", "Rock")];
+        let album = |name: &str, artist: &str, genre: &str| Album {
+            id: format!("al-{name}"),
+            name: name.into(),
+            artist: artist.into(),
+            artist_id: Some(format!("ar-{artist}")),
+            genre: Some(genre.into()),
+            cover_art: Some(format!("cv-{name}")),
+            ..Album::default()
+        };
+        let artist = |name: &str| Artist { id: format!("ar-{name}"), name: name.into(), ..Artist::default() };
+        let mut c = nori_core::db::open(&path, "t").unwrap();
+        // Bebop is tagged Rock, but its songs are Jazz.
+        nori_core::db::index(&mut c, &[artist("Zoot"), artist("Bird"), artist("Band")], &[album("Zed", "Zoot", "Jazz"), album("Bebop", "Bird", "Rock"), album("Loud", "Band", "Rock")], &songs).unwrap();
+        drop(c);
+
+        let order = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
+        let shelves = genre_shelves(&core, "Jazz", order).unwrap();
+        let v = genre_page(90, "Jazz", songs[..3].to_vec(), shelves, None);
+        let keys: Vec<&str> = v["sections"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["artists", "albums", "songs"]);
+        let ids = |at: usize| v["sections"][at]["items"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(0), ["ar-Bird", "ar-Zoot"], "A to Z");
+        assert_eq!(v["sections"][0]["grid"], json!(true), "a shelf of round cards, its arrow a grid of them");
+        assert_eq!(ids(1), ["al-Bebop", "al-Zed"], "the index's, in the albums order");
+        assert_eq!(v["sections"][2]["items"].as_array().map(Vec::len), Some(3));
+        assert_eq!((&v["head"]["c"], &v["head"]["covers"]), (&json!("cv-Bebop"), &json!(["cv-Bebop", "cv-Zed"])), "the album with the most songs first");
+        let (kept, origin) = list_songs(v["list"].as_u64().unwrap()).unwrap();
+        assert_eq!((kept.len(), origin), (3, Some(PageOrigin::new(OriginKind::Genre, "Jazz"))));
+        let turned = genre_shelves(&core, "Jazz", AlbumOrder { reversed: true, ..order }).unwrap().unwrap();
+        assert_eq!(turned.albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Zed", "Bebop"], "the Library's order, turned");
+
+        let v = genre_page(91, "Jazz", songs[..3].to_vec(), None, Some("cv-genre".into()));
+        let keys: Vec<&str> = v["sections"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
+        assert_eq!((keys, &v["head"]["c"]), (vec!["songs"], &json!("cv-genre")), "without an index: the songs alone");
     }
 
     /// An artist page's about part: the biography and the pages to read on over its releases, the similar

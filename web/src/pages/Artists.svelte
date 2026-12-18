@@ -1,9 +1,12 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { keyAt } from "../state/keys";
   // Every artist, narrowed by name in the field over them (what it keeps is the core's, `filter_rows`). On
   // a wide window as the desktop's: the names down the left, the one chosen (the first, until another is)
   // on the right with Play, Shuffle and its releases, a double click or its name opening its page. On a
-  // phone as Android's: a row each, its picture round, opening its page.
+  // phone as Android's: a row each, its picture round, opening its page. With `scope`, a genre's or a decade's
+  // page's (ScopePage): the artists of its songs and albums (the core's `artists_in`), in the same orders,
+  // after the page's `lead`; `top` names the page for a check.
   import { itemMark } from "../state/menus";
   import { ask, read } from "../rpc";
   import { found } from "../state/find.svelte";
@@ -12,13 +15,14 @@
   import { sources } from "../state/sources.svelte";
   import { goItem, href, itemHref, itemKey } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { Album, Artist } from "../state/types";
+  import type { Album, Artist, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
+  let { scope, top = "artists", lead }: { scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
   type Sort = { name: string; reversed: boolean; way: string };
   let sorts = $state<string[]>([]);
   let sort = $state<Sort>();
@@ -30,10 +34,12 @@
     sort = JSON.parse(await ask<string>("pick_artist_sort", name));
   }
 
-  const page = reading("artists", () => "artists", () => {
-    const by = sort;
+  // The page's name for a check: it does not change while the page is shown.
+  // svelte-ignore state_referenced_locally
+  const page = reading(top, () => "artists", () => {
+    const [by, locked] = [sort, scope];
     if (!by) return new Promise<Artist[]>(() => {});
-    return read<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed }).then((p) => p.artists ?? []);
+    return read<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed, scope: locked }).then((p) => p.artists ?? []);
   });
   let filter = $state("");
   const kept = found(() => page.data ?? [], (a) => [a.name], () => filter);
@@ -80,7 +86,7 @@
   {/if}
 {/snippet}
 
-<Page section="Artists" sketch="Artists" ready={!!page.data} error={page.error}>
+<Page section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
   {#snippet head()}
     <div class="head-bar">
       {@render sortChip()}

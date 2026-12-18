@@ -580,6 +580,9 @@
     <plurals name="albums">
         <item quantity="other">%d 張專輯</item>
     </plurals>
+    <plurals name="artists">
+        <item quantity="other">%d 位藝人</item>
+    </plurals>
     <plurals name="releases">
         <item quantity="other">%d 張作品</item>
     </plurals>

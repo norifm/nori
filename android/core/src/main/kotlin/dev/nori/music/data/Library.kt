@@ -313,6 +313,15 @@ class Library(
 
     suspend fun songsByGenre(genre: String): List<Song> = withContext(Dispatchers.IO) { lifted { client.genreSongs(genre) } }
 
+    /** Every indexed song of the decade from [start], for its page's Play (the core's `decade_songs`). */
+    suspend fun decadeSongs(start: Int): List<Song> = withContext(Dispatchers.IO) { core.decadeSongs(start.toUInt()) }
+
+    /** What a genre's or a decade's page locked to [scope] holds: its lists' counts and picture; null without an index (the core's `scope_summary`). */
+    suspend fun scopeSummary(scope: dev.nori.music.ffi.library.LibraryFilter): dev.nori.music.ffi.library.ScopeSummary? = withContext(Dispatchers.IO) { core.scopeSummary(scope) }
+
+    /** The artists of a page locked to [scope], for its Artists view (the core's `artists_in`). */
+    suspend fun artistsIn(scope: dev.nori.music.ffi.library.LibraryFilter): List<Artist> = withContext(Dispatchers.IO) { core.artistsIn(scope) }
+
 
     /** What carries the queue on past the song playing (see the core's autofill.rs); nothing on any failure. */
     suspend fun autofill(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.autofill() }
@@ -474,6 +483,10 @@ class Library(
     /** Metadata filter values present in the offline index for Albums ([albums]) or Songs (![albums]). */
     suspend fun libraryFacets(albums: Boolean): dev.nori.music.ffi.library.LibraryFacets =
         withContext(Dispatchers.IO) { core.libraryFacets(albums) }
+
+    /** [libraryFacets] of the items of a page locked to [scope], its locked genre left out (the core's `library_facets_in`). */
+    suspend fun libraryFacetsIn(albums: Boolean, scope: dev.nori.music.ffi.library.LibraryFilter): dev.nori.music.ffi.library.LibraryFacets =
+        withContext(Dispatchers.IO) { core.libraryFacetsIn(albums, scope) }
 
     suspend fun sync(automatic: Boolean = false): IngestStats = withContext(Dispatchers.IO) {
         lifted { if (automatic) client.syncAutomatic(false) else client.syncLibrary() }

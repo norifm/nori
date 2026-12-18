@@ -157,26 +157,7 @@ fun HeroPage(
         dev.nori.music.ffi.look.pageTint(kept.get(), item, offered).also(kept::set).cover
     }
     val palette = if (tinted) rememberCoverPalette(measured) else null
-    // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
-    val player: PlayerViewModel = viewModel()
-    val playerState by player.state.collectAsStateWithLifecycle()
-    // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
-    // when a new queue is set (the core's origin generation), not on every change of the player's state.
-    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
-    // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
-    val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
-        CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
-    }
-    val pausing = bits and 4 != 0
-    val buttons = remember(bits) {
-        dev.nori.music.ffi.library.HeroButtons(
-            shuffleLit = bits and 1 != 0, shuffleEnabled = bits and 2 != 0, shufflePress = heroPress(bits shr 4),
-            pausing = pausing, playEnabled = bits and 8 != 0, playPress = heroPress(bits shr 6),
-        )
-    }
-
     TintedTheme(palette) {
-        val scheme = MaterialTheme.colorScheme
         val list = rememberLazyListState()
         val coverOnTop = !LocalWide.current && picture != null
         if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { coverOnTop && list.firstVisibleItemIndex == 0 }
@@ -262,47 +243,12 @@ fun HeroPage(
                 }
             }
 
-            // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
-            // row is reserved while [awaitingPlay] so the layout does not jump when the taps land.
-            if (awaitingPlay || onPlay != null || onShuffle != null) Row(
-                Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 12.dp),
-                Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
-            ) {
-                val press: (dev.nori.music.ffi.library.HeroPress, (() -> Unit)?) -> Unit = { p, start ->
-                    when (p) {
-                        dev.nori.music.ffi.library.HeroPress.START -> start?.invoke()
-                        dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
-                    }
-                }
-                GlyphButton(
-                    Iconoir.Shuffle, say.shuffle,
-                    enabled = buttons.shuffleEnabled, lit = buttons.shuffleLit,
-                    onClick = { press(buttons.shufflePress, onShuffle) },
-                )
-                PillButton(
-                    if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
-                    { press(buttons.playPress, onPlay) },
-                    Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
-                    prominent = true, enabled = buttons.playEnabled,
-                )
-                // The seal's place is kept on a page without one, so the pill stays in the middle.
-                Row(Modifier.widthIn(min = GLYPH_TARGET), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { actions() }
-            } else Row(
-                Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
-                Arrangement.Center, Alignment.CenterVertically,
-            ) { actions() }
+            HeroPlayback(queue, onPlay, onShuffle, awaitingPlay, actions)
             if (headLabel.isNotEmpty() || albumCaptions != null || headActions != null) ListHead(headLabel, headActions, albumCaptions)
             Spacer(Modifier.height(10.dp))
             }
         }
-        // On its side the page's colour runs out under the camera's strip beside it, which it
-        // leaves as it goes, rather than the app's own colour there showing the page's edges.
-        val outStart = LocalPageStart.current
-        val outEnd = LocalPageEnd.current
-        Box(Modifier.fillMaxSize().drawBehind {
-            val l = outStart.toPx()
-            drawRect(scheme.background, topLeft = Offset(-l, 0f), size = Size(size.width + l + outEnd.toPx(), size.height))
-        }) {
+        Box(Modifier.fillMaxSize().heroBackground()) {
             if (wide) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 // On its side the page stands in two halves, as Apple's does on a wide screen: the cover,
                 // the name and the buttons beside it, and the songs scrolling down the right. Upright, the cover alone
@@ -420,13 +366,25 @@ fun HeroPage(
     }
 }
 
+/** Paint the same color as the list's top fade, including the side insets in landscape. */
+@Composable
+internal fun Modifier.heroBackground(): Modifier {
+    val page = MaterialTheme.colorScheme.background
+    val start = LocalPageStart.current
+    val end = LocalPageEnd.current
+    return drawBehind {
+        val left = start.toPx()
+        drawRect(page, topLeft = Offset(-left, 0f), size = Size(size.width + left + end.toPx(), size.height))
+    }
+}
+
 /**
  * Several covers as one picture: two by two, each cell a cover cropped square, filling whatever box it is
  * given (a cover's place on a page). Fewer than four: the first alone. The seams are left as they are - the
  * page's dissolve and its soft edge run over all four at once, which is what makes them read as one picture.
  */
 @Composable
-private fun Mosaic(urls: List<String>, modifier: Modifier) {
+internal fun Mosaic(urls: List<String>, modifier: Modifier) {
     if (urls.size < 4) { Cover(urls.first(), 0.dp, modifier, radius = 0.dp); return }
     Column(modifier) {
         for (row in 0..1) Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -437,7 +395,7 @@ private fun Mosaic(urls: List<String>, modifier: Modifier) {
 
 /** The line over a page's songs: [label] quiet at the left, [actions] at the right, a hairline under. */
 @Composable
-private fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, albumCaptions: AlbumCaptions?) {
+internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, albumCaptions: AlbumCaptions?) {
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
@@ -497,6 +455,63 @@ private val ARTIST_LINE = 28.dp
 
 /** On its side: the space above the first song, under the status bar. */
 private val WIDE_TOP = 12.dp
+
+@Composable
+internal fun HeroPlayback(
+    queue: dev.nori.music.ffi.library.PageQueue?,
+    onPlay: (() -> Unit)?,
+    onShuffle: (() -> Unit)?,
+    awaitingPlay: Boolean = false,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
+    val player: PlayerViewModel = viewModel()
+    val playerState by player.state.collectAsStateWithLifecycle()
+    // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
+    // when a new queue is set (the core's origin generation), not on every change of the player's state.
+    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
+    // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
+    val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
+        CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
+    }
+    val pausing = bits and 4 != 0
+    val buttons = remember(bits) {
+        dev.nori.music.ffi.library.HeroButtons(
+            shuffleLit = bits and 1 != 0, shuffleEnabled = bits and 2 != 0, shufflePress = heroPress(bits shr 4),
+            pausing = pausing, playEnabled = bits and 8 != 0, playPress = heroPress(bits shr 6),
+        )
+    }
+
+    // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
+    // row is reserved while [awaitingPlay] so the layout does not jump when the taps land.
+    if (awaitingPlay || onPlay != null || onShuffle != null) Row(
+        Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 12.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+    ) {
+        val press: (dev.nori.music.ffi.library.HeroPress, (() -> Unit)?) -> Unit = { p, start ->
+            when (p) {
+                dev.nori.music.ffi.library.HeroPress.START -> start?.invoke()
+                dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
+            }
+        }
+        GlyphButton(
+            Iconoir.Shuffle, say.shuffle,
+            enabled = buttons.shuffleEnabled, lit = buttons.shuffleLit,
+            onClick = { press(buttons.shufflePress, onShuffle) },
+        )
+        PillButton(
+            if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
+            { press(buttons.playPress, onPlay) },
+            Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
+            prominent = true, enabled = buttons.playEnabled,
+        )
+        // The seal's place is kept on a page without one, so the pill stays in the middle.
+        Row(Modifier.widthIn(min = GLYPH_TARGET), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { actions() }
+    } else Row(
+        Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
+        Arrangement.Center, Alignment.CenterVertically,
+    ) { actions() }
+}
 
 /** Two bits of `HeroButtons::pack`: what a button presses. */
 private fun heroPress(bits: Int) = when (bits and 3) {

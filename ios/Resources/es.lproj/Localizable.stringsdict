@@ -34,6 +34,22 @@
       <string>¿Analizar %d canciones descargadas?</string>
     </dict>
   </dict>
+  <key>artists</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>%d artista</string>
+      <key>other</key>
+      <string>%d artistas</string>
+    </dict>
+  </dict>
   <key>car_song_count</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

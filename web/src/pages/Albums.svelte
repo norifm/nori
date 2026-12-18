@@ -3,7 +3,10 @@
   // others (`album_order`; the one left last when the address names none, kept by the core), and the Filter
   // (only the favorites, in that order, and the tags), a chip for each part on; Shuffle (random albums, each
   // whole) and a field finding albums by name or artist as it is typed head the page. Then the albums: a
-  // grid, or a shelf per artist in the Artist order.
+  // grid, or a shelf per artist in the Artist order. With `scope`, a genre's or a decade's page's (ScopePage):
+  // the same grid locked to it, the Filter offering its albums' tags, the field after the page's `lead`, no
+  // Shuffle; `top` names the page for a check.
+  import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
@@ -16,7 +19,7 @@
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
-  let { sort: named }: { sort: string } = $props();
+  let { sort: named = "", scope, top = "albums", lead }: { sort?: string; scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
   type Order = { names: string[]; name: string; reversed: boolean; way: string };
   let order = $state<Order>();
   let favorites = $state(false);
@@ -38,7 +41,7 @@
     metaFilter = {};
     facets = null;
     let gone = false;
-    void ask<string>("library_facets", true).then((f) => !gone && (facets = JSON.parse(f)), () => {});
+    void ask<string>("library_facets", true, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
     return () => {
       gone = true;
     };
@@ -50,19 +53,19 @@
 
   async function choose(s: string) {
     order = JSON.parse(await ask<string>("album_order", sort, s));
-    go("albums", s);
+    if (!scope) go("albums", s);
   }
 </script>
 
-<Page section="Albums">
+<Page section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
   {#snippet head()}
     <div class="tools">
-      <button class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" />{W.shuffle}</button>
+      {#if !scope}<button class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" />{W.shuffle}</button>{/if}
       <label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterAlbums} aria-label={W.filterAlbums} bind:value={filter} /></label>
     </div>
   {/snippet}
   {#if sort}
-    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} top="albums">
+    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
         <div class="bar">
           <button

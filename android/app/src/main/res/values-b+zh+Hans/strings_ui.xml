@@ -580,6 +580,9 @@
     <plurals name="albums">
         <item quantity="other">%d 张专辑</item>
     </plurals>
+    <plurals name="artists">
+        <item quantity="other">%d 位艺人</item>
+    </plurals>
     <plurals name="releases">
         <item quantity="other">%d 张作品</item>
     </plurals>

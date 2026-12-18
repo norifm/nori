@@ -695,12 +695,17 @@ export global Frame {
     out property <length> under-bar: Chrome.top-room + 120px;
     // The foot of a page's title line (places and find field), which stays in place as the page scrolls.
     out property <length> head-end: Chrome.top-room + 48px;
+    // A genre's or a decade's page shows the Library's lists under its own head (`scoped`): its picture,
+    // `scope-art` high, where the Library's title line stands, the lists lower by what it takes past that line.
+    out property <length> scope-art: 104px;
+    in-out property <bool> scoped;
+    out property <length> lead: root.scoped ? root.title-y + root.scope-art + 14px - (Chrome.top-room + 58px) : 0px;
     // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
-    out property <length> library-chips-y: Chrome.top-room + 58px;
-    out property <length> library-head-end: Chrome.top-room + 92px;
-    out property <length> library-bar-y: Chrome.top-room + 106px;
-    out property <length> library-under-title: Chrome.top-room + 106px;
-    out property <length> library-under-bar: Chrome.top-room + 162px;
+    out property <length> library-chips-y: Chrome.top-room + 58px + root.lead;
+    out property <length> library-head-end: Chrome.top-room + 92px + root.lead;
+    out property <length> library-bar-y: Chrome.top-room + 106px + root.lead;
+    out property <length> library-under-title: Chrome.top-room + 106px + root.lead;
+    out property <length> library-under-bar: Chrome.top-room + 162px + root.lead;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
@@ -10761,6 +10766,15 @@ export component AppWindow inherits Window {
     in property <[DecadeLine]> decades;
     callback open-decade(int);
     callback play-decade(int);
+    // A genre's or a decade's page: the Library's Albums, Artists or Songs list locked to it (app.rs's
+    // `Scope`), under its own head in the Library's (the page's title, picture, Play and Shuffle, and
+    // glyphs). Its views as pills, each saying what it holds ("11 albums", "8 artists", "42 songs"),
+    // `scope-view` the one shown, picked with `scope-view-picked`; none on any other page.
+    in property <[string]> scope-views;
+    in property <int> scope-view;
+    callback scope-view-picked(int);
+    property <bool> scope-shown: root.scope-views.length > 0 && (root.view == View.albums || root.view == View.artists || root.view == View.songs);
+    changed scope-shown => { Frame.scoped = self.scope-shown; }
     // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
     // subfolders and songs on the right. Folder actions live in the right-click context menu.
     in property <[FolderNode]> folder-tree;
@@ -13036,7 +13050,8 @@ export component AppWindow inherits Window {
                             meta-opened => { root.albums-filter-opened(); }
                             meta-removed(f) => { root.albums-filter-removed(f); }
                             width: rows-scroll.width - 2 * root.page-gutter;
-                            shuffle: root.can-shuffle;
+                            // A genre's or a decade's page shuffles its songs in its head.
+                            shuffle: root.can-shuffle && !root.scope-shown;
                             shuffled => { root.shuffle-library(true); }
                         }
                         if waiting.sketch > 0: PageSketch {
@@ -13104,7 +13119,7 @@ export component AppWindow inherits Window {
                         meta-chips: root.view == View.albums ? root.albums-filter-chips : [];
                         meta-opened => { root.albums-filter-opened(); }
                         meta-removed(f) => { root.albums-filter-removed(f); }
-                        shuffle: root.view == View.albums && root.can-shuffle;
+                        shuffle: root.view == View.albums && root.can-shuffle && !root.scope-shown;
                         shuffled => { root.shuffle-library(true); }
                         action: root.view == View.playlists ? L10n.t("Import playlist") : "";
                         acted => { root.import-open = true; }
@@ -13590,7 +13605,7 @@ export component AppWindow inherits Window {
                                 meta-chips: root.songs-filter-chips;
                                 meta-opened => { root.songs-filter-opened(); }
                                 meta-removed(f) => { root.songs-filter-removed(f); }
-                                shuffle: root.can-shuffle;
+                                shuffle: root.can-shuffle && !root.scope-shown;
                                 shuffled => { root.shuffle-library(false); }
                             }
                         }
@@ -15338,14 +15353,82 @@ export component AppWindow inherits Window {
                     zoom => { root.zoom-window(); }
                 }
 
+                // A genre's or a decade's page heads the Library's list it shows, as Android's: its picture (four
+                // covers two by two, fewer the first, none the plain plate), its name, Play and Shuffle over all its
+                // songs and the core's glyphs for them; then its views as tabs in the sections' place.
+                if root.scope-shown: Art {
+                    x: root.page-gutter;
+                    y: Frame.title-y;
+                    width: Frame.scope-art;
+                    height: self.width;
+                    border-radius: 8px;
+                    source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
+                }
+                if root.scope-shown: VerticalLayout {
+                    x: root.page-gutter + Frame.scope-art + 20px;
+                    y: Frame.title-y;
+                    width: parent.width - self.x - root.page-gutter;
+                    height: Frame.scope-art;
+                    alignment: end;
+                    spacing: 8px;
+                    // Clear of the Find field at the line's end.
+                    HorizontalLayout {
+                        padding-right: Frame.find-width + 8px;
+                        PageTitle {
+                            text: root.page-title;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        PageActions {
+                            shuffle-lit: root.page-shuffle-lit;
+                            pausing: root.page-pausing;
+                            can-save: root.page-can-save;
+                            play(shuffle) => { root.play-page(shuffle); }
+                            save => { root.page-save(); }
+                        }
+                        for a in root.page-acts: Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            y: (parent.height - self.height) / 2;
+                            if a == 9: PageStopButton {
+                                clicked => { root.page-act(a); }
+                            }
+                            if a != 9: IconButton {
+                                glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                quiet: true;
+                                size: 44px;
+                                icon: 24px;
+                                clicked => { root.page-act(a); }
+                            }
+                        }
+                    }
+                }
+                if root.scope-shown: HorizontalLayout {
+                    x: root.page-gutter;
+                    y: Frame.library-chips-y;
+                    height: 34px;
+                    alignment: start;
+                    for v[i] in root.scope-views: Chip {
+                        text: v;
+                        lit: i == root.scope-view;
+                        accessible-role: tab;
+                        accessible-label: v;
+                        accessible-checkable: true;
+                        accessible-checked: self.lit;
+                        clicked => { root.scope-view-picked(i); }
+                    }
+                }
+
                 // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
-                if root.in-library: PageTitle {
+                if root.in-library && !root.scope-shown: PageTitle {
                     x: root.page-gutter;
                     y: Frame.title-y;
                     width: self.preferred-width;
                     text: L10n.t("Library");
                 }
-                if root.in-library: places := HorizontalLayout {
+                if root.in-library && !root.scope-shown: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
                     property <bool> has-find: root.list-name != "" && root.view != View.decades;
                     x: 0;
@@ -15384,7 +15467,7 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library: sections := Flickable {
+                if root.in-library && !root.scope-shown: sections := Flickable {
                     property <bool> compact: self.width < 740px;
                     function reveal(left: length, span: length) {
                         self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));

@@ -17,6 +17,12 @@
       "one": "%d album",
       "other": "%d albumu"
     },
+    "artists": {
+      "few": "%d wykonawcy",
+      "many": "%d wykonawców",
+      "one": "%d wykonawca",
+      "other": "%d wykonawcy"
+    },
     "analysis_offer_title": {
       "few": "Przeanalizować %d pobrane utwory?",
       "many": "Przeanalizować %d pobranych utworów?",
@@ -2190,7 +2196,7 @@
     "The jam host returned an invalid reply.": "Gospodarz Jamu zwrócił nieprawidłową odpowiedź.",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "Klucz i sekret są z last.fm/api/account/create. Potem zezwalasz nori w Last.fm.",
     "The libraries, fonts and data this app is made of, and their terms": "Biblioteki, czcionki i dane, z których składa się aplikacja, oraz ich licencje",
-    "The library's section, the settings' group, the search's kind or the stats' period, before or after": "Sekcja biblioteki, grupa ustawień, rodzaj wyszukiwania lub okres statystyk, poprzedni lub następny",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "Sekcja biblioteki, grupa ustawień, rodzaj wyszukiwania, okres statystyk lub albumy, wykonawcy albo utwory gatunku czy dekady, poprzedni lub następny",
     "The license text could not be read.": "Nie udało się odczytać tekstu licencji.",
     "The limit can't be negative.": "Limit nie może być ujemny.",
     "The line being sung, as it’s sung.": "Śpiewana linia, w rytm śpiewu.",
@@ -2835,6 +2841,7 @@
     "unknown ABI": "nieznane ABI",
     "unreachable": "nieosiągalny",
     "user/repo or https://…/index.json": "użytkownik/repo lub https://…/index.json",
+    "view": "widok",
     "yes": "tak",
     "your server": "twój serwer",
     "{about} Key set.": "{about} Klucz zapisany.",

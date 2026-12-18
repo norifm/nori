@@ -14,6 +14,9 @@
     "albums": {
       "other": "%d 张专辑"
     },
+    "artists": {
+      "other": "%d 位艺人"
+    },
     "analysis_offer_title": {
       "other": "分析 %d 首已下载的歌曲？"
     },
@@ -2055,7 +2058,7 @@
     "The jam host returned an invalid reply.": "Jam 主持人返回了无效响应。",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "密钥和共享密钥来自 last.fm/api/account/create。之后在 Last.fm 上允许 nori。",
     "The libraries, fonts and data this app is made of, and their terms": "构成此应用的库、字体和数据及其条款",
-    "The library's section, the settings' group, the search's kind or the stats' period, before or after": "切换音乐库分区、设置分组、搜索类型或统计周期",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "切换音乐库分区、设置分组、搜索类型、统计周期，或流派、年代的专辑、艺人与歌曲",
     "The license text could not be read.": "无法读取许可证文本。",
     "The limit can't be negative.": "上限不能为负数。",
     "The line being sung, as it’s sung.": "正在演唱的歌词，随唱随显。",
@@ -2700,6 +2703,7 @@
     "unknown ABI": "未知 ABI",
     "unreachable": "无法连接",
     "user/repo or https://…/index.json": "用户/仓库 或 https://…/index.json",
+    "view": "视图",
     "yes": "是",
     "your server": "你的服务器",
     "{about} Key set.": "{about} 密钥已设置。",

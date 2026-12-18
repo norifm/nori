@@ -6,7 +6,7 @@ use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
-use nori_core::browse::{Decade, GenreTile, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
+use nori_core::browse::{decade_scope, genre_scope, Decade, GenreTile, ScopeSummary, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
 use nori_core::library::{DownloadedLibrary, QueueOffer};
 use nori_core::transfers::DownloadSections;
 use nori_core::mixes::board::{MixLookup, MixSheet, MixTile};
@@ -40,6 +40,12 @@ pub enum PageAsk {
     Songs { sort: String, reversed: bool, favorites: bool, offset: u32, filter: LibraryFilter },
     /// The metadata values present in the offline index for filtering Albums (`albums`) or Songs (`!albums`).
     LibraryFacets { albums: bool },
+    /// What the Filter of a genre's or a decade's page offers: the metadata of its items in `scope`
+    /// (`Core::library_facets_in`), the genre it is locked to aside.
+    ScopeFacets { albums: bool, scope: LibraryFilter },
+    /// The artists of a genre's or a decade's page, for its Artists view (`Core::artists_in`): ordered by
+    /// the client as the Library's Artists list (`Core::artists_in_order`).
+    ScopeArtists(LibraryFilter),
     /// The genres with songs (`Core::genres_listed`).
     Genres,
     /// A genre's songs, by name.
@@ -126,13 +132,14 @@ pub enum PageGot {
     Songs { songs: Vec<Song>, exhausted: bool },
     LibraryFacets(LibraryFacets),
     Genres(Vec<GenreTile>),
-    /// A genre's songs and a cover of them.
-    Genre { songs: Vec<Song>, cover: Option<String> },
+    /// A genre's songs, for Play and its Songs view without an index, and what its lists hold
+    /// (`Core::scope_summary`; None without an index), its picture the summary's covers.
+    Genre { songs: Vec<Song>, summary: Option<ScopeSummary> },
     /// The biggest genres (`search_genres_shown` of them) and the decades.
     Browse { genres: Vec<GenreTile>, decades: Vec<Decade> },
     Decades(Vec<Decade>),
-    /// A decade's songs.
-    Decade(Vec<Song>),
+    /// A decade's songs and what its lists hold, as a genre's.
+    Decade { songs: Vec<Song>, summary: Option<ScopeSummary> },
     /// Top-level music folders.
     Folders(Vec<Artist>),
     /// One folder's subfolders and songs.
@@ -342,9 +349,11 @@ impl Handle {
                 Err(e) => Err(PageFailed::Net(e)),
             }),
             PageAsk::LibraryFacets { albums } => each(self.core.library_facets(albums).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
+            PageAsk::ScopeFacets { albums, scope } => each(self.core.library_facets_in(albums, scope).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
+            PageAsk::ScopeArtists(scope) => each(self.core.artists_in(scope).map(PageGot::Artists).map_err(PageFailed::Stored)),
             PageAsk::Genres => pages(Read::GenreList, &|p| if let Page::Genres { v } = p { Some(PageGot::Genres(self.core.genres_listed(v))) } else { None }),
             PageAsk::Genre(name) => each(match block_on(self.client.genre_songs(name.clone())) {
-                Ok(songs) => Ok(PageGot::Genre { songs, cover: self.core.genre_cover(name).ok().flatten() }),
+                Ok(songs) => self.core.scope_summary(genre_scope(name)).map(|summary| PageGot::Genre { songs, summary }).map_err(PageFailed::Stored),
                 Err(e) => Err(PageFailed::Net(e)),
             }),
             PageAsk::Browse => each(
@@ -354,7 +363,12 @@ impl Handle {
                     .map_err(PageFailed::Stored),
             ),
             PageAsk::Decades => each(self.core.browse_decades().map(PageGot::Decades).map_err(PageFailed::Stored)),
-            PageAsk::Decade(start) => each(self.core.decade_songs(start).map(PageGot::Decade).map_err(PageFailed::Stored)),
+            PageAsk::Decade(start) => each(
+                self.core
+                    .decade_songs(start)
+                    .and_then(|songs| Ok(PageGot::Decade { summary: self.core.scope_summary(decade_scope(start))?, songs }))
+                    .map_err(PageFailed::Stored),
+            ),
             PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
             PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
             PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),

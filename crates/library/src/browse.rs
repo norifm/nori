@@ -456,6 +456,7 @@ const ARTISTS_SORT_KEY: &str = "artists.sort";
 const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
 const GENRES_SORT_KEY: &str = "genres.sort";
 const LIBRARY_SORT_KEY: &str = "library.sort";
+const SONGS_VIEW_KEY: &str = "songs.view";
 const LIBRARY_REVERSED_KEY: &str = "library.reversed";
 const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
 const SONGS_REVERSED_KEY: &str = "songs.reversed";
@@ -627,6 +628,101 @@ pub fn library_sort_saved(prefs: std::collections::HashMap<String, String>) -> L
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sort_kept(sort: LibrarySort) -> ListPref {
     ListPref { key: LIBRARY_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// How a genre's or a decade's page shows what it holds: the Library's own Albums, Artists or Songs list
+/// with the genre or the decade locked in its filter ([`scoped`]). One choice serves both, kept as it was left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SongsView {
+    Albums,
+    Artists,
+    Songs,
+}
+
+impl SongsView {
+    const ALL: [SongsView; 3] = [SongsView::Albums, SongsView::Artists, SongsView::Songs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SongsView::Albums => "albums",
+            SongsView::Artists => "artists",
+            SongsView::Songs => "songs",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<SongsView> {
+        SongsView::ALL.into_iter().find(|v| v.name() == name)
+    }
+}
+
+/// What a genre's or a decade's page holds in the offline index (`Core::scope_summary`): how many albums,
+/// artists and songs its lists show, and its picture: its tile's mosaic on the All page
+/// ([`crate::overview::mosaic`]), drawn as there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ScopeSummary {
+    pub albums: u32,
+    pub artists: u32,
+    pub songs: u32,
+    pub covers: Vec<String>,
+}
+
+/// The filter a genre's page locks on the Library's lists.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_scope(genre: String) -> LibraryFilter {
+    LibraryFilter { genre: Some(genre), ..LibraryFilter::default() }
+}
+
+/// The filter a decade's page, from its first year, locks on the Library's lists.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn decade_scope(start: u32) -> LibraryFilter {
+    let years = decade_years(start);
+    LibraryFilter { year_from: years.from, year_to: years.to, ..LibraryFilter::default() }
+}
+
+/// What a list of a page locked to `scope` asks for with the listener's `filter`: the scope's genre always,
+/// a year the listener picked (one of the decade's, as its Filter offers them) else the scope's years, and
+/// the rest the listener's.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn scoped(scope: LibraryFilter, filter: LibraryFilter) -> LibraryFilter {
+    let (year_from, year_to) = if filter.year_to > 0 { (filter.year_from, filter.year_to) } else { (scope.year_from, scope.year_to) };
+    LibraryFilter { genre: scope.genre.or(filter.genre), year_from, year_to, ..filter }
+}
+
+/// The views a page holding `summary` offers, in their order: its albums and its artists where it has some,
+/// and its songs; none without either (or without an offline index), the songs then being all it shows.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_views(summary: &ScopeSummary) -> Vec<SongsView> {
+    let mut views: Vec<SongsView> = Vec::new();
+    if summary.albums > 0 {
+        views.push(SongsView::Albums);
+    }
+    if summary.artists > 0 {
+        views.push(SongsView::Artists);
+    }
+    if !views.is_empty() {
+        views.push(SongsView::Songs);
+    }
+    views
+}
+
+/// The view pages of songs were left in, Albums the first time: what one sketches while it reads.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_saved(prefs: std::collections::HashMap<String, String>) -> SongsView {
+    prefs.get(SONGS_VIEW_KEY).and_then(|n| SongsView::of_name(n)).unwrap_or(SongsView::Albums)
+}
+
+/// The view a page holding `summary` shows: `saved` ([`songs_view_saved`]) where it offers that, else its songs.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_shown(saved: SongsView, summary: &ScopeSummary) -> SongsView {
+    if songs_views(summary).contains(&saved) { saved } else { SongsView::Songs }
+}
+
+/// The list setting that remembers the view a page of songs was left in.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_kept(view: SongsView) -> ListPref {
+    ListPref { key: SONGS_VIEW_KEY.into(), value: view.name().into() }
 }
 
 /// The album grid's order as it was left (A–Z the first time), kept by [`AlbumSort::name`]. A plain A–Z
@@ -1478,6 +1574,38 @@ mod tests {
         assert!(!filter_value_matches("Ambient", "jazz"));
         assert!(filter_value_matches("Białas", "bialas"));
         assert_eq!(matching_choices(vec!["Automatic".into(), "Türkiye".into()], "turk"), [1]);
+    }
+
+    #[test]
+    fn a_page_of_songs_opens_on_albums_until_left_on_songs() {
+        use std::collections::HashMap;
+        let held = ScopeSummary { albums: 2, artists: 1, songs: 3, covers: Vec::new() };
+        let loose = ScopeSummary { songs: 3, ..ScopeSummary::default() };
+        let unfiled = ScopeSummary { artists: 1, songs: 3, ..ScopeSummary::default() };
+        assert_eq!(songs_views(&held), [SongsView::Albums, SongsView::Artists, SongsView::Songs]);
+        assert_eq!(songs_views(&unfiled), [SongsView::Artists, SongsView::Songs], "no album, but artists");
+        assert_eq!(songs_views(&loose), [], "neither: the songs alone, no choice");
+        assert_eq!(songs_views(&ScopeSummary::default()), [], "no index");
+        assert_eq!(songs_view_shown(SongsView::Artists, &held), SongsView::Artists);
+        assert_eq!(songs_view_saved(HashMap::new()), SongsView::Albums, "albums the first time");
+        let kept = songs_view_kept(SongsView::Songs);
+        assert_eq!((kept.key.as_str(), kept.value.as_str()), ("songs.view", "songs"));
+        let left = songs_view_saved(HashMap::from([(kept.key, kept.value)]));
+        assert_eq!(left, SongsView::Songs);
+        assert_eq!(songs_view_shown(SongsView::Albums, &loose), SongsView::Songs, "a page with no albums shows its songs");
+        assert_eq!(songs_view_saved(HashMap::from([("songs.view".into(), "bogus".into())])), SongsView::Albums);
+    }
+
+    #[test]
+    fn a_pages_lists_are_the_librarys_with_its_genre_or_years_locked() {
+        let jazz = genre_scope("Jazz".into());
+        let picked = LibraryFilter { genre: Some("Rock".into()), year_from: 1959, year_to: 1959, mood: Some("Calm".into()), ..LibraryFilter::default() };
+        assert_eq!(scoped(jazz.clone(), picked.clone()), LibraryFilter { genre: Some("Jazz".into()), ..picked.clone() }, "the genre stays the page's");
+        let sixties = decade_scope(1960);
+        assert_eq!((sixties.year_from, sixties.year_to), (1960, 1969));
+        assert_eq!(scoped(sixties.clone(), LibraryFilter::default()), sixties, "nothing picked: the decade");
+        let year = LibraryFilter { year_from: 1965, year_to: 1965, ..LibraryFilter::default() };
+        assert_eq!(scoped(sixties, year.clone()), year, "one of its years picked");
     }
 
     #[test]

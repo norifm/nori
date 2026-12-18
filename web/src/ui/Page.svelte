@@ -14,7 +14,7 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -39,6 +39,10 @@
   });
 </script>
 
+{#if inner}
+  <div class="section-head inner">{@render lead?.()}{@render head?.()}</div>
+  {@render body()}
+{:else}
 <div class="page" class:narrow>
   {#if back && !heading && !ui.wide && hostConfig.navidromeUi}
     <div class="mobile-bar">
@@ -79,10 +83,15 @@
     </div>
   {/if}
   {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
+  {@render body()}
+</div>
+{/if}
+
+{#snippet body()}
   <Reads ready={ready || !!error} reading={sketch} />
   {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
   {:else if ready}{@render children()}{/if}
-</div>
+{/snippet}
 
 <style>
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
@@ -174,6 +183,10 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
+  }
+  /* The page's lead at the start, the list's controls at the end; on a narrow window, wrapped under it. */
+  .section-head.inner {
+    justify-content: space-between;
   }
   .library-chips {
     padding-block: 0;

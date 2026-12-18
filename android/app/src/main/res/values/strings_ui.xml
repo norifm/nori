@@ -603,6 +603,10 @@
         <item quantity="one">%d album</item>
         <item quantity="other">%d albums</item>
     </plurals>
+    <plurals name="artists">
+        <item quantity="one">%d artist</item>
+        <item quantity="other">%d artists</item>
+    </plurals>
     <plurals name="releases">
         <item quantity="one">%d release</item>
         <item quantity="other">%d releases</item>

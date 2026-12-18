@@ -246,6 +246,9 @@ pub enum Req {
     Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
     LibraryFacets { albums: bool },
+    /// One of the reads above (Albums, Artists, Songs, LibraryFacets) for a genre's or a decade's page, with
+    /// its genre or years (`browse::genre_scope`, `decade_scope`) locked in: the Library's lists locked to it.
+    Scoped(nori_core::browse::LibraryFilter, Box<Req>),
     /// This device's listening history from where a page left off.
     History(Option<nori_core::browse::HistoryAfter>),
     /// The listening stats of `source`'s plays in `period`; `sync` asks the server account's new plays first.
@@ -310,9 +313,11 @@ pub enum Data {
     /// The listening stats, and how the server account's plays stood when asked for.
     Stats(Box<nori_core::browse::StatsPage>, Option<nori_core::browse::ServerHistory>),
     Genres(Vec<nori_core::browse::GenreTile>),
-    Genre(Vec<Song>),
+    /// A genre's songs, and what its lists hold.
+    Genre(Box<crate::app::ScopePage>),
     Browse(crate::app::SearchBrowse),
-    Decade(Vec<Song>),
+    /// A decade's songs, and what its lists hold.
+    Decade(Box<crate::app::ScopePage>),
     Folders(Vec<nori_core::Artist>),
     Folder(Box<nori_core::Directory>),
     DownloadsSize(i64),
@@ -452,6 +457,7 @@ impl Session {
             // The index's songs in the order asked for (the server's own for a profile that keeps none).
             Req::Songs { sort, starred, filter, offset } => Some(PageAsk::Songs { sort, reversed: false, favorites: starred, offset, filter }),
             Req::LibraryFacets { albums } => Some(PageAsk::LibraryFacets { albums }),
+            Req::Scoped(scope, req) => scoped_ask(scope, *req),
             Req::History(after) => Some(PageAsk::History(after)),
             Req::Stats { period, source, sync } => Some(PageAsk::Stats { period, source, sync }),
             Req::Downloads => Some(PageAsk::Downloads),
@@ -657,6 +663,20 @@ fn worded(s: Said) -> Option<Msg> {
     })
 }
 
+/// A genre's or a decade's page's read of one of the Library's lists (`req`), locked to its `scope`: the
+/// Library's albums and songs with it in their filter (`browse::scoped`), its artists, and what its items
+/// carry to filter by.
+pub(crate) fn scoped_ask(scope: nori_core::browse::LibraryFilter, req: Req) -> Option<PageAsk> {
+    use nori_core::browse::scoped;
+    Some(match req {
+        Req::Albums { order, favorites, filter, offset } => PageAsk::Albums { order, offset, favorites, filter: scoped(scope, filter) },
+        Req::Artists => PageAsk::ScopeArtists(scope),
+        Req::Songs { sort, starred, filter, offset } => PageAsk::Songs { sort, reversed: false, favorites: starred, offset, filter: scoped(scope, filter) },
+        Req::LibraryFacets { albums } => PageAsk::ScopeFacets { albums, scope },
+        _ => return None,
+    })
+}
+
 /// A page read's answer as a screen's data; a playlist says whether the profile may change it.
 fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: &nori_core::Core) -> Data {
     match got {
@@ -682,8 +702,8 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         }
         PageGot::Mix(m) => Data::Mix(m),
         PageGot::Genres(v) => Data::Genres(v),
-        PageGot::Genre { songs, .. } => Data::Genre(songs),
-        PageGot::Decade(songs) => Data::Decade(songs),
+        PageGot::Genre { songs, summary } => Data::Genre(Box::new(crate::app::ScopePage { songs, summary })),
+        PageGot::Decade { songs, summary } => Data::Decade(Box::new(crate::app::ScopePage { songs, summary })),
         PageGot::Folders(v) => Data::Folders(v),
         PageGot::Folder(d) => Data::Folder(d),
         // Asked for by `Req::Browse` alone, which reads the recent searches with them.

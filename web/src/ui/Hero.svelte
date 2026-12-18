@@ -3,7 +3,8 @@
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
   // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
-  // chrome wear the season's paper dyed with the cover except in Midnight.
+  // chrome wear the season's paper dyed with the cover except in Midnight. `mosaic`: covers drawn as a mix's in
+  // the cover's place, for a page with no picture of its own (a genre's, a decade's).
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
@@ -16,6 +17,7 @@
 
   let {
     cover,
+    mosaic,
     title,
     round = false,
     fallback = "compact-disc",
@@ -26,15 +28,15 @@
     actions,
     item,
     record,
-  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
   lendCover(() => cover, () => record);
 </script>
 
-<div class="hero" class:circle={round} class:illustrated={!!record && !!cover && !ui.wide}>
-  <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {round} radius="var(--hero-art)" {fallback} /></div>
+<div class="hero" class:collection={!!mosaic} class:circle={round} class:illustrated={!!(record || mosaic) && !!cover && !ui.wide}>
+  <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
@@ -237,6 +239,61 @@
     }
     .hero-actions :global(.glyph) {
       width: 40px;
+    }
+  }
+  /* Genre and decade pages keep the album head's button layout and info bar with a smaller cover. */
+  @media (min-width: 720px) {
+    .hero.collection {
+      margin-bottom: 14px;
+    }
+    .collection .art {
+      width: 144px;
+    }
+    .collection .text {
+      padding-top: 20px;
+    }
+    .hero.collection + .info {
+      margin-bottom: 16px;
+    }
+  }
+  @media (max-width: 719px) {
+    .hero.collection {
+      display: contents;
+    }
+    .collection .art {
+      display: none;
+    }
+    .collection.illustrated .art {
+      width: 100vw;
+      display: block;
+      margin-inline: calc(-1 * var(--gutter));
+      margin-bottom: 0;
+      height: clamp(120px, 42vw, 190px);
+    }
+    .collection .text {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding-block: 8px;
+      margin-bottom: 8px;
+      text-align: center;
+      background: var(--page);
+      border-bottom: 1px solid var(--hair);
+    }
+    .collection h1 {
+      overflow-wrap: anywhere;
+    }
+    .collection .label {
+      order: 1;
+      text-align: left;
+      margin-top: 8px;
+    }
+    .collection .hero-actions {
+      margin-top: 8px;
+    }
+    .collection .pill:not(.shuffle) {
+      flex: 1;
+      max-width: none;
     }
   }
 </style>

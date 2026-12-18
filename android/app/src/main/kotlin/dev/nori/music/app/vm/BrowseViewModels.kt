@@ -79,6 +79,7 @@ import dev.nori.music.ffi.HomeFilter
 import dev.nori.music.ffi.model.FeedShelf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -516,7 +517,12 @@ internal fun emptyLibraryFilter() = LibraryFilter(null, 0u, 0u, null, null, null
  * the starred albums in that order, all at once. In artist rows, also those albums a row per artist ([rows]).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class AlbumsViewModel(app: Application) : NoriViewModel(app) {
+/**
+ * The Library's albums grid; on a genre's or a decade's page ([scopeOf] its arguments), the same grid with the
+ * page's genre or years locked in its filter. Its order is the Library's.
+ */
+class AlbumsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHandle) : NoriViewModel(app) {
+    private val scope = scopeOf(handle)
     private val pageSize by lazy { browsePaging().albums.toInt() }
     // The order it was left in, and how that is kept, are the core's (`album_sort_saved`, `album_sort_kept`).
     private val _sort = MutableStateFlow(albumSortSaved(nori.settings.value.listPrefs))
@@ -548,9 +554,11 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
         // first page is read again in place, the list kept as it is while it comes.
         viewModelScope.launch { nori.library.starsVersion.drop(1).collectLatest { readFirstAgain() } }
         viewModelScope.launch {
-            whileIndexed { nori.library.indexVersion.map { runCatching { nori.library.libraryFacets(albums = true) }.getOrNull() } }.collect { _facets.value = it }
+            whileIndexed { nori.library.indexVersion.map { runCatching { facets(albums = true) }.getOrNull() } }.collect { _facets.value = it }
         }
     }
+
+    private suspend fun facets(albums: Boolean) = scope?.let { nori.library.libraryFacetsIn(albums, it) } ?: nori.library.libraryFacets(albums)
 
     /** Order [s] tapped: another order in its own way, the same one turned around where it can turn (the core's `sort_picked`). */
     fun pick(s: AlbumSort) {
@@ -589,7 +597,8 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
         val sort = _sort.value
         val reversed = _reversed.value
         val fav = _favorites.value
-        val filter = _filter.value
+        // A page's grid is the Library's filtered one: its genre or years always in its filter.
+        val filter = scope?.let { dev.nori.music.ffi.library.scoped(it, _filter.value) } ?: _filter.value
         val filtered = !libraryFilterEmpty(filter)
         if (fav && !filtered) return pages.next { loadFavorites(sort, reversed); false }
         pages.next {
@@ -654,7 +663,9 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
     }
 }
 
-class ArtistsViewModel(app: Application) : NoriViewModel(app) {
+/** The Library's artists, in its orders; on a genre's or a decade's page ([scopeOf]), those of its songs and albums. */
+class ArtistsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHandle) : NoriViewModel(app) {
+    private val scope = scopeOf(handle)
     private val _sort = MutableStateFlow(artistSortSaved(nori.settings.value.listPrefs))
     val sort: StateFlow<ArtistSort> = _sort
     private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.ARTISTS))
@@ -675,7 +686,11 @@ class ArtistsViewModel(app: Application) : NoriViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
     val artists: StateFlow<Load<List<Artist>>> = combine(
         // A heart can change which artists a plugin's library lists (YouTube Music's subscriptions).
-        eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.artists() } },
+        eachOpening {
+            val scope = scope
+            if (scope != null) flow { emit(nori.library.artistsIn(scope)) }
+            else nori.library.starsVersion.flatMapLatest { nori.library.artists() }
+        },
         _sort,
         _reversed,
     ) { list, s, rev -> nori.core.artistsInOrder(list, s, rev) }.flowOn(Dispatchers.IO).asLoad()
@@ -933,18 +948,52 @@ class DownloadedPlaylistViewModel(app: Application) : PlaylistViewModel(app) {
         .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.loadPlaylist(id, at) }
 }
 
-/** A genre's songs, and the cover its tile in search shows. */
-class GenrePage(val songs: List<Song>, val coverArt: String?)
+/** The arguments a Library list's view model is made with on a genre's page (`genre_scope`). */
+const val SCOPE_GENRE = "scope.genre"
+/** The arguments a Library list's view model is made with on a decade's page, its first year (`decade_scope`). */
+const val SCOPE_DECADE = "scope.decade"
 
-class GenreViewModel(app: Application) : DetailViewModel<GenrePage>(app) {
-    override fun load(id: String, source: String?) = flow { emit(GenrePage(nori.library.songsByGenre(id), runCatching { nori.library.genreCover(id) }.getOrNull())) }
+/** The genre or the decade a Library list's view model is locked to, from the arguments it was made with; null in the Library. */
+fun scopeOf(handle: androidx.lifecycle.SavedStateHandle): LibraryFilter? =
+    handle.get<String>(SCOPE_GENRE)?.let { dev.nori.music.ffi.library.genreScope(it) }
+        ?: handle.get<Int>(SCOPE_DECADE)?.let { dev.nori.music.ffi.library.decadeScope(it.toUInt()) }
+
+/** A genre's or a decade's page as read: its songs, for Play and the songs alone without an index, and what its lists hold (null without an index). */
+class ScopePage(val songs: List<Song>, val summary: dev.nori.music.ffi.library.ScopeSummary?)
+
+/** A genre's or a decade's page: its head and which of the Library's lists it shows, one choice for every such page. */
+abstract class ScopePageViewModel(app: Application) : DetailViewModel<ScopePage>(app) {
+    private val _view = MutableStateFlow(dev.nori.music.ffi.library.songsViewSaved(nori.settings.value.listPrefs))
+    /** The view pages of songs were left in; a page shows it where it offers it (`songs_view_shown`). */
+    val view: StateFlow<dev.nori.music.ffi.library.SongsView> = _view
+
+    fun pickView(view: dev.nori.music.ffi.library.SongsView) {
+        _view.value = view
+        val kept = dev.nori.music.ffi.library.songsViewKept(view)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value)) }
+    }
+}
+
+class GenreViewModel(app: Application) : ScopePageViewModel(app) {
+    override fun load(id: String, source: String?) = flow {
+        emit(ScopePage(nori.library.songsByGenre(id), nori.library.scopeSummary(dev.nori.music.ffi.library.genreScope(id))))
+    }
+}
+
+class DecadeViewModel(app: Application) : ScopePageViewModel(app) {
+    override fun load(id: String, source: String?) = flow {
+        val start = id.toInt()
+        emit(ScopePage(nori.library.decadeSongs(start), nori.library.scopeSummary(dev.nori.music.ffi.library.decadeScope(start.toUInt()))))
+    }
 }
 
 /** The orders of the "all songs" list; what each sorts on is the core's (`song_sorts`), its name Say's. */
 enum class SongSort { TITLE, ARTIST, ALBUM, YEAR, ADDED, RECENT, PLAYS, LONGEST }
 
 /** Every song of the offline index, a page at a time; the server's, where the profile keeps no index (the core's `songs_listed`). */
-class SongsViewModel(app: Application) : NoriViewModel(app) {
+/** The Library's songs list; on a genre's or a decade's page ([scopeOf]), the same list locked to its genre or years. */
+class SongsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHandle) : NoriViewModel(app) {
+    private val scope = scopeOf(handle)
     private val _sort = MutableStateFlow(SongSort.valueOf(songSortSaved(nori.settings.value.listPrefs)))
     val sort: StateFlow<SongSort> = _sort
     private val _reversed = MutableStateFlow(sortReversedSaved(nori.settings.value.listPrefs, SortedList.SONGS))
@@ -961,18 +1010,18 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
     private val _read = MutableStateFlow(false)
     /** The first page is in: [songs] empty is a list with none, not one still on its way. */
     val read: StateFlow<Boolean> = _read
-    private var years: IntRange? = null
     private val pages = Pager(viewModelScope)
 
     init {
         loadMore()
         viewModelScope.launch { reopened.collect { reset() } }
         viewModelScope.launch {
-            whileIndexed { nori.library.indexVersion.map { runCatching { nori.library.libraryFacets(albums = false) }.getOrNull() } }.collect { _facets.value = it }
+            whileIndexed {
+                nori.library.indexVersion.map { runCatching { scope?.let { nori.library.libraryFacetsIn(false, it) } ?: nori.library.libraryFacets(albums = false) }.getOrNull() }
+            }.collect { _facets.value = it }
         }
     }
 
-    fun setYears(range: IntRange?) { if (range != years) { years = range; reset() } }
     /** Order [s] tapped: another order in its own way, the same one turned around (the core's `sort_picked`). */
     fun pick(s: SongSort) {
         val picked = sortPicked(SortPick(_sort.value.ordinal.toUInt(), _reversed.value), s.ordinal.toUInt(), songSortDirection(s.name) != SortDirection.SHUFFLED)
@@ -996,11 +1045,9 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
         val s = _sort.value
         val turned = _reversed.value
         val st = _starred.value
-        val y = years
-        val base = _filter.value
-        val effective = if (y != null) base.copy(yearFrom = y.first.toUInt(), yearTo = y.last.toUInt()) else base
+        val filter = scope?.let { dev.nori.music.ffi.library.scoped(it, _filter.value) } ?: _filter.value
         pages.next {
-            val next = nori.library.songsListedFiltered(s.name, turned, st, effective, _songs.value.size.toUInt())
+            val next = nori.library.songsListedFiltered(s.name, turned, st, filter, _songs.value.size.toUInt())
             _songs.value = _songs.value.plus(next.songs)
             _read.value = true
             !next.exhausted

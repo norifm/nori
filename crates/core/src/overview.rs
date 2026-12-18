@@ -25,7 +25,7 @@ struct Grouped {
 type Groups = std::collections::HashMap<String, Grouped>;
 
 /// The plays of indexed song row `i`, here or on the server, whichever counted more.
-const SONG_PLAYS: &str = "max(coalesce(i.play_count, 0), coalesce((SELECT st.plays FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0))";
+pub(crate) const SONG_PLAYS: &str = "max(coalesce(i.play_count, 0), coalesce((SELECT st.plays FROM song_stats st WHERE st.server=i.server AND st.song_id=i.id), 0))";
 
 /// The album list read that heads the albums shelf in `sort`: Favorite fills after the favorites with
 /// the last played.

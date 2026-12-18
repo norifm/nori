@@ -604,6 +604,12 @@
         <item quantity="many">%d albumów</item>
         <item quantity="other">%d albumu</item>
     </plurals>
+    <plurals name="artists">
+        <item quantity="one">%d wykonawca</item>
+        <item quantity="few">%d wykonawcy</item>
+        <item quantity="many">%d wykonawców</item>
+        <item quantity="other">%d wykonawcy</item>
+    </plurals>
     <plurals name="releases">
         <item quantity="one">%d wydanie</item>
         <item quantity="few">%d wydania</item>
