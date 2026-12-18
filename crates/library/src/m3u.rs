@@ -5,6 +5,36 @@ use nori_db as db;
 use nori_model::model::*;
 use rusqlite::{params, Connection};
 
+/// Only file-backed lists have paths a player on this device can open.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn local_playlist_id(id: String) -> bool {
+    id.starts_with("local-new-") || id.starts_with("local-pl-")
+}
+
+/// UTF-8 extended M3U. Keep duplicate entries and never let a tag introduce a path.
+pub fn export(playlist: &Playlist, songs: &[Song]) -> Option<String> {
+    use std::fmt::Write;
+    if playlist.mixed || !local_playlist_id(playlist.id.clone()) {
+        return None;
+    }
+    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
+    let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&playlist.name));
+    for song in songs {
+        let path = song.path.as_deref()?;
+        if path.trim().is_empty() || path.contains(['\r', '\n']) || path.starts_with('#') {
+            return None;
+        }
+        writeln!(text, "#EXTINF:{},{} - {}\n{path}", song.duration, one_line(&song.artist), one_line(&song.title)).ok()?;
+    }
+    Some(text)
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::export]
+pub fn playlist_m3u(playlist: Playlist, songs: Vec<Song>) -> Option<String> {
+    export(&playlist, &songs)
+}
+
 /// The name an imported file's playlist gets: the file's own name without its folders or extension,
 /// "Imported" when the picker said nothing about it.
 fn m3u_playlist_name(file: Option<String>) -> String {
@@ -348,6 +378,17 @@ pub fn pick(found: Vec<Song>, e: &M3uEntry) -> Option<Song> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_keeps_entries_on_their_own_lines() {
+        let p = Playlist { id: "local-new-1".into(), name: "One\nTwo".into(), ..Default::default() };
+        let mut s = Song { path: Some("/music/01.flac".into()), title: "title\r\n/extra".into(), ..Default::default() };
+        let text = export(&p, &[s.clone(), s.clone()]).unwrap();
+        assert_eq!(text.lines().nth(1), Some("#PLAYLIST:One Two"));
+        assert_eq!(m3u_parse(text).into_iter().map(|e| e.path).collect::<Vec<_>>(), ["/music/01.flac", "/music/01.flac"]);
+        s.path = Some("/music/01.flac\n/extra".into());
+        assert!(export(&p, &[s]).is_none());
+    }
 
     #[test]
     fn parses_m3u() {

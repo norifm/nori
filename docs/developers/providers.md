@@ -604,7 +604,9 @@ artists in one such album indicate a compilation.
 
 Prefer a folder image such as `cover.jpg` or `folder.jpg` over embedded art.
 `Files::cover_address` returns a `file://` URL for native clients (`nori_local::cover_bytes`)
-or a blob URL in the browser. M3U playlists from the file system are read-only.
+or a blob URL in the browser. The scanner follows M3U files until the first edit. Edits keep a
+profile-local copy under the same playlist ID. Deleting a scanned list hides that path in the
+profile. Neither action writes to the original file.
 
 ### Android album art
 

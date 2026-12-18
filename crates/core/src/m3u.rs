@@ -143,6 +143,18 @@ impl Client {
 
     /// The song of this profile an imported entry names: the index's, else the search's pick.
     pub(crate) async fn find_imported(&self, e: M3uEntry) -> NetResult<Option<Song>> {
+        if !e.path.is_empty() && self.core.holds() == nori_library::merged::SourceKind::Device {
+            use rusqlite::OptionalExtension;
+            let id = self.core.db.lock().query_row(
+                "SELECT rowid FROM local_files WHERE server=sid() AND path=?1",
+                [&e.path], |r| r.get::<_, i64>(0).map(nori_local::group::song_id),
+            ).optional()?;
+            if let Some(id) = id {
+                if let Page::OneSong { v: Some(song) } = self.read_now(Read::SongById { id }).await? {
+                    return Ok(Some(song));
+                }
+            }
+        }
         let indexed = resolve(&self.core.db.lock(), &e)?;
         if indexed.is_some() {
             return Ok(indexed);

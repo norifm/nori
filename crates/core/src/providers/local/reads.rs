@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Params};
 
-use super::scan::{Playlist as Found, PLAYLISTS};
+use super::playlists::{self, List};
 use crate::browse::AlbumSort;
 use crate::cache_policy::{Page, Read};
 use crate::client::Starrable;
@@ -102,7 +102,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         Read::SongById { id } => Page::OneSong { v: songs(c, "AND id=?1", [&id])?.pop() },
         Read::PlaylistList => Page::Playlists { v: playlists(c)? },
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
-            let Some(found) = found_playlists(c)?.into_iter().find(|p| nori_local::playlist::id(&p.path) == id) else { return Ok(None) };
+            let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
             let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
             let mut listed = Vec::new();
             let mut decoded = db::Undecodable::new("local playlist");
@@ -111,7 +111,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                     listed.push(song);
                 }
             }
-            let list = summary(found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
+            let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
             Page::PlaylistPage { v: PlaylistDetail::new(list, listed) }
         }
         Read::FolderIndex => {
@@ -150,12 +150,8 @@ fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Resu
     db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
 }
 
-fn found_playlists(c: &Connection) -> Result<Vec<Found>> {
-    Ok(db::kv_get(c, PLAYLISTS)?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
-}
-
-fn summary(found: Found, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
-    let mut list = Playlist { id: nori_local::playlist::id(&found.path), name: found.name, ..Default::default() };
+fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
+    let mut list = Playlist { id, name: found.name, ..Default::default() };
     let mut count = 0;
     for (duration, cover) in tracks {
         count += 1;
@@ -169,17 +165,17 @@ fn summary(found: Found, tracks: impl Iterator<Item = (u32, Option<String>)>) ->
 /// Search and the playlist picker need metadata only. Read it once per playlist in
 /// playlist order, including repeated tracks, without constructing every Song.
 pub(crate) fn playlists(c: &Connection) -> Result<Vec<Playlist>> {
-    let found = found_playlists(c)?;
+    let found = playlists::all(c)?;
     let mut out = Vec::with_capacity(found.len());
     if !found.is_empty() {
         let mut st = c.prepare_cached(
             "SELECT coalesce(i.duration,0), i.cover_art FROM json_each(?1) p CROSS JOIN items i
              ON i.server=sid() AND i.kind=2 AND i.id=p.value ORDER BY p.key"
         )?;
-        for f in found {
+        for (id, f) in found {
             let ids = serde_json::to_string(&f.songs).expect("song ids are strings");
             let rows = st.query_map([ids], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            out.push(summary(f, db::decoded(rows, "local playlist")?.into_iter()));
+            out.push(summary(id, f, db::decoded(rows, "local playlist")?.into_iter()));
         }
     }
     Ok(out)
@@ -257,7 +253,7 @@ pub(super) fn star(core: &Core, kind: Starrable, id: &str, on: bool) -> Result<(
         Starrable::Song => ItemKind::Song,
         Starrable::Album => ItemKind::Album,
         Starrable::Artist => ItemKind::Artist,
-        // Refused before (LocalProvider::write): its playlists are files of its own.
+        // Refused before (LocalProvider::write): playlist seals are handled by favorites.rs.
         Starrable::Playlist => return Ok(()),
     };
     let mut c = core.db.lock();
