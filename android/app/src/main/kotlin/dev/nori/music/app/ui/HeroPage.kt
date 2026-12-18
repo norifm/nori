@@ -380,12 +380,12 @@ internal fun Modifier.heroBackground(): Modifier {
 
 /**
  * Several covers as one picture: two by two, each cell a cover cropped square, filling whatever box it is
- * given (a cover's place on a page). Fewer than four: the first alone. The seams are left as they are - the
- * page's dissolve and its soft edge run over all four at once, which is what makes them read as one picture.
+ * given (a cover's place on a page). Fewer than four: the first or the cover fallback. The
+ * dissolve and soft edge run over all four at once so they read as one picture.
  */
 @Composable
 internal fun Mosaic(urls: List<String>, modifier: Modifier) {
-    if (urls.size < 4) { Cover(urls.first(), 0.dp, modifier, radius = 0.dp); return }
+    if (urls.size < 4) { Cover(urls.firstOrNull(), 0.dp, modifier, radius = 0.dp); return }
     Column(modifier) {
         for (row in 0..1) Row(Modifier.weight(1f).fillMaxWidth()) {
             for (col in 0..1) Cover(urls[row * 2 + col], 0.dp, Modifier.weight(1f).fillMaxHeight(), radius = 0.dp)

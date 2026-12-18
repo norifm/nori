@@ -112,10 +112,10 @@ internal fun ScopeScreen(
     TintedTheme(palette) {
         PageTint(palette)
         val banner = rememberSaveable(scope.key, saver = BannerScroll.Saver) { BannerScroll() }
-        val illustrated = (page == null || covers.isNotEmpty()) && !LocalWide.current
+        val illustrated = !LocalWide.current
         if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { illustrated && banner.fraction < 0.8f }
         Column(Modifier.fillMaxSize().heroBackground().then(if (illustrated) Modifier.nestedScroll(banner) else Modifier)) {
-            if (illustrated) ScopeBanner(covers, banner)
+            if (illustrated) ScopeBanner(if (page == null) null else covers, banner)
             Text(
                 title, Modifier.fillMaxWidth().windowInsetsPadding(pageRoom).padding(horizontal = Space.gutter).padding(top = 8.dp),
                 style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = 27.sp)), textAlign = TextAlign.Center,
@@ -168,7 +168,7 @@ private class BannerScroll(initial: Float = 0f) : NestedScrollConnection {
 }
 
 @Composable
-private fun ScopeBanner(covers: List<String>, banner: BannerScroll) {
+private fun ScopeBanner(covers: List<String>?, banner: BannerScroll) {
     val room = pageRoom
     val drag = rememberScrollableState { banner.move(it) }
     // Draw through the status bar and let the soft edge overlap the title's top inset.
@@ -182,7 +182,7 @@ private fun ScopeBanner(covers: List<String>, banner: BannerScroll) {
     }.clipToBounds().graphicsLayer { alpha = 1f - banner.fraction }) {
         SoftSleeve(Modifier.fillMaxSize()) {
             // Before its covers are read, the room they take.
-            if (covers.isEmpty()) Box(Modifier.fillMaxSize().plate(androidx.compose.ui.graphics.RectangleShape))
+            if (covers == null) Box(Modifier.fillMaxSize().plate(androidx.compose.ui.graphics.RectangleShape))
             else Mosaic(covers, Modifier.fillMaxSize().graphicsLayer { translationY = banner.fraction * size.height * 0.25f })
         }
         Box(Modifier.fillMaxSize().drawWithCache {

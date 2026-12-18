@@ -37,7 +37,7 @@
   lendCover(() => cover, () => record);
 </script>
 
-<div class="hero" class:collection={!!mosaic} class:circle={round} class:pending class:illustrated={!!(record || mosaic) && (!!cover || pending) && !ui.wide}>
+<div class="hero" class:collection={!!mosaic} class:circle={round} class:pending class:illustrated={!ui.wide && (mosaic !== undefined || !!(record && cover))}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
