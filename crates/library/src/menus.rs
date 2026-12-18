@@ -448,17 +448,19 @@ pub enum PlaylistEdit {
 }
 
 /// What row `index` of a playlist of `songs` songs offers to change, in order; nothing unless the
-/// playlist is `editable` ([`playlist_editable`]).
+/// playlist is `editable` ([`playlist_editable`]). Moves only while the rows show in the playlist's own
+/// order (`own_order`, [`crate::browse::PlaylistSongOrder::is_own`]): sorted, a move would shift the row
+/// somewhere other than where it is seen.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_edits(index: u32, songs: u32, editable: bool) -> Vec<PlaylistEdit> {
+pub fn playlist_edits(index: u32, songs: u32, editable: bool, own_order: bool) -> Vec<PlaylistEdit> {
     if !editable || index >= songs {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(3);
-    if index > 0 {
+    if own_order && index > 0 {
         out.push(PlaylistEdit::MoveUp);
     }
-    if index + 1 < songs {
+    if own_order && index + 1 < songs {
         out.push(PlaylistEdit::MoveDown);
     }
     out.push(PlaylistEdit::Remove);
@@ -1009,11 +1011,12 @@ mod tests {
     #[test]
     fn a_playlist_row_offers_its_moves_and_removal() {
         use PlaylistEdit::*;
-        assert_eq!(playlist_edits(0, 3, true), [MoveDown, Remove]);
-        assert_eq!(playlist_edits(1, 3, true), [MoveUp, MoveDown, Remove]);
-        assert_eq!(playlist_edits(2, 3, true), [MoveUp, Remove]);
-        assert_eq!(playlist_edits(0, 1, true), [Remove]);
-        assert!(playlist_edits(1, 3, false).is_empty() && playlist_edits(3, 3, true).is_empty());
+        assert_eq!(playlist_edits(0, 3, true, true), [MoveDown, Remove]);
+        assert_eq!(playlist_edits(1, 3, true, true), [MoveUp, MoveDown, Remove]);
+        assert_eq!(playlist_edits(2, 3, true, true), [MoveUp, Remove]);
+        assert_eq!(playlist_edits(0, 1, true, true), [Remove]);
+        assert!(playlist_edits(1, 3, false, true).is_empty() && playlist_edits(3, 3, true, true).is_empty());
+        assert_eq!(playlist_edits(1, 3, true, false), [Remove], "a sorted playlist only removes");
     }
 
     #[test]

@@ -360,6 +360,196 @@ pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
     }
 }
 
+// ---- a playlist's own songs -------------------------------------------------
+
+/// The orders of a playlist's own songs. `Custom` is the playlist's own order. Subsonic keeps no date
+/// for when a song joined a playlist, but additions go at the end, so `Custom` reversed shows the latest
+/// additions first. `Added` is when the server first saw the file, and `Favorite` is when the song was
+/// starred (a playlist of favorites).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PlaylistSongSort {
+    Custom,
+    Title,
+    Artist,
+    Album,
+    Added,
+    Favorite,
+    /// By length, the longest first: reversible, so named for what it compares rather than one end.
+    Length,
+}
+
+impl PlaylistSongSort {
+    const ALL: [PlaylistSongSort; 7] = [
+        PlaylistSongSort::Custom,
+        PlaylistSongSort::Title,
+        PlaylistSongSort::Artist,
+        PlaylistSongSort::Album,
+        PlaylistSongSort::Added,
+        PlaylistSongSort::Favorite,
+        PlaylistSongSort::Length,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PlaylistSongSort::Custom => "custom",
+            PlaylistSongSort::Title => "title",
+            PlaylistSongSort::Artist => "artist",
+            PlaylistSongSort::Album => "album",
+            PlaylistSongSort::Added => "added",
+            PlaylistSongSort::Favorite => "favorite",
+            PlaylistSongSort::Length => "length",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<PlaylistSongSort> {
+        PlaylistSongSort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// How a playlist's songs are shown and played. Each playlist keeps its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PlaylistSongOrder {
+    pub sort: PlaylistSongSort,
+    pub reversed: bool,
+}
+
+impl PlaylistSongOrder {
+    /// The playlist's own order, as its owner arranged it.
+    pub const OWN: PlaylistSongOrder = PlaylistSongOrder { sort: PlaylistSongSort::Custom, reversed: false };
+
+    /// Rows show in the playlist's own order, so Move up and Move down move them where they are seen.
+    pub fn is_own(self) -> bool {
+        self == Self::OWN
+    }
+}
+
+/// A playlist's songs in an order: `places` are the rows of the playlist's own list in the order shown,
+/// so an edit still names the row the playlist holds. `sorts` are the orders offered, for the client to
+/// name each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PlaylistSongsOrdered {
+    pub places: Vec<u32>,
+    pub sorts: Vec<PlaylistSongSort>,
+}
+
+/// [`PlaylistSongOrder::is_own`], for the clients that cannot call it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_order_own(order: PlaylistSongOrder) -> bool {
+    order.is_own()
+}
+
+/// The way a playlist's songs run in `sort`: the playlist's own order and names from the start, dates
+/// from the newest and lengths from the longest.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_sort_direction(sort: PlaylistSongSort) -> SortDirection {
+    match sort {
+        PlaylistSongSort::Custom | PlaylistSongSort::Title | PlaylistSongSort::Artist | PlaylistSongSort::Album => SortDirection::Ascending,
+        PlaylistSongSort::Added | PlaylistSongSort::Favorite | PlaylistSongSort::Length => SortDirection::Descending,
+    }
+}
+
+/// What a tap on `picked` does to a playlist's songs in `now` ([`sort_picked`]): the order already
+/// chosen turns around, and another starts its own way. Every order can turn around.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_order_picked(now: PlaylistSongOrder, picked: PlaylistSongSort) -> PlaylistSongOrder {
+    if picked == now.sort { PlaylistSongOrder { sort: picked, reversed: !now.reversed } } else { PlaylistSongOrder { sort: picked, reversed: false } }
+}
+
+/// The order `playlist`'s songs were left in, its own order the first time or after a stored value is
+/// lost.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_order_saved(prefs: std::collections::HashMap<String, String>, playlist: Playlist) -> PlaylistSongOrder {
+    let Some(value) = prefs.get(&playlist_order_key(&playlist)) else { return PlaylistSongOrder::OWN };
+    let (name, reversed) = match value.strip_suffix(REVERSED_SUFFIX) {
+        Some(name) => (name, true),
+        None => (value.as_str(), false),
+    };
+    PlaylistSongSort::of_name(name).map_or(PlaylistSongOrder::OWN, |sort| PlaylistSongOrder { sort, reversed })
+}
+
+/// The list setting that remembers `playlist`'s order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_order_kept(playlist: Playlist, order: PlaylistSongOrder) -> ListPref {
+    let suffix = if order.reversed { REVERSED_SUFFIX } else { "" };
+    ListPref { key: playlist_order_key(&playlist), value: format!("{}{suffix}", order.sort.name()) }
+}
+
+const REVERSED_SUFFIX: &str = ".reversed";
+
+/// One key per playlist. nori's own playlists live on the device, so a server playlist with the same id
+/// keeps a separate order.
+fn playlist_order_key(playlist: &Playlist) -> String {
+    let at = if playlist.mixed { "@device" } else { playlist.source.as_deref().unwrap_or("") };
+    format!("playlist.songs.sort/{at}/{}", playlist.id)
+}
+
+/// `songs`, a playlist's own list, in `order`, with the orders it offers: none for fewer than two songs
+/// in their own order. `Favorite` is offered only when a song says when it was starred, or while it is
+/// the order chosen, so the menu can still show it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_songs_ordered(songs: Vec<Song>, order: PlaylistSongOrder) -> PlaylistSongsOrdered {
+    playlist_songs_in_order(&songs, order)
+}
+
+/// [`playlist_songs_ordered`] without taking the songs.
+pub fn playlist_songs_in_order(songs: &[Song], order: PlaylistSongOrder) -> PlaylistSongsOrdered {
+    let dated = songs.iter().any(|s| s.starred_at.is_some());
+    let sorts = if songs.len() < 2 && order.is_own() {
+        Vec::new()
+    } else {
+        PlaylistSongSort::ALL.into_iter().filter(|&s| s != PlaylistSongSort::Favorite || dated || order.sort == s).collect()
+    };
+    PlaylistSongsOrdered { places: playlist_places(songs, order), sorts }
+}
+
+fn playlist_places(songs: &[Song], order: PlaylistSongOrder) -> Vec<u32> {
+    use std::cmp::Ordering;
+    let mut places: Vec<u32> = (0..songs.len() as u32).collect();
+    let PlaylistSongOrder { sort, reversed } = order;
+    if sort == PlaylistSongSort::Custom {
+        if reversed {
+            places.reverse();
+        }
+        return places;
+    }
+    // Reversing flips only the first key. An album sorted Z to A still plays from track 1.
+    let turn = |o: Ordering| if reversed { o.reverse() } else { o };
+    // Blank names and missing dates stay at the end in both directions.
+    let named = |a: &str, b: &str| match (a.is_empty(), b.is_empty()) {
+        (false, true) => Ordering::Less,
+        (true, false) => Ordering::Greater,
+        _ => turn(nori_db::natural_cmp(a, b)),
+    };
+    let newest = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (Some(a), Some(b)) => turn(b.cmp(&a)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    };
+    let added = |s: &Song| s.created.as_deref().map(nori_db::iso_ms).filter(|&ms| ms > 0);
+    // Songs of one album stay in track order wherever the first key ties.
+    let in_album = |a: &Song, b: &Song| {
+        nori_db::natural_cmp(&a.album, &b.album).then_with(|| a.album_id.cmp(&b.album_id)).then(a.disc_number.cmp(&b.disc_number)).then(a.track.cmp(&b.track))
+    };
+    places.sort_by(|&i, &j| {
+        let (a, b) = (&songs[i as usize], &songs[j as usize]);
+        let first = match sort {
+            PlaylistSongSort::Custom => Ordering::Equal,
+            PlaylistSongSort::Title => named(&a.title, &b.title).then_with(|| nori_db::natural_cmp(&a.artist, &b.artist)),
+            PlaylistSongSort::Artist => named(&a.artist, &b.artist).then_with(|| in_album(a, b)),
+            PlaylistSongSort::Album => named(&a.album, &b.album).then_with(|| in_album(a, b)),
+            PlaylistSongSort::Added => newest(added(a), added(b)).then_with(|| in_album(a, b)),
+            PlaylistSongSort::Favorite => newest(a.starred_at, b.starred_at),
+            PlaylistSongSort::Length => turn(b.duration.cmp(&a.duration)),
+        };
+        first.then(i.cmp(&j))
+    });
+    places
+}
+
 /// The genres list's orders: most songs first, or alphabetical by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -1277,6 +1467,74 @@ pub struct Decade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn track(title: &str, artist: &str, album: &str, n: u32) -> Song {
+        Song { id: title.into(), title: title.into(), artist: artist.into(), album: album.into(), album_id: Some(album.into()), track: n, ..Default::default() }
+    }
+
+    fn titles(songs: &[Song], order: PlaylistSongOrder) -> Vec<&str> {
+        playlist_songs_in_order(songs, order).places.iter().map(|&i| songs[i as usize].title.as_str()).collect()
+    }
+
+    fn order(sort: PlaylistSongSort, reversed: bool) -> PlaylistSongOrder {
+        PlaylistSongOrder { sort, reversed }
+    }
+
+    #[test]
+    fn playlist_custom_order_reversed_puts_the_latest_additions_first() {
+        let songs = [track("one", "A", "X", 1), track("two", "B", "Y", 1), track("three", "C", "Z", 1)];
+        assert_eq!(titles(&songs, PlaylistSongOrder::OWN), ["one", "two", "three"]);
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Custom, true)), ["three", "two", "one"]);
+    }
+
+    #[test]
+    fn playlist_sorted_by_album_keeps_each_album_in_track_order_both_ways() {
+        let songs = [track("b2", "B", "Beta", 2), track("a1", "A", "Alpha", 1), track("b1", "B", "Beta", 1), track("a2", "A", "Alpha", 2)];
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Album, false)), ["a1", "a2", "b1", "b2"]);
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Album, true)), ["b1", "b2", "a1", "a2"], "the albums turn, not their tracks");
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Artist, true)), ["b1", "b2", "a1", "a2"]);
+    }
+
+    #[test]
+    fn playlist_sorted_by_date_leaves_undated_songs_last_both_ways() {
+        let dated = |title: &str, created: Option<&str>| Song { created: created.map(String::from), ..track(title, "A", title, 1) };
+        let songs = [dated("none", None), dated("old", Some("2020-01-01T00:00:00Z")), dated("new", Some("2024-06-01T10:00:00.5Z")), dated("bad", Some("soon"))];
+        // Undated songs, an unreadable date among them, follow in album order.
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Added, false)), ["new", "old", "bad", "none"]);
+        assert_eq!(titles(&songs, order(PlaylistSongSort::Added, true)), ["old", "new", "bad", "none"]);
+    }
+
+    #[test]
+    fn playlist_offers_favorites_only_where_songs_say_when_they_were_starred() {
+        assert!(playlist_songs_in_order(&[track("one", "A", "X", 1)], PlaylistSongOrder::OWN).sorts.is_empty(), "one song has no order to pick");
+        let mut songs = vec![track("one", "A", "X", 1), track("two", "B", "Y", 1)];
+        assert!(!playlist_songs_in_order(&songs, PlaylistSongOrder::OWN).sorts.contains(&PlaylistSongSort::Favorite));
+        // A saved order stays offered so its name shows, and it falls back to the playlist's own order.
+        let kept = order(PlaylistSongSort::Favorite, false);
+        let left = playlist_songs_in_order(&songs, kept);
+        assert!(left.sorts.contains(&PlaylistSongSort::Favorite) && left.places == [0, 1]);
+        songs[0].starred_at = Some(1_000);
+        songs[1].starred_at = Some(2_000);
+        let liked = playlist_songs_in_order(&songs, kept);
+        assert!(liked.sorts.contains(&PlaylistSongSort::Favorite));
+        assert_eq!(titles(&songs, kept), ["two", "one"], "the latest favorite first");
+    }
+
+    #[test]
+    fn playlist_orders_are_kept_per_playlist() {
+        let server = Playlist { id: "7".into(), ..Default::default() };
+        let device = Playlist { id: "7".into(), mixed: true, ..Default::default() };
+        let picked = playlist_song_order_picked(PlaylistSongOrder::OWN, PlaylistSongSort::Custom);
+        assert_eq!(picked, order(PlaylistSongSort::Custom, true), "tapping the order chosen turns it around");
+        assert_eq!(playlist_song_order_picked(picked, PlaylistSongSort::Added), order(PlaylistSongSort::Added, false));
+        let kept = playlist_song_order_kept(server.clone(), picked);
+        let mut prefs = std::collections::HashMap::from([(kept.key, kept.value)]);
+        assert_eq!(playlist_song_order_saved(prefs.clone(), server.clone()), picked);
+        assert_eq!(playlist_song_order_saved(prefs.clone(), device), PlaylistSongOrder::OWN, "nori's own playlist 7 is another playlist");
+        prefs.values_mut().for_each(|v| *v = "bogus".into());
+        assert_eq!(playlist_song_order_saved(prefs, server), PlaylistSongOrder::OWN);
+        assert!(PlaylistSongOrder::OWN.is_own() && !picked.is_own());
+    }
 
     #[test]
     fn picking_the_order_again_turns_it_around() {
