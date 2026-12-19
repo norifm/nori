@@ -92,7 +92,7 @@ pub(super) fn made_share(body: &[u8]) -> Result<(String, String)> {
 /// The playlist an answer holds (`createPlaylist`'s, `getPlaylist`'s): its id and its songs, in order.
 pub(super) fn playlist(body: &[u8]) -> Result<(String, Vec<Song>)> {
     let p = parse(body)?.playlist.filter(|p| !p.playlist.id.is_empty()).ok_or(CoreError::Parse { reason: "no playlist in response".into() })?;
-    Ok((p.playlist.id, p.entry))
+    Ok((p.playlist.id, dated_songs(p.entry)))
 }
 
 /// The song a `getSong` answer holds.
