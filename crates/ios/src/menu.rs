@@ -242,8 +242,8 @@ pub extern "C" fn nori_ios_share_in_nori() -> i32 {
 /// `link` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char {
-    use nori_core::share::SharedAt;
     nori_core::door::door(|| {
+        use nori_core::share::SharedAt;
         let link = c_text(link);
         let at = match server() {
             Some((client, _)) => nori_core::transport::block_on(client.shared_at(link)),
