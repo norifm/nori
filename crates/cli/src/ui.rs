@@ -3202,17 +3202,24 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             lines.push(Line::from(""));
             crate::text::PAIR_WAITING_KEYS
         }
-        Stage::Code { link, note } => {
+        Stage::Code { link, short, note } => {
             if fits {
                 lines.extend(qr.into_iter().map(|l| l.alignment(Alignment::Center)));
-            } else {
+            } else if short.is_none() {
                 lines.push(Line::from(Span::styled(crate::text::PAIR_ROOM, t.dim())).alignment(Alignment::Center));
             }
             lines.push(Line::from(""));
+            // The code to type, spaced out to read across a room: on a terminal it is the easy way in.
+            if let Some(short) = short {
+                let spaced: String = short.chars().map(|c| if c == '-' { "  ".to_string() } else { format!("{c} ") }).collect();
+                lines.push(Line::from(Span::styled(spaced.trim_end().to_string(), bold().fg(t.accent))).alignment(Alignment::Center));
+                lines.push(Line::from(""));
+            }
             if let Some(n) = note {
                 lines.push(Line::from(Span::styled(n.clone(), red)).alignment(Alignment::Center));
             }
-            lines.push(Line::from(Span::styled(crate::text::CODE_VALID, t.dim())).alignment(Alignment::Center));
+            let valid = if short.is_some() { tr(crate::text::CODE_TYPE) } else { crate::text::CODE_VALID };
+            said(&mut lines, valid, t.dim());
             lines.push(Line::from(""));
             said(&mut lines, link, t.dim());
             lines.push(Line::from(""));
@@ -3239,7 +3246,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
                 }
                 lines.push(Line::from(""));
             }
-            lines.push(Line::from(Span::styled(crate::text::PAIRING_LINK.to_uppercase(), t.dim())));
+            lines.push(Line::from(Span::styled(tr(crate::text::PAIRING_LINK).to_uppercase(), t.dim())));
             let end: String = typed.chars().rev().take(iw.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
             lines.push(Line::from(Span::styled(format!("{end}▏"), ink)));
             lines.push(Line::from(""));
@@ -3260,7 +3267,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     put(f, Paragraph::new(lines), body);
     if tabs {
         let mut x = body.x;
-        for (side, words) in [(Role::Show, crate::text::SHOW_CODE), (Role::Take, crate::text::PASTE_LINK)] {
+        for (side, words) in [(Role::Show, crate::text::SHOW_CODE), (Role::Take, tr(crate::text::PASTE_LINK))] {
             let label = format!(" {words} ");
             let tab = Rect { x, y: body.y, width: (label.width() as u16).min(body.width), height: 1 };
             put(f, Paragraph::new(Span::styled(label.clone(), if side == role { t.select(true) } else { t.dim() })), tab);

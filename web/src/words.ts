@@ -1050,9 +1050,10 @@ export const W = localized({
   syncRestore: "Restore",
   syncPaired: "Paired",
   syncShowCode: "Show this device’s code",
-  syncPaste: "Paste a link",
-  syncLink: "Pairing link",
+  syncTypeCode: "Type or paste a code",
+  syncLink: "Code or link",
   syncCodeLasts: "The code works for five minutes.",
+  syncCodeType: "Scan it or type the code on your other device. It works for five minutes.",
   syncNewCode: "New code",
   syncStarting: "Reaching the sync server…",
   syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give ‘%1$s’ your sign-ins for %2$d profile?", "Give ‘%1$s’ your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
@@ -1062,7 +1063,7 @@ export const W = localized({
   syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
   syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
   syncPairAction: "Pair",
-  /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out. */
+  /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out; `server`: the server's refusal, or the sync server a typed code found nobody on. */
   pairingRefused: (reason: string, showing: boolean, server?: string) => {
     switch (reason) {
       case "NotACode": return t("This isn’t a nori pairing code.");
@@ -1074,6 +1075,8 @@ export const W = localized({
       case "Spent": return t("A key came for a code that was already used. Still waiting.");
       case "Server": return W.syncRefused[server ?? ""] ?? "";
       case "SyncOff": return t("Turn on Use a sync server to pair.");
+      case "NoDevice": return tf("No device shows this code on %1$s. Both devices need the same sync server.", server ?? "");
+      case "WrongCode": return t("That code didn’t match. The other device now shows a new one.");
       default: return "";
     }
   },

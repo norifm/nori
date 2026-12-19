@@ -95,6 +95,26 @@ pub enum Heard {
     Refused { room: RoomName, asked: Asked, reason: Refusal },
 }
 
+impl Heard {
+    /// The room it was heard in.
+    pub fn room(&self) -> &RoomName {
+        match self {
+            Heard::Joined { room, .. }
+            | Heard::Arrived { room, .. }
+            | Heard::Left { room, .. }
+            | Heard::Closed { room }
+            | Heard::Message { room, .. }
+            | Heard::Time { room, .. }
+            | Heard::Copy { room, .. }
+            | Heard::Retired { room, .. }
+            | Heard::OffMarker { room, .. }
+            | Heard::CopyChanged { room }
+            | Heard::CopyOff { room }
+            | Heard::Refused { room, .. } => room,
+        }
+    }
+}
+
 /// One connection to one sync server. Every call returns at once; answers come back as [`Heard`].
 pub trait Relay {
     fn join(&self, room: &RoomName, kind: RoomKind);

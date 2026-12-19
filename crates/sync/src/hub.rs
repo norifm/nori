@@ -19,6 +19,8 @@ use crate::Syncing;
 /// How long a meeting room stays open, and how long it then refuses connections.
 pub const MEETING_MS: i64 = 5 * 60 * 1000;
 const MEETING_CLOSED_MS: i64 = 60 * 60 * 1000;
+/// How many connections a meeting room admits over its life, as the public server.
+pub const MEETING_JOINS: u32 = 6;
 
 struct Room {
     kind: RoomKind,
@@ -27,6 +29,8 @@ struct Room {
     next_member: u32,
     /// Each member and the link it is.
     members: Vec<(Member, usize)>,
+    /// The connections admitted so far.
+    joins: u32,
 }
 
 /// The server's clock.
@@ -115,7 +119,8 @@ impl State {
         let Some(at) = r.members.iter().position(|(_, l)| *l == link) else { return };
         let (member, _) = r.members.remove(at);
         let others: Vec<usize> = r.members.iter().map(|(_, l)| *l).collect();
-        if others.is_empty() {
+        // A meeting room lives its five minutes, empty or not, as the server's.
+        if others.is_empty() && r.kind != RoomKind::Meeting {
             self.rooms.remove(room);
         }
         for other in others {
@@ -252,11 +257,15 @@ impl Relay for HubLink {
             return s.tell(self.link, Heard::Retired { room: room.clone(), blob });
         }
         let now = s.now_ms();
-        let r = s.rooms.entry(room.clone()).or_insert(Room { kind, opened_ms: now, next_member: 0, members: Vec::new() });
+        let r = s.rooms.entry(room.clone()).or_insert(Room { kind, opened_ms: now, next_member: 0, members: Vec::new(), joins: 0 });
         let member = Member(r.next_member);
+        if r.kind == RoomKind::Meeting && r.joins >= MEETING_JOINS {
+            return s.tell(self.link, Heard::Closed { room: room.clone() });
+        }
         if r.kind == RoomKind::Meeting && r.members.len() >= 2 {
             return s.refuse(self.link, room, Asked::Join, Refusal::Limit);
         }
+        r.joins += 1;
         let others = r.members.clone();
         r.members.push((member, self.link));
         r.next_member += 1;
@@ -679,7 +688,7 @@ pub fn grouped(hub: &Hub, sim: &Arc<nori_tasks::Native>, devices: &[&Arc<nori_se
     }).collect();
     for new in &syncs[1..] {
         new.pair_show("New".into());
-        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link } => Some(link), _ => None });
+        let link = sim.until("a code", || match new.pairing() { crate::PairingView::Code { link, .. } => Some(link), _ => None });
         assert_eq!(syncs[0].pair_take(link, crate::Came::Camera, "First".into()), None);
         sim.until("what to confirm", || matches!(syncs[0].pairing(), crate::PairingView::Confirm { .. }).then_some(()));
         sim.until("the new device asks", || matches!(new.pairing(), crate::PairingView::Join { .. }).then_some(()));

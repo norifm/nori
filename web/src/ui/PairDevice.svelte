@@ -33,6 +33,8 @@
   let copied = $state(false);
   /** The code shown last: it stays while the new device waits on after a key that did not fit. */
   let shown = $state<string | null>(null);
+  /** The short code to type, shown with it; a new one comes after every attempt. */
+  let shownShort = $state<string | null>(null);
   let qr = $state<{ size: number; dark: string } | null>(null);
 
   /** Opens on the side the core says, taking up a pairing under way. */
@@ -48,6 +50,7 @@
     if (to === side) return;
     side = to;
     shown = null;
+    shownShort = null;
     link = "";
     await sync.act(to === "Show" ? "sync_code" : "sync_cancel");
   }
@@ -70,7 +73,10 @@
   }
 
   $effect(() => {
-    if (v?.pairing === "Code" && v.code) shown = v.code;
+    if (v?.pairing === "Code" && v.code) {
+      shown = v.code;
+      shownShort = v.short ?? null;
+    }
   });
   $effect(() => {
     const code = shown;
@@ -84,7 +90,7 @@
 
   /** A refusal the new device goes on waiting after. */
   const waitsOn = $derived(side === "Show" && v?.pairing === "Refused" && (v.reason === "Tampered" || v.reason === "Spent") && !!shown);
-  const refused = $derived(v?.pairing === "Refused" ? W.pairingRefused(v.reason ?? "", side === "Show", v.serverRefused) : "");
+  const refused = $derived(v?.pairing === "Refused" ? W.pairingRefused(v.reason ?? "", side === "Show", v.reason === "NoDevice" ? v.syncServer : v.serverRefused) : "");
   /** One square per dark module, as one path. */
   const path = (q: { size: number; dark: string }) => {
     let d = "";
@@ -135,7 +141,7 @@
         {#if v?.gives}
           <div class="sides" role="tablist">
             <button role="tab" class="chip" class:on={side === "Show"} aria-selected={side === "Show"} id="show-code" onclick={() => void choose("Show")}>{W.syncShowCode}</button>
-            <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}>{W.syncPaste}</button>
+            <button role="tab" class="chip" class:on={side === "Take"} aria-selected={side === "Take"} id="paste-link" onclick={() => void choose("Take")}>{W.syncTypeCode}</button>
           </div>
         {/if}
         {#if side === "Show"}
@@ -143,24 +149,25 @@
             {#if qr}
               <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={path(qr)} fill="black" /></svg>
             {/if}
-            {#if waitsOn}<p class="error">{refused}</p>{/if}
-            <p class="sub">{#if launch}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{W.syncCodeLasts}</p>
+            {#if shownShort}<p class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</p>{/if}
+            {#if waitsOn}<p class="error edge">{refused}</p>{/if}
+            <p class="sub edge">{#if launch}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{shownShort ? W.syncCodeType : W.syncCodeLasts}</p>
             <button class="pill" id="copy-link" onclick={() => void navigator.clipboard?.writeText(shown ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
           {:else if v?.pairing === "Refused"}
             <p class="error" id="pair-refused">{refused}</p>
-            <button class="pill" id="new-code" onclick={() => ((shown = null), void sync.act("sync_code"))}><Icon name="refresh" />{W.syncNewCode}</button>
+            <button class="pill" id="new-code" onclick={() => ((shown = null), (shownShort = null), void sync.act("sync_code"))}><Icon name="refresh" />{W.syncNewCode}</button>
           {:else}
             <p class="sub">{W.syncStarting}</p>
           {/if}
         {:else}
           <form class="form" onsubmit={take}>
             <label class="field">
-              <Icon name="smartphone-device" />
+              <Icon name="edit-pencil" />
               <!-- svelte-ignore a11y_autofocus -->
-              <input id="pair-link" bind:value={link} placeholder={W.syncLink} aria-label={W.syncLink} autocomplete="off" autofocus />
+              <input id="pair-link" bind:value={link} placeholder={W.syncLink} aria-label={W.syncLink} autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus />
             </label>
             {#if v?.pairing === "Starting"}<p class="sub">{W.syncStarting}</p>{/if}
-            {#if refused}<p class="error" id="pair-refused">{refused}</p>{/if}
+            {#if refused}<p class="error edge" id="pair-refused">{refused}</p>{/if}
             <div class="buttons">
               <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
               <button class="pill small" id="pair-take" disabled={!link.trim()}>{W.syncPairAction}</button>
@@ -234,8 +241,10 @@
     font: 600 20px/26px var(--font);
     text-align: center;
   }
-  .sub.check {
-    text-align: left;
+  .sub.check,
+  .sub.edge,
+  .error.edge {
+    text-align: start;
   }
   .sides {
     display: flex;
@@ -247,6 +256,12 @@
     width: min(220px, 70vw);
     height: auto;
     border-radius: 8px;
+  }
+  /* The short code alone is centered, as the three words are. */
+  .short {
+    font: 600 24px/30px ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    letter-spacing: 0.08em;
+    text-align: center;
   }
   .keep {
     display: flex;

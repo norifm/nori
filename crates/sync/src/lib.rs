@@ -20,6 +20,7 @@ mod presence;
 mod profile;
 mod room;
 mod session;
+mod short;
 mod syncing;
 #[cfg(test)]
 mod testing;
@@ -52,6 +53,13 @@ pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_pairing_code(text: String) -> bool {
     pairing::code_name(&text).is_some()
+}
+
+/// Whether `text` reads as a short pairing code typed from another device's screen, spaces, dashes and
+/// either case allowed ([`Syncing::pair_take`] takes it): a field can tell before it is sent.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn is_short_code(text: String) -> bool {
+    short::ShortCode::parse(&text).is_some()
 }
 
 #[cfg(test)]

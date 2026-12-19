@@ -1290,16 +1290,18 @@
     <string name="sync_section_code">This device’s code</string>
     <string name="sync_section_take">Another device’s code</string>
     <string name="sync_code_lasts">The code works for five minutes.</string>
+    <string name="sync_code_type">Scan it or type the code on your other device. It works for five minutes.</string>
     <string name="sync_code_ran_out">This code ran out.</string>
     <string name="sync_new_code">New code</string>
     <string name="sync_show_code">Show this device’s code</string>
     <string name="sync_copy_link">Copy link</string>
     <string name="sync_scan">Scan a code</string>
     <string name="sync_paste">Paste a link</string>
-    <string name="sync_link">Pairing link</string>
+    <string name="sync_link">Code or link</string>
+    <string name="sync_type_code">Type or paste a code</string>
     <string name="sync_scan_hint">Point the camera at the code on your other device.</string>
-    <string name="sync_camera_denied">nori can’t use the camera. Paste the link instead.</string>
-    <string name="sync_no_camera">This device has no camera. Paste the link instead.</string>
+    <string name="sync_camera_denied">nori can’t use the camera. Type the code instead.</string>
+    <string name="sync_no_camera">This device has no camera. Type the code instead.</string>
     <string name="sync_section_nearby">Waiting nearby</string>
     <string name="sync_starting">Reaching the sync server…</string>
     <plurals name="sync_confirm_title">
@@ -1324,6 +1326,8 @@
     <string name="sync_refused_tampered">A key came that doesn’t fit this code. Still waiting.</string>
     <string name="sync_refused_spent">A key came for a code that was already used. Still waiting.</string>
     <string name="sync_refused_off">Turn on Use a sync server to pair.</string>
+    <string name="sync_refused_no_device">No device shows this code on %1$s. Both devices need the same sync server.</string>
+    <string name="sync_refused_wrong_code">That code didn’t match. The other device now shows a new one.</string>
     <!-- A profile and sync. -->
     <string name="sync_profile">Sync this profile</string>
     <string name="sync_profile_off_title">Stop syncing %1$s?</string>

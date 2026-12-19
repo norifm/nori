@@ -193,6 +193,7 @@ const CORE: &[Entry] = &[
         "MIT or Apache-2.0",
         MIT,
     ),
+    entry(EVERY, &["spake2"], "RustCrypto: SPAKE2", "Pairing by a short code you type", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
     entry(PLUGIN_HOSTS, &["argon2"], "RustCrypto: Argon2", "A backup's password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
     entry(EVERY, &["hpke"], "hpke", "Sealing a group's key to a new device's one-time lock", "Copyright (c) Michael Rosenberg", "MIT or Apache-2.0", MIT),
     entry(

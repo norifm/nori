@@ -3118,6 +3118,14 @@
     "To play these files, connect both devices to the same network and open the shared library": "Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę",
     "To play these files, connect both devices to the same network and open the shared library.": "Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę.",
     "%1$s unpaired this device.": "%1$s odłączyło to urządzenie.",
-    "%@ unpaired this iPod.": "%@ odłączyło tego iPoda."
+    "%@ unpaired this iPod.": "%@ odłączyło tego iPoda.",
+    "Code or link": "Kod lub link",
+    "No device shows this code on %1$s. Both devices need the same sync server.": "Żadne urządzenie nie pokazuje tego kodu na %1$s. Oba urządzenia potrzebują tego samego serwera synchronizacji.",
+    "No device shows this code on %@. Both devices need the same sync server.": "Żadne urządzenie nie pokazuje tego kodu na %@. Oba urządzenia potrzebują tego samego serwera synchronizacji.",
+    "Scan it or type the code on your other device. It works for five minutes.": "Zeskanuj go lub wpisz kod na drugim urządzeniu. Działa przez pięć minut.",
+    "That code didn’t match. The other device now shows a new one.": "Ten kod nie pasuje. Drugie urządzenie pokazuje teraz nowy.",
+    "This device has no camera. Type the code instead.": "To urządzenie nie ma aparatu. Wpisz kod.",
+    "Type or paste a code": "Wpisz lub wklej kod",
+    "nori can’t use the camera. Type the code instead.": "nori nie może użyć aparatu. Wpisz kod."
   }
 }

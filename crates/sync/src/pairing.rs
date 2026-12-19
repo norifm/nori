@@ -27,6 +27,7 @@ use crate::keys::{b64, digest, random, unb64, GroupKey, Lock, LockKey, RoomName}
 use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
 use crate::session::Session;
+use crate::short::Showing;
 
 const LINK: &str = "nori://pair#";
 /// How long a code lives.
@@ -35,7 +36,7 @@ pub const CODE_MS: i64 = 5 * 60 * 1000;
 const VERSION: u32 = 1;
 
 /// Why pairing refused an input or stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PairingRefused {
     /// Not a pairing code.
@@ -57,6 +58,11 @@ pub enum PairingRefused {
     Server { reason: Refusal },
     /// Sync is off in the settings: nothing connects to a sync server.
     SyncOff,
+    /// No device shows this typed code on `server`, the sync server it was looked for on, as the
+    /// settings name it: a typo, a code past its time, or the other device on another server.
+    NoDevice { server: String },
+    /// The typed code was not the one shown. The other device now shows a new one.
+    WrongCode,
 }
 
 /// How the code reached the device with the profiles. A device picked from the nearby list is met
@@ -241,8 +247,9 @@ fn reveal_info(meeting: &RoomName, lock: &LockKey, nonce: &[u8; 32]) -> Vec<u8> 
 
 /// What a step of pairing on the new device came to.
 pub enum JoinStep {
-    /// Show this code: `link` is also the QR code's text.
-    Code { link: String },
+    /// Show this code: `link` is also the QR code's text, `short` the code to type beside it, once the
+    /// device waits for it on the server. It comes again whenever the short code changes.
+    Code { link: String, short: Option<String> },
     /// Ask "Join `name`'s devices?" with the three words; [`Joining::accept`] follows a yes.
     Confirm { name: String, words: Vec<String> },
     /// The key arrived: the device is in the group ([`Welcomed::join`]).
@@ -279,7 +286,12 @@ pub struct Joining {
     unix_offset_ms: i64,
     joined: bool,
     time_ms: Option<i64>,
-    shown: bool,
+    /// The link on screen, once shown.
+    link: Option<String>,
+    /// The short code to type, while one is offered.
+    short: Option<Showing>,
+    /// The short code on screen.
+    short_shown: Option<String>,
     met: Met,
 }
 
@@ -292,10 +304,27 @@ impl Joining {
         let lock = Lock::new();
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
-        let joining = Joining { seed: GroupKey::new(), lock, meeting: RoomName::random(), server, name, plays, group, started: now, unix_offset_ms, joined: false, time_ms: None, shown: false, met: Met::Waiting };
+        let mut joining = Joining {
+            seed: GroupKey::new(),
+            lock,
+            meeting: RoomName::random(),
+            server,
+            name,
+            plays,
+            group,
+            started: now,
+            unix_offset_ms,
+            joined: false,
+            time_ms: None,
+            link: None,
+            short: None,
+            short_shown: None,
+            met: Met::Waiting,
+        };
         if let Some(relay) = relay {
             relay.join(&joining.meeting, RoomKind::Meeting);
             relay.ask_time(&joining.meeting);
+            joining.short = Some(Showing::start(relay));
         }
         joining
     }
@@ -303,6 +332,11 @@ impl Joining {
     /// What the server said, or a device nearby through the LAN door ([`crate::room::DIRECT`]); `now` is
     /// this device's monotonic clock.
     pub fn heard(&mut self, relay: &dyn Relay, heard: Heard, now: Duration) -> Option<JoinStep> {
+        if self.short.as_ref().is_some_and(|s| s.room() == heard.room()) {
+            let showing = self.short.take().expect("checked");
+            self.short = showing.heard(relay, heard, self.link.as_deref());
+            return self.short_changed();
+        }
         let paired = matches!(self.met, Met::Paired);
         match heard {
             Heard::Joined { room, .. } if room == self.meeting => {
@@ -337,10 +371,20 @@ impl Joining {
 
     /// The code, once, from `time_ms`, the Unix time it is made at.
     fn code(&mut self, time_ms: Option<i64>) -> Option<JoinStep> {
-        let time_ms = time_ms.filter(|_| !self.shown)?;
-        self.shown = true;
+        let time_ms = time_ms.filter(|_| self.link.is_none())?;
         let code = Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), plays: self.plays, expires_ms: time_ms + CODE_MS, group: self.group.clone() };
-        Some(JoinStep::Code { link: code.link() })
+        let link = code.link();
+        self.link = Some(link.clone());
+        self.short_shown = self.short.as_ref().and_then(Showing::text);
+        Some(JoinStep::Code { link, short: self.short_shown.clone() })
+    }
+
+    /// The code again when its short code changed on screen.
+    fn short_changed(&mut self) -> Option<JoinStep> {
+        let short = self.short.as_ref().and_then(Showing::text);
+        let link = self.link.clone().filter(|_| short != self.short_shown && matches!(self.met, Met::Waiting | Met::Committed { .. }))?;
+        self.short_shown = short.clone();
+        Some(JoinStep::Code { link, short })
     }
 
     pub(crate) fn meeting(&self) -> &RoomName {
@@ -379,6 +423,10 @@ impl Joining {
                 };
                 let shake = Handshake { meeting: self.meeting.clone(), lock: self.lock.key().clone(), new_name: self.name.clone(), key, name: revealed.name, nonce };
                 let step = JoinStep::Confirm { name: shake.name.clone(), words: shake.words() };
+                // A device took the code: no other is let in, so none needs a short code.
+                if let Some(short) = self.short.take() {
+                    relay.leave(short.room());
+                }
                 self.met = Met::Revealed { from, shake, accepted: false };
                 Some(step)
             }

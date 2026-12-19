@@ -30,6 +30,8 @@ struct SyncView {
     }
     /// The code shown.
     var code: String? { (pairing as? [String: Any])?["code"] as? String }
+    /// The code to type beside it, while the server offers one.
+    var short: String? { (pairing as? [String: Any])?["short"] as? String }
     /// The device that took this iPod's code, with the three words: join its group?
     var join: (name: String, words: [String])? {
         guard let j = (pairing as? [String: Any])?["join"] as? [String: Any] else { return nil }
@@ -38,10 +40,11 @@ struct SyncView {
     /// The other device, which has yet to say yes.
     var waiting: String? { (pairing as? [String: Any])?["waiting"] as? String }
     var confirm: [String: Any]? { (pairing as? [String: Any])?["confirm"] as? [String: Any] }
-    /// A refused pairing: its `PairingRefused` by name, and the server's refusal with it.
+    /// A refused pairing: its `PairingRefused` by name, and the server's refusal with it, or the sync
+    /// server a typed code found nobody on.
     var refused: (reason: String, server: String?)? {
         guard let p = pairing as? [String: Any], let r = p["refused"] as? String else { return nil }
-        return (r, p["server"] as? String)
+        return (r, p["server"] as? String ?? p["syncServer"] as? String)
     }
     var over: String? { (pairing as? String).flatMap { ["Paired", "Sent"].contains($0) ? $0 : nil } }
     var starting: Bool { pairing as? String == "Starting" }
@@ -176,16 +179,18 @@ private func inset(_ v: UIView) -> UIView {
     return s
 }
 
-/// Pair a device, as Android's: in no group, this iPod's code shows at once (the QR code, how
-/// long it works, Copy link, a new one once it ran out); with profiles to give, it takes a device waiting
-/// nearby or a pasted link. The other device's yes comes here as a question: who and how many sign-ins, the
+/// Pair a device, as Android's: in no group, this iPod's code shows at once (the QR code, the code to
+/// type, how long it works, Copy link, a new one once it ran out); with profiles to give, it takes a device
+/// waiting nearby or a typed code or pasted link. The other device's yes comes here as a question: who and how many sign-ins, the
 /// three words, the group it leaves and, at a first pairing, the encrypted copy. Leaving stops a pairing that
 /// did not finish. The device that took this iPod's code asks it to join, with the same three words.
 final class PairPage: CardsPage {
     private var showing = true
     private var keep = true
-    /// The code shown last: it stays while the new device waits on after a key that did not fit.
+    /// The code shown last, and the code to type: they stay while the new device waits on after a key that
+    /// did not fit.
     private var shown: String?
+    private var shownShort: String?
     private var opened = false
 
     override func viewDidLoad() {
@@ -215,6 +220,7 @@ final class PairPage: CardsPage {
         guard show != showing else { return }
         showing = show
         shown = nil
+        shownShort = nil
         if show { nori_ios_sync_code() } else { nori_ios_sync_cancel() }
         lay()
     }
@@ -237,7 +243,10 @@ final class PairPage: CardsPage {
             navigationController?.popViewController(animated: true)
             return
         }
-        if let c = v.code { shown = c }
+        if let c = v.code {
+            shown = c
+            shownShort = v.short
+        }
         var views: [UIView] = []
         if let c = v.confirm {
             views += question(c)
@@ -248,7 +257,7 @@ final class PairPage: CardsPage {
         } else {
             if v.gives {
                 let sides = ChipStrip()
-                sides.set([Say.syncShowCode, Say.syncPaste], chosen: showing ? 0 : 1)
+                sides.set([Say.syncShowCode, Say.syncTypeCode], chosen: showing ? 0 : 1)
                 sides.picked = { [weak self] i in self?.side(i == 0) }
                 views.append(sides)
             }
@@ -257,13 +266,14 @@ final class PairPage: CardsPage {
         set(views)
     }
 
-    /// This iPod's code: the QR code, how long it works and Copy link; ran out, a new one.
+    /// This iPod's code: the QR code, the code to type, how long it works and Copy link; ran out, a new one.
     private func code(_ v: SyncView) -> [UIView] {
         let waitsOn = v.refused.map { ["Tampered", "Spent"].contains($0.reason) } ?? false
         if let r = v.refused, !waitsOn {
             let new = PillButton(Say.syncNewCode, Glyph.draw(Iconoir.refresh, 18))
             new.addAction { [weak self] in
                 self?.shown = nil
+                self?.shownShort = nil
                 nori_ios_sync_code()
                 self?.lay()
             }
@@ -277,8 +287,15 @@ final class PairPage: CardsPage {
             holder.alignment = .center
             views.append(holder)
         }
+        // The code to type alone is centered, in a face whose characters do not look alike.
+        if let short = shownShort {
+            let typed = line(short, Theme.label, UIFont(name: "Menlo-Bold", size: 26) ?? Fonts.font(26, .semibold))
+            typed.textAlignment = .center
+            typed.accessibilityLabel = short.map { String($0) }.joined(separator: " ")
+            views.append(inset(typed))
+        }
         if let r = v.refused, waitsOn { views.append(inset(line(Say.pairingRefused(r.reason, showing: true, server: r.server), Theme.label))) }
-        views.append(inset(line(Say.syncCodeLasts, Theme.secondary)))
+        views.append(inset(line(shownShort == nil ? Say.syncCodeLasts : Say.syncCodeType, Theme.secondary)))
         let copy = PillButton(Say.syncCopyLink, nil)
         copy.addAction {
             UIPasteboard.general.string = c
@@ -288,7 +305,8 @@ final class PairPage: CardsPage {
         return views
     }
 
-    /// Another device's code: those waiting nearby, then a pasted link; why the last one was refused.
+    /// Another device's code: those waiting nearby, then a typed code or a pasted link; why the last one was
+    /// refused.
     private func taking(_ v: SyncView) -> [UIView] {
         var views: [UIView] = []
         if !v.nearby.isEmpty {
@@ -298,21 +316,24 @@ final class PairPage: CardsPage {
                 return GroupRow(d["name"] as? String ?? "", icon: Glyph.draw(Iconoir.antennaSignal, 20), chevron: true) { [weak self] in self?.take(link, nearby: true) }
             }))
         }
-        views.append(GroupCard([GroupRow(Say.syncPaste, chevron: true) { [weak self] in self?.paste() }]))
+        views.append(GroupCard([GroupRow(Say.syncTypeCode, chevron: true) { [weak self] in self?.paste() }]))
         if v.starting { views.append(inset(line(Say.syncStarting, Theme.secondary))) }
         if let r = v.refused { views.append(inset(line(Say.pairingRefused(r.reason, showing: false, server: r.server), Theme.label))) }
         return views
     }
 
     private func paste() {
-        let ask = UIAlertController(title: Say.syncPaste, message: nil, preferredStyle: .alert)
+        let ask = UIAlertController(title: Say.syncTypeCode, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
-            field.text = UIPasteboard.general.string
+            // A copied link is filled in; anything else on the pasteboard would only be in the way of typing.
+            if let copied = UIPasteboard.general.string, copied.hasPrefix("nori://pair#") { field.text = copied }
             field.placeholder = Say.syncLink
-            field.keyboardType = .URL
-            field.autocapitalizationType = .none
+            // A code is typed in capitals, as the other screen shows it; a link pastes the same.
+            field.keyboardType = .asciiCapable
+            field.autocapitalizationType = .allCharacters
             field.autocorrectionType = .no
+            field.spellCheckingType = .no
         }
         ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
         ask.addAction(UIAlertAction(title: Say.syncPairAction, style: .default) { [weak self] _ in

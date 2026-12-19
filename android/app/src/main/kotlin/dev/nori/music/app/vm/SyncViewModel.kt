@@ -63,8 +63,8 @@ enum class PairRole { SHOWS, TAKES }
 sealed interface PairStep {
     data object Idle : PairStep
     data object Starting : PairStep
-    /** The code to show; [note] is a refusal the new device goes on waiting after. */
-    data class Code(val link: String, val note: PairingRefused? = null) : PairStep
+    /** The code to show, [short] the code to type beside it; [note] is a refusal the new device goes on waiting after. */
+    data class Code(val link: String, val short: String? = null, val note: PairingRefused? = null) : PairStep
     /** The other device took this one's code: join its group, after comparing the words? */
     data class Join(val name: String, val words: List<String>) : PairStep
     /** This side said yes; [name] has yet to. */
@@ -87,7 +87,7 @@ sealed interface PairStep {
 fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): PairStep = when (view) {
     PairingView.Idle -> PairStep.Idle
     PairingView.Starting -> PairStep.Starting
-    is PairingView.Code -> PairStep.Code(view.link)
+    is PairingView.Code -> PairStep.Code(view.link, view.short)
     is PairingView.Join -> PairStep.Join(view.name, view.words)
     is PairingView.Waiting -> PairStep.Waiting(view.name)
     is PairingView.Confirm -> PairStep.Confirm(view.confirmation)
@@ -96,7 +96,7 @@ fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): Pair
     is PairingView.Refused -> when {
         role != PairRole.SHOWS -> PairStep.Refused(view.reason)
         view.reason == PairingRefused.Expired -> PairStep.RanOut
-        shown != null && (view.reason == PairingRefused.Tampered || view.reason == PairingRefused.Spent) -> PairStep.Code(shown.link, view.reason)
+        shown != null && (view.reason == PairingRefused.Tampered || view.reason == PairingRefused.Spent) -> PairStep.Code(shown.link, shown.short, view.reason)
         else -> PairStep.Refused(view.reason)
     }
 }

@@ -8855,6 +8855,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/spake2/spake2-0.4.0.crate",
+    "sha256": "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a",
+    "dest": "cargo/vendor/spake2-0.4.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a\", \"files\": {}}",
+    "dest": "cargo/vendor/spake2-0.4.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/spin/spin-0.9.9.crate",
     "sha256": "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e",
     "dest": "cargo/vendor/spin-0.9.9"

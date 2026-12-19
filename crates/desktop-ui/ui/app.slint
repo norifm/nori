@@ -956,6 +956,8 @@ export struct PairWords {
     paste-link: string,
     copy-link: string,
     valid: string,
+    // Under the code to type, when one shows.
+    valid-typed: string,
     placeholder: string,
     pair: string,
     cancel: string,
@@ -978,6 +980,8 @@ export global PairSheet {
     in property <int> stage;
     in property <image> qr;
     in property <string> link;
+    // The code to type beside the QR code, while the server offers one.
+    in property <string> short;
     // The three words, in either device's question.
     in property <string> code-words;
     in property <string> line;
@@ -19239,6 +19243,16 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // The code to type alone is centered, in a face whose characters do not look alike.
+            if PairSheet.stage == 1 && PairSheet.short != "": Text {
+                text: PairSheet.short;
+                color: Theme.text;
+                font-family: "monospace";
+                font-size: 24px;
+                font-weight: 600;
+                letter-spacing: 2px;
+                horizontal-alignment: center;
+            }
             // The confirmation on the device with the profiles: whom it leaves, under the question.
             if PairSheet.stage == 3 && PairSheet.leaves != "": Wrapped {
                 text: PairSheet.leaves;
@@ -19285,7 +19299,7 @@ export component AppWindow inherits Window {
                 }
             }
             if PairSheet.stage == 1: Wrapped {
-                text: PairSheet.words.valid;
+                text: PairSheet.short != "" ? PairSheet.words.valid-typed : PairSheet.words.valid;
                 color: Theme.dim;
                 font-size: 12px;
             }
@@ -19294,7 +19308,7 @@ export component AppWindow inherits Window {
                 height: 34px;
                 border-radius: 8px;
                 clip: true;
-                icon: Icons.smartphone-device;
+                icon: Icons.edit-pencil;
                 placeholder: PairSheet.words.placeholder;
                 text <=> PairSheet.pasted;
                 accepted => { PairSheet.take(PairSheet.pasted); }

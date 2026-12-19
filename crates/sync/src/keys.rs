@@ -21,8 +21,8 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-/// HPKE's randomness, from the system.
-struct System;
+/// HPKE's and SPAKE2's randomness, from the system.
+pub(crate) struct System;
 
 impl rand_core::RngCore for System {
     fn next_u32(&mut self) -> u32 {
@@ -63,6 +63,11 @@ impl RoomName {
     /// A new random room, for a meeting.
     pub fn random() -> RoomName {
         RoomName(b64(&random::<32>()))
+    }
+
+    /// The room named by 32 bytes, a fingerprint of what names it.
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> RoomName {
+        RoomName(b64(bytes))
     }
 
     /// `text` when it is a room's name.

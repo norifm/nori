@@ -147,10 +147,11 @@ enum Say {
     static var jamNotPlayingHere: String { L("Not playing here") }
     static var syncPaired: String { L("Paired") }
     static var syncShowCode: String { L("Show this iPod’s code") }
-    static var syncPaste: String { L("Paste a link") }
-    static var syncLink: String { L("Pairing link") }
+    static var syncLink: String { L("Code or link") }
+    static var syncTypeCode: String { L("Type or paste a code") }
     static var syncCopyLink: String { L("Copy link") }
     static var syncCodeLasts: String { L("The code works for five minutes.") }
+    static var syncCodeType: String { L("Scan it or type the code on your other device. It works for five minutes.") }
     static var syncNewCode: String { L("New code") }
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
@@ -167,7 +168,7 @@ enum Say {
     }
     static var syncPairAction: String { L("Pair") }
     /// Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose
-    /// code ran out.
+    /// code ran out; `server`: the server's refusal, or the sync server a typed code found nobody on.
     static func pairingRefused(_ reason: String, showing: Bool, server: String?) -> String {
         switch reason {
         case "NotACode": return L("This isn’t a nori pairing code.")
@@ -179,6 +180,8 @@ enum Say {
         case "Spent": return L("A key came for a code that was already used. Still waiting.")
         case "Server": return syncRefused(server ?? "")
         case "SyncOff": return L("Turn on Use a sync server to pair.")
+        case "NoDevice": return LF("No device shows this code on %@. Both devices need the same sync server.", server ?? "")
+        case "WrongCode": return L("That code didn’t match. The other device now shows a new one.")
         default: return ""
         }
     }

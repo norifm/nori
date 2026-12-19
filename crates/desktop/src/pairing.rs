@@ -58,6 +58,8 @@ pub struct Shown {
     pub line: String,
     pub error: String,
     pub link: String,
+    /// The code to type beside the QR code.
+    pub short: String,
     pub code_words: String,
     pub question: String,
     pub leaves: String,
@@ -98,11 +100,11 @@ impl Sheet {
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
             (_, PairingView::Waiting { name, .. }) => waiting(&words::waiting_for(name)),
-            (Role::Show, PairingView::Code { link }) => Shown { stage: CODE, link: link.clone(), ..Shown::default() },
+            (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
-            (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(*reason, true), again: words::NEW_CODE.into(), ..Shown::default() },
+            (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(reason, true), again: words::NEW_CODE.into(), ..Shown::default() },
             (Role::Take, PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
-            (Role::Take, PairingView::Refused { reason }) => Shown { stage: TAKING, error: words::pairing_refused(*reason, false), ..Shown::default() },
+            (Role::Take, PairingView::Refused { reason }) => Shown { stage: TAKING, error: words::pairing_refused(reason, false), ..Shown::default() },
             (Role::Take, PairingView::Idle | PairingView::Code { .. }) => Shown { stage: TAKING, ..Shown::default() },
         }
     }
@@ -125,6 +127,7 @@ impl Sheet {
         g.set_stage(shown.stage);
         g.set_qr(self.qr.1.clone());
         g.set_link(shown.link.into());
+        g.set_short(shown.short.into());
         g.set_code_words(shown.code_words.into());
         g.set_line(shown.line.into());
         g.set_error(shown.error.into());
@@ -163,8 +166,8 @@ mod tests {
     #[test]
     fn each_role_shows_its_side_of_the_pairing() {
         let mut show = Sheet::default();
-        let code = PairingView::Code { link: "nori://pair#v=1".into() };
-        assert_eq!((show.shown(&PairingView::Starting).stage, show.shown(&code).stage), (WAITING, CODE));
+        let code = PairingView::Code { link: "nori://pair#v=1".into(), short: Some("K7M-2QX-9HD".into()) };
+        assert_eq!((show.shown(&PairingView::Starting).stage, show.shown(&code).stage, show.shown(&code).short.as_str()), (WAITING, CODE, "K7M-2QX-9HD"));
         let join = show.shown(&PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
         assert_eq!((join.stage, join.question.as_str(), join.code_words.as_str()), (JOIN, "Join MacBook’s devices?", "acorn bison cedar"));
         let waiting = show.shown(&PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show });

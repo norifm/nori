@@ -2125,7 +2125,7 @@ pub enum Overlay {
     Invite { link: String },
     /// Pair a device, in `role`: the link typed or pasted, the nearby device picked (`at`), whether to keep
     /// an encrypted copy at a first pairing, and the code shown last.
-    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<String> },
+    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<crate::pairing::ShownCode> },
     /// The share sheet: how long its link works and whether whoever opens it may download.
     Share(Box<ShareDraft>),
     /// A share link made: its QR code and the link.
@@ -7354,8 +7354,8 @@ impl App {
     /// says it is paired.
     pub fn sync_shown(&mut self, shown: crate::pairing::SyncShown) {
         if let Some(Overlay::Pair { role, shown: code, .. }) = &mut self.overlay {
-            if let nori_core::sync::PairingView::Code { link } = &shown.pairing {
-                *code = Some(link.clone());
+            if let nori_core::sync::PairingView::Code { link, short } = &shown.pairing {
+                *code = Some((link.clone(), short.clone()));
             }
             if crate::pairing::stage(*role, &shown.pairing, code.as_ref()) == crate::pairing::Stage::Done {
                 if shown.pairing == nori_core::sync::PairingView::Paired {

@@ -22,6 +22,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `words.rs` | The three words both screens show while pairing |
 | `nearby.rs` | The announcements of a device waiting nearby and of a jam shown nearby, the platform's mDNS (`Nearby`), and the pairing doors |
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
+| `short.rs` | The short code to type: its room, the key both devices agree on from it, and the link handed over under that key (`Showing`, `Seeking`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
 | `session.rs` | A paired device in its group's room (`Session`) |
 | `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`) and lock (`GuestLock`); the key its state is sealed with (`JamEpoch`) |
@@ -41,7 +42,7 @@ repository). `wire.rs` encodes it, and its tests pin the bytes.
 - A member gets a number when it joins, and hears who is there, who arrives and who leaves.
 - A message goes to every other member or to one, and arrives unchanged with the sender's number. The
   relay has no message history. Clients still check for replay inside the encrypted channel.
-- A meeting room holds two members and closes after about five minutes. A group room may hold one kept
+- A meeting room holds two members, admits six joins over its life and closes after about five minutes. A group room may hold one kept
   copy. A save (`swap_copy`) names what it replaces: the copy by its SHA-256, nothing, or the off
   marker. The server refuses a save naming another copy than the one stored (`Heard::CopyChanged`).
   Turning the copy off (`copy_off`) deletes it and leaves the off marker, which refuses every save
@@ -126,6 +127,9 @@ wakes, which the audio already causes. It sends a ping only when one is due. A p
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
 | The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
 | The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
+| A short code's room | SHA-256 of its first four characters | `sha2` |
+| The key two devices agree on from a short code | SPAKE2 over Ed25519, each side's proof HKDF-SHA256 of it, compared in constant time | `spake2`, `hkdf`, `subtle` |
+| The pairing link handed over for a short code | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
 
 Each use of the key gets its own derived key. A seal opens only as what it was sealed as: a message does
 not open as a kept copy. The HPKE context names the meeting room and the lock, so a sealed key opens
@@ -197,6 +201,39 @@ first two:
 The other device refuses a code that does not read (`NotACode`) and one from a newer nori (`Newer`). It
 refuses a dead code (`Expired`) and a used one (`Gone`). It also answers `Gone` when the new device left
 before the key was sent. `is_pairing_code` tells a client whether a link opened from outside the app is a code.
+
+### A short code to type
+
+A TV, an iPod or a terminal has no camera, and a link is long to type. So the code screen also shows a
+short code beside the QR code, such as `K7M-2QX-9HD` (`PairingView::Code { short }`). The device with
+the profiles takes it where it takes a link (`pair_take`), with spaces, dashes and either case. The
+short code carries nothing itself: it only finds the device showing it, which hands over its link.
+Pairing then goes on from the link, the three words included. On the iPod and the terminal it is the
+main way in.
+
+The nine characters come from 31 letters and digits without 0, O, 1, I and L. The first four name a
+meeting room on the server (`short.rs`); the last five never leave the two devices. In that room the
+typing device and the showing device run SPAKE2 with the whole code as the password, and each proves
+it holds the same key before anything else is said. Only then does the showing device send its link,
+sealed under that key.
+
+- The room's name comes from the first four characters alone. A name from the whole code would let
+  the server try every code offline.
+- SPAKE2 gives a device or a server in the middle one guess per run, and a wrong guess teaches nothing
+  to try offline. The showing device throws its code away after every attempt, right or wrong, and
+  shows a new one; the typing device hears `WrongCode`. After six rooms it shows no short code; the
+  link and QR code go on working. So one pairing allows six guesses out of about 28.6 million.
+- The server admits six joins to a meeting room over its life, so nobody can keep a room busy by
+  joining it again and again.
+- Both devices need the same sync server. The typing device looks on its own `syncServer`, the
+  server a new code is made on. A code that finds nobody there in 15 seconds answers
+  `NoDevice { server }`, naming that server. A room already holding two devices answers `Gone`.
+- A short code dies with its pairing code, five minutes after it was made. The showing device leaves
+  its room once a key arrives through the link, so a later typing device finds nobody.
+
+What it does not stop: someone who reads the first four characters can join the room and keep it busy
+until the showing device closes it, and pairing by the link still works then. No one outside the
+project has reviewed this design or its use of SPAKE2.
 
 This is the only pairing. Older versions paired devices one by one on the local network, without a sync
 server. Those pairings are forgotten when the settings open (`remotePaired` and `remoteLanSecret` in
@@ -896,6 +933,11 @@ event, move between networks and meet the daily wall. A phone
 playing with the screen off has no timer waiting. Other crates' tests use `hub.rs` through the
 `testing` feature. `nori-backup` does, and `crates/core/tests/remote.rs` runs remote control through it,
 counting the messages a server would bill (`HubSockets::sent`).
+
+`short/tests.rs` runs the short code's threat cases: a wrong code, a replayed message, a server that
+swaps or changes messages, a second device racing the first, an expired code, the rotation cap and the
+hub's join limit. `tools/sync-check.sh` pairs two terminals by a typed short code, then checks a wrong
+code and a code nobody shows through the real server.
 
 Run `cargo test -j4 -p nori-core --test core remote::paired_files_browse_play_seek` to exercise
 the same library over a direct connection and the encrypted relay. The test refuses direct

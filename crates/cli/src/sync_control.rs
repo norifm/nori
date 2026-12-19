@@ -102,7 +102,8 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 syncing.pair_show(name.clone());
                 pairing(&syncing.pairing())
             }
-            ["take", link] => format!("take {:?}", syncing.pair_take(link.to_string(), Came::Link, name.clone())),
+            // A link, or a short code as a person types it, spaces and all.
+            ["take", typed @ ..] if !typed.is_empty() => format!("take {:?}", syncing.pair_take(typed.join(" "), Came::Link, name.clone())),
             ["confirm", rest @ ..] => {
                 syncing.pair_confirm(rest.first() == Some(&"keep"));
                 pairing(&syncing.pairing())
@@ -490,10 +491,11 @@ fn jam_line(v: &nori_core::remote::JamView, added: &std::collections::HashMap<St
     format!("jam host={host} members={} pending={} queue={queue} now={playing}{}", members.join(","), pending.join("|"), if v.waiting { " waiting" } else { "" })
 }
 
-/// The pairing as a line: a code shows its link, a question its words.
+/// The pairing as a line: a code shows its link and the code to type, a question its words.
 fn pairing(view: &PairingView) -> String {
     match view {
-        PairingView::Code { link } => format!("pairing Code {link}"),
+        PairingView::Code { link, short: Some(short) } => format!("pairing Code {link} {short}"),
+        PairingView::Code { link, short: None } => format!("pairing Code {link}"),
         PairingView::Join { name, words } => format!("pairing Join {} {name}", words.join(" ")),
         other => format!("pairing {other:?}"),
     }

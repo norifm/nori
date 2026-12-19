@@ -320,6 +320,6 @@ fn a_server_that_refuses_still_leaves_a_code_for_devices_nearby() {
     let mac = hub.link();
     let mut joining = start(&mac, "MacBook");
     let steps = join_steps(&mac, &mut joining, Duration::from_millis(1000));
-    let [JoinStep::Code { link }] = &steps[..] else { panic!("a code by this device's clock") };
+    let [JoinStep::Code { link, .. }] = &steps[..] else { panic!("a code by this device's clock") };
     assert_eq!(Code::parse(link).unwrap().expires_ms, NOW + 1000 + CODE_MS);
 }

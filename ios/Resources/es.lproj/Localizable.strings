@@ -122,6 +122,7 @@
 "Cleartext HTTP was refused; use https://" = "Se rechazó HTTP sin cifrar; usa https://";
 "Client certificate" = "Certificado de cliente";
 "Close" = "Cerrar";
+"Code or link" = "Código o enlace";
 "Comment" = "Comentario";
 "Compilations" = "Recopilatorios";
 "Compressor" = "Compresor";
@@ -356,6 +357,7 @@
 "New playlist" = "Nueva playlist";
 "Next" = "Siguiente";
 "Night" = "Noche";
+"No device shows this code on %@. Both devices need the same sync server." = "Ningún dispositivo muestra este código en %@. Ambos dispositivos necesitan el mismo servidor de sincronización.";
 "No equalizer or effects on this device" = "Sin ecualizador ni efectos en este dispositivo";
 "No group" = "Sin grupo";
 "No license text to reproduce." = "No hay texto de licencia que mostrar.";
@@ -403,10 +405,8 @@
 "Pair" = "Vincular";
 "Pair a device" = "Vincular un dispositivo";
 "Paired" = "Vinculado";
-"Pairing link" = "Enlace de vinculación";
 "Parametric" = "Paramétrico";
 "Password" = "Contraseña";
-"Paste a link" = "Pegar un enlace";
 "Paste an invite link" = "Pegue un enlace de invitación";
 "Paste the invite link the host sent you." = "Pega el enlace de invitación que te envió el anfitrión.";
 "Path" = "Ruta";
@@ -482,6 +482,7 @@
 "Save" = "Guardar";
 "Save as playlist" = "Guardar como playlist";
 "Saved profile" = "Perfil guardado";
+"Scan it or type the code on your other device. It works for five minutes." = "Escanéalo o escribe el código en tu otro dispositivo. Vale durante cinco minutos.";
 "Scrobbling" = "Scrobbling";
 "Search" = "Búsqueda";
 "Search %lld headphones" = "Buscar entre %lld auriculares";
@@ -565,6 +566,7 @@
 "Talking" = "Hablando";
 "Thank you" = "Gracias";
 "That address answered, but not like a Subsonic server. Check the URL." = "Esa dirección respondió, pero no como un servidor Subsonic. Revisa la URL.";
+"That code didn’t match. The other device now shows a new one." = "Ese código no coincide. El otro dispositivo ahora muestra uno nuevo.";
 "That device is already paired with this one." = "Ese dispositivo ya está vinculado con este.";
 "That device plays from another source." = "Ese dispositivo reproduce desde otra fuente.";
 "That device said no." = "Ese dispositivo dijo que no.";
@@ -658,6 +660,7 @@
 "Tuesdays" = "los martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
 "Turn on Use a sync server to pair." = "Activa Usar un servidor de sincronización para vincular.";
+"Type or paste a code" = "Escribir o pegar un código";
 "US Dollar" = "Dólar estadounidense";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar favorito";

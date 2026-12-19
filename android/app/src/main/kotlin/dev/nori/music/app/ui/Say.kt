@@ -1497,6 +1497,7 @@ class Say(private val r: Resources) {
     val syncSectionCode: String get() = r.getString(R.string.sync_section_code)
     val syncSectionTake: String get() = r.getString(R.string.sync_section_take)
     val syncCodeLasts: String get() = r.getString(R.string.sync_code_lasts)
+    val syncCodeType: String get() = r.getString(R.string.sync_code_type)
     val syncCodeRanOut: String get() = r.getString(R.string.sync_code_ran_out)
     val syncNewCode: String get() = r.getString(R.string.sync_new_code)
     val syncShowCode: String get() = r.getString(R.string.sync_show_code)
@@ -1504,6 +1505,7 @@ class Say(private val r: Resources) {
     val syncScan: String get() = r.getString(R.string.sync_scan)
     val syncPaste: String get() = r.getString(R.string.sync_paste)
     val syncLink: String get() = r.getString(R.string.sync_link)
+    val syncTypeCode: String get() = r.getString(R.string.sync_type_code)
     val syncScanHint: String get() = r.getString(R.string.sync_scan_hint)
     val syncCameraDenied: String get() = r.getString(R.string.sync_camera_denied)
     val syncNoCamera: String get() = r.getString(R.string.sync_no_camera)
@@ -1572,6 +1574,8 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.sync.PairingRefused.Spent -> r.getString(R.string.sync_refused_spent)
         is dev.nori.music.ffi.sync.PairingRefused.Server -> syncRefusal(why.reason)
         dev.nori.music.ffi.sync.PairingRefused.SyncOff -> r.getString(R.string.sync_refused_off)
+        is dev.nori.music.ffi.sync.PairingRefused.NoDevice -> r.getString(R.string.sync_refused_no_device, why.server)
+        dev.nori.music.ffi.sync.PairingRefused.WrongCode -> r.getString(R.string.sync_refused_wrong_code)
     }
 
     /** What happened in the group, as the app's notice. */

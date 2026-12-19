@@ -2388,10 +2388,11 @@ pub fn pair_words() -> crate::PairWords {
     crate::PairWords {
         title: PAIR_A_DEVICE.into(),
         show_code: "Show this computer’s code".into(),
-        paste_link: "Paste a link".into(),
+        paste_link: tr("Type or paste a code").into(),
         copy_link: "Copy link".into(),
         valid: "The code works for five minutes.".into(),
-        placeholder: "Pairing link".into(),
+        valid_typed: tr("Scan it or type the code on your other device. It works for five minutes.").into(),
+        placeholder: tr("Code or link").into(),
         pair: "Pair".into(),
         cancel: "Cancel".into(),
         done: "Done".into(),
@@ -2436,7 +2437,7 @@ pub fn leaves_group(name: &str, others: u32) -> String {
 }
 
 /// Why pairing stopped or refused a code; `showing` on the device that shows its code, whose code ran out.
-pub fn pairing_refused(reason: nori_core::sync::PairingRefused, showing: bool) -> String {
+pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) -> String {
     use nori_core::sync::PairingRefused as R;
     match reason {
         R::NotACode => "This isn’t a nori pairing code.".into(),
@@ -2447,8 +2448,10 @@ pub fn pairing_refused(reason: nori_core::sync::PairingRefused, showing: bool) -
         R::Gone => "This code was used, or the other device stopped pairing.".into(),
         R::Tampered => "A key came that doesn’t fit this code. Still waiting.".into(),
         R::Spent => "A key came for a code that was already used. Still waiting.".into(),
-        R::Server { reason } => refused(reason),
+        R::Server { reason } => refused(*reason),
         R::SyncOff => format!("Turn on {USE_SYNC_SERVER} to pair."),
+        R::NoDevice { server } => tr("No device shows this code on %1$s. Both devices need the same sync server.").replace("%1$s", server),
+        R::WrongCode => tr("That code didn’t match. The other device now shows a new one.").into(),
     }
 }
 
@@ -2711,8 +2714,10 @@ mod tests {
             (P::Gone, false, "This code was used, or the other device stopped pairing."),
             (P::Server { reason: Refusal::DailyWall }, false, "The sync server reached its daily limit."),
             (P::SyncOff, true, "Turn on Use a sync server to pair."),
+            (P::NoDevice { server: "https://sync.example".into() }, false, "No device shows this code on https://sync.example. Both devices need the same sync server."),
+            (P::WrongCode, false, "That code didn’t match. The other device now shows a new one."),
         ] {
-            assert_eq!(pairing_refused(reason, showing), words, "{reason:?}");
+            assert_eq!(pairing_refused(&reason, showing), words, "{reason:?}");
         }
     }
 

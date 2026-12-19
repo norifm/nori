@@ -113,7 +113,7 @@ impl Meeting<'_> {
 /// The new device's code, as it shows it.
 pub(crate) fn shown(link: &HubLink, joining: &mut Joining) -> String {
     link.heard().into_iter().find_map(|h| match joining.heard(link, h, Duration::ZERO) {
-        Some(JoinStep::Code { link }) => Some(link),
+        Some(JoinStep::Code { link, .. }) => Some(link),
         _ => None,
     }).expect("a code")
 }

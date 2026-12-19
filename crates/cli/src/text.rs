@@ -2754,9 +2754,11 @@ pub const PLUGINS_NEEDED: &str = "Plugins your profiles need";
 pub const INSTALLED_FROM_FILE: &str = "Installed from a file on your other device";
 pub const PAIR_TITLE: &str = " Pair a device · esc closes ";
 pub const SHOW_CODE: &str = "Show this computer's code";
-pub const PASTE_LINK: &str = "Paste a link";
+pub const PASTE_LINK: &str = "Type or paste a code";
 pub const CODE_VALID: &str = "The code works for five minutes.";
-pub const PAIRING_LINK: &str = "Pairing link";
+/// Under the code to type, when one shows.
+pub const CODE_TYPE: &str = "Scan it or type the code on your other device. It works for five minutes.";
+pub const PAIRING_LINK: &str = "Code or link";
 pub const WAITING_NEARBY: &str = "Waiting nearby";
 pub const CHECK_WORDS: &str = "Check that the other screen shows the same three words.";
 
@@ -2774,10 +2776,10 @@ pub const PAIRED: &str = "Paired";
 pub const NEW_CODE: &str = "New code";
 pub const PAIR_ROOM: &str = "Make the window bigger to show the QR code.";
 /// The sheet's keys: on this computer's code, while taking one, and on the question.
-pub const PAIR_CODE_KEYS: &str = "y copy link · tab paste a link · esc close";
+pub const PAIR_CODE_KEYS: &str = "y copy link · tab type a code · esc close";
 pub const PAIR_CODE_ONLY_KEYS: &str = "y copy link · esc close";
 pub const PAIR_STOPPED_KEYS: &str = "enter new code · esc close";
-pub const PAIR_TAKE_KEYS: &str = "type or paste the link · ↑ ↓ waiting nearby · enter pair · tab this computer's code · esc close";
+pub const PAIR_TAKE_KEYS: &str = "type or paste the code · ↑ ↓ waiting nearby · enter pair · tab this computer's code · esc close";
 pub const PAIR_CONFIRM_KEYS: &str = "enter pair · space switch the copy · esc cancel";
 pub const PAIR_JOIN_KEYS: &str = "enter join · esc cancel";
 pub const PAIR_WAITING_KEYS: &str = "esc cancel";
@@ -2809,7 +2811,7 @@ pub fn leaves_group(name: &str, others: u32) -> String {
 }
 
 /// Why pairing stopped or refused a code; `showing` on the device that shows its code, whose code ran out.
-pub fn pairing_refused(reason: nori_core::sync::PairingRefused, showing: bool) -> String {
+pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) -> String {
     use nori_core::sync::PairingRefused as R;
     match reason {
         R::NotACode => "This isn't a nori pairing code.".into(),
@@ -2820,8 +2822,10 @@ pub fn pairing_refused(reason: nori_core::sync::PairingRefused, showing: bool) -
         R::Gone => "This code was used, or the other device stopped pairing.".into(),
         R::Tampered => "A key came that doesn't fit this code. Still waiting.".into(),
         R::Spent => "A key came for a code that was already used. Still waiting.".into(),
-        R::Server { reason } => sync_refused(reason),
+        R::Server { reason } => sync_refused(*reason),
         R::SyncOff => format!("Turn on {USE_SYNC_SERVER} to pair."),
+        R::NoDevice { server } => crate::i18n_gen::tr("No device shows this code on %1$s. Both devices need the same sync server.").replace("%1$s", server),
+        R::WrongCode => crate::i18n_gen::tr("That code didn’t match. The other device now shows a new one.").into(),
     }
 }
 
@@ -2980,8 +2984,10 @@ mod tests {
             (P::Expired, false, "This code ran out. Make a new one on the other device."),
             (P::Server { reason: R::DailyWall }, false, "The sync server reached its daily limit."),
             (P::SyncOff, true, "Turn on Use a sync server to pair."),
+            (P::NoDevice { server: "https://sync.example".into() }, false, "No device shows this code on https://sync.example. Both devices need the same sync server."),
+            (P::WrongCode, false, "That code didn’t match. The other device now shows a new one."),
         ] {
-            assert_eq!(pairing_refused(reason, showing), words, "{reason:?}");
+            assert_eq!(pairing_refused(&reason, showing), words, "{reason:?}");
         }
     }
 

@@ -17315,7 +17315,7 @@ pub(crate) mod tests {
         let sheet = ui.global::<crate::PairSheet>();
         sheet.set_open(true);
         ui.show().unwrap();
-        assert!(shown(&ui, "Pair a device") && shown(&ui, "Show this computer’s code") && shown(&ui, "Paste a link"), "both roles on one sheet");
+        assert!(shown(&ui, "Pair a device") && shown(&ui, "Show this computer’s code") && shown(&ui, "Type or paste a code"), "both roles on one sheet");
         assert!(shown(&ui, "Waiting nearby") && shown(&ui, "Pixel 8"), "the devices waiting nearby are listed");
         sheet.set_pasted("nori://pair#v=1".into());
         click(&ui, "Pair");
@@ -17356,10 +17356,10 @@ pub(crate) mod tests {
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
-        pair.fill(&ui, &PairingView::Code { link: link.into() });
+        pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) });
         shot(&ui, "pair-code");
         assert!(ui.global::<crate::PairSheet>().get_qr().size().width > 0, "the QR code is drawn");
-        for line in ["The code works for five minutes.", "Copy link"] {
+        for line in ["K7M-2QX-9HD", "Scan it or type the code on your other device. It works for five minutes.", "Copy link"] {
             assert!(shown(&ui, line), "{line}");
         }
         click(&ui, "Copy link");
@@ -17534,7 +17534,7 @@ pub(crate) mod tests {
         let plate = (row.absolute_position().x - 8.0, row.absolute_position().y + 2.0);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
-        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into() });
+        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into(), short: None });
         ui.global::<crate::PairSheet>().set_open(true);
         draw_frames(&ui);
         let pane = ui.global::<crate::OverPage>().get_dialog();

@@ -14,11 +14,11 @@ import org.junit.Test
 
 /** What the pairing and Your devices screens make of where the core's sync stands. */
 class SyncScreensTest {
-    private val code = PairingView.Code("nori://pair#v=1")
+    private val code = PairingView.Code("nori://pair#v=1", "K7M-2QX-9HD")
 
     @Test fun `the new device keeps its code after a key it waits on`() {
         for (reason in listOf(PairingRefused.Tampered, PairingRefused.Spent)) {
-            assertEquals(PairStep.Code(code.link, reason), pairStep(PairingView.Refused(reason), PairRole.SHOWS, code))
+            assertEquals(PairStep.Code(code.link, code.short, reason), pairStep(PairingView.Refused(reason), PairRole.SHOWS, code))
         }
     }
 
@@ -32,13 +32,15 @@ class SyncScreensTest {
         val table = listOf(
             PairingView.Idle to PairStep.Idle,
             PairingView.Starting to PairStep.Starting,
-            code to PairStep.Code(code.link),
+            code to PairStep.Code(code.link, "K7M-2QX-9HD"),
+            PairingView.Code("nori://pair#v=1", null) to PairStep.Code("nori://pair#v=1"),
             PairingView.Join("MacBook", listOf("a", "b", "c")) to PairStep.Join("MacBook", listOf("a", "b", "c")),
             PairingView.Waiting("MacBook", PairSide.SHOW) to PairStep.Waiting("MacBook"),
             PairingView.Confirm(c) to PairStep.Confirm(c),
             PairingView.Paired to PairStep.Paired,
             PairingView.Sent to PairStep.Sent,
             PairingView.Refused(PairingRefused.Gone) to PairStep.Refused(PairingRefused.Gone),
+            PairingView.Refused(PairingRefused.NoDevice("https://sync.example")) to PairStep.Refused(PairingRefused.NoDevice("https://sync.example")),
             PairingView.Refused(PairingRefused.Server(Refusal.DAILY_WALL)) to PairStep.Refused(PairingRefused.Server(Refusal.DAILY_WALL)),
         )
         for ((view, step) in table) assertEquals(step, pairStep(view, PairRole.TAKES, code))

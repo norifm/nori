@@ -129,11 +129,13 @@ fn state(sync: &Syncing) -> String {
         "server": prefs.sync_server.unwrap_or_default(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
-        PairingView::Code { link } => v["pairing"] = json!({ "code": link }),
+        PairingView::Code { link, short } => v["pairing"] = json!({ "code": link, "short": short }),
         PairingView::Join { name, words } => v["pairing"] = json!({ "join": { "name": name, "words": words } }),
         PairingView::Waiting { name, .. } => v["pairing"] = json!({ "waiting": name }),
         PairingView::Confirm { confirmation: c } => v["pairing"] = json!({ "confirm": { "name": c.name, "profiles": c.profiles, "leaves": c.leaves, "words": c.words, "asksKeepCopy": c.asks_keep_copy } }),
         PairingView::Refused { reason: nori_core::sync::PairingRefused::Server { reason } } => v["pairing"] = json!({ "refused": "Server", "server": format!("{reason:?}") }),
+        // The sync server a typed code was looked for on.
+        PairingView::Refused { reason: nori_core::sync::PairingRefused::NoDevice { server } } => v["pairing"] = json!({ "refused": "NoDevice", "syncServer": server }),
         PairingView::Refused { reason } => v["pairing"] = json!({ "refused": format!("{reason:?}") }),
         other => v["pairing"] = format!("{other:?}").into(),
     }

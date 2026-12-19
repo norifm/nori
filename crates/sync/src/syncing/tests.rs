@@ -149,7 +149,7 @@ fn pass_until(d: &Device, all: &[&Device], what: impl Fn() -> bool) {
 fn pair(old: &Device, new: &Device) {
     new.syncing.pair_show("MacBook".into());
     settle(&[old, new]);
-    let PairingView::Code { link } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
+    let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("a code: {:?}", new.syncing.pairing()) };
     assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
     settle(&[old, new]);
     confirm_both(old, new, true);
@@ -172,10 +172,96 @@ fn confirm_both(old: &Device, new: &Device, keep_copy: bool) {
     assert_eq!((old.syncing.pairing(), new.syncing.pairing()), (PairingView::Sent, PairingView::Paired));
 }
 
+/// The short code `d` shows beside its QR code.
+fn short_code(d: &Device) -> String {
+    match d.syncing.pairing() {
+        PairingView::Code { short: Some(short), .. } => short,
+        other => panic!("a short code: {other:?}"),
+    }
+}
+
+#[test]
+fn a_typed_short_code_pairs_as_a_scanned_one_with_the_same_words() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let tv = Device::new(&hub, Reach::Computer, vec![]);
+    tv.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &tv]);
+    let short = short_code(&tv);
+    assert_eq!(short.len(), 11, "three groups of three: {short}");
+    // Typed in lower case with spaces instead of dashes.
+    let typed = short.to_lowercase().replace('-', " ");
+    assert_eq!(pixel.syncing.pair_take(typed, Came::Link, "Pixel".into()), None);
+    settle(&[&pixel, &tv]);
+    confirm_both(&pixel, &tv, true);
+    assert_eq!(pixel.syncing.devices().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["MacBook"]);
+}
+
+#[test]
+fn a_wrong_short_code_is_refused_and_the_other_screen_shows_a_new_one() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let tv = Device::new(&hub, Reach::Computer, vec![]);
+    tv.syncing.pair_show("TV".into());
+    settle(&[&pixel, &tv]);
+    let short = short_code(&tv);
+    let last = short.chars().last().unwrap();
+    let typo = format!("{}{}", &short[..short.len() - 1], if last == '2' { '3' } else { '2' });
+    pixel.syncing.pair_take(typo, Came::Link, "Pixel".into());
+    settle(&[&pixel, &tv]);
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::WrongCode });
+    let new = short_code(&tv);
+    assert_ne!(new, short, "one guess per code");
+    // The new code still pairs.
+    pixel.syncing.pair_take(new, Came::Link, "Pixel".into());
+    settle(&[&pixel, &tv]);
+    assert!(matches!(pixel.syncing.pairing(), PairingView::Confirm { .. }), "{:?}", pixel.syncing.pairing());
+}
+
+#[test]
+fn a_short_code_nobody_shows_says_which_server_it_looked_on() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    pixel.settings.change(|p| StoredPrefs { sync_server: Some("https://sync.example".into()), ..p.clone() });
+    assert_eq!(pixel.syncing.pair_take("K7M-2QX-9HD".into(), Came::Link, "Pixel".into()), None);
+    settle(&[&pixel]);
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::NoDevice { server: "https://sync.example".into() } });
+    assert_eq!(pixel.net.open_sockets(), 0, "nothing left open");
+}
+
+#[test]
+fn a_short_code_needs_sync_on() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    pixel.set_sync(false);
+    pixel.syncing.pair_take("K7M-2QX-9HD".into(), Came::Link, "Pixel".into());
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::SyncOff });
+}
+
+#[test]
+fn the_short_code_goes_once_a_device_took_the_code() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let tv = Device::new(&hub, Reach::Computer, vec![]);
+    tv.syncing.pair_show("TV".into());
+    settle(&[&pixel, &tv]);
+    let short = short_code(&tv);
+    let PairingView::Code { link, .. } = tv.syncing.pairing() else { panic!("a code") };
+    assert_eq!(tv.net.open_sockets(), 2, "the meeting room and the short code's");
+    pixel.syncing.pair_take(link, Came::Camera, "Pixel".into());
+    settle(&[&pixel, &tv]);
+    assert!(matches!(tv.syncing.pairing(), PairingView::Join { .. }));
+    assert_eq!(tv.net.open_sockets(), 1, "only the meeting room");
+    let late = Device::new(&hub, Reach::Computer, vec![navidrome("b", "https://music.example")]);
+    late.syncing.pair_take(short, Came::Link, "Laptop".into());
+    settle(&[&late, &tv]);
+    assert!(matches!(late.syncing.pairing(), PairingView::Refused { reason: PairingRefused::NoDevice { .. } }), "{:?}", late.syncing.pairing());
+}
+
 #[test]
 fn a_pairing_screen_opens_on_the_side_the_device_can_take() {
     let confirm = PairingView::Confirm { confirmation: crate::pairing::Confirmation { name: "Pixel".into(), profiles: 1, leaves: None, words: Vec::new(), asks_keep_copy: false } };
-    let code = PairingView::Code { link: "nori://pair#v=1".into() };
+    let code = PairingView::Code { link: "nori://pair#v=1".into(), short: None };
     let join = PairingView::Join { name: "Pixel".into(), words: Vec::new() };
     let waiting = |side| PairingView::Waiting { name: "Pixel".into(), side };
     for (view, paired, profiles, side) in [
@@ -672,7 +758,7 @@ fn a_pairing_screen_lists_every_waiting_device_by_name_and_pairs_it() {
 
     mac.syncing.pair_show("MacBook".into());
     settle(&[&pixel, &mac]);
-    let PairingView::Code { link } = mac.syncing.pairing() else { panic!("a code") };
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("a code") };
     let waiting = on_mac.announced().expect("announced while the code shows");
     assert!(waiting.txt.iter().all(|t| !t.value.contains("me") || link.contains(&t.value)), "the code only");
     for d in [&pixel, &stranger] {
@@ -889,7 +975,7 @@ fn approval_before_the_words_are_shown_does_not_count() {
     let new = Device::new(&hub, Reach::Computer, vec![]);
     new.syncing.pair_show("MacBook".into());
     settle(&[&new]);
-    let PairingView::Code { link } = new.syncing.pairing() else { panic!("code") };
+    let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("code") };
     old.syncing.pair_take(link, Came::Link, "Pixel".into());
     old.syncing.pair_confirm(true);
     settle(&[&old, &new]);
@@ -901,7 +987,7 @@ fn approval_before_the_words_are_shown_does_not_count() {
     let other = Device::new(&hub, Reach::Computer, vec![]);
     other.syncing.pair_show("Another".into());
     settle(&[&other]);
-    let PairingView::Code { link } = other.syncing.pairing() else { panic!("code") };
+    let PairingView::Code { link, .. } = other.syncing.pairing() else { panic!("code") };
     old.syncing.pair_take(link, Came::Link, "Pixel".into());
     settle(&[&old, &new, &other]);
     assert_eq!(old.syncing.pairing(), displayed, "an incoming link cannot replace a visible confirmation");
@@ -928,7 +1014,7 @@ fn sync_can_restart_without_disconnecting_a_jam() {
     let c = Device::new(&hub, Reach::Computer, vec![]);
     c.syncing.pair_show("Tablet".into());
     settle(&[&a, &b, &c]);
-    let PairingView::Code { link } = c.syncing.pairing() else { panic!("code") };
+    let PairingView::Code { link, .. } = c.syncing.pairing() else { panic!("code") };
     b.syncing.pair_take(link, Came::Link, "Mac".into());
     settle(&[&a, &b, &c]);
     assert!(matches!(b.syncing.pairing(), PairingView::Confirm { .. }));
@@ -952,7 +1038,7 @@ fn pairing_expires_on_both_devices_without_a_server_close() {
     let new = Device::new(&hub, Reach::Computer, vec![]);
     new.syncing.pair_show("MacBook".into());
     settle(&[&old, &new]);
-    let PairingView::Code { link } = new.syncing.pairing() else { panic!("code") };
+    let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("code") };
     assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
     settle(&[&old, &new]);
     new.syncing.pair_join();

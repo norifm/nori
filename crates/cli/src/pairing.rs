@@ -96,8 +96,9 @@ impl Default for SyncShown {
 pub enum Stage {
     /// Reaching the server.
     Waiting,
-    /// This computer's code: its link (the QR code's text), and a refusal it goes on waiting after.
-    Code { link: String, note: Option<String> },
+    /// This computer's code: its link (the QR code's text), the code to type beside it, and a refusal it
+    /// goes on waiting after.
+    Code { link: String, short: Option<String>, note: Option<String> },
     /// The code shown here stopped working: why, with New code.
     Stopped(String),
     /// Taking the other device's code, under why the last one was refused.
@@ -112,9 +113,12 @@ pub enum Stage {
     Done,
 }
 
+/// The code shown last: its link and the code to type.
+pub type ShownCode = (String, Option<String>);
+
 /// What the sheet shows of `view` in `role`; `shown` is the code shown last, which stays while the new
 /// device waits on after a refusal.
-pub fn stage(role: Role, view: &PairingView, shown: Option<&String>) -> Stage {
+pub fn stage(role: Role, view: &PairingView, shown: Option<&ShownCode>) -> Stage {
     use nori_core::sync::PairingRefused as R;
     match (role, view) {
         (_, PairingView::Confirm { confirmation: c }) => Stage::Confirm {
@@ -126,13 +130,14 @@ pub fn stage(role: Role, view: &PairingView, shown: Option<&String>) -> Stage {
         (_, PairingView::Join { name, words }) => Stage::Join { question: crate::text::join_devices(name), words: words.join(" ") },
         (_, PairingView::Waiting { name, .. }) => Stage::Asked(crate::text::waiting_for(name)),
         (_, PairingView::Sent | PairingView::Paired) => Stage::Done,
-        (Role::Show, PairingView::Code { link }) => Stage::Code { link: link.clone(), note: None },
+        (Role::Show, PairingView::Code { link, short }) => Stage::Code { link: link.clone(), short: short.clone(), note: None },
         (Role::Show, PairingView::Refused { reason: reason @ (R::Tampered | R::Spent) }) if shown.is_some() => {
-            Stage::Code { link: shown.expect("checked").clone(), note: Some(crate::text::pairing_refused(*reason, true)) }
+            let (link, short) = shown.expect("checked").clone();
+            Stage::Code { link, short, note: Some(crate::text::pairing_refused(reason, true)) }
         }
-        (Role::Show, PairingView::Refused { reason }) => Stage::Stopped(crate::text::pairing_refused(*reason, true)),
+        (Role::Show, PairingView::Refused { reason }) => Stage::Stopped(crate::text::pairing_refused(reason, true)),
         (Role::Show, PairingView::Idle | PairingView::Starting) | (Role::Take, PairingView::Starting) => Stage::Waiting,
-        (Role::Take, PairingView::Refused { reason }) => Stage::Taking(Some(crate::text::pairing_refused(*reason, false))),
+        (Role::Take, PairingView::Refused { reason }) => Stage::Taking(Some(crate::text::pairing_refused(reason, false))),
         (Role::Take, PairingView::Idle | PairingView::Code { .. }) => Stage::Taking(None),
     }
 }
@@ -169,12 +174,12 @@ mod tests {
 
     #[test]
     fn each_role_shows_its_side_of_the_pairing() {
-        let code = PairingView::Code { link: "nori://pair#v=1".into() };
+        let code = PairingView::Code { link: "nori://pair#v=1".into(), short: Some("K7M-2QX-9HD".into()) };
         assert_eq!(stage(Role::Show, &PairingView::Starting, None), Stage::Waiting);
-        assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), note: None });
-        let shown = "nori://pair#v=1".to_string();
+        assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), short: Some("K7M-2QX-9HD".into()), note: None });
+        let shown = ("nori://pair#v=1".to_string(), Some("K7M-2QX-9HD".to_string()));
         let tampered = stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Tampered }, Some(&shown));
-        assert_eq!(tampered, Stage::Code { link: shown.clone(), note: Some("A key came that doesn't fit this code. Still waiting.".into()) }, "the code stays while it waits on");
+        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("A key came that doesn't fit this code. Still waiting.".into()) }, "the code stays while it waits on");
         assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code ran out.".into()));
         assert_eq!(stage(Role::Take, &PairingView::Idle, None), Stage::Taking(None));
         assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn't a nori pairing code.".into())), "the link stays to fix, under its refusal");

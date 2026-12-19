@@ -122,6 +122,7 @@
 "Cleartext HTTP was refused; use https://" = "Odrzucono nieszyfrowane HTTP; użyj https://";
 "Client certificate" = "Certyfikat klienta";
 "Close" = "Zamknij";
+"Code or link" = "Kod lub link";
 "Comment" = "Komentarz";
 "Compilations" = "Składanki";
 "Compressor" = "Kompresor";
@@ -356,6 +357,7 @@
 "New playlist" = "Nowa playlista";
 "Next" = "Następny";
 "Night" = "Noc";
+"No device shows this code on %@. Both devices need the same sync server." = "Żadne urządzenie nie pokazuje tego kodu na %@. Oba urządzenia potrzebują tego samego serwera synchronizacji.";
 "No equalizer or effects on this device" = "Bez korektora i efektów na tym urządzeniu";
 "No group" = "Bez grupy";
 "No license text to reproduce." = "Brak tekstu licencji do pokazania.";
@@ -403,10 +405,8 @@
 "Pair" = "Sparuj";
 "Pair a device" = "Sparuj urządzenie";
 "Paired" = "Sparowano";
-"Pairing link" = "Link parowania";
 "Parametric" = "Parametryczny";
 "Password" = "Hasło";
-"Paste a link" = "Wklej link";
 "Paste an invite link" = "Wklej link z zaproszeniem";
 "Paste the invite link the host sent you." = "Wklej link z zaproszenia od gospodarza.";
 "Path" = "Ścieżka";
@@ -482,6 +482,7 @@
 "Save" = "Zapisz";
 "Save as playlist" = "Zapisz jako playlistę";
 "Saved profile" = "Zapisany profil";
+"Scan it or type the code on your other device. It works for five minutes." = "Zeskanuj go lub wpisz kod na drugim urządzeniu. Działa przez pięć minut.";
 "Scrobbling" = "Scrobbling";
 "Search" = "Wyszukiwanie";
 "Search %lld headphones" = "Szukaj wśród %lld słuchawek";
@@ -565,6 +566,7 @@
 "Talking" = "Mówi";
 "Thank you" = "Dziękujemy";
 "That address answered, but not like a Subsonic server. Check the URL." = "Ten adres odpowiedział, ale nie jak serwer Subsonic. Sprawdź URL.";
+"That code didn’t match. The other device now shows a new one." = "Ten kod nie pasuje. Drugie urządzenie pokazuje teraz nowy.";
 "That device is already paired with this one." = "To urządzenie jest już sparowane z tym.";
 "That device plays from another source." = "To urządzenie gra z innego źródła.";
 "That device said no." = "To urządzenie odmówiło.";
@@ -658,6 +660,7 @@
 "Tuesdays" = "we wtorki";
 "Tune the sound for these headphones?" = "Dostroić dźwięk do tych słuchawek?";
 "Turn on Use a sync server to pair." = "Włącz Użyj serwera synchronizacji, aby sparować.";
+"Type or paste a code" = "Wpisz lub wklej kod";
 "US Dollar" = "Dolar amerykański";
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";

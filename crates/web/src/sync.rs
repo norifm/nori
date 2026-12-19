@@ -172,9 +172,10 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, server, state, refused?, retryMs?, pairing,
-/// code?, words?, confirm?, reason?, serverRefused?, opens, gives, devices: [{ device, name, online, lastMs }], keepsCopy, offers:
-/// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); a refused
-/// pairing's `reason` is a `PairingRefused` by name, `serverRefused` the server's `Refusal` with it.
+/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, devices: [{ device, name, online, lastMs }], keepsCopy, offers:
+/// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
+/// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
+/// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
 pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
@@ -209,9 +210,10 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
         other => v["state"] = format!("{other:?}").into(),
     }
     match pairing {
-        PairingView::Code { link } => {
+        PairingView::Code { link, short } => {
             v["pairing"] = "Code".into();
             v["code"] = link.into();
+            v["short"] = short.into();
         }
         PairingView::Join { name, words } => {
             v["pairing"] = "Join".into();
@@ -231,6 +233,10 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
                 nori_core::sync::PairingRefused::Server { reason } => {
                     v["reason"] = "Server".into();
                     v["serverRefused"] = format!("{reason:?}").into();
+                }
+                nori_core::sync::PairingRefused::NoDevice { server } => {
+                    v["reason"] = "NoDevice".into();
+                    v["syncServer"] = server.into();
                 }
                 reason => v["reason"] = format!("{reason:?}").into(),
             }

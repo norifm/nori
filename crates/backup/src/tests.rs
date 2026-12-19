@@ -417,7 +417,7 @@ fn pair(settings: Arc<Settings>) {
     let (new, old) = (hub.link(), hub.link());
     let mut joining = Joining::start(Some(&new), "https://sync.example".into(), "Mac".into(), Plays::Servers, None, Duration::ZERO, 0);
     let link = new.heard().into_iter().find_map(|h| match joining.heard(&new, h, Duration::ZERO) {
-        Some(JoinStep::Code { link }) => Some(link),
+        Some(JoinStep::Code { link, .. }) => Some(link),
         _ => None,
     });
     let mut admitting = Admitting::read(&link.unwrap(), "Pixel".into(), None).unwrap();

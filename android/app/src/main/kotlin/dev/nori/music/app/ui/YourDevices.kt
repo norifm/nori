@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -231,7 +232,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
                 Came.LINK -> Paste(pairScan()) { vm.take(it, Came.LINK) }
                 else -> GroupCard {
                     GroupRow(say.syncScan, { taking = Came.CAMERA }, Modifier.testTag("scan-code"), icon = Iconoir.ScanQrCode)
-                    GroupRow(say.syncPaste, { taking = Came.LINK }, Modifier.testTag("paste-link"), icon = Iconoir.Copy, divider = false)
+                    GroupRow(say.syncTypeCode, { taking = Came.LINK }, Modifier.testTag("paste-link"), icon = Iconoir.EditPencil, divider = false)
                 }
             }
         }
@@ -246,7 +247,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     }
 }
 
-/** This device's code: the QR code on white, how long it works and Copy link; ran out, a new one. */
+/** This device's code: the QR code on white, the code to type under it, how long it works and Copy link; ran out, a new one. */
 @Composable
 private fun CodeCard(step: PairStep, onNew: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -254,8 +255,10 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
         when (step) {
             is PairStep.Code -> {
                 QrPicture(step.link, 220.dp, Modifier.testTag("pair-code"))
-                step.note?.let { Text(say.pairingRefused(it), Modifier.padding(top = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
-                Text(say.syncCodeLasts, Modifier.padding(top = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                step.short?.let { ShortCode(it, Modifier.padding(top = 14.dp)) }
+                // The codes alone are centered; the lines around them keep the leading edge.
+                step.note?.let { Text(say.pairingRefused(it), Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = scheme.error) }
+                Text(if (step.short != null) say.syncCodeType else say.syncCodeLasts, Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 CopyLink(step.link, Modifier.padding(top = 14.dp))
             }
             PairStep.RanOut -> {
@@ -291,6 +294,16 @@ private fun JoinQuestion(j: PairStep.Join, onJoin: () -> Unit, onCancel: () -> U
     }
 }
 
+/** The code to type on a device without a camera, in a face whose characters do not look alike. */
+@Composable
+private fun ShortCode(code: String, modifier: Modifier) {
+    Text(
+        code, modifier.testTag("pair-short"), textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.headlineMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp),
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+}
+
 /** The pairing link copied, for a device without a camera. */
 @Composable
 private fun CopyLink(link: String, modifier: Modifier) {
@@ -314,7 +327,7 @@ private fun Words(words: List<String>, modifier: Modifier = Modifier) {
 internal class ScanWords(val noCamera: String, val denied: String, val hint: String, val paste: String, val link: String, val action: String)
 
 /** Pairing's words, for taking another device's code. */
-private fun pairScan() = ScanWords(say.syncNoCamera, say.syncCameraDenied, say.syncScanHint, say.syncPaste, say.syncLink, say.syncPairAction)
+private fun pairScan() = ScanWords(say.syncNoCamera, say.syncCameraDenied, say.syncScanHint, say.syncTypeCode, say.syncLink, say.syncPairAction)
 
 /** The camera on a code, asked for at the tap that opened it; refused or missing, the link instead. */
 @Composable

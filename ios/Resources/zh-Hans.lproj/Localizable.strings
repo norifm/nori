@@ -122,6 +122,7 @@
 "Cleartext HTTP was refused; use https://" = "已拒绝明文 HTTP，请使用 https://";
 "Client certificate" = "客户端证书";
 "Close" = "关闭";
+"Code or link" = "配对码或链接";
 "Comment" = "注释";
 "Compilations" = "合辑";
 "Compressor" = "压缩器";
@@ -356,6 +357,7 @@
 "New playlist" = "新建歌单";
 "Next" = "下一首";
 "Night" = "夜间";
+"No device shows this code on %@. Both devices need the same sync server." = "%@ 上没有设备显示此配对码。两台设备需要使用同一个同步服务器。";
 "No equalizer or effects on this device" = "此设备不用均衡器和音效";
 "No group" = "不分组";
 "No license text to reproduce." = "没有需要展示的许可证文本。";
@@ -403,10 +405,8 @@
 "Pair" = "配对";
 "Pair a device" = "配对设备";
 "Paired" = "已配对";
-"Pairing link" = "配对链接";
 "Parametric" = "参数";
 "Password" = "密码";
-"Paste a link" = "粘贴链接";
 "Paste an invite link" = "粘贴邀请链接";
 "Paste the invite link the host sent you." = "粘贴主持人发给你的邀请链接。";
 "Path" = "路径";
@@ -482,6 +482,7 @@
 "Save" = "保存";
 "Save as playlist" = "保存为歌单";
 "Saved profile" = "已保存的配置";
+"Scan it or type the code on your other device. It works for five minutes." = "在另一台设备上扫描或输入配对码。5 分钟内有效。";
 "Scrobbling" = "收听记录";
 "Search" = "搜索";
 "Search %lld headphones" = "搜索 %lld 款耳机";
@@ -565,6 +566,7 @@
 "Talking" = "说话";
 "Thank you" = "谢谢";
 "That address answered, but not like a Subsonic server. Check the URL." = "该地址有响应，但不像 Subsonic 服务器。请检查 URL。";
+"That code didn’t match. The other device now shows a new one." = "配对码不匹配。另一台设备现已显示新的配对码。";
 "That device is already paired with this one." = "此设备已与该设备配对。";
 "That device plays from another source." = "该设备从其他来源播放。";
 "That device said no." = "该设备拒绝了。";
@@ -658,6 +660,7 @@
 "Tuesdays" = "周二";
 "Tune the sound for these headphones?" = "为这款耳机调校音效？";
 "Turn on Use a sync server to pair." = "请开启“使用同步服务器”以进行配对。";
+"Type or paste a code" = "输入或粘贴配对码";
 "US Dollar" = "美元";
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";

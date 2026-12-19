@@ -6445,7 +6445,7 @@ fn pair_open(sync: crate::pairing::SyncShown, servers: Vec<nori_core::settings::
 
 fn code_view() -> nori_core::sync::PairingView {
     let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLmV4YW1wbGU&r=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&l=QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQA&n=RGVzaw&p=a&e=1795525500000";
-    nori_core::sync::PairingView::Code { link: link.into() }
+    nori_core::sync::PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }
 }
 
 /// The new device's side, in Day and in Night: its code as a QR code a camera reads, how long it works
@@ -6466,7 +6466,7 @@ fn the_pair_sheet_shows_this_computers_code() {
         let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
         LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
         dump(&format!("pair-code-{name}"), &s);
-        for words in ["Pair a device", crate::text::CODE_VALID, "y copy link"] {
+        for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan it or type the code on your", "y copy link"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains(crate::text::PASTE_LINK), "nothing to give, nothing to take:\n{s}");
@@ -6518,7 +6518,7 @@ fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })), "a computer in a group takes a code");
     let s = draw(&mut a, 100, 40);
     dump("pair-take", &s);
-    for words in ["Show this computer's code", "Paste a link", "WAITING NEARBY", "› MacBook", "Pixel 8", "PAIRING LINK"] {
+    for words in ["Show this computer's code", "Type or paste a code", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
         assert!(s.contains(words), "{words}:\n{s}");
     }
     key(&mut a, KeyCode::Down);
