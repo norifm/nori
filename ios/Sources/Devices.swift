@@ -147,7 +147,7 @@ enum JamJoin {
         case NORI_JOIN_NOT_AN_INVITE: Toast.show(Say.notAnInvite)
         case NORI_JOIN_OWN: Toast.show(Say.ownJam)
         case NORI_JOIN_ENDED: Toast.show(Say.jamInviteEnded)
-        case NORI_JOIN_CLOSED: Core.shared.inviteWaiting = link
+        case NORI_JOIN_CLOSED: Core.shared.linkWaiting = link
         case NORI_JOIN_FAILED: Toast.show(Say.failed)
         default: break
         }

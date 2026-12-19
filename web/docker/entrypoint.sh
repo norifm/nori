@@ -150,10 +150,13 @@ fi
 umask 077
 printf '{%s}\n' "$config_parts" > "$CFG_DIR/nori-config.json"
 
-jam_route=""
+link_routes=""
 share_routes=""
 if [ "$SYNC" = true ]; then
-  jam_route="rewrite /jam /index.html"
+  # A jam invitation and a nori link to a song, album or playlist open in the player. Navidrome's own
+  # shares live under /share/, never at /share itself.
+  link_routes="rewrite /jam /index.html
+		rewrite /share /index.html"
   # A browser host reads the Jam playlist and guests fetch its signed tracks and covers.
   # Keep the rest of Navidrome's web UI behind NORI_NAVIDROME_PROXY_ALL.
   share_routes=" /share/*/m3u /share/s/* /share/img/*"
@@ -236,7 +239,7 @@ EOF
 
 	handle {
 		root * /srv/nori-web
-		${jam_route}
+		${link_routes}
 		header X-Content-Type-Options "nosniff"
 		header Referrer-Policy "no-referrer"
 		header X-Frame-Options "SAMEORIGIN"

@@ -445,8 +445,9 @@ class PageController: TablePage {
                 b = GlyphButton(Glyph.draw(Iconoir.shareIos, 24), Say.share, quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
-                    SongMenu.share(self.heroTitle(head), line: head["s"] as? String ?? "", cover: head["c"] as? String, from: self) { lasts, downloads in
-                        arg.withCString { nori_ios_page_share(kind, $0, lasts, downloads) }
+                    let name = self.heroTitle(head)
+                    SongMenu.share(name, line: head["s"] as? String ?? "", cover: head["c"] as? String, from: self) { lasts, downloads, inNori in
+                        arg.withCString { id in name.withCString { nori_ios_page_share(kind, id, $0, lasts, downloads, inNori) } }
                     }
                 }
             default:

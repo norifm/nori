@@ -408,14 +408,23 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The server is making the share sheet's link. */
     val shareMaking: StateFlow<Boolean> = _shareMaking.asStateFlow()
 
-    fun askShare(item: ShareItem) { _sharing.value = item }
+    private val _shareInNori = MutableStateFlow(true)
+    /** The share sheet's "Open in nori", as it was last left (the core's `share_in_nori`). */
+    val shareInNori: StateFlow<Boolean> = _shareInNori.asStateFlow()
+
+    fun askShare(item: ShareItem) {
+        viewModelScope.launch {
+            _shareInNori.value = nori.library.shareInNori()
+            _sharing.value = item
+        }
+    }
     fun closeShare() { _sharing.value = null }
 
     /** A link to [item] made as the sheet set it, handed to the system share sheet; the sheet closes once it is. */
-    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean) = attempt(null) {
+    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean) = attempt(null) {
         _shareMaking.value = true
         try {
-            _shares.send(nori.library.share(item.kind, item.key, lasts, downloads))
+            _shares.send(nori.library.share(item.kind, item.key, item.title, lasts, downloads, inNori))
             if (_sharing.value == item) _sharing.value = null
         } finally {
             _shareMaking.value = false

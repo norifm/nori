@@ -1816,7 +1816,7 @@ mod tests {
         let free = |p: *mut std::ffi::c_char| unsafe { crate::nori_ios_free(p) };
         type Door = Box<dyn FnOnce() + Send>;
         let doors: [(&str, Door); 4] = [
-            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0)))),
+            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0, 0)))),
             ("getMusicFolders", Box::new(move || free(crate::pages::nori_ios_music_folders()))),
             ("getPlayQueue", Box::new(move || free(crate::offer::nori_ios_queue_offer()))),
             ("search3", Box::new(|| {

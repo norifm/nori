@@ -1407,6 +1407,16 @@ pub fn share_failed() -> &'static str {
     tr("The server made no link")
 }
 
+/// A nori link opened to what this library does not hold.
+pub fn shared_elsewhere(name: &str) -> String {
+    tr("“{name}” isn’t in this library").replace("{name}", name)
+}
+
+/// The same, its public link opened in the browser instead.
+pub fn shared_in_browser(name: &str) -> String {
+    tr("“{name}” isn’t in this library. Opened in the browser.").replace("{name}", name)
+}
+
 pub fn added_to_playlist(name: &str) -> String {
     tr("Added to {name}").replace("{name}", name)
 }

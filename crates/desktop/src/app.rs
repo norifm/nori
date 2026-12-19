@@ -1112,8 +1112,11 @@ pub struct App {
     download_location_change: Option<DownloadLocationChange>,
     /// The songs of the Downloads page's queue lines, by the place their buttons send.
     download_keys: Vec<nori_core::ItemKey>,
-    /// What the share sheet is open on: its kind, source and id.
-    sharing: Option<(nori_core::share::ShareKind, Option<String>, String)>,
+    /// What the share sheet is open on: its kind, source, id and name.
+    sharing: Option<(nori_core::share::ShareKind, Option<String>, String, String)>,
+    /// A link to a song, album or playlist nori was started with, until the profile it is looked up in
+    /// is open.
+    shared_waiting: Option<String>,
     downloads_stored: Option<nori_core::library::DownloadedLibrary>,
     downloads_kinds: Vec<nori_core::library::DownloadKind>,
     downloads_kind: Option<nori_core::library::DownloadKind>,
@@ -1782,9 +1785,10 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
     });
 }
 
-/// Whether nori takes `link` when opened with it: a pairing code or a jam invitation.
+/// Whether nori takes `link` when opened with it: a pairing code, a jam invitation or a nori link to a
+/// song, album or playlist.
 pub fn takes_link(link: &str) -> bool {
-    nori_core::sync::is_pairing_code(link.to_string()) || nori_core::remote::is_invite(link)
+    nori_core::sync::is_pairing_code(link.to_string()) || nori_core::remote::is_invite(link) || nori_core::share::is_share_link(link)
 }
 
 /// What hands `app` a link nori was opened with, taken once the app runs; anything else is dropped.
@@ -1891,6 +1895,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             download_location_change: None,
             download_keys: Vec::new(),
             sharing: None,
+            shared_waiting: None,
             downloads_stored: None,
             downloads_kinds: Vec::new(),
             downloads_kind: None,
@@ -3330,6 +3335,9 @@ impl App {
                 self.choose_provider();
                 self.add_on(AddEvent::Unopened { said });
             }
+        }
+        if let Some(link) = self.shared_waiting.take() {
+            self.link_given(link);
         }
     }
 
@@ -7559,7 +7567,7 @@ impl App {
     /// Opens the share sheet on the `kind` `id` of `source`, shown as `title` over `line` beside `cover`.
     fn ask_share(&mut self, kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: &str, line: &str, cover: &str) {
         use nori_core::share::ShareLasts;
-        self.sharing = Some((kind, source, id));
+        self.sharing = Some((kind, source, id, title.to_string()));
         let ui = self.ui();
         ui.set_share_title(title.into());
         ui.set_share_line(line.into());
@@ -7569,20 +7577,21 @@ impl App {
         ui.set_share_lasts(ModelRc::new(VecModel::from(lasts)));
         ui.set_share_last(ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0) as i32);
         ui.set_share_downloads(false);
+        ui.set_share_in_nori(self.session.as_ref().is_none_or(|s| s.client.share_in_nori()));
         ui.set_share_busy(false);
         ui.set_share_open(true);
     }
 
     /// The share sheet's link, made as it is set; copied when it comes, and the sheet closes.
     fn share_made(&self) {
-        let (Some((kind, source, id)), Some(client)) = (self.sharing.clone(), self.session.as_ref().map(|s| s.client.clone())) else { return };
+        let (Some((kind, source, id, name)), Some(client)) = (self.sharing.clone(), self.session.as_ref().map(|s| s.client.clone())) else { return };
         let ui = self.ui();
         let lasts = nori_core::share::ShareLasts::ALL.get(ui.get_share_last().max(0) as usize).copied().unwrap_or_default();
-        let downloads = ui.get_share_downloads();
+        let (downloads, in_nori) = (ui.get_share_downloads(), ui.get_share_in_nori());
         ui.set_share_busy(true);
         let tx = self.tx.clone();
         nori_host::spawn("nori-share", move || {
-            let link = nori_core::transport::block_on(client.share_link(source, kind, id, lasts, downloads)).ok();
+            let link = nori_core::transport::block_on(client.share(source, kind, id, name, nori_core::share::ShareSet { lasts, downloadable: downloads, in_nori })).ok();
             tx.send(Msg::Shared(link));
         });
     }
@@ -8347,6 +8356,7 @@ impl App {
                 }
             }
             Msg::LinkGiven(link) => self.link_given(link),
+            Msg::SharedAt(at) => self.shared_opened(at),
             Msg::Data(req, r) => {
                 self.data(req, r);
                 self.mirror();
@@ -9559,7 +9569,8 @@ impl App {
     }
 
     /// nori was opened with `link`, as a phone opens one: Pair a device takes a pairing code, where both
-    /// users still compare the words, and Join a Jam joins an invitation and shows what went wrong.
+    /// users still compare the words, Join a Jam joins an invitation and shows what went wrong, and a
+    /// link to a song, album or playlist opens it ([`App::shared_opened`]).
     fn link_given(&mut self, link: String) {
         // macOS hands a link to the running app, whose window may be closed; elsewhere the launch that
         // brought the link has shown it.
@@ -9574,6 +9585,37 @@ impl App {
             ui.set_join_link(link.as_str().into());
             ui.set_join_open(true);
             self.join_jam(link);
+        } else if nori_core::share::is_share_link(&link) {
+            // A link nori was started with comes before its profile is open, and the library answers it.
+            if self.session.is_none() && self.opening.is_some() {
+                self.shared_waiting = Some(link);
+                return;
+            }
+            let (client, tx) = (self.session.as_ref().map(|s| s.client.clone()), self.tx.clone());
+            nori_host::spawn("nori-shared", move || {
+                let at = match client {
+                    Some(client) => nori_core::transport::block_on(client.shared_at(link)),
+                    None => nori_core::share::shared_elsewhere(&link),
+                };
+                if let Some(at) = at {
+                    tx.send(Msg::SharedAt(at));
+                }
+            });
+        }
+    }
+
+    /// What a nori link names is shown: its album or playlist where the open profile's library has it,
+    /// else the public link it carries, in the browser.
+    fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
+        use nori_core::share::{ShareKind, SharedAt};
+        match at {
+            SharedAt::Here { source, kind: ShareKind::Playlist, id, .. } => self.open_page(PageAsk::Playlist(id, nori_core::sources::PlaylistAt::Source { source })),
+            SharedAt::Here { source, id, .. } => self.open_page(PageAsk::Album(id, source)),
+            SharedAt::Elsewhere { name, public: Some(public) } => {
+                nori_host::desktop::open_in_browser(&public);
+                self.say(&words::shared_in_browser(&name), false);
+            }
+            SharedAt::Elsewhere { name, public: None } => self.say(&words::shared_elsewhere(&name), false),
         }
     }
 

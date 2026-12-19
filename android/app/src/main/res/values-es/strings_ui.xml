@@ -678,6 +678,9 @@
     <string name="share_year">Un año</string>
     <string name="share_downloads">Permitir descargas</string>
     <string name="share_link_button">Compartir enlace</string>
+    <string name="share_in_nori">Abrir en nori</string>
+    <string name="shared_elsewhere">«%1$s» no está en esta biblioteca</string>
+    <string name="shared_in_browser">«%1$s» no está en esta biblioteca. Se abrió en el navegador.</string>
     <plurals name="remove_downloads_title">
         <item quantity="one">¿Quitar la descarga?</item>
         <item quantity="other">¿Quitar %d descargas?</item>

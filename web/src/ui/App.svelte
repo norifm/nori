@@ -7,9 +7,12 @@
   // is in, it asks its questions over the app.
   // A host that only plays from a server has the welcome pick it (`NORI_SKIP_WELCOME`).
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
+  // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
+  // has it; else on a page that offers the installed app and the public link it carries.
   import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
+  import { handOver } from "../state/handover";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
   import { drawn, library, syncImports } from "../state/library.svelte";
@@ -18,6 +21,7 @@
   import { refreshTheme } from "../state/theme.svelte";
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
+  import { itemHref, route } from "../state/route.svelte";
   import { sync } from "../state/sync.svelte";
   import JoinJam from "./JoinJam.svelte";
   import PairDevice from "./PairDevice.svelte";
@@ -33,7 +37,10 @@
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
   let entry = $state<"pair" | "jam" | "source">("pair");
-  let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError">("starting");
+  let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError" | "shared">("starting");
+  /** What a nori link opened here names, when no library open here holds it: its name, the public link it
+   * carries, the app's own link to it, and whether a profile is open (which then is said not to hold it). */
+  let shared = $state.raw<{ name: string; public: string | null; app: string; signedIn: boolean } | null>(null);
   let failed = $state("");
   let busy = $state(false);
   let url = $state("");
@@ -295,6 +302,8 @@
       failed = W.jamFailed({ kind: "invalidInvite" }, true);
     } else {
       try {
+        // The installed app joins in this page's place; this page joins when the app did not take the link.
+        if (publicApp) await handOver("nori://jam?" + link.slice(link.indexOf("#") + 1));
         const result = await remote.join(link, "");
         if (result === "joined") return showGuest();
         failed = result === "own" ? W.jamOwn : W.jamEnded;
@@ -303,6 +312,23 @@
       }
     }
     phase = "inviteError";
+  }
+
+  /** Nori link `link` opened, which the installed app takes as `app`: with its item in the open profile's
+   * library the player opens on its page (false); else the page that offers nori and the public link
+   * shows in the player's place (true). */
+  async function openShared(link: string, app: string, signedIn: boolean): Promise<boolean> {
+    type At = { at: "here"; kind: string; id: string; source: string | null } | { at: "elsewhere"; name: string; public: string | null };
+    const at = JSON.parse((await ask<string | null>("shared_at", link)) ?? "null") as At | null;
+    if (!at) return false;
+    if (at.at === "here") {
+      history.replaceState(null, "", "/" + itemHref(at.kind === "Playlist" ? "playlist" : "album", at.id, { source: at.source }));
+      route.read();
+      return false;
+    }
+    shared = { name: at.name, public: at.public, app, signedIn };
+    phase = "shared";
+    return true;
   }
 
   async function start() {
@@ -321,7 +347,8 @@
       return;
     }
     const invitation = location.pathname === "/jam" ? location.href : null;
-    if (invitation) history.replaceState(null, "", "/");
+    const sharedLink = location.pathname === "/share" ? location.href : null;
+    if (invitation || sharedLink) history.replaceState(null, "", "/");
     if (publicApp && await ask<boolean>("first_run")) {
       let remembered = false;
       try {
@@ -340,7 +367,14 @@
     const relay = publicApp ? publicRelay : hostConfig.syncServer;
     if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
-    if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) {
+    const opened = await ui.opening(async () => (saved = await ask<boolean>("resume")));
+    const sharedApp = sharedLink && opened ? await ask<string | null>("shared_app", sharedLink) : null;
+    if (sharedLink && sharedApp) {
+      // The link asks for nori: the installed app gets it first, this player when the app did not take it.
+      await handOver(sharedApp);
+      if (await openShared(sharedLink, sharedApp, saved)) return;
+    }
+    if (!opened) {
       // The profile in use did not open: why, with Try Again, in the pages' place.
       phase = "in";
     } else if (saved) enter();
@@ -484,6 +518,15 @@
     <p class="error" role="alert">{failed}</p>
     <a class="pill" href="/">{W.back}</a>
   </div>
+{:else if phase === "shared" && shared}
+  <div class="gate" id="shared">
+    <h1>{shared.name}</h1>
+    {#if shared.signedIn}<p class="quiet-line">{W.sharedElsewhere(shared.name)}</p>{/if}
+    <a class="pill" id="shared-app" href={shared.app}>{W.openInNori}</a>
+    {#if shared.public}<a class="pill quiet" id="shared-public" href={shared.public} rel="noreferrer">{W.playInBrowser}</a>{/if}
+    <p class="quiet-line">{W.getNori()[0]}<a href="https://norifm.com">norifm.com</a>{W.getNori()[1]}</p>
+    <a class="text-action" href="/">{W.back}</a>
+  </div>
 {:else if phase === "elsewhere"}
   <div class="gate">
     <h1>{W.elsewhere}</h1>
@@ -550,7 +593,8 @@
   }
   form h1,
   #local-gate h1,
-  #sign-ins h1 {
+  #sign-ins h1,
+  #shared h1 {
     margin-bottom: 12px;
   }
   .pill {

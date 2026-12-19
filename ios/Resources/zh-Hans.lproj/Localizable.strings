@@ -393,6 +393,7 @@
 "Only SOCKS5 proxies work here." = "此处仅支持 SOCKS5 代理。";
 "Only your devices can read it." = "只有你的设备才能读取。";
 "Open in browser" = "在浏览器中打开";
+"Open in nori" = "在 nori 中打开";
 "Optional" = "可选";
 "Other" = "其他";
 "Other output" = "其他输出";
@@ -753,4 +754,6 @@
 "under a minute" = "不到一分钟";
 "“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s." = "%2$@ 和 %3$@ 都修改了“%1$@”。已保留 %3$@ 的版本。";
 "“%1$@” was removed on %2$@ while %3$@ changed it." = "%2$@ 移除了“%1$@”，而 %3$@ 修改了它。";
+"“%@” isn’t in this library" = "此音乐库中没有“%@”";
+"“%@” isn’t in this library. Opened in the browser." = "此音乐库中没有“%@”。已在浏览器中打开。";
 "“%@” moved to another server. Choose its certificate again." = "“%@”已移至另一台服务器。请重新选择证书。";

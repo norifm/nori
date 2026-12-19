@@ -906,13 +906,40 @@ impl Nori {
         .to_string())
     }
 
-    /// A public link to the `kind` (`Song`, `Album`, `Playlist`) `id` of `source`, open for `lasts` (`Day`,
-    /// `Week`, `Month`, `Year`), `downloadable` or not (`Client::share_link`).
-    pub async fn share_link(&self, source: Option<String>, kind: String, id: String, lasts: String, downloadable: bool) -> Result<String, JsValue> {
+    /// The link the share sheet makes to the `kind` (`Song`, `Album`, `Playlist`) `id` of `source` named
+    /// `name` (`Client::share`): with `in_nori` one that opens in nori, else the source's public link, open
+    /// for `lasts` (`Day`, `Week`, `Month`, `Year`), `downloadable` or not.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn share(&self, source: Option<String>, kind: String, id: String, name: String, lasts: String, downloadable: bool, in_nori: bool) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let kind = serde_json::from_value(Value::String(kind)).map_err(error)?;
         let lasts = serde_json::from_value(Value::String(lasts)).map_err(error)?;
-        client.share_link(source, kind, id, lasts, downloadable).await.map_err(net_error)
+        client.share(source, kind, id, name, nori_core::share::ShareSet { lasts, downloadable, in_nori }).await.map_err(net_error)
+    }
+
+    /// Whether the share sheet makes links that open in nori, as it was last left (`Client::share_in_nori`).
+    pub fn share_in_nori(&self) -> bool {
+        self.client().is_none_or(|c| c.share_in_nori())
+    }
+
+    /// Nori link `link` as the installed app takes it (`nori_core::share::app_link`); None for a link that is none.
+    pub fn shared_app(&self, link: String) -> Option<String> {
+        nori_core::share::app_link(&link)
+    }
+
+    /// Where nori link `link` leads (`Client::shared_at`), nowhere here with no profile open:
+    /// `{ at: "here", kind, id, source }` or `{ at: "elsewhere", name, public }`; None for a link that is none.
+    pub async fn shared_at(&self, link: String) -> Option<String> {
+        use nori_core::share::SharedAt;
+        let at = match self.client() {
+            Some(client) => client.shared_at(link).await,
+            None => nori_core::share::shared_elsewhere(&link),
+        }?;
+        Some(match at {
+            SharedAt::Here { source, kind, id, .. } => json!({ "at": "here", "kind": kind, "id": id, "source": source }),
+            SharedAt::Elsewhere { name, public } => json!({ "at": "elsewhere", "name": name, "public": public }),
+        }
+        .to_string())
     }
 
     /// The songs of this profile a page of `songs` (JSON entries, as a read gave them) from `from` on

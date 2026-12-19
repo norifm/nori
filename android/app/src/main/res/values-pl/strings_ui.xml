@@ -706,6 +706,9 @@
     <string name="share_year">Rok</string>
     <string name="share_downloads">Pozwól pobierać</string>
     <string name="share_link_button">Udostępnij link</string>
+    <string name="share_in_nori">Otwórz w nori</string>
+    <string name="shared_elsewhere">W tej bibliotece nie ma „%1$s”</string>
+    <string name="shared_in_browser">W tej bibliotece nie ma „%1$s”. Otwarto w przeglądarce.</string>
     <plurals name="remove_downloads_title">
         <item quantity="one">Usunąć pobrany plik?</item>
         <item quantity="few">Usunąć %d pobrane?</item>

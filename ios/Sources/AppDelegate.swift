@@ -103,10 +103,48 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if repairShown { DispatchQueue.global(qos: .utility).async { self.sayRepair(dataDirectory().path) } }
     }
 
-    /// A nori://jam invite opened from elsewhere (the relay's invite page): joins its jam.
+    /// A nori:// link opened from elsewhere (the relay's pages). A link to a song, album or playlist shows
+    /// its page where the open profile's library has it, else opens the public link it carries in Safari;
+    /// any other is a jam invite, and joins its jam.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        JamJoin.join(url.absoluteString)
+        linkOpened(url.absoluteString)
         return true
+    }
+
+    /// Takes `link` as `application(_:open:)` does. Main thread.
+    func linkOpened(_ link: String) {
+        // The core reads the library, which may ask the server: off the main thread.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let open = nori_ios_is_open() != 0
+            let found = takenJSON(link.withCString { nori_ios_shared_at($0) }) as? [String: Any]
+            // A link that starts the app comes before its profile is open, and the library answers it: it
+            // waits for the profile (`Core.opened`). With no profile, or one that did not open, it is
+            // answered now.
+            let active = found == nil || open ? nil : dataDirectory().path.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any]
+            DispatchQueue.main.async {
+                guard found != nil, active?.isEmpty == false, Core.shared.unopened == nil else { return self.opened(link, shared: found) }
+                // Opened meanwhile: asked again, of its library this time.
+                if Core.shared.isOpen { self.linkOpened(link) } else { Core.shared.linkWaiting = link }
+            }
+        }
+    }
+
+    private func opened(_ link: String, shared: [String: Any]?) {
+        guard let shared else { return JamJoin.join(link) }
+        if shared["at"] as? String == "here", let page = shared["page"] as? Int, let arg = shared["arg"] as? String {
+            guard let shell = window?.rootViewController as? ShellController else { return }
+            let show = { shell.current.pushViewController(PageController(kind: Int32(page), arg: arg, title: shared["title"] as? String ?? ""), animated: true) }
+            // Over the player or a sheet, the page would open unseen.
+            if shell.presentedViewController != nil { shell.dismiss(animated: true, completion: show) } else { show() }
+            return
+        }
+        let name = shared["name"] as? String ?? ""
+        if let url = (shared["public"] as? String).flatMap(URL.init(string:)) {
+            UIApplication.shared.open(url)
+            Toast.show(Say.sharedInBrowser(name))
+        } else {
+            Toast.show(Say.sharedElsewhere(name))
+        }
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {

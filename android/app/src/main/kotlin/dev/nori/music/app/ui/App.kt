@@ -166,10 +166,10 @@ class Nav(
     }
     fun playlistAt(route: String): dev.nori.music.ffi.PlaylistAt = kept[route] ?: dev.nori.music.ffi.PlaylistAt.Source(null)
 
-    /** Playlist [id], kept where [hint] says (nori's own on this device, else in its source). */
-    fun playlist(id: String, hint: dev.nori.music.ffi.model.Playlist? = null) {
+    /** Playlist [id], kept where [hint] says (nori's own on this device, else in its source); without one, in [source]. */
+    fun playlist(id: String, hint: dev.nori.music.ffi.model.Playlist? = null, source: String? = null) {
         if (hint != null) playlists[id] = hint
-        go("playlist/${Uri.encode(id)}".also { route -> hint?.let { kept[route] = dev.nori.music.ffi.playlistAt(it) } })
+        go("playlist/${Uri.encode(id)}".also { route -> kept[route] = hint?.let { dev.nori.music.ffi.playlistAt(it) } ?: dev.nori.music.ffi.PlaylistAt.Source(source) })
     }
     fun genre(name: String) = go("genre/${Uri.encode(name)}")
     fun decade(year: Int) = go("decade/$year")
@@ -495,6 +495,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     dev.nori.music.app.LaunchRoute.ShuffleSongs -> actions.shuffleAll()
                     dev.nori.music.app.LaunchRoute.ShuffleAlbums -> actions.shuffleAlbums()
                     is dev.nori.music.app.LaunchRoute.Page -> nav.go(route.route)
+                    is dev.nori.music.app.LaunchRoute.Shared -> if (route.playlist) nav.playlist(route.id, source = route.source) else nav.album(route.id, source = route.source)
                 }
                 launchRoute.value = null
             }

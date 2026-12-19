@@ -1695,11 +1695,19 @@ impl Runner {
                 s.downloads_retry_failed();
                 s.load(crate::backend::Req::Downloads);
             }
-            Cmd::Share { kind, source, id, lasts, downloads } => {
+            Cmd::Share { kind, source, id, name, lasts, downloads, in_nori } => {
                 let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
                 nori_host::spawn("nori-share", move || {
-                    let link = block_on(client.share_link(source, kind, id, lasts, downloads)).ok();
+                    let link = block_on(client.share(source, kind, id, name, nori_core::share::ShareSet { lasts, downloadable: downloads, in_nori })).ok();
                     let _ = tx.send(Msg::From(at, Box::new(Msg::Shared(link))));
+                });
+            }
+            Cmd::OpenShared(link) => {
+                let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
+                nori_host::spawn("nori-shared", move || {
+                    if let Some(found) = block_on(client.shared_at(link)) {
+                        let _ = tx.send(Msg::From(at, Box::new(Msg::SharedAt(found))));
+                    }
                 });
             }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),

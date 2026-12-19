@@ -35,6 +35,8 @@ sealed interface LaunchRoute {
     data object ShuffleAlbums : LaunchRoute
     /** A page, by its route. */
     data class Page(val route: String) : LaunchRoute
+    /** What a nori link names, where the library has it: playlist [id] of [source], else album [id]. */
+    data class Shared(val playlist: Boolean, val id: String, val source: String?) : LaunchRoute
 
     companion object {
         /** A widget's [MainActivity.EXTRA_ROUTE]: "player", "lyrics" or a page's route. */
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
         val recomposer = window.decorView.createLifecycleAwareWindowRecomposer(dev.nori.music.app.ui.AppMotion, lifecycle)
         // Only a fresh launch: a recreated activity (rotation) already went where its intent asked.
         if (savedInstanceState == null) launchRoute.value = routeOf(intent)
-        if (savedInstanceState == null) joinJam(intent)
+        if (savedInstanceState == null) linkOpened(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
         val tv = dev.nori.music.isTv(this)
@@ -130,12 +132,30 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         routeOf(intent)?.let { launchRoute.value = it }
-        joinJam(intent)
+        linkOpened(intent)
     }
 
-    /** A jam invite opened: this phone joins as a guest, and the app shows the host's playback (App, LocalRules). */
-    private fun joinJam(intent: Intent?) {
+    /**
+     * A link opened from outside. A jam invite: this phone joins as a guest, and the app shows the host's
+     * playback (App, LocalRules). A nori link to a song, album or playlist: its page where the open profile's
+     * library has it, else the public link it carries, in the browser.
+     */
+    private fun linkOpened(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
+        if (dev.nori.music.ffi.isShareLink(link)) {
+            lifecycleScope.launch {
+                val nori = Nori.get(this@MainActivity)
+                when (val at = nori.library.sharedAt(link, nori.settings.value.loggedIn)) {
+                    is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
+                    is dev.nori.music.ffi.SharedAt.Elsewhere -> {
+                        val shown = at.`public`?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addCategory(Intent.CATEGORY_BROWSABLE)) }.isSuccess } == true
+                        actions.tell(if (shown) dev.nori.music.app.ui.say.sharedInBrowser(at.name) else dev.nori.music.app.ui.say.sharedElsewhere(at.name))
+                    }
+                    null -> {}
+                }
+            }
+            return
+        }
         // A pairing code opened (the system camera's scan, a link): Pair a device takes it.
         if (dev.nori.music.ffi.sync.isPairingCode(link)) {
             Nori.get(this).sync.offered.value = link

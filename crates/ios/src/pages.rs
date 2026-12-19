@@ -1995,17 +1995,17 @@ fn page_shared(kind: i32, it: &ItemRef) -> Option<ShareKind> {
     }
 }
 
-/// A public link to what the page of `kind` named by `id` shows ([`crate::menu::share`]), to free; NULL
-/// when it could not be made. Blocks.
+/// The share sheet's link to what the page of `kind` named by `id` shows under `name`
+/// ([`crate::menu::share`]), to free; NULL when it could not be made. Blocks.
 ///
 /// # Safety
-/// `id` is NUL-terminated UTF-8.
+/// `id` and `name` are NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, lasts: i32, downloads: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, name: *const c_char, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let it = ItemRef::taken(&c_text(id));
         let Some(shared) = page_shared(kind, &it) else { return std::ptr::null_mut() };
-        crate::menu::share(it.source, shared, it.id, lasts, downloads)
+        crate::menu::share(it.source, shared, it.id, c_text(name), lasts, downloads, in_nori)
     })
 }
 

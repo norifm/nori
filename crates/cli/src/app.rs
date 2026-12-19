@@ -225,8 +225,10 @@ pub enum Cmd {
     DownloadStopAll,
     /// Every failed download queued again.
     DownloadRetryFailed,
-    /// A share link made as the share sheet set it (`Client::share_link`).
-    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, lasts: nori_core::share::ShareLasts, downloads: bool },
+    /// A link made as the share sheet set it (`Client::share`).
+    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, name: String, lasts: nori_core::share::ShareLasts, downloads: bool, in_nori: bool },
+    /// Finds where this nori link to a song, album or playlist leads (`Client::shared_at`).
+    OpenShared(String),
     Mouse(bool),
     Images(bool),
     Paint(bool),
@@ -3286,6 +3288,24 @@ impl App {
         self.back();
     }
 
+    /// What a nori link names is shown: its album or playlist where the open profile's library has it,
+    /// else the public link it carries, in the browser.
+    fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
+        use nori_core::share::{ShareKind, SharedAt};
+        match at {
+            SharedAt::Here { source, kind: ShareKind::Playlist, id, name } => {
+                let known = nori_core::Playlist { id, source, name, ..Default::default() };
+                self.open_page(Page::playlist(known, Sel::default(), &self.prefs.list_prefs));
+            }
+            SharedAt::Here { source, id, .. } => self.open_album(id, source),
+            SharedAt::Elsewhere { name, public: Some(public) } => {
+                self.cmds.push(Cmd::OpenLink(public));
+                self.say(crate::text::shared_in_browser(&name), false);
+            }
+            SharedAt::Elsewhere { name, public: None } => self.say(crate::text::shared_elsewhere(&name), false),
+        }
+    }
+
     /// Album `id` of `source` (None: the profile's own).
     pub fn open_album(&mut self, id: String, source: Option<String>) {
         self.open_page(Page::Album { id, source, known: None, detail: Load::Loading, sel: Sel::default() });
@@ -3604,6 +3624,7 @@ impl App {
                     self.say(said, true);
                 }
             }
+            Msg::SharedAt(at) => self.shared_opened(at),
             Msg::Shared(link) => match (link, &mut self.overlay) {
                 (Some(link), Some(Overlay::Share(_))) => self.overlay = Some(Overlay::ShareLink { link }),
                 (None, Some(Overlay::Share(d))) => {
@@ -4234,8 +4255,11 @@ impl App {
                 }
             }
         } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair.
+            // An invite pasted anywhere offers to join its jam, a pairing code to pair; a nori link to a
+            // song, album or playlist opens it.
             self.overlay = Some(Overlay::Join { text, at: 0, error: None, busy: false });
+        } else if nori_core::share::is_share_link(&text) && self.overlay.is_none() {
+            self.cmds.push(Cmd::OpenShared(text.trim().to_string()));
         } else if nori_core::sync::is_pairing_code(text.trim().to_string()) && self.overlay.is_none() {
             self.pair_open();
             self.pair_role(nori_core::sync::PairSide::Take);
@@ -5147,9 +5171,10 @@ impl App {
                 KeyCode::Left | KeyCode::Char('h') if !d.busy => d.lasts = d.lasts.saturating_sub(1),
                 KeyCode::Right | KeyCode::Char('l') if !d.busy => d.lasts = (d.lasts + 1).min(nori_core::share::ShareLasts::ALL.len() - 1),
                 KeyCode::Char(' ') | KeyCode::Char('d') if !d.busy => d.downloads = !d.downloads,
+                KeyCode::Char('n') if !d.busy => d.in_nori = !d.in_nori,
                 KeyCode::Enter if !d.busy => {
                     d.busy = true;
-                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), lasts: d.lasts(), downloads: d.downloads };
+                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), name: d.title.clone(), lasts: d.lasts(), downloads: d.downloads, in_nori: d.in_nori };
                     self.cmds.push(cmd);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
@@ -5277,6 +5302,12 @@ impl App {
                     *error = None;
                     let link = text.trim().to_string();
                     self.cmds.push(Cmd::JoinJam(link));
+                }
+                // The field takes any link nori opens: one to a song, album or playlist opens it.
+                KeyCode::Enter if nori_core::share::is_share_link(text) => {
+                    let link = text.trim().to_string();
+                    self.overlay = None;
+                    self.cmds.push(Cmd::OpenShared(link));
                 }
                 KeyCode::Enter => *error = Some(crate::text::not_an_invite().into()),
                 KeyCode::Esc => self.overlay = None,
@@ -7222,7 +7253,7 @@ impl App {
             Page::DownloadedPlaylist { id, source, mixed: false, detail, .. } => (ShareKind::Playlist, source.clone(), id.clone(), playlist(detail)),
             _ => return None,
         };
-        Some(ShareDraft::new(kind, source, id, title, line))
+        Some(ShareDraft::new(kind, source, id, title, line, self.prefs.share_in_nori))
     }
 
     /// Asks for an invite link, to join someone's jam.
@@ -7955,8 +7986,8 @@ const WORK_EVERY: Duration = Duration::from_secs(1);
 pub const FLASH: Duration = Duration::from_millis(230);
 
 /// The share sheet's item and choices: what it shares (its kind, source and id), named `title` over
-/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `busy` while the
-/// server makes the link.
+/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `in_nori` for a link
+/// that opens in nori; `busy` while the link is made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareDraft {
     pub kind: nori_core::share::ShareKind,
@@ -7966,15 +7997,17 @@ pub struct ShareDraft {
     pub line: String,
     pub lasts: usize,
     pub downloads: bool,
+    pub in_nori: bool,
     pub busy: bool,
 }
 
 impl ShareDraft {
-    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default.
-    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String) -> ShareDraft {
+    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default; `in_nori` as the
+    /// sheet was last left (`StoredPrefs::share_in_nori`).
+    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String, in_nori: bool) -> ShareDraft {
         use nori_core::share::ShareLasts;
         let lasts = ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0);
-        ShareDraft { kind, source, id, title, line, lasts, downloads: false, busy: false }
+        ShareDraft { kind, source, id, title, line, lasts, downloads: false, in_nori, busy: false }
     }
 
     pub fn lasts(&self) -> nori_core::share::ShareLasts {

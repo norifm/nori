@@ -709,9 +709,13 @@ pub fn share_downloads() -> &'static str {
     tr("Allow downloads")
 }
 
+pub fn share_in_nori() -> &'static str {
+    tr("Open in nori")
+}
+
 /// The share sheet's keys, and the link's once made.
 pub fn share_keys() -> &'static str {
-    tr("← → how long · space downloads · enter makes the link")
+    tr("← → how long · d downloads · n in nori · ⏎ makes the link")
 }
 
 pub fn share_link_keys() -> &'static str {
@@ -720,6 +724,16 @@ pub fn share_link_keys() -> &'static str {
 
 pub fn share_failed() -> &'static str {
     tr("The server made no link")
+}
+
+/// A nori link opened to what this library does not hold.
+pub fn shared_elsewhere(name: &str) -> String {
+    tr("“{name}” isn’t in this library").replace("{name}", name)
+}
+
+/// The same, its public link opened in the browser instead.
+pub fn shared_in_browser(name: &str) -> String {
+    tr("“{name}” isn’t in this library. Opened in the browser.").replace("{name}", name)
 }
 
 /// Asks before removing `n` downloads, and what that does.

@@ -88,8 +88,10 @@ pub enum Msg {
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first (`Said::DownloadAsk`).
     DownloadAsk(nori_core::transfers::DownloadAsk),
-    /// The share sheet's link, or None when the server made none.
+    /// The share sheet's link, or None when none was made.
     Shared(Option<String>),
+    /// Where a nori link given to the app leads.
+    SharedAt(nori_core::share::SharedAt),
     /// What syncing the imported playlist did.
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
     /// Imported playlists synced by themselves.
@@ -206,6 +208,7 @@ impl Msg {
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::DownloadAsk(a) => format!("download ask {a:?}"),
             Msg::Shared(link) => format!("shared: {}", link.is_some()),
+            Msg::SharedAt(at) => format!("a nori link leads {}", if matches!(at, nori_core::share::SharedAt::Here { .. }) { "here" } else { "elsewhere" }),
             Msg::Starred => "star marks".into(),
             Msg::Synced(..) => "playlist synced".into(),
             Msg::Imported => "imported playlists synced".into(),

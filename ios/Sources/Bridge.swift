@@ -374,8 +374,8 @@ final class Core {
     private(set) var rules = Rules()
     /// The jam this iPod is a guest in, read as it changes.
     private(set) var jam: Jam?
-    /// An invite opened before a session was: joined once one is.
-    var inviteWaiting: String?
+    /// A link opened before a session was: taken once one is.
+    var linkWaiting: String?
     /// Upgrade notice. 0 none, 1 legacy devices, 2 an existing sync group.
     private(set) var moved = 0
     private var movedAsked = false
@@ -571,9 +571,9 @@ final class Core {
         refresh()
         readJam()
         NotificationCenter.default.post(name: .noriOpened, object: nil)
-        if let link = inviteWaiting {
-            inviteWaiting = nil
-            JamJoin.join(link)
+        if let link = linkWaiting {
+            linkWaiting = nil
+            (UIApplication.shared.delegate as? AppDelegate)?.linkOpened(link)
         }
     }
 

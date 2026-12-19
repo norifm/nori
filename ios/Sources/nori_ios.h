@@ -603,11 +603,18 @@ uint64_t nori_ios_keep_now(uint64_t token);
 char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
 /// Radio blocks and answers the songs played (-1 failed); otherwise 1 done. -1 when it failed.
 int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t on);
-/// A public link to the song from its server, open for `lasts` (0 a day, 1 a week, 2 a month, 3 a year),
-/// `downloads` 1 letting whoever opens it download, to free; NULL when none. Blocks.
-char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads);
-/// The same for the album or playlist a page of `kind` named by `id` shows.
-char *nori_ios_page_share(int32_t kind, const char *id, int32_t lasts, int32_t downloads);
+/// The share sheet's link to the song: with `in_nori` 1 one that opens in nori, else its server's public
+/// link, open for `lasts` (0 a day, 1 a week, 2 a month, 3 a year), `downloads` 1 letting whoever opens
+/// that download; to free, NULL when none. Blocks.
+char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads, int32_t in_nori);
+/// The same for the album or playlist a page of `kind` named by `id` shows under `name`.
+char *nori_ios_page_share(int32_t kind, const char *id, const char *name, int32_t lasts, int32_t downloads, int32_t in_nori);
+/// Whether the share sheet makes links that open in nori (1), as it was last left.
+int32_t nori_ios_share_in_nori(void);
+/// Where a nori link to a song, album or playlist leads, as JSON to free: {at: "here", page, arg, title}
+/// (the page of that kind to open on `arg`) or {at: "elsewhere", name, public}; NULL for a link that is
+/// none. Blocks.
+char *nori_ios_shared_at(const char *link);
 char *nori_ios_playlist_matches(const char *names, const char *query);
 uint64_t nori_ios_keep_queue(void);
 /// A negative index selects a whole list. Blocks.

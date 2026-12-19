@@ -917,6 +917,11 @@ export const W = localized({
   shareLastsChoice: { Day: "A day", Week: "A week", Month: "A month", Year: "A year" } as Record<string, string>,
   shareDownloads: "Allow downloads",
   shareFailed: "Couldn’t make the link",
+  /** A nori link opened to what the library open here does not hold. */
+  sharedElsewhere: (name: string) => tf("“%1$s” isn’t in this library", name),
+  playInBrowser: "Play in the browser",
+  /** Where to get nori, around the site's name, which is a link. */
+  getNori: () => t("No nori yet? Get it at %1$s.").split("%1$s"),
   jamRemoteSongs: "Allow remote songs",
   jamRemoteSongsLine: "Guests can request songs from external providers.",
   jamAutoAccept: "Auto-accept song requests",

@@ -6764,22 +6764,63 @@ fn downloads_stop_and_retry_from_the_queue() {
     assert!(a.cmds.is_empty());
 }
 
-/// The share sheet sets how long its link works and whether it lets people download; the link made shows.
+/// The share sheet sets how long its link works, whether it lets people download and whether it opens in
+/// nori, which starts as the sheet was last left; the link made shows.
 #[test]
 fn a_share_link_is_made_as_the_sheet_sets_it() {
     use nori_core::share::{ShareKind, ShareLasts};
     let mut a = app();
-    a.overlay = Some(Overlay::Share(Box::new(crate::app::ShareDraft::new(ShareKind::Album, None, "al1".into(), "Blue".into(), "Joni".into()))));
+    assert!(a.prefs.share_in_nori, "on until the sheet turns it off");
+    let sheet =
+        |in_nori| Some(Overlay::Share(Box::new(crate::app::ShareDraft::new(ShareKind::Album, None, "al1".into(), "Blue".into(), "Joni".into(), in_nori))));
+    a.overlay = sheet(true);
     key(&mut a, KeyCode::Left);
     key(&mut a, KeyCode::Char(' '));
+    assert!(draw(&mut a, 80, 24).contains("[x] Open in nori"));
     key(&mut a, KeyCode::Enter);
     assert!(
-        matches!(a.cmds.last(), Some(Cmd::Share { kind: ShareKind::Album, id, lasts: ShareLasts::Month, downloads: true, .. }) if id == "al1"),
+        matches!(a.cmds.last(), Some(Cmd::Share { kind: ShareKind::Album, id, name, lasts: ShareLasts::Month, downloads: true, in_nori: true, .. }) if id == "al1" && name == "Blue"),
         "{:?}",
         a.cmds.last()
     );
-    a.handle(Msg::Shared(Some("https://music.example/share/x".into())));
-    assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://music.example/share/x"));
+    a.handle(Msg::Shared(Some("https://app.norifm.com/share#t=a&i=al1&n=Blue".into())));
+    assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://app.norifm.com/share#t=a&i=al1&n=Blue"));
+    a.overlay = sheet(true);
+    key(&mut a, KeyCode::Char('n'));
+    assert!(draw(&mut a, 80, 24).contains("[ ] Open in nori"));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Share { in_nori: false, downloads: false, .. })), "{:?}", a.cmds.last());
+}
+
+/// A nori link pasted, or typed where links are taken, opens what it names: its album or playlist where
+/// the library has it, else its public link in the browser, else it says the library has none.
+#[test]
+fn a_nori_link_opens_what_it_names() {
+    use nori_core::share::{ShareKind, SharedAt};
+    let link = "https://app.norifm.com/share#t=a&i=al1&n=Blue";
+    let mut a = app();
+    a.handle(Msg::Paste(link.into()));
+    assert!(matches!(a.cmds.last(), Some(Cmd::OpenShared(l)) if l == link), "{:?}", a.cmds.last());
+    a.cmds.clear();
+    a.overlay = Some(Overlay::Join { text: "nori://share?t=p&i=p1&n=Road".into(), at: 0, error: None, busy: false });
+    key(&mut a, KeyCode::Enter);
+    assert!(
+        a.overlay.is_none() && matches!(a.cmds.last(), Some(Cmd::OpenShared(l)) if l == "nori://share?t=p&i=p1&n=Road"),
+        "the field for links takes it too"
+    );
+
+    a.handle(Msg::SharedAt(SharedAt::Here { source: Some("b".into()), kind: ShareKind::Album, id: "al1".into(), name: "Blue".into() }));
+    assert!(matches!(a.page(), Some(crate::app::Page::Album { id, source: Some(s), .. }) if id == "al1" && s == "b"));
+    a.handle(Msg::SharedAt(SharedAt::Here { source: None, kind: ShareKind::Playlist, id: "p1".into(), name: "Road".into() }));
+    assert!(matches!(a.page(), Some(crate::app::Page::Playlist { id, .. }) if id == "p1"));
+
+    a.cmds.clear();
+    a.handle(Msg::SharedAt(SharedAt::Elsewhere { name: "Hejira".into(), public: Some("https://music.example/share/x".into()) }));
+    assert!(matches!(a.cmds.last(), Some(Cmd::OpenLink(u)) if u == "https://music.example/share/x"));
+    assert!(draw(&mut a, 100, 24).contains("“Hejira” isn’t in this library. Opened in the browser."));
+    a.cmds.clear();
+    a.handle(Msg::SharedAt(SharedAt::Elsewhere { name: "Hejira".into(), public: None }));
+    assert!(a.cmds.is_empty() && draw(&mut a, 100, 24).contains("“Hejira” isn’t in this library"));
 }
 
 /// Sync progress wakes the loop only while Settings is shown in sight; leaving Settings or ending

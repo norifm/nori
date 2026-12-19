@@ -704,6 +704,9 @@
     <string name="share_year">A year</string>
     <string name="share_downloads">Allow downloads</string>
     <string name="share_link_button">Share link</string>
+    <string name="share_in_nori">Open in nori</string>
+    <string name="shared_elsewhere">“%1$s” isn’t in this library</string>
+    <string name="shared_in_browser">“%1$s” isn’t in this library. Opened in the browser.</string>
 
     <plurals name="remove_downloads_title">
         <item quantity="one">Remove the download?</item>

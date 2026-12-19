@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A public link to a song, album or playlist, made by its server (`share_link`): how long it stays open and
-  // whether whoever opens it may download, then the link, copied.
+  // A link to a song, album or playlist (`share`): how long it stays open, whether whoever opens it may
+  // download and whether it opens in nori, then the link, copied.
   import { ask } from "../rpc";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -12,6 +12,9 @@
   const s = $derived(ui.sharing!);
   let lasts = $state("Year");
   let downloads = $state(false);
+  // As the sheet was last left; on until the core says.
+  let inNori = $state(true);
+  void ask<boolean>("share_in_nori").then((on) => (inNori = on));
   let busy = $state(false);
   // The dialog itself takes the first focus, so no choice opens looking pressed.
   $effect(() => {
@@ -23,7 +26,7 @@
   async function share() {
     busy = true;
     try {
-      const link = await ask<string>("share_link", s.source ?? null, s.kind, s.id, lasts, downloads);
+      const link = await ask<string>("share", s.source ?? null, s.kind, s.id, s.title, lasts, downloads, inNori);
       await navigator.clipboard.writeText(link).then(
         () => ui.say(W.linkCopied),
         () => ui.say(W.copyLinkFailed),
@@ -55,6 +58,10 @@
     <label class="group-row">
       <span class="words">{W.shareDownloads}</span>
       <input type="checkbox" class="switch" id="share-downloads" bind:checked={downloads} />
+    </label>
+    <label class="group-row">
+      <span class="words">{W.openInNori}</span>
+      <input type="checkbox" class="switch" id="share-in-nori" bind:checked={inNori} />
     </label>
   </div>
   <div class="end">

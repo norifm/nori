@@ -3396,7 +3396,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             put(f, Paragraph::new(lines).alignment(Alignment::Center), inner);
         }
         Overlay::Share(d) => {
-            let w = 60.min(area.width);
+            let w = 64.min(area.width);
             let lasts = crate::text::share_lasts_choice(d.lasts());
             let mut lines = vec![
                 Line::from(Span::styled(d.title.clone(), bold().fg(t.ink))),
@@ -3404,6 +3404,10 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 Line::from(""),
                 Line::from(vec![Span::styled(format!("{}  ", crate::text::share_lasts()), t.dim()), Span::styled(format!("‹ {lasts} ›"), Style::default().fg(t.ink))]),
                 Line::from(vec![Span::styled(if d.downloads { "[x] " } else { "[ ] " }, Style::default().fg(t.ink)), Span::styled(crate::text::share_downloads(), Style::default().fg(t.ink))]),
+                Line::from(vec![
+                    Span::styled(if d.in_nori { "[x] " } else { "[ ] " }, Style::default().fg(t.ink)),
+                    Span::styled(crate::text::share_in_nori(), Style::default().fg(t.ink)),
+                ]),
                 Line::from(""),
             ];
             lines.push(Line::from(Span::styled(if d.busy { tr("Making the link…") } else { crate::text::share_keys() }, t.dim())));

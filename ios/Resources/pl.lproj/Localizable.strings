@@ -393,6 +393,7 @@
 "Only SOCKS5 proxies work here." = "Działają tu tylko proxy SOCKS5.";
 "Only your devices can read it." = "Mogą ją odczytać tylko Twoje urządzenia.";
 "Open in browser" = "Otwórz w przeglądarce";
+"Open in nori" = "Otwórz w nori";
 "Optional" = "Opcjonalnie";
 "Other" = "Inna";
 "Other output" = "Inne wyjście";
@@ -753,4 +754,6 @@
 "under a minute" = "poniżej minuty";
 "“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s." = "„%1$@” zmieniono na %2$@ i %3$@. Zachowano wersję z %3$@.";
 "“%1$@” was removed on %2$@ while %3$@ changed it." = "„%1$@” usunięto na %2$@, gdy %3$@ go zmieniał.";
+"“%@” isn’t in this library" = "W tej bibliotece nie ma „%@”";
+"“%@” isn’t in this library. Opened in the browser." = "W tej bibliotece nie ma „%@”. Otwarto w przeglądarce.";
 "“%@” moved to another server. Choose its certificate again." = "„%@” przeniesiono na inny serwer. Wybierz jego certyfikat ponownie.";

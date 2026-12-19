@@ -664,6 +664,9 @@
     <string name="share_year">一年</string>
     <string name="share_downloads">允許下載</string>
     <string name="share_link_button">分享連結</string>
+    <string name="share_in_nori">在 nori 中開啟</string>
+    <string name="shared_elsewhere">此音樂庫中沒有「%1$s」</string>
+    <string name="shared_in_browser">此音樂庫中沒有「%1$s」。已在瀏覽器中開啟。</string>
     <plurals name="remove_downloads_title">
         <item quantity="other">要移除 %d 個下載嗎？</item>
     </plurals>

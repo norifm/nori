@@ -1101,6 +1101,11 @@ enum Say {
     static var shareLastsChoices: [String] { [L("A day"), L("A week"), L("A month"), L("A year")] }
     static var shareDownloads: String { L("Allow downloads") }
     static var shareLink: String { L("Share link") }
+    static var openInNori: String { L("Open in nori") }
+    /// A nori link opened to what this library does not hold; `sharedInBrowser` when its public link
+    /// opened in Safari instead.
+    static func sharedElsewhere(_ name: String) -> String { LF("“%@” isn’t in this library", name) }
+    static func sharedInBrowser(_ name: String) -> String { LF("“%@” isn’t in this library. Opened in the browser.", name) }
     static var analysisOfferYes: String { L("Analyze") }
     static var analysisOfferNo: String { L("Not Now") }
     static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The jam ended") : LF("%@ ended the jam", host) }

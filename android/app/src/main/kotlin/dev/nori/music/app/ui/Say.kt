@@ -1766,6 +1766,10 @@ class Say(private val r: Resources) {
     )
     val shareDownloads: String get() = r.getString(R.string.share_downloads)
     val shareLinkButton: String get() = r.getString(R.string.share_link_button)
+    val openInNori: String get() = r.getString(R.string.share_in_nori)
+    /** A nori link opened to what this library does not hold; [sharedInBrowser] when its public link opened instead. */
+    fun sharedElsewhere(name: String): String = r.getString(R.string.shared_elsewhere, name)
+    fun sharedInBrowser(name: String): String = r.getString(R.string.shared_in_browser, name)
     fun removeDownloadsTitle(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_title, n, n)
     fun removeDownloadsText(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_text, n, n)
 

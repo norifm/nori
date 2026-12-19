@@ -286,7 +286,7 @@ impl App {
             SongAction::SleepTimer => self.pick_sleep(),
             SongAction::StopDownload => self.cmds.push(Cmd::DownloadStop(vec![nori_core::Keyed::key(&s)])),
             SongAction::Share => {
-                let draft = crate::app::ShareDraft::new(nori_core::share::ShareKind::Song, s.source.clone(), s.id.clone(), s.title.clone(), s.artist.clone());
+                let draft = crate::app::ShareDraft::new(nori_core::share::ShareKind::Song, s.source.clone(), s.id.clone(), s.title.clone(), s.artist.clone(), self.prefs.share_in_nori);
                 self.overlay = Some(Overlay::Share(Box::new(draft)));
             }
             SongAction::AddToLibrary | SongAction::Details => {}
