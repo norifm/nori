@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -859,27 +860,42 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
     val nav = LocalNav.current
     var oldestFirst by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
-        val decades = found(all, find) { listOf(say.decade(it.start.toInt())) }
-        val scroll = rememberLazyListState()
-        Column {
-            DirectionBar(say.filterYear, !oldestFirst, { oldestFirst = !oldestFirst }, find) { find = it }
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isEmpty()) item { EmptyNote(say.noDatedSongs, icon = Iconoir.Calendar) }
-                else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                items(if (oldestFirst) decades.asReversed() else decades, key = { it.start.toInt() }) { d ->
-                    val year = d.start.toInt()
-                    NavRow(remember(year, say) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
-                }
+    val order = dev.nori.music.ffi.library.DecadeSort.DECADE
+    BarOverList(load, {
+        DirectionBar(say.decadeSort(order), !oldestFirst, { oldestFirst = !oldestFirst }, find, if (oldestFirst) say.oldestFirst else say.newestFirst) { find = it }
+    }) { all ->
+        // The order and what Find takes (a year, a decade or the name shown) are the core's.
+        val ordered = remember(all, oldestFirst) { dev.nori.music.ffi.library.sortDecades(all, order, oldestFirst) }
+        val names = remember(ordered, say) { ordered.map { say.decade(it.start.toInt()) } }
+        val decades = remember(ordered, names, find) { dev.nori.music.ffi.library.matchingDecades(ordered, names, find) }
+        // Back at the top when the list turns around.
+        val scroll = key(oldestFirst) { rememberLazyListState() }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (all.isEmpty()) item { EmptyNote(say.noDatedSongs, icon = Iconoir.Calendar) }
+            else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            items(decades, key = { it.start.toInt() }) { d ->
+                val year = d.start.toInt()
+                NavRow(remember(year, say) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
             }
         }
     }
 }
 
+/**
+ * A list under its [bar], which is there while the list loads too: the rows start where their placeholders
+ * were, and a Find opened early stays as it is when they arrive.
+ */
 @Composable
-private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, onFind: (String) -> Unit) {
+private fun <T> BarOverList(load: Load<T>, bar: @Composable () -> Unit, list: @Composable (T) -> Unit) = Column {
+    if (load !is Load.Failed) bar()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }, content = list)
+}
+
+/** The bar of a list with one order: a tap turns it around, and [way] tells a screen reader which way it runs. */
+@Composable
+private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, way: String? = null, onFind: (String) -> Unit) {
     FindRow(find, onFind) {
-        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(label) }) {
+        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(label); if (way != null) stateDescription = way }) {
             Text(label, style = BAR_TEXT)
             Icon(if (reversed) Iconoir.ArrowDown else Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
         }
@@ -892,16 +908,13 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
     val load by vm.roots.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { roots ->
+    BarOverList(load, { DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it } }) { roots ->
         val scroll = rememberLazyListState()
         val folders = found(roots, find) { listOf(it.name) }
-        Column {
-            DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
-                else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                folderRows(folders)
-            }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
+            else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            folderRows(folders)
         }
     }
 }
@@ -1118,23 +1131,22 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
     val sorts = remember { dev.nori.music.ffi.library.genreSorts() }
     val sortNames = remember(say) { sorts.map(say::genreSort) }
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
+    BarOverList(load, {
+        ListBar(
+            sortNames, sorts.indexOf(sort).coerceAtLeast(0),
+            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
+            { vm.pick(sorts[it]) },
+            shuffle = null,
+            find = find, onFind = { find = it },
+        )
+    }) { all ->
         val genres = found(all, find) { listOf(it.name) }
         val scroll = key(sort, reversed) { rememberLazyListState() }
-        Column {
-            ListBar(
-                sortNames, sorts.indexOf(sort).coerceAtLeast(0),
-                dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
-                { vm.pick(sorts[it]) },
-                shuffle = null,
-                find = find, onFind = { find = it },
-            )
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
-                else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                items(genres, key = { it.name }) { g ->
-                    NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
-                }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
+            else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            items(genres, key = { it.name }) { g ->
+                NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
             }
         }
     }
