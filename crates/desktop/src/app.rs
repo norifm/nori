@@ -4792,10 +4792,15 @@ impl App {
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
 
-    /// Search's songs as listed.
+    /// Search's songs as listed: a next page is added below the rows shown, which keep their covers and
+    /// the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_search_songs(), self.rows(&self.search_songs, false), |m| ui.set_search_songs(m));
+        let rows = self.rows(&self.search_songs, false);
+        match ui.get_search_songs().as_any().downcast_ref::<VecModel<SongRow>>() {
+            Some(m) => put_rows(m, rows),
+            None => ui.set_search_songs(ModelRc::new(VecModel::from(rows))),
+        }
     }
 
     /// The Songs tab's or Favorites' songs.
@@ -10506,7 +10511,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
         ui.set_search_top_kind(words::top_kind(t.kind).into());
     }
     let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map(|s| s.items.clone()).unwrap_or_default();
-    ui.set_search_albums(cards(items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize]))));
+    // In place, as the songs: a next page of albums adds cards under those shown.
+    put_cards(ui.get_search_albums(), items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize])).collect(), |m| ui.set_search_albums(m));
     ui.set_search_artists(cards(items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize]))));
     ui.set_search_playlists(cards(items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize]))));
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();
