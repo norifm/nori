@@ -11434,7 +11434,7 @@ pub(crate) mod tests {
         let shelf = Shelf { title: "Quick picks".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)) };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf])));
-        let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button));
+        let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab));
         rig.shot("home-no-filters");
         assert!(chip("Lo-fi").is_none());
         let weak = ui.as_weak();
@@ -18213,7 +18213,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
-        let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).count();
+        let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarAction").filter(|e| e.absolute_position().y > 130.0).count();
         assert_eq!(bar_pills(), 1, "only the order above the shelves");
         let (_, playlists_y) = middle(&ui, "Playlists").expect("the playlists' shelf");
         let (_, albums_y) = middle(&ui, "Albums").filter(|(_, y)| *y > playlists_y).expect("the albums' shelf under it");
@@ -18376,7 +18376,8 @@ pub(crate) mod tests {
                     .map(|e| rect(&e))
                     .find(|r| shown.iter().any(|c| meet(*c, *r)))
                     .unwrap_or_else(|| panic!("{view:?} at {width}: selected tab in {shown:?}"));
-                assert!(active.0 >= 0.0 && active.2 <= edge + 0.5, "{view:?} at {width}: {active:?} past {edge}");
+                // Section tabs reach 8px into the gutter, where their labels line up with the page.
+                assert!(active.0 >= 0.0 && active.2 <= edge + 8.5, "{view:?} at {width}: {active:?} past {edge}");
                 if view == View::All {
                     assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
                     assert!(shown[0].0 >= 0.0, "{view:?} at {width}: first section chip: {shown:?}");
@@ -18386,8 +18387,10 @@ pub(crate) mod tests {
                     let at = slint::LogicalPosition::new(shown[0].0 + 10.0, (shown[0].1 + shown[0].3) / 2.0);
                     ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -400.0 });
                     settled(&ui);
-                    let last = *chips().last().unwrap();
-                    assert!(last.2 <= edge + 0.5, "{view:?} at {width}: the wheel brings the last section chip clear of the sidebar: {last:?} past {edge}");
+                    // The tabs reach 8px into the gutter so their labels line up with the page; the label ends at it.
+                    let tab = ElementHandle::find_by_element_type_name(&ui, "Chip").last().unwrap();
+                    let (last, label) = (rect(&tab), rect(&tab.query_descendants().match_inherits("Text").find_first().unwrap()));
+                    assert!(label.2 <= edge + 0.5 && last.2 <= edge + 8.5, "{view:?} at {width}: the wheel brings the last section tab clear of the sidebar: {label:?} in {last:?} past {edge}");
                     ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 400.0 });
                     settled(&ui);
                 }
