@@ -1513,8 +1513,6 @@ class Say(private val r: Resources) {
     fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
     val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
     fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)
-    val syncKeepCopyAsk: String get() = r.getString(R.string.sync_keep_copy_ask)
-    val syncKeepCopyAskDetail: String get() = r.getString(R.string.sync_keep_copy_ask_detail)
     val syncPairAction: String get() = r.getString(R.string.sync_pair_action)
     val syncProfile: String get() = r.getString(R.string.sync_profile)
     val syncProfileOffText: String get() = r.getString(R.string.sync_profile_off_text)
@@ -1532,11 +1530,8 @@ class Say(private val r: Resources) {
     /** "MacBook will stop syncing with its 1 other device." */
     fun syncConfirmLeaves(name: String, others: Int): String = r.getQuantityString(R.plurals.sync_confirm_leaves, others, name, others)
 
-    /** Reset pairing's confirmation: the others stop syncing with this device, and a lost one's sign-ins ([signedIn], profile names). */
-    fun syncResetText(signedIn: List<String>): String {
-        val stop = r.getString(R.string.sync_reset_text)
-        return if (signedIn.isEmpty()) stop else stop + "\n\n" + r.getString(R.string.sync_reset_lost, signedIn.joinToString(", "))
-    }
+    /** Reset pairing's confirmation: the others stop syncing with this device. */
+    val syncResetText: String get() = r.getString(R.string.sync_reset_text)
 
     /** When another device of the group was last there: online now, or how long ago. */
     fun syncSeen(d: dev.nori.music.ffi.sync.Seen, nowMs: Long): String =

@@ -1228,9 +1228,8 @@
     <string name="sync_reset">Odłącz to urządzenie</string>
     <string name="sync_reset_title">Odłączyć to urządzenie?</string>
     <string name="sync_reset_text">Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.</string>
-    <string name="sync_reset_lost">Zgubione urządzenie zachowuje swoje dane logowania. Zmień hasła do: %1$s.</string>
     <string name="sync_remove_title">Odłączyć urządzenie %1$s?</string>
-    <string name="sync_remove_note">Urządzenie przestanie się synchronizować i sterować odtwarzaniem. Zachowa muzykę i zapisane dane logowania. Jeśli urządzenie zaginęło, zmień hasła do serwerów muzyki.</string>
+    <string name="sync_remove_note">Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, zmień te hasła.</string>
     <string name="sync_remove_failed">Nie udało się odłączyć urządzenia. Sprawdź połączenie i otwórz najnowszą wersję nori na pozostałych urządzeniach. Jeśli masz własny serwer synchronizacji, sprawdź, czy jest dostępna aktualizacja.</string>
     <string name="sync_reset_confirm">Odłącz</string>
     <string name="sync_online">Online</string>
@@ -1296,8 +1295,6 @@
         <item quantity="many">%1$s przestanie synchronizować się z %2$d pozostałymi urządzeniami.</item>
         <item quantity="other">%1$s przestanie synchronizować się z %2$d pozostałymi urządzeniami.</item>
     </plurals>
-    <string name="sync_keep_copy_ask">Przechowuj zaszyfrowaną kopię na serwerze synchronizacji</string>
-    <string name="sync_keep_copy_ask_detail">Jest szyfrowana na Twoich urządzeniach. Nikt, kto prowadzi serwer, nie może jej odczytać, tylko sparowane urządzenia.</string>
     <string name="sync_pair_action">Sparuj</string>
     <string name="sync_refused_not_a_code">To nie jest kod parowania nori.</string>
     <string name="sync_refused_newer">Ten kod pochodzi z nowszej wersji nori. Zaktualizuj nori, aby sparować.</string>

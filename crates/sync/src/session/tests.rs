@@ -234,7 +234,7 @@ fn reset_pairing_starts_a_group_of_one_and_says_what_the_others_keep() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
     let notice = pixel.session().reset_notice();
-    assert_eq!(notice, ResetNotice { others: 1, signed_in: vec!["a".into()] });
+    assert_eq!(notice, ResetNotice { others: 1 });
     let before = pixel.session().room();
     pixel.act(|s, l| s.reset(l));
     settle(&mut [&mut pixel, &mut mac], NOW + 1);

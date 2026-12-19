@@ -6523,7 +6523,7 @@ fn the_pair_sheet_asks_before_giving_the_sign_ins() {
         a.prefs_changed(p.clone(), p);
         let s = draw(&mut a, 100, 40);
         dump(&format!("pair-confirm-{name}"), &s);
-        for words in ["Give ‘Pixel 8’ your sign-ins for 2 profiles?", "acorn bison cedar", crate::text::CHECK_WORDS, "Pixel 8 will stop syncing with its 1 other device.", "[✓] Keep an encrypted copy on the sync server", "enter pair"] {
+        for words in ["Give ‘Pixel 8’ your sign-ins for 2 profiles?", "acorn bison cedar", crate::text::CHECK_WORDS, "Pixel 8 will stop syncing with its 1 other device.", "[✓] Keep an encrypted copy", "enter pair"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
     }

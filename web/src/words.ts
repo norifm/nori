@@ -983,10 +983,10 @@ export const W = localized({
   syncPair: "Pair a device",
   syncReset: "Unpair this device",
   syncResetTitle: "Unpair this device?",
-  syncResetText: (lost: string[]) => t("Your other devices keep their data and stop syncing with this one.") + (lost.length ? "\n\n" + tf("A lost device keeps the sign-ins it had. Change the passwords of %1$s.", lost.join(", ")) : ""),
+  syncResetText: "Your other devices keep their data and stop syncing with this one.",
   syncResetConfirm: "Unpair",
   syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
-  syncRemoveNote: "It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.",
+  syncRemoveNote: "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.",
   syncRemoveFailed: "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
@@ -1056,8 +1056,6 @@ export const W = localized({
   syncJoinAction: "Join",
   syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
   syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
-  syncKeepCopyAsk: "Keep an encrypted copy on the sync server",
-  syncKeepCopyAskDetail: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.",
   syncPairAction: "Pair",
   /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out. */
   pairingRefused: (reason: string, showing: boolean, server?: string) => {

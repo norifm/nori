@@ -3181,8 +3181,8 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             }
             if *asks_keep {
                 let mark = if keep { "[✓] " } else { "[ ] " };
-                lines.push(Line::from(vec![Span::styled(mark, if keep { t.current() } else { t.dim() }), Span::styled(crate::text::KEEP_COPY_ASK, ink)]));
-                said(&mut lines, &format!("    {}", crate::text::KEEP_COPY_ASK_DETAIL), t.dim());
+                lines.push(Line::from(vec![Span::styled(mark, if keep { t.current() } else { t.dim() }), Span::styled(crate::text::KEEP_COPY, ink)]));
+                said(&mut lines, &format!("    {}", crate::text::KEEP_COPY_DETAIL), t.dim());
                 lines.push(Line::from(""));
             }
             crate::text::PAIR_CONFIRM_KEYS

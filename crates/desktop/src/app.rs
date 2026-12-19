@@ -10410,11 +10410,11 @@ impl App {
                 self.ask_sheet(&words::unpair_device(&device.name), words::unpair_note(), &format!("sync-unpair:{id}"), words::UNPAIR, None, false);
             }
             Some(Act::ResetPairing) => {
-                let Some(notice) = self.sync.reset_notice() else { return };
-                let prefs = self.root.app.settings.current().unwrap_or_default();
-                let names: Vec<String> = notice.signed_in.iter().filter_map(|id| prefs.servers.iter().find(|s| s.id == *id)).map(|p| words::profile_label(p, self.kinds())).collect();
-                let (title, note) = words::reset_pairing(&names);
-                self.ask_sheet(title, &note, crate::settings::RESET_CONFIRMED, words::RESET_PAIRING, None, false);
+                if self.sync.reset_notice().is_none() {
+                    return;
+                }
+                let (title, note) = words::reset_pairing();
+                self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::RESET_PAIRING, None, false);
             }
             Some(Act::SyncAddress) => {
                 let address = self.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default();
@@ -17268,7 +17268,7 @@ pub(crate) mod tests {
         let ask = |leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), asks_keep_copy } };
         pair.fill(&ui, &ask(Some(1), true));
         shot(&ui, "pair-confirm");
-        for line in ["Give ‘Pixel 8’ your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy on the sync server"] {
+        for line in ["Give ‘Pixel 8’ your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
             assert!(shown(&ui, line), "{line}");
         }
         assert!(!shown(&ui, "Show this computer’s code"), "no roles while it asks");
@@ -17281,7 +17281,7 @@ pub(crate) mod tests {
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.fill(&ui, &ask(None, false));
-        assert!(!shown(&ui, "Keep an encrypted copy on the sync server"), "a later pairing asks nothing of a copy");
+        assert!(!shown(&ui, "Keep an encrypted copy"), "a later pairing asks nothing of a copy");
         assert!(sheet.get_keep(), "the next confirmation asks to keep one again");
     }
 

@@ -400,7 +400,7 @@ impl Session {
     }
 
     pub fn reset_notice(&self) -> ResetNotice {
-        ResetNotice { others: self.group().seen.len() as u32, signed_in: self.kept.book.signed_in_elsewhere() }
+        ResetNotice { others: self.group().seen.len() as u32 }
     }
 
     fn card(&self, here: &Here) -> Card {

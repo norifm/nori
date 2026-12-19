@@ -95,7 +95,7 @@ fun YourDevices(settings: SettingsViewModel) {
         val scope = rememberCoroutineScope()
         var resetting by remember { mutableStateOf<String?>(null) }
         GroupCard(Modifier.padding(top = 8.dp)) {
-            GroupRow(say.syncReset, { scope.launch { resetting = vm.resetNotice()?.let { (_, names) -> say.syncResetText(names) } } }, Modifier.testTag("reset-pairing"), icon = Iconoir.LogOut, divider = false)
+            GroupRow(say.syncReset, { scope.launch { resetting = vm.resetNotice()?.let { say.syncResetText } } }, Modifier.testTag("reset-pairing"), icon = Iconoir.LogOut, divider = false)
         }
         NoriDialog(resetting, { resetting = null }) { text ->
             AlertCard(
@@ -304,7 +304,8 @@ private fun CopyLink(link: String, modifier: Modifier) {
 @Composable
 private fun Words(words: List<String>, modifier: Modifier = Modifier) {
     Text(
-        words.joinToString("  "), modifier.testTag("pair-words"), textAlign = TextAlign.Center,
+        // At the dialog's leading edge, as its title and the line under it.
+        words.joinToString("  "), modifier.testTag("pair-words"),
         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface,
     )
 }
@@ -377,8 +378,8 @@ private fun PairConfirmation(c: Confirmation, onPair: (Boolean) -> Unit, onCance
                     c.leaves?.let { n -> Text(say.syncConfirmLeaves(c.name, n.toInt()), style = MaterialTheme.typography.bodyMedium) }
                     if (c.asksKeepCopy) Row(Modifier.fillMaxWidth().testTag("keep-copy"), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(say.syncKeepCopyAsk, style = MaterialTheme.typography.bodyMedium)
-                            Text(say.syncKeepCopyAskDetail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            Text(say.syncKeepCopy, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                            Text(say.syncKeepCopyDetail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         }
                         NoriSwitch(keep, { keep = it })
                     }

@@ -1184,9 +1184,8 @@
     <string name="sync_reset">Desvincular este dispositivo</string>
     <string name="sync_reset_title">¿Desvincular este dispositivo?</string>
     <string name="sync_reset_text">Tus otros dispositivos conservan sus datos y dejan de sincronizarse con este.</string>
-    <string name="sync_reset_lost">Un dispositivo perdido conserva sus inicios de sesión. Cambia las contraseñas de %1$s.</string>
     <string name="sync_remove_title">¿Desvincular %1$s?</string>
-    <string name="sync_remove_note">Dejará de sincronizarse y de controlar la reproducción. Conservará su música y las sesiones iniciadas. Si perdiste el dispositivo, cambia las contraseñas de tus servidores de música.</string>
+    <string name="sync_remove_note">Deja de sincronizarse y conserva los inicios de sesión que tiene. Si perdiste el dispositivo, cambia esas contraseñas.</string>
     <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
@@ -1248,8 +1247,6 @@
         <item quantity="one">%1$s dejará de sincronizarse con su %2$d otro dispositivo.</item>
         <item quantity="other">%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</item>
     </plurals>
-    <string name="sync_keep_copy_ask">Guardar una copia cifrada en el servidor de sincronización</string>
-    <string name="sync_keep_copy_ask_detail">Se cifra en tus dispositivos. Nadie que gestione el servidor puede leerla, solo los dispositivos que vincules.</string>
     <string name="sync_pair_action">Vincular</string>
     <string name="sync_refused_not_a_code">Esto no es un código de vinculación de nori.</string>
     <string name="sync_refused_newer">Este código viene de una versión más reciente de nori. Actualiza nori para vincular.</string>

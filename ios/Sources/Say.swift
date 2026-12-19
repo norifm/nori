@@ -69,12 +69,9 @@ enum Say {
     static var syncPair: String { L("Pair a device") }
     static var syncReset: String { L("Unpair this device") }
     static var syncResetTitle: String { L("Unpair this device?") }
-    static func syncResetText(_ lost: [String]) -> String {
-        L("Your other devices keep their data and stop syncing with this one.")
-            + (lost.isEmpty ? "" : "\n\n" + LF("A lost device keeps the sign-ins it had. Change the passwords of %@.", lost.joined(separator: ", ")))
-    }
+    static var syncResetText: String { L("Your other devices keep their data and stop syncing with this one.") }
     static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
-    static var syncRemoveNote: String { L("It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.") }
+    static var syncRemoveNote: String { L("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.") }
     static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.") }
     static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
@@ -158,7 +155,8 @@ enum Say {
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
     static func syncConfirmTitle(_ name: String, _ profiles: Int) -> String {
-        profiles == 1 ? LF("Give ‘%@’ your sign-ins for 1 profile?", name) : LF("Give ‘%@’ your sign-ins for %lld profiles?", name, profiles)
+        // An iPod with no profile yet gives none: the question names only the device.
+        profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give ‘%@’ your sign-ins for 1 profile?", name) : LF("Give ‘%@’ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Check that the other screen shows the same three words.") }
     static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
@@ -167,8 +165,6 @@ enum Say {
     static func syncConfirmLeaves(_ name: String, _ others: Int) -> String {
         others == 1 ? LF("%@ will stop syncing with its 1 other device.", name) : LF("%@ will stop syncing with its %lld other devices.", name, others)
     }
-    static var syncKeepCopyAsk: String { L("Keep an encrypted copy on the sync server") }
-    static var syncKeepCopyAskDetail: String { L("It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.") }
     static var syncPairAction: String { L("Pair") }
     /// Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose
     /// code ran out.

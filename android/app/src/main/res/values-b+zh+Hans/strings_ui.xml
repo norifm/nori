@@ -1162,9 +1162,8 @@
     <string name="sync_reset">取消配对此设备</string>
     <string name="sync_reset_title">取消配对此设备？</string>
     <string name="sync_reset_text">你的其他设备将保留数据并停止与本设备同步。</string>
-    <string name="sync_reset_lost">丢失的设备仍保留登录信息。请更改 %1$s 的密码。</string>
     <string name="sync_remove_title">要取消与 %1$s 的配对吗？</string>
-    <string name="sync_remove_note">这台设备将停止同步，也无法再控制播放。设备上的音乐和登录信息会保留。如果设备已丢失，请更改音乐服务器的密码。</string>
+    <string name="sync_remove_note">这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请更改这些密码。</string>
     <string name="sync_remove_failed">无法取消配对。请检查网络连接，然后在要保留的设备上打开最新版 nori。如果你自建了同步服务器，请检查服务器是否有更新。</string>
     <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
@@ -1224,8 +1223,6 @@
     <plurals name="sync_confirm_leaves">
         <item quantity="other">%1$s 将停止与另外 %2$d 台设备同步。</item>
     </plurals>
-    <string name="sync_keep_copy_ask">在同步服务器上保留加密副本</string>
-    <string name="sync_keep_copy_ask_detail">内容在你的设备上加密。只有配对的设备才能读取，服务器运营者也看不到。</string>
     <string name="sync_pair_action">配对</string>
     <string name="sync_refused_not_a_code">这不是 nori 配对码。</string>
     <string name="sync_refused_newer">此配对码来自较新版本的 nori。请更新 nori 后再配对。</string>

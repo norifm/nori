@@ -42,7 +42,6 @@
 "A day" = "Dzień";
 "A key came for a code that was already used. Still waiting." = "Przyszedł klucz do kodu, który został już użyty. Nadal czekamy.";
 "A key came that doesn’t fit this code. Still waiting." = "Przyszedł klucz, który nie pasuje do tego kodu. Nadal czekamy.";
-"A lost device keeps the sign-ins it had. Change the passwords of %@." = "Zgubione urządzenie zachowuje swoje dane logowania. Zmień hasła do: %@.";
 "A month" = "Miesiąc";
 "A week" = "Tydzień";
 "A year" = "Rok";
@@ -264,11 +263,10 @@
 "Include remote songs" = "Dodawaj utwory zdalne";
 "Instant mix" = "Szybki mix";
 "Invite link" = "Link z zaproszeniem";
-"It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords." = "Urządzenie przestanie się synchronizować i sterować odtwarzaniem. Zachowa muzykę i zapisane dane logowania. Jeśli urządzenie zaginęło, zmień hasła do serwerów muzyki.";
+"It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords." = "Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, zmień te hasła.";
 "Its downloads stay on this iPod until you add it again." = "Jego pobrane zostają na tym iPodzie, dopóki nie dodasz go ponownie.";
 "Its link no longer shows this playlist" = "Link nie pokazuje już tej playlisty";
 "Its password" = "Jego hasło";
-"It’s encrypted on your devices. Nobody running the server can read it, only devices you pair." = "Jest szyfrowana na Twoich urządzeniach. Nikt, kto prowadzi serwer, nie może jej odczytać, tylko sparowane urządzenia.";
 "It’s removed from all your devices, with what nori keeps for it." = "Zostanie usunięty ze wszystkich Twoich urządzeń wraz z tym, co nori dla niego przechowuje.";
 "Jam" = "Jam";
 "Jam · %@ · %@" = "Jam · %@ · %@";
@@ -282,7 +280,6 @@
 "Keep" = "Zachowaj";
 "Keep albums gapless" = "Albumy bez przerw";
 "Keep an encrypted copy" = "Przechowuj zaszyfrowaną kopię";
-"Keep an encrypted copy on the sync server" = "Przechowuj zaszyfrowaną kopię na serwerze synchronizacji";
 "Keep both" = "Zachowaj oba";
 "Keep going" = "Kontynuuj";
 "Keep there" = "Zachowaj tam";

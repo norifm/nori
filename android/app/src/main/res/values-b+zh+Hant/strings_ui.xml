@@ -1162,9 +1162,8 @@
     <string name="sync_reset">取消配對此裝置</string>
     <string name="sync_reset_title">取消配對此裝置？</string>
     <string name="sync_reset_text">你的其他裝置將保留資料並停止與本裝置同步。</string>
-    <string name="sync_reset_lost">丟失的裝置仍保留登入資訊。請更改 %1$s 的密碼。</string>
     <string name="sync_remove_title">要取消與 %1$s 的配對嗎？</string>
-    <string name="sync_remove_note">這台裝置將停止同步，也無法再控制播放。裝置上的音樂和登入資訊會保留。如果裝置已遺失，請更改音樂伺服器的密碼。</string>
+    <string name="sync_remove_note">這台裝置將停止同步，並保留已有的登入資訊。如果裝置已遺失，請更改這些密碼。</string>
     <string name="sync_remove_failed">無法取消配對。請檢查網路連線，然後在要保留的裝置上開啟最新版 nori。如果你自架了同步伺服器，請檢查伺服器是否有更新。</string>
     <string name="sync_reset_confirm">取消配對</string>
     <string name="sync_online">線上</string>
@@ -1224,8 +1223,6 @@
     <plurals name="sync_confirm_leaves">
         <item quantity="other">%1$s 將停止與另外 %2$d 台裝置同步。</item>
     </plurals>
-    <string name="sync_keep_copy_ask">在同步伺服器上保留加密副本</string>
-    <string name="sync_keep_copy_ask_detail">內容在你的裝置上加密。只有配對的裝置才能讀取，伺服器運營者也看不到。</string>
     <string name="sync_pair_action">配對</string>
     <string name="sync_refused_not_a_code">這不是 nori 配對碼。</string>
     <string name="sync_refused_newer">此配對碼來自較新版本的 nori。請更新 nori 後再配對。</string>

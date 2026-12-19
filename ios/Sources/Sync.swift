@@ -156,10 +156,10 @@ final class YourDevicesPage: CardsPage {
         sheet.show(from: self)
     }
 
-    /// Reset pairing, asked first, naming the profiles whose sign-ins the other devices hold.
+    /// Reset pairing, asked first.
     private func reset() {
-        guard let notice = takenJSON(nori_ios_sync_reset_notice()) as? [String: Any] else { return }
-        let sheet = Sheet(Say.syncResetTitle, Say.syncResetText(notice["signedIn"] as? [String] ?? []))
+        guard takenJSON(nori_ios_sync_reset_notice()) != nil else { return }
+        let sheet = Sheet(Say.syncResetTitle, Say.syncResetText)
         sheet.add(Say.syncResetConfirm, destructive: true) { [weak self] in
             nori_ios_sync_reset()
             self?.lay()
@@ -335,7 +335,7 @@ final class PairPage: CardsPage {
             keep.isOn = self.keep
             keep.onTintColor = Theme.switchOn
             keep.addAction { [weak self] in self?.keep = keep.isOn }
-            let row = GroupRow(Say.syncKeepCopyAsk, subtitle: Say.syncKeepCopyAskDetail, trailing: keep)
+            let row = GroupRow(Say.syncKeepCopy, subtitle: Say.syncKeepCopyDetail, trailing: keep)
             row.title.numberOfLines = 2
             rows.append(row)
         }

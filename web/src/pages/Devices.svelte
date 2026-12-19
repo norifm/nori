@@ -17,12 +17,10 @@
   void ask<string | null>("moved_notice").then((n) => (moved = n));
   const now = $derived.by(() => (void v, Date.now()));
 
-  /** Reset pairing, asked first, naming the profiles whose sign-ins the other devices hold. */
+  /** Reset pairing, asked first. */
   async function askReset() {
-    const n = await ask<string | null>("sync_reset_notice");
-    if (!n) return;
-    const { signedIn } = JSON.parse(n) as { others: number; signedIn: string[] };
-    if (await ui.confirm(W.syncResetTitle, W.syncResetText(signedIn), W.syncResetConfirm)) await sync.act("sync_reset");
+    if (!(await ask<string | null>("sync_reset_notice"))) return;
+    if (await ui.confirm(W.syncResetTitle, W.syncResetText, W.syncResetConfirm)) await sync.act("sync_reset");
   }
 
   async function unpair(device: string, name: string) {

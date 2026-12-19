@@ -784,10 +784,10 @@ impl Runner {
             C::Cancel => s.pair_cancel(),
             C::Look(on) => s.pair_look(on),
             C::AskReset => {
-                let Some(notice) = s.reset_notice() else { return };
-                let servers = settings.current().map(|p| p.servers).unwrap_or_default();
-                let names: Vec<String> = notice.signed_in.iter().filter_map(|id| servers.iter().find(|p| p.id == *id)).map(|p| nori_core::settings::label(&p.name, &p.url)).collect();
-                let (title, lines) = crate::text::reset_pairing(&names);
+                if s.reset_notice().is_none() {
+                    return;
+                }
+                let (title, lines) = crate::text::reset_pairing();
                 app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::UNPAIR.into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
                 return;
             }

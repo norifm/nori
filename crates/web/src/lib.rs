@@ -291,13 +291,10 @@ impl Nori {
         self.sync.keep_copy(on);
     }
 
-    /// What Reset pairing does, for its confirmation: `{ others, signedIn: [label] }`, the profiles whose
-    /// sign-ins the other devices hold by name; null while not paired.
+    /// What Reset pairing does, for its confirmation: `{ others }`; null while not paired.
     pub fn sync_reset_notice(&self) -> Option<String> {
         let notice = self.sync.reset_notice()?;
-        let servers = self.app.settings.current().unwrap_or_default().servers;
-        let named: Vec<String> = notice.signed_in.iter().filter_map(|id| servers.iter().find(|p| p.id == *id)).map(|p| nori_core::settings::label(&p.name, &p.url)).collect();
-        Some(json!({ "others": notice.others, "signedIn": named }).to_string())
+        Some(json!({ "others": notice.others }).to_string())
     }
 
     /// Makes profiles `a` and `b` one on every device (the core keeps the one open).

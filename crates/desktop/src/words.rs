@@ -2339,7 +2339,7 @@ pub fn unpair_device(name: &str) -> String {
 }
 
 pub fn unpair_note() -> &'static str {
-    tr("It will stop syncing and controlling playback. It keeps its music and saved sign-ins. If the device is lost, change your music server passwords.")
+    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.")
 }
 
 pub fn unpair_failed() -> &'static str {
@@ -2388,8 +2388,8 @@ pub fn pair_words() -> crate::PairWords {
         nearby: "Waiting nearby".into(),
         check: "Check that the other screen shows the same three words.".into(),
         join: "Join".into(),
-        keep_title: "Keep an encrypted copy on the sync server".into(),
-        keep_line: "It’s encrypted on your devices. Nobody running the server can read it, only devices you pair.".into(),
+        keep_title: KEEP_COPY.into(),
+        keep_line: KEEP_COPY_DETAIL.into(),
     }
 }
 
@@ -2400,6 +2400,8 @@ pub const NEW_CODE: &str = "New code";
 /// The device with the profiles asks before it gives them to `name`.
 pub fn give_sign_ins(name: &str, profiles: u32) -> String {
     match profiles {
+        // A device with no profile yet gives none: the question names only the device.
+        0 => format!("{PAIR_A_DEVICE} · {name}"),
         1 => format!("Give ‘{name}’ your sign-ins for 1 profile?"),
         n => format!("Give ‘{name}’ your sign-ins for {n} profiles?"),
     }
@@ -2524,14 +2526,9 @@ pub const USE_OTHER: &str = "Use the other";
 /// A removal's button, when another device changed the profile meanwhile.
 pub const RESTORE: &str = "Restore";
 
-/// Reset pairing's confirmation: its title and what it says, with the profiles whose sign-ins the other
-/// devices hold.
-pub fn reset_pairing(signed_in: &[String]) -> (&'static str, String) {
-    let mut note = "Your other devices keep their data and stop syncing with this one.".to_string();
-    if !signed_in.is_empty() {
-        note.push_str(&format!("\n\nA lost device keeps the sign-ins it had. Change the passwords of {}.", signed_in.join(", ")));
-    }
-    ("Unpair this device?", note)
+/// Reset pairing's confirmation: its title and what it says.
+pub fn reset_pairing() -> (&'static str, &'static str) {
+    ("Unpair this device?", "Your other devices keep their data and stop syncing with this one.")
 }
 
 /// Asks before Sync this profile goes off on a profile that syncs.
@@ -2722,10 +2719,6 @@ mod tests {
         assert_eq!(give_sign_ins("Pixel 8", 1), "Give ‘Pixel 8’ your sign-ins for 1 profile?");
         assert_eq!(leaves_group("Pixel 8", 2), "Pixel 8 will stop syncing with its 2 other devices.");
         assert_eq!(sync_event(&nori_core::sync::SyncEvent::NewDevice { name: "Pixel 8".into() }), "New device paired: Pixel 8");
-        let (title, note) = reset_pairing(&["Home".into(), "Work".into(), "Tube".into()]);
-        assert_eq!(title, "Unpair this device?");
-        assert_eq!(note, "Your other devices keep their data and stop syncing with this one.\n\nA lost device keeps the sign-ins it had. Change the passwords of Home, Work, Tube.");
-        assert_eq!(reset_pairing(&[]).1, "Your other devices keep their data and stop syncing with this one.", "no sign-in to change");
         assert_eq!(other_account(Some("Ann")), "This profile syncs with Ann. Sign in to that account.");
         assert_eq!(remove_profile("Home", false).1, "What nori keeps for it on this computer goes with it.");
     }

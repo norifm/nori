@@ -480,15 +480,12 @@ pub unsafe extern "C" fn nori_ios_sync_server(address: *const c_char) {
     })
 }
 
-/// What Reset pairing does, as JSON to free: `{ others, signedIn: [label] }`, the profiles whose sign-ins
-/// the other devices hold, by name; `NULL` while not paired.
+/// What Reset pairing does, as JSON to free: `{ others }`; `NULL` while not paired.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_reset_notice() -> *mut c_char {
     nori_core::door::door(|| {
         let Some(notice) = SYNC.get().and_then(|s| s.reset_notice()) else { return std::ptr::null_mut() };
-        let servers = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default().servers;
-        let named: Vec<String> = notice.signed_in.iter().filter_map(|id| servers.iter().find(|p| p.id == *id)).map(|p| nori_core::settings::label(&p.name, &p.url)).collect();
-        c(&json!({ "others": notice.others, "signedIn": named }).to_string()).into_raw()
+        c(&json!({ "others": notice.others }).to_string()).into_raw()
     })
 }
 

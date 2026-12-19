@@ -158,9 +158,6 @@ pub fn paired(settings: &Settings) -> bool {
 pub struct ResetNotice {
     /// The other devices that keep their data and stop syncing with this one.
     pub others: u32,
-    /// This device's profiles whose sign-ins the other devices hold: change those passwords if one was
-    /// lost.
-    pub signed_in: Vec<String>,
 }
 
 #[cfg(test)]

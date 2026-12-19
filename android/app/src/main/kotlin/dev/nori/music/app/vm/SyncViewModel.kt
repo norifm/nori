@@ -279,11 +279,8 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         act { it.pairCancel() }
     }
 
-    /** What Reset pairing does, with this device's profiles named, for its confirmation; null while not paired. */
-    suspend fun resetNotice(): Pair<ResetNotice, List<String>>? {
-        val servers = nori.settings.value.servers
-        return sync.call { it.resetNotice() }?.let { n -> n to n.signedIn.mapNotNull { id -> servers.firstOrNull { it.id == id }?.label } }
-    }
+    /** What Reset pairing does, for its confirmation; null while not paired. */
+    suspend fun resetNotice(): ResetNotice? = sync.call { it.resetNotice() }
 
     suspend fun removeDevice(id: String): Boolean = sync.call { it.removeDevice(id) }
 

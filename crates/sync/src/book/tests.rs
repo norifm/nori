@@ -418,13 +418,6 @@ fn a_jam_guest_s_profile_never_syncs() {
 }
 
 #[test]
-fn the_sign_ins_the_group_holds_are_listed() {
-    let mut a = Device::new("a", vec![named("Home", "https://home.example"), youtube("yt"), SavedServer { password: String::new(), ..named("Open", "https://open.example") }]);
-    a.say();
-    assert_eq!(a.book.signed_in_elsewhere(), ["id-Home"]);
-}
-
-#[test]
 fn a_group_names_its_members_by_each_device_s_own_ids() {
     let group = SavedServer { id: "id-Both".into(), name: "Both".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["id-Home".into()], ..SavedServer::default() };
     // The group is listed before its member, and b hears it before the member too.

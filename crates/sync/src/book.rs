@@ -609,10 +609,6 @@ impl Book {
         (check, Changes { profiles: vec![r.shared.clone()], removed: Vec::new() })
     }
 
-    /// This device's profiles whose sign-in the group's devices hold.
-    pub(crate) fn signed_in_elsewhere(&self) -> Vec<String> {
-        self.records.iter().filter(|r| !r.off && ["password", "apiKey"].iter().any(|k| r.shared.profile.get(*k).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()))).map(|r| r.local.clone()).collect()
-    }
 }
 
 #[cfg(test)]
