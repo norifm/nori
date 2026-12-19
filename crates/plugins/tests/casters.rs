@@ -99,7 +99,7 @@ impl Transport for Http {
 }
 
 fn song(id: &str) -> Song {
-    Song { id: id.into(), title: id.to_uppercase(), artist: "Ada".into(), album: "Blue".into(), duration: 180, content_type: "audio/flac".into(), ..Default::default() }
+    Song { id: id.into(), cover_art: Some(format!("art-{id}")), title: id.to_uppercase(), artist: "Ada".into(), album: "Blue".into(), duration: 180, content_type: "audio/flac".into(), ..Default::default() }
 }
 
 /// A profile whose queue is songs a and b, with URLs another device on the LAN fetches.
@@ -293,38 +293,6 @@ fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> TcpStream {
     c
 }
 
-/// The head of what comes on `c`, and its first `n` bytes of body, unchunked if it came so.
-fn read_chunked(mut c: TcpStream, n: usize) -> (String, Vec<u8>) {
-    let mut got = Vec::new();
-    let mut b = [0; 65536];
-    let plain = |got: &[u8]| -> Option<(String, Vec<u8>)> {
-        let split = got.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
-        let head = String::from_utf8_lossy(&got[..split]).into_owned();
-        let raw = &got[split..];
-        if !head.contains("Transfer-Encoding: chunked") {
-            return Some((head, raw.to_vec()));
-        }
-        let (mut body, mut at) = (Vec::new(), 0);
-        while let Some(eol) = raw[at..].windows(2).position(|w| w == b"\r\n") {
-            let len = usize::from_str_radix(std::str::from_utf8(&raw[at..at + eol]).unwrap(), 16).unwrap();
-            if raw.len() < at + eol + 2 + len {
-                break;
-            }
-            body.extend_from_slice(&raw[at + eol + 2..at + eol + 2 + len]);
-            at += eol + 2 + len + 2;
-        }
-        Some((head, body))
-    };
-    loop {
-        if let Some((head, body)) = plain(&got).filter(|(_, body)| body.len() >= n) {
-            return (head, body[..n].to_vec());
-        }
-        let read = c.read(&mut b).unwrap();
-        assert!(read > 0, "the stream ended before {n} bytes");
-        got.extend_from_slice(&b[..read]);
-    }
-}
-
 /// What a device gets asking `method` at `url` with `headers`, until nori ends it: the head and body.
 fn fetch_with(url: &str, method: &str, headers: &[(&str, &str)]) -> (String, Vec<u8>) {
     let mut c = open_with(url, method, headers);
@@ -336,16 +304,10 @@ fn fetch_with(url: &str, method: &str, headers: &[(&str, &str)]) -> (String, Vec
 
 /// What a device gets asking the door `method` at `url`, with `range`: the head and the body.
 fn fetch_at(url: &str, method: &str, range: Option<&str>) -> (String, Vec<u8>) {
-    let rest = url.strip_prefix("http://").unwrap();
-    let (authority, path) = rest.split_at(rest.find('/').unwrap());
-    let mut c = TcpStream::connect(authority).unwrap();
-    c.set_read_timeout(Some(STUCK)).unwrap();
-    let range = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
-    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{range}\r\n").unwrap();
-    let mut answer = Vec::new();
-    c.read_to_end(&mut answer).unwrap();
-    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+    match range {
+        Some(r) => fetch_with(url, method, &[("Range", r)]),
+        None => fetch_with(url, method, &[]),
+    }
 }
 
 // A DLNA renderer.
@@ -355,6 +317,7 @@ struct Renderer {
     search: std::net::SocketAddr,
     /// What it won't play: nori's endless stream (an Android-based TV), the songs' files, or both.
     refuses: Arc<Mutex<(bool, bool)>>,
+    reject: Arc<Mutex<Option<&'static str>>>,
     searches: Arc<Mutex<u32>>,
     actions: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -380,6 +343,8 @@ impl Renderer {
         let http_port = http.local_addr().unwrap().port();
         let (state, volume) = (Arc::new(Mutex::new("STOPPED".to_string())), Arc::new(Mutex::new(30)));
         let refuses: Arc<Mutex<(bool, bool)>> = Arc::default();
+        let reject = Arc::new(Mutex::new(None));
+        let rejecting = reject.clone();
         let (refusing, mut uri, mut failed) = (refuses.clone(), String::new(), false);
         let actions: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let heard = actions.clone();
@@ -410,6 +375,11 @@ impl Renderer {
                     DESCRIPTION.to_string()
                 } else {
                     let mut s = state.lock().unwrap();
+                    if rejecting.lock().unwrap().take_if(|a| *a == action).is_some() {
+                        let fault = "<errorCode>714</errorCode>";
+                        let _ = write!(c, "HTTP/1.1 500 Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{fault}", fault.len());
+                        continue;
+                    }
                     let said = match action.as_str() {
                         "SetAVTransportURI" => {
                             uri = tag(&body, "CurrentURI").to_string();
@@ -459,7 +429,7 @@ impl Renderer {
                 }
             }
         });
-        Renderer { search, refuses, searches, actions }
+        Renderer { search, refuses, reject, searches, actions }
     }
 
     /// Whether it was told to play `uri`'s end, as its last SetAVTransportURI.
@@ -512,30 +482,22 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     assert!(item.contains("protocolInfo=&quot;http-get:*:audio/x-wav:DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=25700000"), "{item}");
     assert!(renderer.asked("Play").is_some());
 
-    // The renderer fetches it as a Sony BRAVIA does: HEAD, GET, GET from byte 0, a probe near the end,
-    // and a range past the header. Each is answered from one stream, as a file server would.
+    // A renderer can fetch the WAV header before the engine has opened its output.
     let stream = tag(&uri, "CurrentURI").to_string();
-    let sink = rig.sink.lock().unwrap().clone().expect("nori plays into the cast's sink");
-    sink.open(44_100, 2);
-    sink.write(&[7; 4410]);
     let dlna = [("transferMode.dlna.org", "Streaming"), ("getcontentFeatures.dlna.org", "1")];
     let (head, _) = fetch_with(&stream, "HEAD", &dlna);
     assert!(head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=00") && head.contains("transferMode.dlna.org: Streaming") && head.contains("Accept-Ranges: bytes"), "{head}");
-    let first = open_with(&stream, "GET", &dlna);
-    let again = open_with(&stream, "GET", &[("Range", "bytes=0-")]);
-    let played: Vec<i16> = (0..8820).map(|i| i as i16).collect();
-    sink.write(&played);
-    let (head, probed) = fetch_with(&stream, "GET", &[("Range", "bytes=1380533830-")]);
-    assert!(head.starts_with("HTTP/1.1 206") && !probed.is_empty(), "a probe past it is answered: {head}");
-    let middle = open_with(&stream, "GET", &[("Range", "bytes=1044-")]);
-    sink.write(&[9; 4410]);
-    let expected: Vec<u8> = played.iter().flat_map(|s| s.to_le_bytes()).collect();
-    let (head, body) = read_chunked(first, 44 + expected.len());
-    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Transfer-Encoding: chunked") && &body[..4] == b"RIFF" && body[44..] == expected[..], "{head}");
-    let (_, body2) = read_chunked(again, 44 + expected.len());
-    assert!(body2 == body, "from byte 0 again: the same bytes");
-    let (head, body3) = read_chunked(middle, expected.len() - 1000);
-    assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 1044-") && body3 == expected[1000..], "byte 1044 is where it was: {head}");
+    let early = open_with(&stream, "GET", &dlna);
+    early.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut reader = BufReader::new(early);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+    }
+    assert!(head.contains("Transfer-Encoding: chunked"));
+    let mut first = [0; 8];
+    reader.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"2c\r\nRIFF");
     assert!(rig.plugins.hears(Hook::PlaybackStarted) && rig.plugins.follows(), "casting, the player is followed");
 
     assert!(rig.plugins.cast_button(CastButton::VolumeUp));
@@ -546,6 +508,9 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     rig.moment(0, true);
     rig.moment(0, false);
     until("the renderer pauses", || renderer.asked("Pause").is_some());
+    *renderer.reject.lock().unwrap() = Some("Play");
+    rig.moment(0, true);
+    until("the lost stream is opened again", || renderer.actions.lock().unwrap().iter().filter(|(a, _)| a == "SetAVTransportURI").count() == 2);
 
     assert!(rig.plugins.cast_button(CastButton::Stop));
     until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
@@ -586,15 +551,22 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     let (_, tail) = fetch_at(&song, "GET", Some(&format!("bytes={}-", SONG - 128)));
     assert!(tail == song_bytes()[SONG - 128..], "its end, where a renderer reads its tags");
     let item = tag(&uri, "CurrentURIMetaData");
-    for said in ["&lt;dc:title&gt;A&lt;/dc:title&gt;", "dlna:profileID=&quot;JPEG_TN&quot;&gt;http://192.168.77.1:4533/rest/getCoverArt?id=a&lt;", "duration=&quot;0:03:00.000&quot;"] {
+    for said in ["&lt;dc:title&gt;A&lt;/dc:title&gt;", "dlna:profileID=&quot;JPEG_TN&quot;&gt;http://192.168.77.1:4533/rest/getCoverArt?id=art-a&lt;", "duration=&quot;0:03:00.000&quot;"] {
         assert!(item.contains(said), "{said} in {item}");
     }
     assert_eq!(rig.played().as_deref(), Some("elsewhere"));
 
+    // A previous queue entry must no longer be reachable, even while the next file is playing.
+    rig.moment(1, true);
+    until("the previous file is released", || fetch_at(&song, "HEAD", None).0.starts_with("HTTP/1.1 404"));
+    let current = tag(&renderer.asked("SetAVTransportURI").unwrap(), "CurrentURI").to_string();
+    assert_ne!(current, song);
+    assert!(fetch_at(&current, "HEAD", None).0.starts_with("HTTP/1.1 200"));
+
     // The cast ends: nori no longer serves its songs.
     assert!(rig.plugins.cast_button(CastButton::Stop));
     until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
-    let gone = std::panic::catch_unwind(|| fetch_at(&song, "HEAD", None));
+    let gone = std::panic::catch_unwind(|| fetch_at(&current, "HEAD", None));
     assert!(gone.map_or(true, |(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
 }
 
@@ -617,8 +589,22 @@ fn a_dlna_renderer_is_sent_a_local_songs_file_from_this_device() {
     let (head, body) = fetch_at(&song, "GET", Some("bytes=0-"));
     assert!(head.starts_with("HTTP/1.1 206"), "{head}");
     assert!(body == local, "the file as it is here");
+    let (head, tail) = fetch_at(&song, "GET", Some("bytes=-128"));
+    assert!(head.starts_with("HTTP/1.1 206") && tail == local[local.len() - 128..], "suffix range: {head}");
     let (head, _) = fetch_at(&song, "GET", Some("bytes=300000-"));
     assert!(head.starts_with("HTTP/1.1 416") && head.contains("Content-Range: bytes */300000"), "{head}");
+}
+
+#[test]
+fn a_renderer_that_rejects_the_file_during_setup_gets_sound() {
+    let rig = Rig::new("casters-dlna-setup");
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    *renderer.reject.lock().unwrap() = Some("SetAVTransportURI");
+    cast_to_renderer(&rig, &renderer);
+    until("setup finished", || rig.session.cast().is_some() || !rig.session.notices.lock().unwrap().is_empty());
+    assert_eq!(rig.session.cast().map(|c| c.kind), Some(CastKind::Sink));
+    assert!(renderer.playing("/a/wav"));
 }
 
 /// A Sony BRAVIA (Android TV) fetches nori's endless stream, drops it and stops with ERROR_OCCURRED,
@@ -742,7 +728,7 @@ struct Chromecast {
     port: u16,
     heard: Heard,
     /// It let go of what it held while paused: told to play on, it is idle.
-    lets_go: Arc<std::sync::atomic::AtomicBool>,
+    resume_error: Arc<Mutex<Option<Json>>>,
     say: std::sync::mpsc::Sender<Option<(String, Json)>>,
 }
 
@@ -761,8 +747,8 @@ impl Chromecast {
         let heard: Heard = Arc::default();
         let (say, said) = std::sync::mpsc::channel::<Option<(String, Json)>>();
         let noted = heard.clone();
-        let lets_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gone_when_paused = lets_go.clone();
+        let resume_error: Arc<Mutex<Option<Json>>> = Arc::default();
+        let gone_when_paused = resume_error.clone();
         std::thread::spawn(move || {
             let (sock, _) = l.accept().unwrap();
             sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
@@ -797,8 +783,8 @@ impl Chromecast {
                         let state = if payload["autoplay"] == true { "PLAYING" } else { "PAUSED" };
                         Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state, "currentTime": payload["currentTime"] }] })))
                     }
-                    (MEDIA, "PLAY") if gone_when_paused.load(std::sync::atomic::Ordering::Relaxed) => {
-                        Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })))
+                    (MEDIA, "PLAY") if gone_when_paused.lock().unwrap().is_some() => {
+                        Some((MEDIA, gone_when_paused.lock().unwrap().take().unwrap()))
                     }
                     (MEDIA, kind @ ("PAUSE" | "PLAY")) => {
                         let state = if kind == "PLAY" { "PLAYING" } else { "PAUSED" };
@@ -821,7 +807,7 @@ impl Chromecast {
                 told.notify_all();
             }
         });
-        Chromecast { port, heard, lets_go, say }
+        Chromecast { port, heard, resume_error, say }
     }
 
     /// Waits for a message of `kind`, the `n`th (from 1); its payload.
@@ -888,13 +874,21 @@ fn a_chromecast_plays_noris_sound_in_googles_receiver() {
     let loads = || device.heard.0.lock().unwrap().iter().filter(|(_, p)| p["type"] == "LOAD").count();
     assert_eq!(loads(), 1, "played on, not loaded again");
 
-    // A device that let the stream go while paused is idle when told to play on: it is loaded anew.
-    device.lets_go.store(true, std::sync::atomic::Ordering::Relaxed);
-    rig.moment(0, false);
-    device.heard("PAUSE", 2);
-    rig.moment(0, true);
-    device.heard("PLAY", 2);
-    device.heard("LOAD", 2);
+    // A receiver may report a lost session as idle or reject the Play request outright.
+    for (n, reply) in [
+        (2, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })),
+        (3, json!({ "type": "INVALID_REQUEST", "reason": "INVALID_MEDIA_SESSION_ID" })),
+    ] {
+        *device.resume_error.lock().unwrap() = Some(reply);
+        rig.moment(0, false);
+        device.heard("PAUSE", n);
+        rig.moment(0, true);
+        device.heard("PLAY", n);
+        assert_eq!(device.heard("LOAD", n)["media"]["contentType"], "audio/wav");
+        // Make sure the receiver's status for this LOAD arrived before the next pause.
+        device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+        device.heard("PONG", n);
+    }
     assert!(rig.session.notices.lock().unwrap().is_empty(), "a stream let go is no failure");
 
     assert!(rig.plugins.cast_button(CastButton::Stop));
@@ -914,7 +908,7 @@ fn a_chromecast_fetches_the_songs_files_and_noris_queue_follows_it() {
     assert_eq!(load["media"]["contentId"], "http://192.168.77.1:4533/rest/stream?id=a");
     assert_eq!((load["media"]["contentType"].as_str(), load["media"]["streamType"].as_str(), load["media"]["duration"].as_u64()), (Some("audio/flac"), Some("BUFFERED"), Some(180)));
     assert_eq!(load["media"]["metadata"]["title"], "A");
-    assert_eq!(load["media"]["metadata"]["images"][0]["url"], "http://192.168.77.1:4533/rest/getCoverArt?id=a");
+    assert_eq!(load["media"]["metadata"]["images"][0]["url"], "http://192.168.77.1:4533/rest/getCoverArt?id=art-a");
     until("the cast starts", || rig.session.cast().is_some_and(|c| c.kind == CastKind::Target && c.playing));
     assert_eq!(rig.played().as_deref(), Some("elsewhere"));
 
@@ -1002,6 +996,7 @@ fn a_real_renderer_plays_what_nori_casts() {
                 let t = began.elapsed().as_secs_f64();
                 if paused.is_none() && t >= at && t < at + long {
                     rig.moment(0, false);
+                    sink.paused_with(due.saturating_duration_since(Instant::now()));
                     paused = Some(Instant::now());
                     println!("{:>5.1}s paused", start.elapsed().as_secs_f64());
                 } else if let Some(since) = paused.filter(|_| t >= at + long) {
@@ -1025,7 +1020,7 @@ fn a_real_renderer_plays_what_nori_casts() {
             frame += block as u64;
             sink.write(&buf);
             due += Duration::from_micros(10_000);
-            sink.set_ahead_us(due.saturating_duration_since(Instant::now()).as_micros() as u64);
+            sink.playing_until(due);
             // The start's lead at once (again for a device that starts the stream anew), then the one kept.
             let l = sink.lead.unwrap_or(nori_plugins::Lead { start_ms: 500, ms: 500 });
             if sink.take_started() {

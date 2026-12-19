@@ -93,6 +93,8 @@ enum Feed {
 /// The song the device plays, casting files.
 #[derive(Default)]
 struct Track {
+    /// Keeps the local file URL live while this track plays.
+    _file: crate::lan::SongUrl,
     /// Its index in nori's queue.
     index: u32,
     /// 0 when unknown.
@@ -316,7 +318,7 @@ impl Chromecast {
     /// to send turns the cast to nori's sound.
     fn load_file(&mut self, cx: &mut Cx, index: u32, from_ms: u64) {
         let Some(song) = cx.queued(index) else { return };
-        let url = match cx.song_url(&song, true) {
+        let file = match cx.song_url(&song, true) {
             Ok(url) => url,
             Err(e) => {
                 cx.info(&format!("{}: no file to send ({e}), nori's sound instead", song.id));
@@ -324,7 +326,8 @@ impl Chromecast {
             }
         };
         let Some(casting) = &mut self.casting else { return };
-        let cover = cx.cover_url(&song.id, COVER_PX);
+        let url = &file.url;
+        let cover = cx.cover_url(&song, COVER_PX);
         let mut metadata = json!({ "metadataType": 3, "title": song.title, "artist": song.artist, "albumName": song.album });
         if let Some(cover) = cover {
             metadata["images"] = json!([{ "url": cover }]);
@@ -341,7 +344,9 @@ impl Chromecast {
         }
         let playing = cx.now().playing;
         casting.media(cx, json!({ "type": "LOAD", "media": media, "autoplay": playing, "currentTime": from_ms as f64 / 1000.0 }));
-        casting.track = Track { index, length_ms: song.duration as u64 * 1000, ended: false };
+        casting.resuming = false;
+        cx.stop_timer(RESUME_TIMER);
+        casting.track = Track { _file: file, index, length_ms: song.duration as u64 * 1000, ended: false };
         cx.stop_timer(END_TIMER);
         if casting.started.is_none() {
             casting.started = Some(CastKind::Target);
@@ -429,6 +434,11 @@ impl Chromecast {
         casting.heard_at = Instant::now();
         let payload: Json = serde_json::from_str(&m.payload).unwrap_or_default();
         let kind = payload["type"].as_str().unwrap_or_default();
+        // Ignore late errors as well as late status replies. Unsolicited changes carry id zero.
+        let answering = payload["requestId"].as_u64().unwrap_or(0);
+        if m.namespace == MEDIA && answering != 0 && answering < casting.asked {
+            return;
+        }
         match (m.namespace.as_str(), kind) {
             (HEARTBEAT, "PING") => {
                 let _ = casting.link.send(HEARTBEAT, &m.source, &json!({ "type": "PONG" }));
@@ -441,14 +451,10 @@ impl Chromecast {
             }
             (MEDIA, "MEDIA_STATUS") => {
                 if let Some(status) = payload["status"].as_array().and_then(|s| s.first()) {
-                    // A device answers a request with its id, and says a change of its own with 0.
-                    let answering = payload["requestId"].as_u64().unwrap_or(0);
-                    let stale = self.casting.as_ref().is_some_and(|c| answering != 0 && answering < c.asked);
-                    if !stale {
-                        self.media_status(cx, status);
-                    }
+                    self.media_status(cx, status);
                 }
             }
+            (MEDIA, "INVALID_REQUEST" | "INVALID_PLAYER_STATE") if casting.resuming => self.load_sound(cx),
             (MEDIA, "LOAD_FAILED" | "INVALID_REQUEST") => self.refused(cx, &payload),
             _ => {}
         }

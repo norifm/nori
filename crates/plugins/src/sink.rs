@@ -13,9 +13,9 @@
 
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use nori_time::{Duration, Instant};
 
 use crate::deep::Deep;
 use crate::door::Request;
@@ -185,6 +185,12 @@ struct Out {
     frames: u64,
 }
 
+/// The last frame becomes audible at this deadline, unless the renderer is paused.
+enum Playout {
+    Playing(Instant),
+    Paused(Duration),
+}
+
 pub struct Sink {
     /// The rate and channels the device takes; None: what nori plays (each song's own).
     pub rate: Option<u32>,
@@ -192,8 +198,9 @@ pub struct Sink {
     /// How far ahead of real time the engine's pump is to run. None: its own short lead.
     pub lead: Option<Lead>,
     latency_ms: AtomicU32,
-    /// How far ahead of real time the pump's last write was, µs.
-    ahead_us: AtomicU64,
+    playout: Mutex<Playout>,
+    /// A new listener may need another burst while the pump is parked.
+    pump: Mutex<Option<std::thread::Thread>>,
     /// A device started the stream anew since the pump last looked: it is sent [`Lead::start_ms`].
     started: AtomicBool,
     route: Route,
@@ -202,7 +209,7 @@ pub struct Sink {
 impl Sink {
     fn pumped(encoding: Encoding, rate: Option<u32>, channels: Option<u8>, to: To) -> Sink {
         let out = Out { to, format: None, header: Vec::new(), bytes: Vec::new(), chunk: Vec::new(), pending: Vec::new(), frames: 0 };
-        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), ahead_us: AtomicU64::new(0), started: AtomicBool::new(false), route: Route::Pumped { encoding, out: Mutex::new(out) } }
+        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Pumped { encoding, out: Mutex::new(out) } }
     }
 
     pub(crate) fn to_socket(encoding: Encoding, socket: TcpStream, rate: Option<u32>, channels: Option<u8>) -> Sink {
@@ -212,7 +219,7 @@ impl Sink {
 
     /// A deep sink over `deep`, at `rate` and `channels` if the plugin said them.
     pub fn deep(deep: Arc<Deep>, rate: Option<u32>, channels: Option<u8>) -> Sink {
-        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), ahead_us: AtomicU64::new(0), started: AtomicBool::new(false), route: Route::Deep(deep) }
+        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Deep(deep) }
     }
 
     pub(crate) fn served(encoding: Encoding) -> Sink {
@@ -252,19 +259,36 @@ impl Sink {
         self.latency_ms.store(ms, Ordering::Relaxed);
     }
 
-    /// How far ahead of real time the pump's last write was, µs: what the device holds unheard.
+    /// What is still unheard, including while the initial burst plays down without writes.
     pub fn ahead_us(&self) -> u64 {
-        self.ahead_us.load(Ordering::Relaxed)
+        let left = match *self.playout.lock().expect("not poisoned") {
+            Playout::Playing(due) => due.saturating_duration_since(Instant::now()),
+            Playout::Paused(held) => held,
+        };
+        left.as_micros() as u64
     }
 
-    /// The pump says how far ahead of real time its last write was.
-    pub fn set_ahead_us(&self, us: u64) {
-        self.ahead_us.store(us, Ordering::Relaxed);
+    pub fn playing_until(&self, due: Instant) {
+        *self.playout.lock().expect("not poisoned") = Playout::Playing(due);
+    }
+
+    pub fn paused_with(&self, held: Duration) {
+        *self.playout.lock().expect("not poisoned") = Playout::Paused(held);
+    }
+
+    pub fn set_pump(&self, pump: Option<std::thread::Thread>) {
+        *self.pump.lock().expect("not poisoned") = pump;
+    }
+
+    /// Built-in casters publish the URL before the renderer connects. Do not consume the
+    /// start of the queue during discovery, HEAD requests or setup.
+    pub fn waiting_for_listener(&self) -> bool {
+        self.out().is_some_and(|(_, o)| matches!(&o.to, To::Listeners { listeners, .. } if listeners.is_empty()))
     }
 
     /// Whether a device started the stream anew since the pump last asked.
     pub fn take_started(&self) -> bool {
-        self.started.swap(false, Ordering::Relaxed)
+        self.started.swap(false, Ordering::Acquire)
     }
 
     /// The music starts at `rate` and `channels`: the stream's header goes out (to the devices that
@@ -333,6 +357,11 @@ impl Sink {
     pub(crate) fn listen(&self, mut conn: TcpStream, request: &Request) {
         let _ = conn.set_write_timeout(Some(WRITE_WAIT));
         let head_only = request.method.eq_ignore_ascii_case("HEAD");
+        if !head_only && !request.method.eq_ignore_ascii_case("GET") {
+            let mut response = crate::door::Response::status(405);
+            response.headers.push(("Allow".into(), "GET, HEAD".into()));
+            return crate::door::respond(&conn, &response);
+        }
         let chunked = request.http11 && !head_only;
         let asked = request.header("range").and_then(crate::door::byte_range).map_or(0, |(from, _)| from);
         let Some((encoding, mut o)) = self.out() else { return };
@@ -345,7 +374,10 @@ impl Sink {
         // What it is sent: from where in the stream (`from`, in `kept.sent`), after which part of the
         // header; or, probing past what was sent, the latest audio only.
         let mut probe = false;
-        let (header_from, from) = if asked == 0 {
+        let mut start = false;
+        let (header_from, from) = if head_only {
+            (Some(0), kept.sent)
+        } else if asked == 0 {
             // What nori plays now: the pump wrote ahead of it, a burst for a device that buffers that
             // much before it plays. A FLAC stream is cut only between the frames written.
             let ahead = match encoding {
@@ -355,7 +387,7 @@ impl Sink {
             let now = kept.sent.saturating_sub(ahead).max(kept.oldest());
             if !(kept.asked && now.saturating_sub(kept.began) <= REASKED_S * per_s) {
                 kept.began = now;
-                self.started.store(true, Ordering::Relaxed);
+                start = true;
             }
             kept.asked = true;
             (Some(0), kept.began)
@@ -433,6 +465,12 @@ impl Sink {
             kept.copy(at, &mut caught);
             if caught.len() as u64 <= CATCH_UP_LOCKED {
                 if send(&mut conn, chunked, &caught, &mut scratch) {
+                    if start || listeners.is_empty() {
+                        self.started.store(true, Ordering::Release);
+                        if let Some(pump) = self.pump.lock().expect("not poisoned").as_ref() {
+                            pump.unpark();
+                        }
+                    }
                     listeners.push(Listener { conn, chunked });
                 }
                 return;
@@ -710,8 +748,11 @@ mod tests {
         assert!(head.contains("transferMode.dlna.org: Streaming") && head.contains(&format!("contentFeatures.dlna.org: {DLNA_FEATURES}")), "{head}");
         assert!(!head.contains("Transfer-Encoding") && body.is_empty(), "{head}");
 
+        assert!(sink.waiting_for_listener() && !sink.take_started(), "HEAD must not start the pump");
+
         // The first GET hears the stream from now (not what was played before anyone asked), chunked.
         let first = ask(&sink, &format!("GET /a/wav HTTP/1.1\r\n{dlna}"));
+        assert!(!sink.waiting_for_listener() && sink.take_started());
         let a = samples(4096, 44_100);
         sink.write(&a);
         // From byte 0 again, moments later: the same stream, from the same start.
@@ -781,7 +822,7 @@ mod tests {
         // 5 s ahead of what nori plays: the stream as heard now starts there.
         let lead = samples(5 * second, second);
         sink.write(&lead);
-        sink.set_ahead_us(5_000_000);
+        sink.paused_with(Duration::from_secs(5));
         let first = ask_reading(&sink, "GET /a/wav HTTP/1.1");
         assert!(sink.take_started(), "the device starts the stream: the pump sends the start's lead");
         let a = samples(second / 10, 6 * second);

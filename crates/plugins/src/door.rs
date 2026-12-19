@@ -162,6 +162,7 @@ fn reason(status: u16) -> &'static str {
         206 => "Partial Content",
         400 => "Bad Request",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         416 => "Range Not Satisfiable",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
@@ -170,7 +171,7 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// Writes `r` and closes the connection.
-pub(crate) fn respond(mut conn: TcpStream, r: &Response) {
+pub(crate) fn respond(mut conn: &TcpStream, r: &Response) {
     let mut head = format!("HTTP/1.1 {} {}\r\n", r.status, reason(r.status));
     for (k, v) in r.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("connection")) {
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -183,8 +184,8 @@ pub(crate) fn respond(mut conn: TcpStream, r: &Response) {
 /// Forwards `request` to `url` (plain HTTP) and pipes its answer back as it comes: a song a device
 /// fetches through the door, with its range.
 pub(crate) fn forward(url: &str, request: &Request, mut conn: TcpStream) {
-    let Some((host, port, path)) = http_parts(url) else { return respond(conn, &Response::status(502)) };
-    let Ok(mut upstream) = TcpStream::connect((host.as_str(), port)) else { return respond(conn, &Response::status(502)) };
+    let Some((host, port, path)) = http_parts(url) else { return respond(&conn, &Response::status(502)) };
+    let Ok(mut upstream) = TcpStream::connect((host.as_str(), port)) else { return respond(&conn, &Response::status(502)) };
     let method = if request.method == "HEAD" { "HEAD" } else { "GET" };
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n");
     if let Some(range) = request.header("range") {
@@ -192,7 +193,7 @@ pub(crate) fn forward(url: &str, request: &Request, mut conn: TcpStream) {
     }
     head.push_str("\r\n");
     if upstream.write_all(head.as_bytes()).is_err() {
-        return respond(conn, &Response::status(502));
+        return respond(&conn, &Response::status(502));
     }
     let _ = std::io::copy(&mut upstream, &mut conn);
     let _ = conn.shutdown(Shutdown::Both);
@@ -227,18 +228,21 @@ pub(crate) fn byte_range(header: &str) -> Option<(u64, Option<u64>)> {
         "" => None,
         to => Some(to.parse().ok()?),
     };
-    Some((from, to.filter(|&t| t >= from)))
+    to.is_none_or(|t| t >= from).then_some((from, to))
 }
 
 /// Serves a song to a device as a file server does (HEAD, a range, the whole), fetching it from its
 /// server in pieces through `fetch`. DLNA renderers ask HEAD before they fetch, and a Subsonic API
 /// refuses it (Navidrome: 405), so a renderer given the server's URL plays nothing; some won't follow
 /// a redirect either. A server that ignores ranges sends the whole song at once, and it is cut here.
-pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: TcpStream) {
+pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
     let head_only = request.method.eq_ignore_ascii_case("HEAD");
-    let asked = request.header("range").and_then(byte_range);
-    let (from, to) = asked.unwrap_or((0, None));
-    let first_end = if head_only { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(FIRST_PIECE - 1)) };
+    let range = request.header("range");
+    // A suffix request needs the file size first. Use the same one-byte probe as HEAD.
+    let suffix = range.and_then(|r| r.trim().strip_prefix("bytes=-")?.parse::<u64>().ok());
+    let asked = range.and_then(byte_range);
+    let (mut from, to) = asked.unwrap_or((0, None));
+    let first_end = if head_only || suffix.is_some() { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(FIRST_PIECE - 1)) };
     let first = match fetch(&format!("bytes={from}-{first_end}")) {
         Ok(f) => f,
         Err(_) => return respond(conn, &Response::status(502)),
@@ -255,15 +259,19 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: TcpStream) {
         416 => (length.unwrap_or(0), Vec::new(), 0),
         status => return respond(conn, &Response::status(status)),
     };
-    if from >= total && total > 0 || total == 0 && asked.is_some() {
+    if let Some(n) = suffix {
+        from = total.saturating_sub(n);
+    }
+    let partial = asked.is_some() || suffix.is_some();
+    if from >= total && (total > 0 || partial) {
         let r = Response { status: 416, headers: vec![("Content-Range".into(), format!("bytes */{total}"))], body: Vec::new() };
         return respond(conn, &r);
     }
     let end = to.map_or(total.saturating_sub(1), |t| t.min(total.saturating_sub(1)));
     let kind = first.headers.iter().find(|(k, _)| k == "content-type").map_or("application/octet-stream", |(_, v)| v.as_str()).to_string();
-    let (status, range) = match asked {
-        Some(_) => (206, format!("Content-Range: bytes {from}-{end}/{total}\r\n")),
-        None => (200, String::new()),
+    let (status, range) = match partial {
+        true => (206, format!("Content-Range: bytes {from}-{end}/{total}\r\n")),
+        false => (200, String::new()),
     };
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
@@ -279,10 +287,10 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: TcpStream) {
     let mut next = from;
     while next <= end {
         // The part of the piece held that the device still needs.
-        let skip = (next - at) as usize;
+        let skip = usize::try_from(next - at).unwrap_or(usize::MAX);
         let take = (piece.len().saturating_sub(skip) as u64).min(end - next + 1) as usize;
         if take == 0 {
-            let piece_end = end.min(next + PIECE - 1);
+            let piece_end = end.min(next.saturating_add(PIECE - 1));
             match fetch(&format!("bytes={next}-{piece_end}")) {
                 Ok(f) if f.status == 206 && !f.body.is_empty() => (piece, at) = (f.body, next),
                 _ => break,
@@ -355,7 +363,7 @@ mod tests {
         let request = Request { method: method.into(), path: "/f/0".into(), query: None, headers, body: Vec::new(), http11: true };
         let fetch = fetch.clone();
         // Served as the door serves it, on a thread of its own: a song outgrows the socket's buffer.
-        let serving = std::thread::spawn(move || relay(&fetch, &request, conn));
+        let serving = std::thread::spawn(move || relay(&fetch, &request, &conn));
         let mut answer = Vec::new();
         device.read_to_end(&mut answer).unwrap();
         serving.join().unwrap();
@@ -451,7 +459,7 @@ mod tests {
                 counting.fetch_add(1, Ordering::AcqRel);
                 panic!("a bug in the answer");
             }
-            respond(conn, &Response::status(200));
+            respond(&conn, &Response::status(200));
         }))
         .unwrap();
         for n in 1..=MAX_CONNECTIONS {
@@ -478,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_connection_that_cannot_be_given_its_deadline_is_closed() {
-        let door = Door::open(Duration::ZERO, Box::new(|_, conn| respond(conn, &Response::status(200)))).unwrap();
+        let door = Door::open(Duration::ZERO, Box::new(|_, conn| respond(&conn, &Response::status(200)))).unwrap();
         let mut conn = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
         conn.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         assert_eq!(conn.read(&mut [0; 1]).ok(), Some(0), "it waits for a request with no end");

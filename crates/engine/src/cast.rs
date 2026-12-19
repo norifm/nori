@@ -7,7 +7,7 @@
 //! lead it keeps, so a change is heard that much later and no more. A deep sink takes it in bursts
 //! instead ([`deep`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -48,6 +48,8 @@ struct Shared {
     playing: AtomicBool,
     closed: AtomicBool,
     gone: AtomicBool,
+    /// Silence sent after the last music to keep a short stream playable.
+    padding_us: AtomicU64,
 }
 
 pub struct CastOutput {
@@ -69,15 +71,26 @@ fn pump(mut feed: Feed, sink: Arc<Sink>, shared: Arc<Shared>) {
     let ms = |ms: u32| LEAD.max(Duration::from_millis(ms as u64));
     let (start, kept) = sink.lead.map_or((LEAD, LEAD), |l| (ms(l.start_ms).max(ms(l.ms)), ms(l.ms)));
     // What the pump runs ahead by now: the start's, until it is sent.
-    let mut lead = start;
-    let mut due = Instant::now();
+    if sink.lead.is_some() {
+        sink.set_pump(Some(std::thread::current()));
+        // Start the clock only when there is a receiver to hear the first frame.
+        while !shared.closed.load(Ordering::Acquire) && sink.waiting_for_listener() {
+            std::thread::park();
+        }
+    }
+    let ahead = Duration::from_micros(sink.ahead_us());
+    let mut lead = if ahead.is_zero() { start } else { kept };
+    let mut due = Instant::now() + ahead;
+    let mut padding = Duration::ZERO;
     while !shared.closed.load(Ordering::Acquire) {
         if !shared.playing.load(Ordering::Acquire) {
             // A device with a lead is paused holding what it was sent (or, reopening the stream, is sent
             // it again): resumed, the pump carries on as far ahead. Otherwise it played that out.
             let held = if sink.lead.is_some() { due.saturating_duration_since(Instant::now()) } else { Duration::ZERO };
+            sink.paused_with(held);
             std::thread::park();
             due = Instant::now() + held;
+            sink.playing_until(due);
             continue;
         }
         if sink.take_started() {
@@ -90,22 +103,34 @@ fn pump(mut feed: Feed, sink: Arc<Sink>, shared: Arc<Shared>) {
                 lead = kept;
                 continue;
             }
-            std::thread::sleep(due - now - lead);
+            // Pause, close and a new listener all interrupt the drain. Recheck state before pulling.
+            std::thread::park_timeout(due - now - lead);
+            continue;
         } else if due > now + LEAD && feed.available() < PERIOD && !feed.ending() {
             // Filling the device's lead: only music, never an underrun's silence it would hold. The
             // pull that crossed the ring's low mark woke the engine.
-            std::thread::sleep(MADE_WAIT);
+            std::thread::park_timeout(MADE_WAIT);
             continue;
         }
         due += period;
         // An underrun is sent as the silence it is: the device's stream never stops.
-        feed.pull_i16(&mut block);
+        let music = feed.pull_i16(&mut block);
+        if sink.lead.is_some() {
+            if music > 0 {
+                padding = Duration::ZERO;
+            }
+            padding += Duration::from_secs_f64((PERIOD - music) as f64 / f.rate as f64);
+            sink.playing_until(due);
+            shared.padding_us.store(padding.as_micros() as u64, Ordering::Release);
+        }
         if !sink.write(&block) {
             shared.gone.store(true, Ordering::Release);
             feed.wake_engine();
-            return;
+            break;
         }
-        sink.set_ahead_us(due.saturating_duration_since(Instant::now()).as_micros() as u64);
+    }
+    if sink.lead.is_some() {
+        sink.set_pump(None);
     }
 }
 
@@ -126,6 +151,9 @@ impl AudioOutput for CastOutput {
 
     fn pause(&mut self) {
         self.shared.playing.store(false, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
     }
 
     fn resume(&mut self) {
@@ -141,7 +169,21 @@ impl AudioOutput for CastOutput {
             Some(_) => self.sink.ahead_us(),
             None => LEAD.as_micros() as u64,
         };
-        self.sink.latency_us() + sent
+        (self.sink.latency_us() + sent).saturating_sub(self.shared.padding_us.load(Ordering::Acquire))
+    }
+
+    // Audio already sent cannot be replaced by an equalizer change.
+    fn mixed_us(&self) -> u64 {
+        if self.sink.lead.is_some() { self.latency_us() } else { 0 }
+    }
+
+    // The engine pauses the renderer at queue end. Wait for the last music, excluding padding.
+    fn holding(&self) -> bool {
+        self.sink.lead.is_some() && self.latency_us() > 0
+    }
+
+    fn takes_formats(&self) -> bool {
+        self.sink.lead.is_some() && self.sink.rate.is_some() && self.sink.channels.is_some()
     }
 
     fn failed(&mut self) -> Option<String> {
@@ -181,6 +223,7 @@ mod tests {
         track.play();
         // In whole periods: the last part of one waits until it is due.
         let mut got = vec![0u8; 2 * 44_100 / PERIOD * PERIOD * 4];
+        device.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         device.read_exact(&mut got).unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(1), "2 s sent in {:?}", start.elapsed());
         assert!(got.chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) != 0), "music, no silence");
@@ -208,15 +251,41 @@ mod tests {
         let start = std::time::Instant::now();
         track.play();
         // The period that reaches 2 s ahead is the last.
-        let mut got = vec![0u8; (2 * 44_100usize).div_ceil(PERIOD) * PERIOD * 4];
+        let mut got = vec![0u8; 2 * 44_100 * 4];
+        device.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         device.read_exact(&mut got).unwrap();
-        assert!(start.elapsed() < std::time::Duration::from_millis(500), "the start at once: {:?}", start.elapsed());
-        device.set_read_timeout(Some(std::time::Duration::from_millis(1_000))).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500), "the start at once: {:?}", start.elapsed());
+        // The number of whole periods in the burst depends on how long the writes took.
+        device.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
         let mut more = [0u8; 4096];
-        assert!(device.read(&mut more).is_err(), "nothing while it plays the start down");
+        let mut extra = 0;
+        while let Ok(n) = device.read(&mut more) {
+            assert_ne!(n, 0, "stream ended during the drain");
+            extra += n;
+            assert!(extra < 44_100 * 4 / 2, "kept writing during the drain");
+        }
+        let draining = sink.ahead_us();
+        assert!((700_000..1_500_000).contains(&draining), "latency during the drain: {draining}");
         device.set_read_timeout(Some(std::time::Duration::from_millis(1_500))).unwrap();
-        assert!(device.read(&mut more).is_ok(), "then on, in real time");
+        device.read_exact(&mut more).expect("then on, in real time");
         let ahead = sink.ahead_us();
         assert!((400_000..800_000).contains(&ahead), "the lead kept: {ahead} µs ahead");
+    }
+
+    #[test]
+    fn closing_during_the_start_burst_does_not_wait_for_it_to_play_out() {
+        let (mut sink, mut device) = nori_plugins::testing::socket_sink();
+        sink.lead = Some(nori_plugins::Lead { start_ms: 3_000, ms: 500 });
+        let mut track = RingTrack::new(Box::new(CastOutput::new(Arc::new(sink))));
+        track.open(Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 });
+        track.write(&vec![0; 3 * 44_100 * 4], 3000.0);
+        track.ends(true);
+        track.play();
+        device.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        device.read_exact(&mut vec![0; 3 * 44_100 * 4]).unwrap();
+        assert!(!track.is_empty(), "the renderer still holds the end of the song");
+        let start = Instant::now();
+        drop(track);
+        assert!(start.elapsed() < Duration::from_secs(1), "close took {:?}", start.elapsed());
     }
 }

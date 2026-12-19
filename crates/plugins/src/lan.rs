@@ -157,9 +157,9 @@ struct Inner {
     serving: BTreeSet<String>,
     /// Song URLs the door proxies for plugins (`media`), by index: the plugin that asked, the URL.
     proxied: Vec<Option<(String, String)>>,
-    /// Songs the door relays for a cast (`/f/<index>`), fetched through nori's own HTTP: the caster that
-    /// asked, and the fetch. Let go when its cast ends.
-    relayed: Vec<Option<(String, crate::door::Fetch)>>,
+    /// Only the current file and a renderer's queued successor have live URLs.
+    relayed: BTreeMap<u64, Relay>,
+    next_relay: u64,
     /// The sink nori's music plays into: the engine plays into one.
     audio: Option<Audio>,
     cast: Option<Cast>,
@@ -183,7 +183,7 @@ enum AudioTo {
 
 impl Inner {
     fn door_wanted(&self) -> bool {
-        !self.serving.is_empty() || self.audio.as_ref().is_some_and(|a| a.to == AudioTo::Door) || self.proxied.iter().any(Option::is_some) || self.relayed.iter().any(Option::is_some)
+        !self.serving.is_empty() || self.audio.as_ref().is_some_and(|a| a.to == AudioTo::Door) || self.proxied.iter().any(Option::is_some) || !self.relayed.is_empty()
     }
 
     /// Plugin `id`'s sink, while the music plays into it.
@@ -227,6 +227,44 @@ pub(crate) struct Lan {
     waits: Mutex<PeerWaits>,
     /// Itself, for the door's handler.
     me: Weak<Lan>,
+}
+
+/// A paused receiver may stop reading indefinitely. Retiring the URL must wake blocked writers.
+struct Relay {
+    fetch: crate::door::Fetch,
+    readers: Vec<Weak<std::net::TcpStream>>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        for conn in self.readers.iter().filter_map(Weak::upgrade) {
+            let _ = conn.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SongUrl {
+    pub url: String,
+    relay: Option<(Weak<Lan>, u64)>,
+}
+
+impl SongUrl {
+    pub fn direct(url: String) -> Self {
+        Self { url, relay: None }
+    }
+}
+
+impl Drop for SongUrl {
+    fn drop(&mut self) {
+        if let Some((lan, at)) = self.relay.take() {
+            if let Some(lan) = lan.upgrade() {
+                let mut i = lan.inner();
+                i.relayed.remove(&at);
+                lan.keep_door(&mut i);
+            }
+        }
+    }
 }
 
 /// Held by a UDP socket that joined a group: the multicast lock is let go when the last goes.
@@ -370,14 +408,20 @@ impl Lan {
         Some(format!("{}/m/{at}", self.base()?))
     }
 
-    /// A song `fetch` brings, served at the door for caster `id`'s cast; its URL.
-    pub(crate) fn relay(&self, id: &str, fetch: crate::door::Fetch) -> Option<String> {
+    /// The track owns this URL. A failed load, replacement or stop releases its file.
+    pub(crate) fn relay(&self, fetch: crate::door::Fetch) -> Option<SongUrl> {
+        let ip = lan_ip()?;
         let mut i = self.inner();
-        i.relayed.push(Some((id.to_string(), fetch)));
-        let at = i.relayed.len() - 1;
+        let at = i.next_relay;
+        i.next_relay += 1;
+        i.relayed.insert(at, Relay { fetch, readers: Vec::new() });
         self.keep_door(&mut i);
-        drop(i);
-        Some(format!("{}/f/{at}", self.base()?))
+        let Some(door) = &i.door else {
+            i.relayed.remove(&at);
+            return None;
+        };
+        let addr = SocketAddr::new(ip, door.port());
+        Some(SongUrl { url: format!("http://{addr}/f/{at}"), relay: Some((self.me.clone(), at)) })
     }
 
     /// nori's picture at the door, `big` (512 px, for a screen that draws it large) or small (160 px,
@@ -571,15 +615,6 @@ impl Lan {
 
     pub(crate) fn end_cast(&self, id: &str) {
         let mut i = self.inner();
-        if i.relayed.iter().any(|r| r.as_ref().is_some_and(|(by, _)| by == id)) {
-            for r in i.relayed.iter_mut().filter(|r| r.as_ref().is_some_and(|(by, _)| by == id)) {
-                *r = None;
-            }
-            if i.relayed.iter().all(Option::is_none) {
-                i.relayed.clear();
-            }
-            self.keep_door(&mut i);
-        }
         if let Some(c) = i.cast.take_if(|c| c.plugin == id) {
             drop(i);
             nori_model::alog::info(&format!("plugin {id}: the cast to {} ends", c.device));
@@ -629,19 +664,26 @@ impl Lan {
                     nori_tasks::block_on(w.call(move |s, p| p.nori_plugin_hooks().call_served(s, &asked))).flatten()
                 });
                 match answer {
-                    Some(r) => respond(conn, &Response { status: r.status, headers: r.headers, body: r.body }),
-                    None => respond(conn, &Response::status(404)),
+                    Some(r) => respond(&conn, &Response { status: r.status, headers: r.headers, body: r.body }),
+                    None => respond(&conn, &Response::status(404)),
                 }
             }
             (Some("a"), Some(_), None) => match self.inner().audio.as_ref().filter(|a| a.to == AudioTo::Door).map(|a| a.sink.clone()) {
                 Some(sink) => sink.listen(conn, &request),
-                None => respond(conn, &Response::status(404)),
+                None => respond(&conn, &Response::status(404)),
             },
             (Some("f"), Some(at), None) => {
-                let fetch = at.parse::<usize>().ok().and_then(|at| self.inner().relayed.get(at).cloned().flatten()).map(|(_, f)| f);
+                let conn = Arc::new(conn);
+                let fetch = at.parse::<u64>().ok().and_then(|at| {
+                    let mut i = self.inner();
+                    let relay = i.relayed.get_mut(&at)?;
+                    relay.readers.retain(|r| r.strong_count() > 0);
+                    relay.readers.push(Arc::downgrade(&conn));
+                    Some(relay.fetch.clone())
+                });
                 match fetch {
-                    Some(fetch) => crate::door::relay(&fetch, &request, conn),
-                    None => respond(conn, &Response::status(404)),
+                    Some(fetch) => crate::door::relay(&fetch, &request, &conn),
+                    None => respond(&conn, &Response::status(404)),
                 }
             }
             (Some("i"), Some(name), None) => {
@@ -651,18 +693,18 @@ impl Lan {
                     _ => None,
                 };
                 match picture {
-                    Some(p) => respond(conn, &Response { status: 200, headers: vec![("Content-Type".into(), "image/jpeg".into())], body: p.to_vec() }),
-                    None => respond(conn, &Response::status(404)),
+                    Some(p) => respond(&conn, &Response { status: 200, headers: vec![("Content-Type".into(), "image/jpeg".into())], body: p.to_vec() }),
+                    None => respond(&conn, &Response::status(404)),
                 }
             }
             (Some("m"), Some(at), None) => {
                 let url = at.parse::<usize>().ok().and_then(|at| self.inner().proxied.get(at).cloned().flatten()).map(|(_, u)| u);
                 match url {
                     Some(url) => crate::door::forward(&url, &request, conn),
-                    None => respond(conn, &Response::status(404)),
+                    None => respond(&conn, &Response::status(404)),
                 }
             }
-            _ => respond(conn, &Response::status(404)),
+            _ => respond(&conn, &Response::status(404)),
         }
     }
 }
