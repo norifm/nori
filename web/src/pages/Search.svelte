@@ -14,7 +14,7 @@
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
-  import { come, go, settle } from "../ui/motion";
+  import { come, go, lift, rise, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
@@ -138,7 +138,7 @@
     {#if v.kinds.length}
       <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
-        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</small></button>{/each}
+        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small class="roll">{#key `${v[k].length}${v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}`}<span in:rise out:lift>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</span>{/key}</small></button>{/each}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}

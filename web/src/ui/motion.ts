@@ -47,6 +47,11 @@ export const come = (node: Element) => fade(node, { duration: still() ? 0 : moti
 /** `out:go` on the same element: it fades out, quicker than it came. */
 export const go = (node: Element) => fade(node, { duration: still() ? 0 : motion.fadeOutMs });
 
+/** `in:rise` / `out:lift` on a count that changed: the new one comes up from below as the old one rises
+ * and fades; with nori's Motion setting asking for less, it changes in place. */
+export const rise = (node: Element) => fly(node, { y: still() ? 0 : 6, duration: still() ? 0 : motion.moveMs, easing: moveEase });
+export const lift = (node: Element) => fly(node, { y: still() ? 0 : -6, duration: still() ? 0 : motion.fadeOutMs, easing: moveEase });
+
 /** `in:arrive={{ way }}` on a first-run page: a change of page, coming from the side moved toward (1
  * forward, -1 back). */
 export const arrive = (node: Element, { way }: { way: number }) => fly(node, { x: motion.pageShift * way, duration: still() ? 0 : motion.pageMs, easing: pageEase });

@@ -10495,7 +10495,11 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
             chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.into() });
         }
     }
-    ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
+    // In place, so a chip whose count changes rolls it (`RollingCount`) instead of being drawn anew.
+    match ui.get_search_chips().as_any().downcast_ref::<VecModel<CountedTab>>() {
+        Some(m) => put_rows(m, chips),
+        None => ui.set_search_chips(ModelRc::new(VecModel::from(chips))),
+    }
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     ui.set_search_library_only(v.library_only);
     let mut links = vec![0; nori_core::search::SEARCH_KINDS.len()];
