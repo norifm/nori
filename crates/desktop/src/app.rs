@@ -5664,6 +5664,9 @@ impl App {
             ui.set_recent_searches(ModelRc::new(VecModel::from(recent.into_iter().map(SharedString::from).collect::<Vec<_>>())));
         }
         let page = search_shown(&ui, v);
+        if let Some(t) = &self.top {
+            t.set_search_busy(ui.get_search_busy());
+        }
         self.search_songs = page.songs;
         self.search_found = page.found;
         self.search_layout = page.layout;
@@ -8824,6 +8827,7 @@ impl App {
             t.set_can_back(self.history.can_back(self.shows()));
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
+            t.set_search_busy(ui.get_search_busy());
         }
     }
 
