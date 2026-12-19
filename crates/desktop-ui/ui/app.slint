@@ -2993,12 +2993,12 @@ export struct CountedTab {
     count: string,
 }
 
-// The selected choice is underlined. Standalone actions keep their outline.
+// Underline the selected choice.
 component Chip inherits Rectangle {
     in property <string> count;
     in property <string> text;
     in property <bool> lit;
-    // Standalone actions and independent toggles keep their outline.
+    // Only independent toggles, links and pickers use a plate.
     in property <bool> edged;
     callback clicked;
     in property <bool> compact;
@@ -3066,17 +3066,13 @@ component LibraryTab inherits SectionTab {
 
 // List actions extend into the gutter so the first label lines up with the covers.
 component BarAction inherits Rectangle {
-    in property <bool> edged;
-    property <length> inset: root.edged ? 13px : 8px;
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
     border-radius: self.height / 2;
     background: Theme.wash(bt.has-hover, bt.pressed, transparent);
-    border-width: root.edged ? 1px : 0;
-    border-color: Theme.hairline;
     HorizontalLayout {
-        padding-left: root.inset;
+        padding-left: 8px;
         padding-right: self.padding-left;
         spacing: 6px;
         @children
@@ -3087,8 +3083,7 @@ component BarAction inherits Rectangle {
     }
 }
 
-component PlacePill inherits BarAction {
-    edged: true;
+component PlaceAction inherits BarAction {
     in property <string> label;
     in property <Glyph> icon;
     in property <bool> named;
@@ -3269,7 +3264,9 @@ component ListBar inherits HorizontalLayout {
         removed(field) => { root.meta-removed(field); }
     }
     if root.action != "": BarAction {
-        edged: true;
+        accessible-role: button;
+        accessible-label: root.action;
+        accessible-action-default => { self.clicked(); }
         clicked => { root.acted(); }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -8592,7 +8589,9 @@ component PluginHead inherits VerticalLayout {
         }
         // Each tool named beside its glyph: the desktop has the room.
         for t in root.top.tools: BarAction {
-            edged: true;
+            accessible-role: button;
+            accessible-label: t.label;
+            accessible-action-default => { self.clicked(); }
             y: (parent.height - self.height) / 2;
             clicked => { root.action(t.name); }
             Icon {
@@ -9283,7 +9282,6 @@ component EqualizerPage inherits Flickable {
             alignment: start;
             Chip {
                 text: L10n.t("Reset");
-                edged: true;
                 clicked => { root.tool("reset", 0); }
             }
         }
@@ -9297,7 +9295,6 @@ component EqualizerPage inherits Flickable {
             alignment: start;
             for pr[i] in root.presets: Chip {
                 text: pr;
-                edged: true;
                 clicked => { root.tool("preset", i); }
             }
         }
@@ -15480,13 +15477,13 @@ export component AppWindow inherits Window {
                     height: 34px;
                     spacing: 8px;
                     alignment: end;
-                    if root.library-tabs.downloads: PlacePill {
+                    if root.library-tabs.downloads: PlaceAction {
                         label: L10n.t("Downloads");
                         icon: Icons.download;
                         named: places.named;
                         clicked => { root.open-place(View.downloads); }
                     }
-                    if root.library-tabs.history: PlacePill {
+                    if root.library-tabs.history: PlaceAction {
                         label: L10n.t("History");
                         icon: Icons.clock-rotate-right;
                         named: places.named;

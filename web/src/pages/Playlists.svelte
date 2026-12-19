@@ -66,8 +66,8 @@
 
 <Page section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}
-    <button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
-    <button class="pill small quiet" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>
+    <button class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
+    <button class="chip list-action" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>
     <FindField bind:value={find} label={W.find} />
     <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   {/snippet}

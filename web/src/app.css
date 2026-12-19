@@ -441,6 +441,19 @@ button.group-row:active:enabled {
   gap: 6px;
   padding-inline: 8px;
   border: none;
+  color: var(--ink);
+}
+
+.list-action.filter:not(.on) {
+  color: var(--ink2);
+}
+
+.list-action:hover {
+  background: var(--hover);
+}
+
+.list-action:active {
+  background: var(--press);
 }
 
 .sort-chip.list-action {
@@ -449,6 +462,11 @@ button.group-row:active:enabled {
 }
 
 .list-action svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sort-chip svg {
   width: 14px;
   height: 14px;
 }
@@ -457,7 +475,7 @@ button.group-row:active:enabled {
   color: var(--accent);
 }
 
-/* A chip that does something once (a preset), not one of a choice: edged while not on too. */
+/* Keep a visible edge on independent toggles, links to decades and the band picker. */
 .chip.edged {
   border-color: var(--hair);
 }

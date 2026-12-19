@@ -183,7 +183,7 @@
     <input type="checkbox" class="switch" aria-label={W.pluginsEvery} title={W.pluginsEvery} data-plugins-every checked={!host.allOff} onchange={(e) => void host!.setAllOff(!e.currentTarget.checked)} />
   {/if}
   {#if !named}<a class="glyph" href={sub(GET)} aria-label={W.pluginsGet} title={W.pluginsGet} data-plugins-get><Icon name="plus" /></a>
-  {:else if host && host.installed.length > 0}<a class="chip edged" href={sub(GET)} data-plugins-get><Icon name="plus" />{W.pluginsGet}</a>{/if}
+  {:else if host && host.installed.length > 0}<a class="chip list-action" href={sub(GET)} data-plugins-get><Icon name="plus" />{W.pluginsGet}</a>{/if}
 {/snippet}
 
 {#snippet list()}
@@ -445,14 +445,6 @@
     gap: 8px;
     margin-top: 8px;
     margin-bottom: -14px;
-  }
-  .tools .chip {
-    gap: 6px;
-    color: var(--ink);
-  }
-  .tools .chip :global(.icon) {
-    width: 16px;
-    height: 16px;
   }
   .plugin {
     gap: 12px;

@@ -57,7 +57,7 @@
         <div class="head-end">
           {#if section && ui.wide && places.length}
             <div class="places">
-              {#each places as p (p)}<a class="chip edged place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
+              {#each places as p (p)}<a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
             </div>
           {/if}
           {@render head?.()}
@@ -195,19 +195,7 @@
     color: var(--ink);
   }
   .place {
-    gap: 6px;
-    color: var(--ink);
     font-size: 13px;
-  }
-  .place:hover {
-    background: var(--hover);
-  }
-  .place:active {
-    background: var(--press);
-  }
-  .place :global(.icon) {
-    width: 16px;
-    height: 16px;
   }
   @media (min-width: 720px) {
     .narrow {
