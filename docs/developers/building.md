@@ -433,6 +433,46 @@ Use an HTTP or HTTPS origin without a path for each URL. Without `NORI_SERVER_UR
 `/rest/ping?f=json` on its own origin. A JSON response with a `subsonic-response` key selects that
 origin, even if the request lacks credentials. If neither source supplies an address, the form asks for one.
 
+### Host sync and Jams on the web address
+
+Set `NORI_SYNC=true` to run the bundled relay on the web port. Give it a volume for encrypted
+copies and opt-out records. For a build from this checkout, run `web/build.sh`, then run
+
+```sh
+docker build -t nori-web web
+docker run --rm -p 127.0.0.1:8080:8080 -e NORI_SYNC=true \
+  -v nori-sync:/var/lib/nori-sync nori-web
+```
+
+Open `http://localhost:8080`. Under Your devices the sync server should match the page address.
+A fresh browser can pair here without a Navidrome proxy. Paired browsers and manually selected
+servers keep their settings. A device joining its first group inherits that group's server if it
+hasn't selected one.
+
+For friends outside your network, serve the site at the root of a reachable HTTPS domain and
+forward WebSocket upgrades for `/room/*`. Set `NORI_SYNC_PUBLIC_URL=https://music.example.com`
+if you also open it by a private address. Share the Jam link from the player. It opens
+`/jam` directly in a guest's browser without setup. Anyone with the full link can ask to join.
+A localhost link only works on the host computer.
+
+The relay carries encrypted messages. Listening along still needs a reachable audio source.
+When proxying Navidrome, open the player at the public address so the shared songs are reachable
+there too. With sync on, the proxy also passes the shared playlist, song and image routes without
+requiring the full Navidrome UI. Keep automatic sign-in off. The container rejects
+`NORI_DANGEROUS_AUTO_LOGIN` with sync because visitors could read those credentials.
+For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
+
+### Publish the public web player
+
+Build with `web/build.sh`, then run `npx wrangler deploy` in `web/cloudflare` with access to the
+norifm.com zone. The build hook stages the static client and the Android app associations.
+Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
+keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
+contains no key before the fragment and that an invite for another relay is rejected.
+
+Deploy the matching relay from the nori-sync checkout. A new web build is independent of the
+relay deployment. Both have to speak the same version of the protocol.
+
 ### Web setup on the first visit
 
 `web/src/ui/App.svelte` resumes the active profile first. The following options apply only when the

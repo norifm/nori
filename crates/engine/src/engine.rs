@@ -454,8 +454,12 @@ enum Command {
     NetworkBack,
     Focus(nori_player::focus::Focus),
     AskFocus(Box<dyn FocusRequest>),
+    OnWake(Option<Woken>),
     Stop,
 }
+
+/// Called at the end of each of the engine's wakes ([`Engine::on_wake`]).
+pub type Woken = Box<dyn Fn() + Send>;
 
 impl Command {
     /// Sent by [`Engine::press`]: the status shows it until the worker takes it.
@@ -715,6 +719,12 @@ impl Engine {
         self.send(Command::AskFocus(request));
     }
 
+    /// Calls `woken` at the end of each wake from now on, None no more: work that may ride on the wakes
+    /// the audio causes anyway (sync's keep-alive), on the engine's thread, so it must be cheap.
+    pub fn on_wake(&self, woken: Option<Woken>) {
+        self.send(Command::OnWake(woken));
+    }
+
     pub fn toggle(&self) {
         self.send(Command::Toggle);
     }
@@ -966,6 +976,8 @@ struct Told {
     waited: Option<(i64, bool)>,
     /// Music was heard playing at the last report, through any jump since.
     audible: bool,
+    /// Followers need the first output clock reading after the host jumps.
+    awaiting_audio: bool,
     placed: bool,
     seek_landed: bool,
     /// The jumps made by the last [`Event::Position`].
@@ -1032,7 +1044,7 @@ const PLACE_NEAR_MS: i64 = 100;
 const READY_US: i64 = 100_000;
 /// After a start, how far its place is from the leader's is looked at this much later, µs.
 const LOOK_AFTER_START_US: i64 = 500_000;
-/// A start this late (the thread woke late) still plays, its gap slipped away; later, it starts again, µs.
+/// Trim up to this much from a primed start when the thread wakes late. Beyond it, start again, µs.
 const START_LATE_US: i64 = 15_000;
 /// A start's fades, ms.
 const START_FADE_MS: i64 = 10;
@@ -1117,6 +1129,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     facts: OutputFacts,
     idle_release_ms: i64,
     watch: Option<crate::watch::Watcher>,
+    /// See [`Engine::on_wake`].
+    woken: Option<Woken>,
     playback: Playback,
     dip: Option<Dip>,
     parked: Option<Parked>,
@@ -1180,6 +1194,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             facts: OutputFacts::default(),
             idle_release_ms,
             watch,
+            woken: None,
             playback: Playback::Idle,
             dip: None,
             parked: None,
@@ -1241,6 +1256,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let took = self.now() - started;
         if took >= SLOW_TURN_MS {
             self.p.app.log(&format!("one turn of the engine took {took} ms"));
+        }
+        // Once per wake: a turn that goes on at once is part of the same wake.
+        if let (Some(woken), Some(w)) = (&self.woken, wake) {
+            if w != Some(0) {
+                woken();
+            }
         }
         wake
     }
@@ -1307,6 +1328,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.follow_lead(now);
         self.say_followed();
         self.follow_why();
+        self.restart_if_moved();
         self.restart_if_stalled(now);
         self.watch(now);
         self.follow_awake();
@@ -1765,6 +1787,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         [Some(r), next].into_iter().flatten().any(|i| self.loading_at(i).is_some_and(Loader::fetching))
     }
 
+    /// The song's source changed after some of its bytes came ([`crate::Loader::moved`]): it opens again
+    /// from scratch where the ear is, from the next way to it, its bytes and decoder new.
+    fn restart_if_moved(&mut self) {
+        let Some(i) = self.current() else { return };
+        if self.p.tracks.loading(&self.p.id_at(i)).is_some_and(|l| l.moved()) {
+            self.start_again("its source changed");
+        }
+    }
+
     /// While music should move, opens the song again from scratch ([`Worker::start_again`]) once the
     /// position stood still [`STALL_RESTART_MS`] with no bytes on their way.
     fn restart_if_stalled(&mut self, now: i64) {
@@ -1837,6 +1868,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         match c {
             Command::Focus(change) => return self.focus_changed(change, now),
             Command::AskFocus(request) => return self.ask_focus_of(request),
+            Command::OnWake(woken) => return self.woken = woken,
             Command::Play | Command::Toggle if (matches!(c, Command::Play) || self.toggles_to_play()) && !self.focus_play() => return,
             Command::Pause(_) | Command::Release => self.focus_paused(),
             Command::Toggle if !self.toggles_to_play() => self.focus_paused(),
@@ -2038,7 +2070,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.leave(now);
                 self.obey_away(Command::Elsewhere(playing, ms), now);
             }
-            Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) => {}
+            Command::Back | Command::Look | Command::Stop | Command::Focus(_) | Command::AskFocus(_) | Command::OnWake(_) => {}
         }
     }
 
@@ -2206,8 +2238,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 f.starting = None;
                 f.started();
                 f.look_at = Some(now_us + LOOK_AFTER_START_US);
-                self.go_on();
+                self.p.sink.track.trim_start(now_us - st.at_us);
                 self.ramp(Some(0.0), 1.0, START_FADE_MS);
+                self.go_on();
                 self.set_state(State::Playing);
                 return;
             }
@@ -2244,7 +2277,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let ms = if audible { self.p.position_us() as f64 / 1000.0 } else { s.position_ms as f64 };
             let length = s.index.map_or(0, |i| self.p.tracks.about(&self.p.id_at(i)).duration_ms);
             let left_ms = if length > 0 { length as f64 - ms } else { f64::INFINITY };
-            Here { playing, at: s.index.map(|i| (i, ms)), mixing: s.mixing, left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
+            Here { playing, at: s.index.map(|i| (i, ms)), mix: self.p.mix_entries(), left_ms, slipped: self.p.sink.track.slipped(), held_ms: self.p.sink.track.latency_us() as f64 / 1000.0 }
         };
         let step = f.step(now_us, here);
         if step != follow::Step::Stay {
@@ -3185,7 +3218,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let track = &self.p.sink.track;
         // A start from silence is loading until its first sample is heard; a jump while music plays is not.
-        let unheard = self.p.unheard() && !self.told.audible;
+        let awaiting = self.p.unheard() && self.p.app.listened_along() && self.state() == State::Playing;
+        self.told.placed |= self.told.awaiting_audio && !self.p.unheard() && self.state() == State::Playing;
+        self.told.awaiting_audio = awaiting;
+        // A guest may already have the new song decoded while waiting for its start deadline.
+        let unheard = self.p.unheard() && (!self.told.audible || self.following.is_some());
         let stalled = self.state() == State::Playing && ((self.p.starved() && track.filled_us() < STALL_US && track.latency_us() < STALL_US) || unheard);
         self.told.audible = self.state() == State::Playing && !stalled && (self.told.audible || !self.p.unheard());
         if self.told.audible {
@@ -3347,6 +3384,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             s.position_ms = ms;
             s.at = at;
+            // The pause was announced at the start of the fade. Remotes need the final position too.
+            self.told.placed |= self.playback == Playback::Paused && s.fading_until.is_some() && self.parked.is_none();
             // A fade over music not heard yet is not heard either: the place stays.
             s.fading_until = match self.playback {
                 Playback::Pausing { until } if !self.p.unheard() => Some(Moment::now() + Duration::from_millis((until - self.now()).max(0) as u64)),
@@ -3512,7 +3551,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             at(200);
         }
         // A start is said once its first sample is heard, the output's latency after it was written.
-        if self.p.unheard() && !self.told.audible {
+        if self.p.unheard() && (!self.told.audible || self.told.awaiting_audio) {
             at((track.latency_us() / 1000).max(START_HEARD_MS));
         }
         if let Some((since, false)) = self.told.waited {

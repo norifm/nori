@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.queue.ShufflePlan
 import dev.nori.music.ffi.queue.TapPlan
 import dev.nori.music.ffi.queue.shufflePlan
+import dev.nori.music.ffi.sync.SyncEvent
 import dev.nori.music.app.ui.say
 import dev.nori.music.settings.server
 
@@ -55,6 +56,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
     val messages = _messages.receiveAsFlow()
     fun tell(words: String) { _messages.trySend(words) }
+
+    /** A sync notice whose button, [action], takes the side of synced profile [id] that sync set aside. */
+    class SyncOffer(val words: String, val action: String, val id: String)
+    private val _syncOffers = Channel<SyncOffer>(Channel.CONFLATED)
+    val syncOffers = _syncOffers.receiveAsFlow()
+    fun useOther(id: String) = nori.sync.post { it.useOther(id) }
     /**
      * [songs] with each seal as the core has it ([dev.nori.music.data.Library.seals]), one call for the whole
      * list off the UI thread, asked again whenever a star moves. A list shows this, not the records it was
@@ -87,6 +94,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
         // Imported playlists not synced for a day follow their links, only while the app is on screen.
         viewModelScope.launch { logged("imports sync") { nori.library.syncImportsDue() } }
+    }
+
+    // What happened among this device's paired devices ("New device paired: MacBook").
+    init {
+        viewModelScope.launch {
+            nori.sync.events.collect { e ->
+                val action = say.syncUseOther(e)
+                val id = (e as? SyncEvent.Conflict)?.id ?: (e as? SyncEvent.RemovedWhileChanged)?.id
+                when {
+                    action != null && id != null -> _syncOffers.trySend(SyncOffer(say.syncEvent(e), action, id))
+                    told(e) -> _messages.trySend(say.syncEvent(e))
+                }
+            }
+        }
     }
 
     // What plugins show while they run, said as the app's own messages are.
@@ -387,14 +408,23 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The server is making the share sheet's link. */
     val shareMaking: StateFlow<Boolean> = _shareMaking.asStateFlow()
 
-    fun askShare(item: ShareItem) { _sharing.value = item }
+    private val _shareInNori = MutableStateFlow(true)
+    /** The share sheet's "Open in nori", as it was last left (the core's `share_in_nori`). */
+    val shareInNori: StateFlow<Boolean> = _shareInNori.asStateFlow()
+
+    fun askShare(item: ShareItem) {
+        viewModelScope.launch {
+            _shareInNori.value = nori.library.shareInNori()
+            _sharing.value = item
+        }
+    }
     fun closeShare() { _sharing.value = null }
 
     /** A link to [item] made as the sheet set it, handed to the system share sheet; the sheet closes once it is. */
-    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean) = attempt(null) {
+    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean) = attempt(null) {
         _shareMaking.value = true
         try {
-            _shares.send(nori.library.share(item.kind, item.key, lasts, downloads))
+            _shares.send(nori.library.share(item.kind, item.key, item.title, lasts, downloads, inNori))
             if (_sharing.value == item) _sharing.value = null
         } finally {
             _shareMaking.value = false

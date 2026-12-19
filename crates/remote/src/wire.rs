@@ -1,12 +1,13 @@
-//! The JSON both the relay (octo-fiesta's `noriRemote.*`) and a device's LAN door speak. A poll answers
-//! with the rooms the caller is in (their members, each with the state it last published) and the
-//! events addressed to it; a send publishes the sender's state or posts an event.
+//! The JSON remote control and jams speak: through a group's room on the sync server ([`GroupSaid`]), a
+//! jam's room there ([`JamSaid`]), and a device's LAN door. A poll of a door answers with the rooms the
+//! caller is in (their members, each with the state it last published) and the events addressed to it;
+//! a send publishes the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use nori_model::Song;
 use serde::{Deserialize, Serialize};
 
-/// How long the relay and the door hold a poll with nothing new. Under the 60 s read timeout of common
+/// How long the door holds a poll with nothing new. Under the 60 s read timeout of common
 /// reverse proxies.
 pub const HOLD_MS: u32 = 50_000;
 
@@ -71,6 +72,9 @@ pub struct Event {
 pub struct Answer {
     /// The newest sequence; the next poll asks for what comes after it.
     pub seq: u64,
+    /// When the door received and answered this poll, on its own clock. A held poll can take seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing_us: Option<(i64, i64)>,
     /// The caller's member id, as events from it are stamped.
     pub you: String,
     pub rooms: Vec<Room>,
@@ -99,6 +103,40 @@ pub struct Outgoing {
     pub to: Option<String>,
     pub state: Option<DeviceState>,
     pub body: Option<Body>,
+}
+
+/// What a device's remote says in its group's room on the sync server (crates/sync seals and carries
+/// it), to the group's devices with the same profile open. Nothing goes on a timer: a state when it
+/// changes, a command, its answer. `instance` is the remote's [`DeviceState::instance`]: a remote made
+/// again for the device may be heard before the last word of the one before, which is then old.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum GroupSaid {
+    /// Who the device is, with its state while it serves (none: it only controls); `ask`: the others
+    /// that serve say theirs back.
+    Here {
+        member: Box<Member>,
+        ask: bool,
+        instance: Option<u64>,
+        /// Local catalogs served here. None is the standalone local profile.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        catalogs: Vec<Option<String>>,
+    },
+    /// A directed read on a paired profile. Audio has no representation here.
+    CatalogRead { id: u64, member: Option<String>, read: HostRead },
+    /// A directed change on a paired profile, answered as a read ([`HostPage::Written`], or None when
+    /// refused).
+    CatalogWrite {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        write: HostWrite,
+    },
+    CatalogPage { id: u64, page: Option<Box<HostPage>> },
+    /// Its remote stopped.
+    Gone { id: String, instance: Option<u64> },
+    /// An event from device `from` for device `to`.
+    Event { from: String, to: String, body: Body },
 }
 
 /// An event's content.
@@ -191,6 +229,9 @@ pub enum Op {
     /// Hands the queue and position to device `to`, which plays on; this one pauses.
     Transfer {
         to: String,
+        /// The pulling device can be a controller that publishes no state.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
         /// The pulling device can continue the same listen.
         #[serde(default)]
         listen_handoff: bool,
@@ -218,6 +259,8 @@ pub enum Op {
     LyricsTiming { song: String, dir: i32 },
     /// The host sends `member` out of the jam.
     Kick { member: String },
+    /// The host or an admin lets `member`, who waits under "Ask me first", into the jam, or turns it away.
+    Admit { member: String, accept: bool },
 }
 
 /// Why a device did not do a command.
@@ -240,28 +283,46 @@ pub enum Refusal {
     DeviceFiles,
 }
 
+/// A field left at its default, which a state leaves out: its reader (`serde(default)`) fills it back
+/// in, and a state goes out on every song change to each device that shows it.
+fn unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A song as a controller lists it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Entry {
     /// The list index commands name it by.
+    #[serde(skip_serializing_if = "unset")]
     pub index: u32,
     /// Its place in the play order.
+    #[serde(skip_serializing_if = "unset")]
     pub turn: u32,
     pub id: String,
+    #[serde(skip_serializing_if = "unset")]
     pub title: String,
+    #[serde(skip_serializing_if = "unset")]
     pub artist: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub artist_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub cover_art: Option<String>,
     /// Seconds.
+    #[serde(skip_serializing_if = "unset")]
     pub duration: u32,
+    #[serde(skip_serializing_if = "unset")]
     pub starred: bool,
     /// A provider's song, not in the library yet.
+    #[serde(skip_serializing_if = "unset")]
     pub external: bool,
     /// The jam member who asked for it.
+    #[serde(skip_serializing_if = "unset")]
     pub by: Option<String>,
     /// The source of a profile of several it comes from; None for the profile's own, and from an older
     /// device.
@@ -318,6 +379,14 @@ pub struct MixRange {
     pub length_ms: i64,
 }
 
+/// A group member as named in this device's published queue and on its paired devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfileSource {
+    pub source: Option<String>,
+    pub shared: String,
+}
+
 /// What a device publishes whenever its playback or queue changes (not as time passes: a reader
 /// carries the position on from `at_us`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -330,49 +399,77 @@ pub struct DeviceState {
     /// Bumped by every publish.
     pub seq: u64,
     /// This device accepts accumulated listening time with a handed queue.
+    #[serde(skip_serializing_if = "unset")]
     pub listen_handoff: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub playing: bool,
     /// Waiting for the song's bytes while it should play.
+    #[serde(skip_serializing_if = "unset")]
     pub buffering: bool,
 
     /// A transition is audible at the host.
+    #[serde(skip_serializing_if = "unset")]
     pub mixing: bool,
     /// Shown on the seek bar before the mix is audible. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_out: Option<MixRange>,
     /// Where the song was at `at_us`, or as this was published.
+    #[serde(skip_serializing_if = "unset")]
     pub position_ms: i64,
     /// When the listener heard `position_ms`, on the device's clock ([`crate::clock::now_us`]); None from
     /// an older device, whose reader takes the position as of when the state arrived.
+    #[serde(skip_serializing_if = "unset")]
     pub at_us: Option<i64>,
     /// The relay's clock less the device's, µs, as the device learned it: a jam's guest who knows the
     /// relay's clock too reads `at_us` on its own without learning the host's.
+    #[serde(skip_serializing_if = "unset")]
     pub server_us: Option<i64>,
+    /// The sync server's clock less the device's, µs, as the device learned it: another device of its
+    /// group that knows the sync server's clock too reads `at_us` on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_us: Option<i64>,
     /// Song ms per real ms at `at_us`: the speed times a mix's tempo; None from an older device (1).
+    #[serde(skip_serializing_if = "unset")]
     pub rate: Option<f32>,
     /// The current list index.
+    #[serde(skip_serializing_if = "unset")]
     pub index: Option<u32>,
     /// The queue's revision; index-based commands name it.
+    #[serde(skip_serializing_if = "unset")]
     pub rev: u64,
     /// Songs in the queue.
+    #[serde(skip_serializing_if = "unset")]
     pub len: u32,
     /// The songs around the current one, in play order; the rest by [`Op::Page`].
+    #[serde(skip_serializing_if = "unset")]
     pub entries: Vec<Entry>,
     /// The device's media volume, 0 to 100, when it can be set.
+    #[serde(skip_serializing_if = "unset")]
     pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "unset")]
     pub shuffle: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub repeat: u8,
     /// The jam this device hosts.
+    #[serde(skip_serializing_if = "unset")]
     pub jam: Option<JamState>,
     /// The device this one last handed its playback to, until it plays again or a queue is sent to it: its
     /// controllers follow it there.
+    #[serde(skip_serializing_if = "unset")]
     pub handed_to: Option<String>,
     /// The last command this device carried out from each controller: a controller's foresight of it
     /// holds until a state says it was carried out.
+    #[serde(skip_serializing_if = "unset")]
     pub obeyed: Vec<Obeyed>,
     /// Where its songs come from: its profile's kind (`ServerKind::id`); None from an older device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Only paired devices receive the mapping. Pages and commands use the shared names directly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProfileSource>,
+    /// Native local library readers, reachable directly by paired devices on this network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library: Vec<String>,
     /// The speakers and such a plugin here can cast to; picked elsewhere, the music goes through here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<CastOutput>,
@@ -468,15 +565,199 @@ pub struct Pending {
 #[serde(default, rename_all = "camelCase")]
 pub struct JamState {
     /// Members may request songs from external providers.
+    #[serde(skip_serializing_if = "unset")]
     pub remote_songs: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub members: Vec<JamMember>,
+    #[serde(skip_serializing_if = "unset")]
     pub pending: Vec<Pending>,
     /// What guests play along by, while the host lets them.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "unset")]
     pub along: Option<Along>,
     /// The lyrics service the host chose for the song playing, which its members ask too.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<JamLyrics>,
+    /// Who joins waits until the host or an admin lets them in.
+    #[serde(skip_serializing_if = "unset")]
+    pub ask_first: bool,
+    /// Who waits to be let in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub knocking: Vec<JamMember>,
+    /// Where guests get the songs, while the host lets them listen along.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub music: Option<JamMusic>,
+}
+
+/// Where a jam's guests get its songs, each from the first way that works for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamMusic {
+    /// The host's server, where a guest with an account of its own on it plays the songs itself; None
+    /// for a profile without one.
+    #[serde(skip_serializing_if = "unset")]
+    pub server: Option<String>,
+    /// A second configured base for the same server and its public share paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<String>,
+    /// The songs of the queue's window shared publicly (a Navidrome share), by list index.
+    #[serde(skip_serializing_if = "unset")]
+    pub shared: Vec<SharedSong>,
+    /// A shared song is fetched whole from its start: its server answers a part as the whole file.
+    #[serde(skip_serializing_if = "unset")]
+    pub whole_from_start: bool,
+    /// Why guests can't reach the host's server, as the first of them that could not told the host.
+    #[serde(skip_serializing_if = "unset")]
+    pub unreachable: Option<Unreachable>,
+    /// The host's door on its network: a guest there streams every song through the host's device first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<JamDoor>,
+    /// The plugin whose songs the host plays, and how its guests get them; None for a server's profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<JamPlugin>,
+}
+
+/// The host's door on its network, as a jam's guest there joins it to stream through the host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamDoor {
+    /// Its addresses (`http://ip:port`), one per network of the host's. Each guest joins it with the key
+    /// the host tells it alone ([`JamSaid::Door`]).
+    pub addresses: Vec<String>,
+}
+
+/// The plugin a jam's host plays from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct JamPlugin {
+    pub id: String,
+    pub streams: GuestStreams,
+    /// Its name, in English, for a guest that doesn't have it.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// How a jam's guest gets a plugin provider's songs, as the plugin's manifest declares. A plugin that
+/// says nothing, or one this device doesn't have, is [`GuestStreams::SameNetwork`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum GuestStreams {
+    /// Only through the host's device, on its network.
+    SameNetwork,
+    /// The address the host resolves works on any device for hours, though the service could stop
+    /// that without warning (YouTube Music's names the device that asked).
+    HostAddress,
+    /// The address works only for the device that asked, or only for minutes (SoundCloud's); the
+    /// song's id works anywhere, signed out.
+    GuestLookup,
+}
+
+/// A queue entry of the jam's share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSong {
+    pub index: u32,
+    pub state: Shared,
+}
+
+/// Where a song of the jam's share stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Shared {
+    /// The server fetches it from a provider.
+    Preparing,
+    /// Its public address, and its cover's where the server gives one; how it is asked for in parts
+    /// (a plugin's song whose address the host resolved).
+    Ready {
+        url: String,
+        cover: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<SourceParts>,
+    },
+    /// Guests skip it.
+    Skipped,
+}
+
+/// Why a jam's guests cannot get its songs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum Unreachable {
+    /// The host's server address works only on its home network.
+    HomeOnly,
+    /// The server does not share songs publicly (Navidrome's sharing off), or is not Navidrome.
+    SharingOff,
+    /// The server did not answer the guest.
+    NoAnswer,
+    /// The host's plugin streams only on the host's network.
+    SameNetworkOnly,
+    /// The guest's device doesn't run the host's plugin, which looks the songs up there.
+    NoPlugin,
+}
+
+/// What a jam's members say in its room on the sync server (crates/sync seals it with the jam's key; the
+/// host's words are signed with its key, which the invite pins). A guest says who it is, asks and
+/// reads; the host answers and says the jam's state when it changes: sealed with the key it told the
+/// guests let in, and to each one waiting only that it waits. Nothing goes on a timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum JamSaid {
+    /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
+    /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
+    /// `GuestLock`). `packed`: it reads a packed state ([`JamSaid::Members`]); an older guest says
+    /// nothing, and while one is in the room the state goes as JSON.
+    Hello {
+        member: Box<Member>,
+        lock: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        packed: bool,
+    },
+    /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
+    Command { id: u64, op: Box<Op> },
+    Read { id: u64, read: HostRead },
+    /// A guest could not get the songs from the host's server.
+    Unreachable { why: Unreachable },
+    /// A guest leaves the jam.
+    Bye,
+    /// A guest let in heard the state sealed with a key it was not told: the host tells it again.
+    NoKey,
+    /// The host is here, in the session its signature names: to everyone when it enters the room, to
+    /// each one that enters after it.
+    Here,
+    /// The host's playback and the jam, to everyone: the state follows this word as bytes, sealed with
+    /// the key of `epoch` (nori-sync's `JamEpoch`): JSON, or `packed` (nori-sync's `pack_state`).
+    Members {
+        epoch: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        packed: bool,
+    },
+    /// What a guest waiting to be let in sees of the jam, to it alone.
+    State { state: Box<DeviceState> },
+    /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.
+    Key { to: String, epoch: u64, key: String },
+    /// The host's answers, to guest `to`.
+    Ack { to: String, id: u64, refusal: Option<Refusal> },
+    Page { to: String, id: u64, page: Option<HostPage> },
+    /// A large page's JSON follows as sealed bytes. Offsets are bytes from the start of this reply.
+    PagePart { to: String, id: u64, offset: u32, last: bool },
+    /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
+    Door { to: String, key: String },
+    /// The host sent `member` out.
+    Out { member: String },
+    /// The host ended the jam.
+    End,
+}
+
+impl JamSaid {
+    /// Whether only the jam's host says this.
+    pub fn hosts(&self) -> bool {
+        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -517,26 +798,76 @@ pub struct Mix {
     pub rate: Option<f32>,
 }
 
-/// What a LAN jam's guest reads through its host's provider (a door's `noriRemote.read`, as its body).
+/// What a jam's guest reads through its host's provider (a door's `noriRemote.read`, as its body, or
+/// [`JamSaid::Read`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostRead {
+    Cover { id: String },
+    Albums { order: String, size: u32, offset: u32, genre: Option<String> },
+    ByYear { from: i32, to: i32, size: u32, offset: u32 },
+    Artists,
+    Genres,
+    Songs { offset: u32, count: u32 },
+    Random { size: u32, genre: Option<String> },
+    ByGenre { genre: String, offset: u32, count: u32 },
+    Similar { id: String, count: u32, artist: bool },
+    About { id: String, similar: bool },
+    Top { name: String, id: Option<String> },
+    Lyrics { id: String },
     Search { query: String, songs: u32, albums: u32, artists: u32 },
     Album { id: String },
     Artist { id: String },
     Playlist { id: String },
     Song { id: String },
+    /// A paired library's favorites, never a jam guest's: `count` songs from `offset`, newest first, with
+    /// the albums and artists on the first page.
+    Favorites { offset: u32, count: u32 },
+    /// A paired library's playlists, never a jam guest's.
+    Playlists,
+}
+
+/// A change a paired device makes in a library another of the group's devices holds (its local files):
+/// that device keeps it, as it keeps the files. Ids are those its pages gave.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostWrite {
+    Star { kind: nori_model::Starrable, id: String, on: bool },
+    Create { name: String, songs: Vec<String> },
+    Add { id: String, songs: Vec<String> },
+    Remove { id: String, index: i32 },
+    Rename { id: String, name: String },
+    Replace { id: String, songs: Vec<String> },
+    Delete { id: String },
+}
+
+impl HostWrite {
+    /// Whether taking it twice changes nothing more: only those are asked again after no answer.
+    pub fn repeatable(&self) -> bool {
+        !matches!(self, HostWrite::Create { .. } | HostWrite::Add { .. } | HostWrite::Remove { .. })
+    }
 }
 
 /// The host's answer to a [`HostRead`], as its provider gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostPage {
+    Cover { data: String },
+    Albums { albums: Vec<nori_model::Album> },
+    Artists { artists: Vec<nori_model::Artist> },
+    Genres { genres: Vec<nori_model::Genre> },
+    Songs { songs: Vec<Song> },
+    About { info: nori_model::ArtistInfo },
+    Lyrics { lyrics: nori_model::Lyrics },
     Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
     Album { album: Box<nori_model::Album>, songs: Vec<Song> },
     Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
     Playlist { playlist: nori_model::Playlist, songs: Vec<Song> },
     Song { song: Option<Box<Song>> },
+    Favorites { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist> },
+    Playlists { playlists: Vec<nori_model::Playlist> },
+    /// The answer to a [`HostWrite`] the library's device took.
+    Written,
 }
 
 /// Where a song of a LAN jam streams from, as its host's provider resolved it (a door's
@@ -552,6 +883,7 @@ pub struct HostSource {
 
 /// A stream asked for in parts: its length in bytes, and the most one request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SourceParts {
     pub len: u64,
     pub most: u64,
@@ -606,6 +938,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<DeviceState>(&json).unwrap(), sung);
         let odd: DeviceState = serde_json::from_str(r#"{"seq":2,"lyrics":{"song":"s2","timing":"soon"}}"#).unwrap();
         assert_eq!((odd.seq, odd.lyrics), (2, None));
+
+        let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }) };
+        assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
+        assert!(!said.hosts() && JamSaid::End.hosts());
+        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
+        assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
+        let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
+        assert_eq!(old.music, None, "music a newer host wrote differently reads as none");
+
+        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, op: Box::new(Op::Pause) } };
+        let json = serde_json::to_string(&said).unwrap();
+        assert!(json.contains(r#""t":"event""#), "{json}");
+        assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);
 
         let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)] };
         let json = serde_json::to_string(&page).unwrap();

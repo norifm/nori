@@ -453,9 +453,25 @@ class Library(
     suspend fun createRadio(name: String, streamUrl: String) = write(Write.CreateRadio(name, streamUrl))
     suspend fun deleteRadio(id: String) = write(Write.DeleteRadio(id))
 
-    /** A public link to the [kind] [key], made by its source and open for [lasts]; [downloads] lets whoever opens it download. */
-    suspend fun share(kind: dev.nori.music.ffi.ShareKind, key: ItemKey, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean): String =
-        withContext(Dispatchers.IO) { lifted { client.shareLink(key.source, kind, key.id, lasts, downloads) } }
+    /**
+     * The link the share sheet makes to the [kind] [key] named [name] (the core's `share`): with [inNori] one that
+     * opens in nori, else its source's public link, open for [lasts]; [downloads] lets whoever opens that download.
+     */
+    suspend fun share(kind: dev.nori.music.ffi.ShareKind, key: ItemKey, name: String, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean): String =
+        withContext(Dispatchers.IO) { lifted { client.share(key.source, kind, key.id, name, dev.nori.music.ffi.ShareSet(lasts, downloads, inNori)) } }
+
+    /** Whether the share sheet makes links that open in nori, as it was last left. */
+    suspend fun shareInNori(): Boolean = withContext(Dispatchers.IO) { clientNow()?.shareInNori() ?: true }
+
+    /**
+     * Where nori link [link] leads (the core's `shared_at`); null for no such link. [signedIn]: a profile is in
+     * use, which a link that starts the app comes ahead of, so the lookup opens it. Nowhere here without one,
+     * or with one that does not open.
+     */
+    suspend fun sharedAt(link: String, signedIn: Boolean): dev.nori.music.ffi.SharedAt? = withContext(Dispatchers.IO) {
+        val opened = if (signedIn) runCatching { client }.getOrNull() else null
+        opened?.sharedAt(link) ?: dev.nori.music.ffi.sharedElsewhere(link)
+    }
 
     // ---- queue hand-off between devices ----
 

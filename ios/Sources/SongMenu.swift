@@ -165,7 +165,7 @@ enum SongMenu {
             let on = item["on"] as? Bool ?? true
             off({ nori_ios_song_act(token, i, 13, on ? 1 : 0) }) { done in Toast.show(done == 1 ? (on ? Say.excludedFromMixes : Say.backInMixes) : Say.failed) }
         case 14:
-            share(song.title, line: song.subtitle, cover: song.cover, from: host) { nori_ios_song_share(token, i, $0, $1) }
+            share(song.title, line: song.subtitle, cover: song.cover, from: host) { nori_ios_song_share(token, i, $0, $1, $2) }
         case 15:
             showDetails(details, from: host)
         case 4:
@@ -235,22 +235,25 @@ enum SongMenu {
         host.present(ask, animated: true)
     }
 
-    /// The share sheet: how long the link stays open and whether it lets people download, then the link,
-    /// made by `make` off the main thread (`lasts` an index into the core's ShareLasts) and shared.
+    /// The share sheet: how long the link stays open, whether it lets people download and whether it opens
+    /// in nori (as the sheet was last left), then the link, made by `make` off the main thread (`lasts` an
+    /// index into the core's ShareLasts) and shared.
     static func share(_ title: String, line: String, cover: String?, from host: UIViewController,
-                      make: @escaping (_ lasts: Int32, _ downloads: Int32) -> UnsafeMutablePointer<CChar>?) {
+                      make: @escaping (_ lasts: Int32, _ downloads: Int32, _ inNori: Int32) -> UnsafeMutablePointer<CChar>?) {
         var lasts = 3
         var downloads = false
+        var inNori = nori_ios_share_in_nori() != 0
         let sheet = Sheet(title, line, cover: cover)
         func fill() {
             for (i, words) in Say.shareLastsChoices.enumerated() {
                 sheet.add(words, subtitle: i == 0 ? Say.shareLasts : nil, checked: i == lasts, stays: true) { lasts = i; sheet.refill(fill) }
             }
             sheet.add(Say.shareDownloads, checked: downloads, more: true, stays: true) { downloads.toggle(); sheet.refill(fill) }
+            sheet.add(Say.openInNori, checked: inNori, stays: true) { inNori.toggle(); sheet.refill(fill) }
             sheet.add(Say.shareLink, glyph: Glyph.draw(Iconoir.shareIos, 20), more: true) {
-                let (l, d) = (Int32(lasts), Int32(downloads ? 1 : 0))
+                let (l, d, n) = (Int32(lasts), Int32(downloads ? 1 : 0), Int32(inNori ? 1 : 0))
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let link = taken(make(l, d))
+                    let link = taken(make(l, d, n))
                     DispatchQueue.main.async {
                         guard let link, let url = URL(string: link) else { return Toast.show(Say.failed) }
                         host.present(UIActivityViewController(activityItems: [url], applicationActivities: nil), animated: true)

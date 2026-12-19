@@ -2009,17 +2009,17 @@ fn page_shared(kind: i32, it: &ItemRef) -> Option<ShareKind> {
     }
 }
 
-/// A public link to what the page of `kind` named by `id` shows ([`crate::menu::share`]), to free; NULL
-/// when it could not be made. Blocks.
+/// The share sheet's link to what the page of `kind` named by `id` shows under `name`
+/// ([`crate::menu::share`]), to free; NULL when it could not be made. Blocks.
 ///
 /// # Safety
-/// `id` is NUL-terminated UTF-8.
+/// `id` and `name` are NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, lasts: i32, downloads: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_page_share(kind: i32, id: *const c_char, name: *const c_char, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let it = ItemRef::taken(&c_text(id));
         let Some(shared) = page_shared(kind, &it) else { return std::ptr::null_mut() };
-        crate::menu::share(it.source, shared, it.id, lasts, downloads)
+        crate::menu::share(it.source, shared, it.id, c_text(name), lasts, downloads, in_nori)
     })
 }
 
@@ -2783,12 +2783,13 @@ pub extern "C" fn nori_ios_music_folders() -> *mut c_char {
 }
 
 /// The first run's questions: the iPod touch has no mobile data, so none about it.
+/// The first run's steps: pairing last while the iPod is in no group.
 fn setup_steps() -> Vec<SetupStep> {
-    nori_core::setup::setup_steps(false)
+    nori_core::setup::setup_steps(false, !crate::sync::paired())
 }
 
 /// The first run's questions as JSON to free, in order: `[{step, answers, settings}]`, each by its name in the
-/// core (`Listening`, `Online`, `Look`; `Albums`, `Blended`, ...); `settings` the switches a page of Settings'
+/// core (`Listening`, `Online`, `Look`, `Pair`; `Albums`, `Blended`, ...); `settings` the switches a page of Settings'
 /// own rows holds, by name (the online lookups).
 #[no_mangle]
 pub extern "C" fn nori_ios_setup() -> *mut c_char {

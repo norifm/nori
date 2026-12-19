@@ -7,6 +7,9 @@ import { localized, t, ta, tf, tp } from "./state/i18n.svelte";
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
 
+/** A `SyncEvent` as the worker says it: its `kind`, its fields beside it. */
+export type SyncEventSaid = { kind: string; name?: string; refused?: string; id?: string; profile?: string; kept?: string; other?: string; removed?: string; changed?: string };
+
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -70,8 +73,7 @@ function jamFailed(error: unknown, joining: boolean): string {
   switch (e.kind) {
     case "browserLan": return t("Local network jams require the nori app.");
     case "invalidInvite": return t("That is not a jam invite. Paste the whole link the host sent you.");
-    case "unsupportedRelay": return t("This server does not support the nori jam relay.");
-    case "invalidRelayReply": return t("The Jam relay returned an invalid reply.");
+    case "noSyncServer": return t("Jams meet on the sync server. Turn on sync in Settings.");
     case "remoteOff": return t("Turn on remote control and jams in Settings.");
     default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the jam."));
   }
@@ -140,7 +142,7 @@ export const W = localized({
   setupSkip: "Skip",
   setupStart: "Start listening",
   /** A question's title, by the core's `SetupStep`. */
-  setupSteps: { Listening: "Between songs", Online: "Online extras", Look: "Make it yours" } as Record<string, string>,
+  setupSteps: { Listening: "Between songs", Online: "Online extras", Look: "Make it yours", Pair: "Pair a device" } as Record<string, string>,
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],
@@ -485,6 +487,9 @@ export const W = localized({
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   profilesUnsaved: "Could not save the profiles.",
+  removeProfileEverywhere: "It’s removed from all your devices, with what nori keeps for it.",
+  /** A plugin's profile, synced to a browser, which runs no plugins. */
+  profileUnavailable: "Unavailable: its plugin can’t run here",
   scrobbling: "Scrobbling",
   newGroup: "New group",
   newGroupAbout: "Several profiles as one library",
@@ -527,6 +532,7 @@ export const W = localized({
   scrobblerHelp: (kind: string) => (kind === "lastfm" ? t("Get an API key") : t("Get your token")),
   scrobblerContinue: (kind: string) => tf("Continue on %1$s", W.scrobbler(kind)),
   openInBrowser: "Open in browser",
+  openInNori: "Open in nori",
   signInBrowserFailed: "Couldn’t open the browser. Copy the link to open it yourself.",
   copyLinkFailed: "Couldn’t copy the link",
   linkCopied: "Link copied",
@@ -864,14 +870,41 @@ export const W = localized({
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
   jamHostOff: "The host isn’t letting guests listen along right now. You can still ask for songs.",
+  jamRefused: "The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.",
   jamRequests: "Requests",
   jamAskedBy: (who: string) => tf("Asked by %1$s", who),
   jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
   jamEnd: "End Jam",
   jamLeave: "Leave Jam",
-  jamStarting: "Starting",
-  jamUnavailable: "Jams need the relay on your server (octo-fiesta in front of it).",
+  jamUnavailable: "This library can’t share audio with Jam guests.",
+  jamWhoJoins: "Who can join",
+  jamAnyone: "Anyone with the link",
+  jamAskFirst: "Ask me first",
+  jamStreams: "Guests stream from your server, at original quality, through a link that works while the jam runs.",
+  jamHomeOnly: (address: string) => tf("This invite only works on your home network (%1$s). Set a public address in the server settings for guests elsewhere.", address),
+  jamKnocking: (name: string) => tf("%1$s wants to join", name),
+  jamLetIn: "Let in",
+  jamSkippedHere: "Skipped here",
+  /** The line under the jam's header, by the core's `JamNote`. */
+  jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
+    switch (n.kind) {
+      case "Waiting": return t("Waiting for the host to let you in");
+      case "HostGone": return t("The host is gone. The jam ends in 5 minutes unless they come back.");
+      case "Paused": return tf("Paused by %1$s", n.host ?? "");
+      case "NeedsPlugin": return tf("To listen along away from the host’s network, install %1$s from your plugin repositories.", n.plugin ?? "");
+      case "RequestsOnly": return t("Guests can only ask for songs: this library’s songs don’t play on their devices.");
+      case "Unreachable":
+        switch (n.why) {
+          case "HomeOnly": return t("Guests can’t reach your server: it works only on your home network. They can still ask for songs.");
+          case "SharingOff": return t("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.");
+          case "SameNetworkOnly": return t("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.");
+          case "NoPlugin": return t("A guest doesn’t have this library’s plugin. They can still ask for songs.");
+          default: return t("Your server didn’t answer a guest. Guests can still ask for songs.");
+        }
+      default: return "";
+    }
+  },
   jamFailed,
   jamOwn: "That is your own Jam.",
   jamEnded: "That Jam has ended.",
@@ -884,6 +917,11 @@ export const W = localized({
   shareLastsChoice: { Day: "A day", Week: "A week", Month: "A month", Year: "A year" } as Record<string, string>,
   shareDownloads: "Allow downloads",
   shareFailed: "Couldn’t make the link",
+  /** A nori link opened to what the library open here does not hold. */
+  sharedElsewhere: (name: string) => tf("“%1$s” isn’t in this library", name),
+  playInBrowser: "Play in the browser",
+  /** Where to get nori, around the site's name, which is a link. */
+  getNori: () => t("No nori yet? Get it at %1$s.").split("%1$s"),
   jamRemoteSongs: "Allow remote songs",
   jamRemoteSongsLine: "Guests can request songs from external providers.",
   jamAutoAccept: "Auto-accept song requests",
@@ -917,7 +955,7 @@ export const W = localized({
     unknown: "That is no longer there.",
     tooMany: "Too many songs waiting.",
     otherSource: "That device plays from another source.",
-    deviceFiles: "Its songs are files on one device and play only there.",
+    deviceFiles: "To play these files, connect both devices to the same network and open the shared library.",
   } as Record<string, string>,
   devicesNone: "No other device of yours is on.",
   devicesOff: "Remote control is off in Settings.",
@@ -937,4 +975,117 @@ export const W = localized({
   openAlbumInNavidrome: "Open album in Navidrome",
   openArtistInNavidrome: "Open artist in Navidrome",
   openPlaylistInNavidrome: "Open playlist in Navidrome",
+
+  // Your devices and pairing (Settings › Library › Other devices › Your devices), as Android's sync_*.
+  yourDevices: "Your devices",
+  /** Settings' line to Your devices: whether this device is paired, and with how many. */
+  yourDevicesCount: (paired: boolean, others: number) => (paired ? tp("sync_devices", others + 1, "%d device", "%d devices") : t("Not paired")),
+  syncThisDevice: "This device",
+  syncNotPaired: "This device isn’t paired with another.",
+  syncMoved: "Jams and device sync have changed",
+  syncMovedPair: "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.",
+  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.",
+  syncPair: "Pair a device",
+  syncReset: "Unpair this device",
+  syncResetTitle: "Unpair this device?",
+  syncResetText: "Your other devices keep their data and stop syncing with this one.",
+  syncResetConfirm: "Unpair",
+  syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
+  syncRemoveNote: "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.",
+  syncRemoveFailed: "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.",
+  syncSeen: (lastMs: number, online: boolean, now: number) => {
+    if (online) return t("Online");
+    const m = Math.floor(Math.max(0, now - lastMs) / 60000);
+    if (m < 1) return t("Seen just now");
+    if (m < 60) return tp("sync_seen_minutes", m, "Seen %d minute ago", "Seen %d minutes ago");
+    if (m < 24 * 60) return tp("sync_seen_hours", Math.floor(m / 60), "Seen %d hour ago", "Seen %d hours ago");
+    if (m < 48 * 60) return t("Seen yesterday");
+    return tp("sync_seen_days", Math.floor(m / (24 * 60)), "Seen %d day ago", "Seen %d days ago");
+  },
+  syncSectionDevices: "Devices",
+  syncSectionServer: "Sync server",
+  syncOn: "Use a sync server",
+  syncServer: "Sync server address",
+  syncServerOwn: "nori’s own",
+  syncKeepCopy: "Keep an encrypted copy",
+  syncKeepCopyDetail: "Only your devices can read it.",
+  /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
+  syncState: (state: string, refused?: string, retryMs?: number) => {
+    const at = retryMs ? new Date(retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+    switch (state) {
+      case "Connecting": return t("Connecting");
+      case "Connected": return t("Connected");
+      case "Offline": return t("Offline");
+      case "Resting": return t("Paused while nori is in the background");
+      case "Refused": return `${W.syncRefused[refused ?? ""] ?? ""} ${tf("Trying again at %1$s.", at)}`;
+      case "Stopped": return W.syncRefused[refused ?? ""] ?? "";
+      default: return "";
+    }
+  },
+  syncRefused: {
+    Limit: "The sync server is busy.",
+    DailyWall: "The sync server reached its daily limit.",
+    Version: "The sync server needs another version of nori. Update nori.",
+    WrongSecret: "The sync server didn’t take the encrypted copy.",
+    Unavailable: "The sync server isn’t working right now.",
+    Invalid: "nori and the sync server don’t understand each other. Sync stops until nori starts again.",
+  } as Record<string, string>,
+  /** What happened in the group, by the core's `SyncEvent`. */
+  syncEvent: (e: SyncEventSaid) => {
+    switch (e.kind) {
+      case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
+      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
+      case "Unpaired": return tf("%1$s unpaired this device.", e.name ?? "");
+      case "UpdateThis": return t("Another device runs a newer nori. Update nori to keep syncing.");
+      case "UpdateOther": return tf("%1$s needs a newer nori to keep syncing.", e.name ?? "");
+      case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
+      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile ?? "", e.other ?? "", e.kept ?? "");
+      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile ?? "", e.removed ?? "", e.changed ?? "");
+      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile ?? "");
+      case "CopyTooLarge": return t("Your profiles are too large to keep a copy on the sync server.");
+      default: return "";
+    }
+  },
+  syncUseOther: "Use the other",
+  syncRestore: "Restore",
+  syncPaired: "Paired",
+  syncShowCode: "Show this device’s code",
+  syncTypeCode: "Type or paste a code",
+  syncLink: "Code or link",
+  syncCodeLasts: "The code works for five minutes.",
+  syncCodeType: "Scan it or type the code on your other device. It works for five minutes.",
+  syncNewCode: "New code",
+  syncStarting: "Reaching the sync server…",
+  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give ‘%1$s’ your sign-ins for %2$d profile?", "Give ‘%1$s’ your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
+  syncConfirmWords: "Check that the other screen shows the same three words.",
+  syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
+  syncJoinAction: "Join",
+  syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
+  syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
+  syncPairAction: "Pair",
+  /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out; `server`: the server's refusal, or the sync server a typed code found nobody on. */
+  pairingRefused: (reason: string, showing: boolean, server?: string) => {
+    switch (reason) {
+      case "NotACode": return t("This isn’t a nori pairing code.");
+      case "Newer": return t("This code comes from a newer nori. Update nori to pair.");
+      case "Expired": return showing ? t("This code ran out.") : t("This code ran out. Make a new one on the other device.");
+      case "AlreadyPaired": return t("That device is already paired with this one.");
+      case "Gone": return t("This code was used, or the other device stopped pairing.");
+      case "Tampered": return t("A key came that doesn’t fit this code. Still waiting.");
+      case "Spent": return t("A key came for a code that was already used. Still waiting.");
+      case "Server": return W.syncRefused[server ?? ""] ?? "";
+      case "SyncOff": return t("Turn on Use a sync server to pair.");
+      case "NoDevice": return tf("No device shows this code on %1$s. Both devices need the same sync server.", server ?? "");
+      case "WrongCode": return t("That code didn’t match. The other device now shows a new one.");
+      default: return "";
+    }
+  },
+  syncProfile: "Sync this profile",
+  syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", name),
+  syncProfileOffText: "Your other devices can keep it, or remove it too.",
+  syncProfileOffRemove: "Remove there",
+  syncProfileOffKeep: "Keep there",
+  syncMergeTitle: "The same account?",
+  syncMerge: "Merge",
+  syncKeepBoth: "Keep both",
 });

@@ -386,7 +386,8 @@ impl Feed {
                 (Kept::Unflushed, false, b) => Kept::Before(b),
             };
         }
-        let at = r.read.load(Ordering::Acquire).max(r.discard.load(Ordering::Acquire));
+        let discard = r.discard.load(Ordering::Acquire);
+        let at = r.read.load(Ordering::Acquire).max(discard);
         let n = w.saturating_sub(at).min(limit.saturating_sub(at));
         let gen = r.ramp_gen.load(Ordering::Acquire);
         if gen != self.gen {
@@ -434,7 +435,9 @@ impl Feed {
         r.limit.store(at + n, Ordering::Release);
         r.taken.fetch_add(n, Ordering::Release);
         r.pulling.store(false, Ordering::Release);
-        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > 0 {
+        // A seek discards the old audio. As at startup, playback can run dry only
+        // after the first frames of the new stream have been written.
+        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > discard {
             r.underruns.fetch_add(1, Ordering::Relaxed);
         }
         // At the low mark: wake the engine for the next burst, once. `waiting` is read first so `low` is the value stored before it.
@@ -955,6 +958,19 @@ impl RingTrack {
     /// Music in the ring, µs.
     pub(crate) fn filled_us(&self) -> i64 {
         self.open_card().map_or(0, |o| (o.ring.unread() as i128 * 1_000_000 / o.device.rate as i128) as i64)
+    }
+
+    /// The guest woke a little late for a scheduled start. Skip only the expired prefix of
+    /// the primed audio before releasing the output. The frame map still includes that time.
+    pub(crate) fn trim_start(&mut self, late_us: i64) {
+        if self.playing || late_us <= 0 { return }
+        let Some(o) = self.open_card() else { return };
+        let r = &o.ring;
+        let frames = (late_us as u64 * r.rate as u64 + 500_000) / 1_000_000;
+        if frames == 0 || r.read_at() != self.base || frames >= r.filled() { return }
+        r.discard.store(self.base + frames, Ordering::Release);
+        // As in flush, the writer can now reuse the bytes before discard.
+        r.quiet();
     }
 
     pub(crate) fn latency_us(&self) -> i64 {
@@ -1550,6 +1566,22 @@ mod tests {
     }
 
     #[test]
+    fn a_late_start_skips_only_expired_frames_of_unheard_music() {
+        let (mut t, mut f, _) = by_hand();
+        t.write(&pcm(&[1, 2, 3, 4, 5, 6]), 12.0);
+        t.trim_start(6_000);
+        assert_eq!(f.available(), 6, "a short ending is never discarded");
+        t.trim_start(2_000);
+        assert_eq!(t.played_media(), 4.0, "two frame periods at twice normal speed");
+        t.play();
+        t.trim_start(1_000);
+        let mut out = [0; 4];
+        assert_eq!(f.pull_i16(&mut out), 4);
+        assert_eq!(out, [3, 4, 5, 6]);
+        assert_eq!(t.played_media(), 12.0);
+    }
+
+    #[test]
     fn playhead_follows_pace_changes() {
         let (mut t, mut f, _) = by_hand();
         // 100 frames for 100 of song time, then 100 for 200 (2x speed).
@@ -1825,9 +1857,15 @@ mod tests {
         assert_eq!(f.pull(&mut out), 0);
         assert_eq!(t.take_warning(), None);
         assert_eq!(t.underruns(), 2);
+        t.flush();
+        assert_eq!(f.pull(&mut out), 0);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(t.underruns(), 2, "a seek is waiting for its first write");
         t.write(&pcm(&[8192; 100]), 100.0);
         assert_eq!(f.pull(&mut out), 100);
         assert!(out.iter().all(|&s| s == 0.25));
+        assert_eq!(f.pull(&mut out), 0);
+        assert_eq!(t.underruns(), 3, "a dry pull after the new music counts");
     }
 
     #[test]

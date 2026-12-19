@@ -48,6 +48,9 @@ def handler(server, log, kbps, files_kbps):
 
         def translate_path(self, path):
             file = Path(super().translate_path(path))
+            # The pages a jam invitation and a nori link open are the player's, as its hosts serve them.
+            if path.split("?")[0].split("#")[0] in ("/jam", "/share"):
+                file = DIST / "index.html"
             if file.is_dir():
                 file /= "index.html"
             accepted = self.headers.get("Accept-Encoding", "")

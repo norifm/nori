@@ -4,6 +4,7 @@
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
 import { W } from "../words";
+import { publicApp } from "./hostConfig.svelte";
 import { folder } from "./folder.svelte";
 import { forgetKnown } from "./known";
 import { library } from "./library.svelte";
@@ -17,6 +18,8 @@ class Remote {
   /** The jam; null before the player runs. */
   jam = $state.raw<Jam | null>(null);
   devices = $state.raw<Devices>({ on: false, here: true, active: null, list: [] });
+  /** A handoff is offered only for the invitation the visitor just opened. */
+  nativeInvite = $state("");
   private keys = ["", ""];
 
   /** Reads the jam and the devices; each drawn again only when it changed. */
@@ -58,11 +61,16 @@ class Remote {
   async join(link: string, name: string): Promise<string> {
     await rpc.playerUp();
     const said = await ask<string>("jam_join", link.trim(), name.trim() || W.jamGuestName);
-    if (said === "joined") this.joined();
+    if (said === "joined") {
+      const fragment = link.trim().split("#")[1];
+      this.nativeInvite = publicApp && fragment ? "nori://jam?" + fragment : "";
+      this.joined();
+    }
     return said;
   }
 
   async leave() {
+    this.nativeInvite = "";
     if (await ask<boolean>("jam_leave")) this.joined();
     else location.reload();
   }

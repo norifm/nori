@@ -225,7 +225,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val step = dev.nori.music.ffi.welcomeOn(_welcome.value, event)
         _welcome.value = step.flow
         if (step.then == dev.nori.music.ffi.WelcomeDo.Questions) {
-            _setup.value = SetupUi(dev.nori.music.ffi.settings.setupSteps(mobileData))
+            _setup.value = SetupUi(dev.nori.music.ffi.settings.setupSteps(mobileData, pairs = !nori.sync.paired.value))
             loadSetupCovers()
             _welcome.value = WELCOME
         }
@@ -367,6 +367,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
         val r = nori.plugins.restore(file, password)
         took(r.settings)
+        // The backup brings its sync and sync server settings, never the pairing.
+        nori.sync.settingsChanged()
         if (r.settings.server) r.settings.prefs.server?.let(nori::activate)
         BackupUi.Restored(r)
     }
@@ -604,6 +606,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     private val _account = MutableStateFlow(AccountUi())
     val account: StateFlow<AccountUi> = _account
+
+    /** A sign-in profile sync refused, being to another account than the profile syncs with. */
+    val otherAccount: StateFlow<dev.nori.music.OtherAccount?> = nori.otherAccount
 
     /** The open profile's rules as its core reports them; [rules] reads them. */
     val reportedRules = nori.reportedRules
@@ -1153,6 +1158,23 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The user closed what the repair said: it is not said again. */
     fun repairShown() {
         viewModelScope.launch(Dispatchers.IO) { nori.settings.repairSaid() }
+    }
+
+    private val _unpaired = MutableStateFlow<String?>(null)
+    /** The device that unpaired this one (the core's `unpaired_by`): said until the user closes it or pairs again. */
+    val unpaired: StateFlow<String?> = _unpaired
+
+    // Read again whenever sync says something changed or happened: being unpaired, or paired again.
+    init {
+        viewModelScope.launch {
+            merge(nori.sync.changes, nori.sync.events).collect { _unpaired.value = logged("unpaired notice") { nori.sync.call { it.unpairedBy() } } }
+        }
+    }
+
+    /** The user closed the notice that another device unpaired this one: it is not said again. */
+    fun unpairedShown() {
+        _unpaired.value = null
+        nori.sync.post { it.unpairedSeen() }
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */

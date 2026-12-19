@@ -106,6 +106,8 @@ pub struct Ask {
 pub struct Given {
     /// The server its command line names.
     pub server: Option<GivenServer>,
+    /// The pairing code or jam invitation it was opened with (a `nori://` link clicked anywhere).
+    pub link: Option<String>,
     /// The token the system gave it to bring a window forward (Wayland's `XDG_ACTIVATION_TOKEN`).
     pub activation: Option<String>,
 }
@@ -267,9 +269,12 @@ fn line(from: &mut impl BufRead, most: usize) -> io::Result<Vec<u8>> {
 /// each field hex coded. An app before the token reads the server alone.
 fn given_line(given: &Given) -> Vec<u8> {
     let hex = |field: &str| field.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-    let mut line = match &given.server {
-        Some(s) => format!("server {} {} {}", hex(&s.url), hex(&s.user), hex(&s.password)),
-        None => "none".into(),
+    // A launch names a server or was opened with a link, not both. An app from before links reads a
+    // link's line as nothing given, and shows its window.
+    let mut line = match (&given.server, &given.link) {
+        (Some(s), _) => format!("server {} {} {}", hex(&s.url), hex(&s.user), hex(&s.password)),
+        (None, Some(link)) => format!("link {}", hex(link)),
+        (None, None) => "none".into(),
     };
     if let Some(token) = &given.activation {
         line = format!("{line} {}", hex(token));
@@ -284,16 +289,20 @@ fn given_of(line: &str) -> Given {
         String::from_utf8(bytes).ok()
     };
     let mut fields = line.trim_end().split(' ');
-    let server = match fields.next() {
+    let (server, link) = match fields.next() {
         Some("server") => {
             let mut field = || fields.next().and_then(unhex);
             let Some((url, user, password)) = field().zip(field()).zip(field()).map(|((u, n), p)| (u, n, p)) else { return Given::default() };
-            Some(GivenServer { url, user, password })
+            (Some(GivenServer { url, user, password }), None)
         }
-        Some("none") => None,
+        Some("link") => match fields.next().and_then(unhex) {
+            Some(link) => (None, Some(link)),
+            None => return Given::default(),
+        },
+        Some("none") => (None, None),
         _ => return Given::default(),
     };
-    Given { server, activation: fields.next().and_then(unhex) }
+    Given { server, link, activation: fields.next().and_then(unhex) }
 }
 
 /// Asks whether to end the nori that holds the data folder but does not answer ([`Claim::Unanswered`],
@@ -457,6 +466,11 @@ impl Ask {
     /// The server the launch named on its command line, for the app to open.
     pub fn take_server(&mut self) -> Option<GivenServer> {
         self.given.server.take()
+    }
+
+    /// The link the launch was opened with, for the app to take.
+    pub fn take_link(&mut self) -> Option<String> {
+        self.given.link.take()
     }
 
     /// The launch's activation token, for the window to come forward with.
@@ -659,7 +673,7 @@ mod tests {
             std::fs::write(data.join(NOTE), format!("{} {rest}", stranger.local_addr().unwrap().port())).unwrap();
             let launch = {
                 let data = data.clone();
-                std::thread::spawn(move || claim_waiting(&data, Client::Desktop, &Given { server: Some(given()), activation: None }, nori_testdir::STUCK, nori_testdir::STUCK).unwrap())
+                std::thread::spawn(move || claim_waiting(&data, Client::Desktop, &Given { server: Some(given()), link: None, activation: None }, nori_testdir::STUCK, nori_testdir::STUCK).unwrap())
             };
             let (mut stream, _) = stranger.accept().unwrap();
             let mut heard = BufReader::new(stream.try_clone().unwrap());
@@ -706,13 +720,15 @@ mod tests {
         let first = held(&data);
         let (tx, handed) = mpsc::channel();
         first.serve(move |mut ask| {
-            let _ = tx.send(Given { server: ask.take_server(), activation: ask.take_activation() });
+            let _ = tx.send(Given { server: ask.take_server(), link: ask.take_link(), activation: ask.take_activation() });
             ask.answer();
         });
         let launches = [
-            Given { server: Some(given()), activation: Some("token from the system".into()) },
-            Given { server: None, activation: Some("another".into()) },
-            Given { server: Some(given()), activation: None },
+            Given { server: Some(given()), link: None, activation: Some("token from the system".into()) },
+            Given { server: None, link: None, activation: Some("another".into()) },
+            Given { server: Some(given()), link: None, activation: None },
+            Given { server: None, link: Some("nori://jam?s=https%3A%2F%2Fsync.example&k=a b".into()), activation: Some("token".into()) },
+            Given { server: None, link: Some("nori://pair#v=1".into()), activation: None },
             Given::default(),
         ];
         for g in &launches {
@@ -725,10 +741,11 @@ mod tests {
     #[test]
     fn a_line_without_a_token_names_its_server_alone() {
         let _turn = crate::no_spawns();
-        let named = Given { server: Some(given()), activation: None };
+        let named = Given { server: Some(given()), link: None, activation: None };
         let old = String::from_utf8(given_line(&named)).unwrap();
         assert_eq!(given_of(&old), named);
         assert_eq!(given_of("none\n"), Given::default());
+        assert_eq!(given_of("link\n"), Given::default(), "a link's line without its link");
         for garbage in ["", "server zz\n", "server 61 62\n", "hello 6869\n"] {
             assert_eq!(given_of(garbage), Given::default(), "{garbage:?}");
         }

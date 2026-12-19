@@ -298,6 +298,8 @@ pub struct Open<'a> {
     /// The platform's mDNS for remote control (Bonjour on iOS). None: with `desktop`, the session's own
     /// (mdns-sd); without, no nearby devices.
     pub discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    /// The client's sync, whose group room reaches my devices for remote control.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     /// Where work that waits on the network runs ([`crate::tasks`] natively).
     pub tasks: Arc<dyn Tasks>,
     /// Songs are kept as files under `data`: the stream cache and downloads. A browser keeps none.
@@ -389,6 +391,7 @@ pub struct Parts {
     /// The library's syncs running ([`Handle::syncing`]).
     syncs: std::sync::atomic::AtomicU32,
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
@@ -608,6 +611,7 @@ impl Session {
             seen: true.into(),
             syncs: Default::default(),
             discovery: o.discovery,
+            sync: o.sync,
             curve: Default::default(),
             tuning: Default::default(),
             tasks: o.tasks,
@@ -1149,10 +1153,16 @@ impl Handle {
             let discovery = self.discovery.clone();
             let player = Arc::new(crate::remote::HostPlayer(self.clone()));
             let shown = crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() };
-            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.tasks.clone());
+            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.sync.clone(), self.tasks.clone());
             #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
+            }
+            // On another network the doors of the devices nearby are elsewhere, and what failed is asked again.
+            #[cfg(feature = "desktop")]
+            {
+                let changed = Arc::downgrade(&r);
+                crate::netwatch::on_change(move || changed.upgrade().map(|r| r.network_back()).is_some());
             }
             // A guest listening along plays its jam's music here.
             if self.guest {
@@ -2175,6 +2185,12 @@ impl Handle {
     /// After a queue edit: tells the engine and schedules a save.
     fn edited(&self) {
         self.engine.queue_changed();
+        self.told_of_edit();
+    }
+
+    /// What follows a queue edit the engine was told of: the queue saved, lyrics fetched ahead, and the
+    /// remotes told.
+    fn told_of_edit(&self) {
         self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
         let client = self.client.clone();
         self.run(async move { client.lyrics_prefetch().await });
@@ -2268,13 +2284,15 @@ impl Handle {
         q.register(songs.clone());
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index.min(songs.len() - 1) as u32, order, shuffle, repeat);
         self.engine.set_repeat(repeat);
-        self.edited();
+        self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
         if play {
             self.engine.play_at(at, position_ms);
         } else {
             self.engine.go_to(at, position_ms);
         }
+        // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
+        self.told_of_edit();
     }
 
     /// Applies a queue edit the core made itself (the offline bridge).
@@ -2459,6 +2477,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         mpris: None,
         device: nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop },
         discovery: None,
+        sync: None,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),
