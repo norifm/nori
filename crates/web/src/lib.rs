@@ -1271,6 +1271,38 @@ impl Nori {
         }
     }
 
+    /// The decades list's order while it runs the other way or not (`reversed`, the page's own state: nothing
+    /// is kept), as [`Self::collection_order`] gives one: `{ name, reversed, way, all }`. With `pick`, the
+    /// order after that tap (`browse::sort_picked`): the one order turned around. Read the list with
+    /// `{ kind: "decades", sort: name, reversed }`.
+    pub fn decade_order(&self, reversed: bool, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{decade_sort_direction, decade_sorts, sort_picked, sort_way, DecadeSort, SortDirection, SortPick};
+        let sorts = decade_sorts();
+        let (mut sort, mut reversed) = (sorts[0], reversed);
+        if let Some(picked) = pick {
+            let at = sorts.iter().position(|s| s.name() == picked).ok_or_else(|| error(format!("no decades order {picked}")))?;
+            let now = SortPick { order: 0, reversed };
+            sort = sorts[at];
+            reversed = sort_picked(now, at as u32, decade_sort_direction(sort) != SortDirection::Shuffled).reversed;
+        }
+        let way = match sort_way(decade_sort_direction(sort), reversed) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        let all: Vec<_> = sorts.into_iter().map(DecadeSort::name).collect();
+        Ok(json!({ "name": sort.name(), "reversed": reversed, "way": way, "all": all }).to_string())
+    }
+
+    /// Positions of the decades that Find `query` keeps (`browse::decade_matches`), in their order: `starts`
+    /// (JSON, each decade's first year) and `labels` (JSON, the name the page shows for each, as `W.decade`).
+    pub fn matching_decades(&self, starts: String, labels: String, query: String) -> Result<String, JsValue> {
+        let starts: Vec<u32> = serde_json::from_str(&starts).map_err(error)?;
+        let labels: Vec<String> = serde_json::from_str(&labels).map_err(error)?;
+        let kept: Vec<u32> = (0..starts.len()).filter(|&i| nori_core::browse::decade_matches(starts[i], labels.get(i).map_or("", String::as_str), &query)).map(|i| i as u32).collect();
+        Ok(Value::from(kept).to_string())
+    }
+
     /// [`Self::collection_order`] of list `list`, in order `sort` of `sorts` now: with `pick`, that order
     /// kept (the same again turned around, where `direction` lets it), as `kept` saves it. `{ name,
     /// reversed, way, all }`, each order by `name`.
