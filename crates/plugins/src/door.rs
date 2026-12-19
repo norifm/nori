@@ -25,6 +25,8 @@ pub(crate) struct Request {
     pub query: Option<String>,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Asked over HTTP/1.1 (or later): it takes a chunked answer.
+    pub http11: bool,
 }
 
 impl Request {
@@ -129,6 +131,7 @@ fn read(r: &mut impl BufRead) -> Option<Request> {
     next(&mut line)?;
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?.to_string(), parts.next()?.to_string());
+    let http11 = parts.next().is_some_and(|v| v.strip_prefix("HTTP/").is_some_and(|v| v != "1.0" && v != "0.9"));
     let mut headers = Vec::new();
     loop {
         next(&mut line)?;
@@ -150,7 +153,7 @@ fn read(r: &mut impl BufRead) -> Option<Request> {
         Some((p, q)) => (p.to_string(), Some(q.to_string())),
         None => (target, None),
     };
-    Some(Request { method, path, query, headers, body })
+    Some(Request { method, path, query, headers, body, http11 })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -159,6 +162,7 @@ fn reason(status: u16) -> &'static str {
         206 => "Partial Content",
         400 => "Bad Request",
         404 => "Not Found",
+        416 => "Range Not Satisfiable",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         _ => "",
@@ -194,6 +198,105 @@ pub(crate) fn forward(url: &str, request: &Request, mut conn: TcpStream) {
     let _ = conn.shutdown(Shutdown::Both);
 }
 
+/// One answer of a song's server to a ranged GET, as nori's own HTTP brought it.
+pub(crate) struct Fetched {
+    pub status: u16,
+    /// Names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Fetched {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Fetches a range of a song (`bytes=a-b`) from its server.
+pub(crate) type Fetch = std::sync::Arc<dyn Fn(&str) -> Result<Fetched, String> + Send + Sync>;
+
+/// The first piece a device gets is small, so it starts at once; the rest come in larger ones.
+const FIRST_PIECE: u64 = 256 << 10;
+const PIECE: u64 = 1 << 20;
+
+/// `bytes=a-` or `bytes=a-b`: where a range starts and, if it says, ends.
+pub(crate) fn byte_range(header: &str) -> Option<(u64, Option<u64>)> {
+    let (from, to) = header.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let from = from.trim().parse().ok()?;
+    let to = match to.trim() {
+        "" => None,
+        to => Some(to.parse().ok()?),
+    };
+    Some((from, to.filter(|&t| t >= from)))
+}
+
+/// Serves a song to a device as a file server does (HEAD, a range, the whole), fetching it from its
+/// server in pieces through `fetch`. DLNA renderers ask HEAD before they fetch, and a Subsonic API
+/// refuses it (Navidrome: 405), so a renderer given the server's URL plays nothing; some won't follow
+/// a redirect either. A server that ignores ranges sends the whole song at once, and it is cut here.
+pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: TcpStream) {
+    let head_only = request.method.eq_ignore_ascii_case("HEAD");
+    let asked = request.header("range").and_then(byte_range);
+    let (from, to) = asked.unwrap_or((0, None));
+    let first_end = if head_only { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(FIRST_PIECE - 1)) };
+    let first = match fetch(&format!("bytes={from}-{first_end}")) {
+        Ok(f) => f,
+        Err(_) => return respond(conn, &Response::status(502)),
+    };
+    // What the server has from where the device asked: a piece of it (206) or all of it (200).
+    // Its length, as `Content-Range` says it, in a 206 and in a 416 (`bytes */total`).
+    let length = first.header("content-range").and_then(|r| r.rsplit('/').next()?.trim().parse::<u64>().ok());
+    let (total, mut piece, mut at) = match first.status {
+        206 => match length {
+            Some(total) => (total, first.body, from),
+            None => return respond(conn, &Response::status(502)),
+        },
+        200 => (first.body.len() as u64, first.body, 0),
+        416 => (length.unwrap_or(0), Vec::new(), 0),
+        status => return respond(conn, &Response::status(status)),
+    };
+    if from >= total && total > 0 || total == 0 && asked.is_some() {
+        let r = Response { status: 416, headers: vec![("Content-Range".into(), format!("bytes */{total}"))], body: Vec::new() };
+        return respond(conn, &r);
+    }
+    let end = to.map_or(total.saturating_sub(1), |t| t.min(total.saturating_sub(1)));
+    let kind = first.headers.iter().find(|(k, _)| k == "content-type").map_or("application/octet-stream", |(_, v)| v.as_str()).to_string();
+    let (status, range) = match asked {
+        Some(_) => (206, format!("Content-Range: bytes {from}-{end}/{total}\r\n")),
+        None => (200, String::new()),
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
+        reason(status),
+        if total == 0 { 0 } else { end - from + 1 }
+    );
+    if conn.write_all(head.as_bytes()).is_err() || head_only || total == 0 {
+        let _ = conn.shutdown(Shutdown::Both);
+        return;
+    }
+    // No write timeout: a paused renderer stops reading but keeps the connection, and resumes where it
+    // was. One that vanished leaves its writes unacknowledged, and TCP ends them after its retries.
+    let mut next = from;
+    while next <= end {
+        // The part of the piece held that the device still needs.
+        let skip = (next - at) as usize;
+        let take = (piece.len().saturating_sub(skip) as u64).min(end - next + 1) as usize;
+        if take == 0 {
+            let piece_end = end.min(next + PIECE - 1);
+            match fetch(&format!("bytes={next}-{piece_end}")) {
+                Ok(f) if f.status == 206 && !f.body.is_empty() => (piece, at) = (f.body, next),
+                _ => break,
+            }
+            continue;
+        }
+        if conn.write_all(&piece[skip..skip + take]).is_err() {
+            break;
+        }
+        next += take as u64;
+    }
+    let _ = conn.shutdown(Shutdown::Both);
+}
+
 /// An `http://` URL's host, port and path with its query.
 fn http_parts(url: &str) -> Option<(String, u16, String)> {
     let rest = url.strip_prefix("http://")?;
@@ -219,6 +322,90 @@ mod tests {
         assert_eq!(http_parts("http://127.0.0.1:4533/rest/stream?id=1"), Some(("127.0.0.1".into(), 4533, "/rest/stream?id=1".into())));
         assert_eq!(http_parts("http://music.lan"), Some(("music.lan".into(), 80, "/".into())));
         assert_eq!(http_parts("https://music.lan"), None);
+    }
+
+    /// A song of `n` bytes on a server that answers ranges (206) or ignores them (200); the ranges asked.
+    fn song_server(n: usize, ranges: bool) -> (Fetch, Arc<std::sync::Mutex<Vec<String>>>) {
+        let song: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let fetch: Fetch = Arc::new(move |range: &str| {
+            log.lock().unwrap().push(range.to_string());
+            let kind = ("content-type".to_string(), "audio/mpeg".to_string());
+            if !ranges {
+                return Ok(Fetched { status: 200, headers: vec![kind], body: song.clone() });
+            }
+            let (from, to) = byte_range(range).unwrap();
+            if from as usize >= song.len() {
+                return Ok(Fetched { status: 416, headers: vec![("content-range".into(), format!("bytes */{}", song.len()))], body: Vec::new() });
+            }
+            let to = to.map_or(song.len() - 1, |t| (t as usize).min(song.len() - 1));
+            let range = ("content-range".to_string(), format!("bytes {from}-{to}/{}", song.len()));
+            Ok(Fetched { status: 206, headers: vec![kind, range], body: song[from as usize..=to].to_vec() })
+        });
+        (fetch, asked)
+    }
+
+    /// What a device gets asking `method` with `range` of the relayed song: the head and the body.
+    fn ask(fetch: &Fetch, method: &str, range: Option<&str>) -> (String, Vec<u8>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let headers = range.map(|r| vec![("Range".to_string(), r.to_string())]).unwrap_or_default();
+        let request = Request { method: method.into(), path: "/f/0".into(), query: None, headers, body: Vec::new(), http11: true };
+        let fetch = fetch.clone();
+        // Served as the door serves it, on a thread of its own: a song outgrows the socket's buffer.
+        let serving = std::thread::spawn(move || relay(&fetch, &request, conn));
+        let mut answer = Vec::new();
+        device.read_to_end(&mut answer).unwrap();
+        serving.join().unwrap();
+        let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+    }
+
+    #[test]
+    fn a_relayed_song_is_served_as_a_file_server_serves_it() {
+        let n = 3 * (1 << 20) + 12_345;
+        let song: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let (fetch, asked) = song_server(n, true);
+
+        // HEAD, which the server's API would refuse: what the song is, in one byte's fetch.
+        let (head, body) = ask(&fetch, "HEAD", None);
+        assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains(&format!("Content-Length: {n}")) && head.contains("Content-Type: audio/mpeg") && head.contains("Accept-Ranges: bytes"), "{head}");
+        assert!(body.is_empty());
+        assert_eq!(asked.lock().unwrap().drain(..).collect::<Vec<_>>(), ["bytes=0-0"]);
+
+        // The whole song, in pieces: a small first one, so the device starts at once.
+        let (head, body) = ask(&fetch, "GET", None);
+        assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains(&format!("Content-Length: {n}")), "{head}");
+        assert!(body == song);
+        let pieces = asked.lock().unwrap().drain(..).collect::<Vec<_>>();
+        assert_eq!(pieces[0], format!("bytes=0-{}", FIRST_PIECE - 1));
+        assert_eq!(pieces.len(), 4, "256 KiB, then 1 MiB pieces: {pieces:?}");
+
+        // A range from the middle, and one to the end (the renderer reads a song's tags there).
+        let (head, body) = ask(&fetch, "GET", Some("bytes=1000-1999"));
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 1000-1999/") && head.contains("Content-Length: 1000"), "{head}");
+        assert!(body == song[1000..2000]);
+        let (head, body) = ask(&fetch, "GET", Some(&format!("bytes={}-", n - 10)));
+        assert!(head.contains(&format!("Content-Range: bytes {}-{}/{n}", n - 10, n - 1)), "{head}");
+        assert!(body == song[n - 10..]);
+
+        // Past its end.
+        let (head, _) = ask(&fetch, "GET", Some(&format!("bytes={n}-")));
+        assert!(head.starts_with("HTTP/1.1 416") && head.contains(&format!("Content-Range: bytes */{n}")), "{head}");
+    }
+
+    #[test]
+    fn a_server_that_ignores_ranges_has_its_song_cut_here() {
+        let song: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
+        let (fetch, asked) = song_server(5000, false);
+        let (head, body) = ask(&fetch, "GET", Some("bytes=100-199"));
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 100-199/5000"), "{head}");
+        assert!(body == song[100..200]);
+        let (head, body) = ask(&fetch, "GET", None);
+        assert!(head.contains("Content-Length: 5000") && body == song, "{head}");
+        assert_eq!(asked.lock().unwrap().len(), 2, "one fetch each: the server sent it all");
     }
 
     #[test]

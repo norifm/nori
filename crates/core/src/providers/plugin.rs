@@ -662,6 +662,12 @@ impl nori_plugins::Media for Client {
     fn cover_url(&self, id: &str, size: u32) -> Option<String> {
         self.core.cover_address(id.to_string(), size).filter(|url| url.starts_with("http"))
     }
+
+    /// A local profile's song, from its file here.
+    fn file(&self, id: &str) -> Option<Box<dyn nori_plugins::SongBytes>> {
+        let file = self.core.provider().file(self, id)?.open().ok()?;
+        Some(Box::new(file))
+    }
 }
 
 #[cfg(test)]

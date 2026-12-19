@@ -157,6 +157,9 @@ struct Inner {
     serving: BTreeSet<String>,
     /// Song URLs the door proxies for plugins (`media`), by index: the plugin that asked, the URL.
     proxied: Vec<Option<(String, String)>>,
+    /// Songs the door relays for a cast (`/f/<index>`), fetched through nori's own HTTP: the caster that
+    /// asked, and the fetch. Let go when its cast ends.
+    relayed: Vec<Option<(String, crate::door::Fetch)>>,
     /// The sink nori's music plays into: the engine plays into one.
     audio: Option<Audio>,
     cast: Option<Cast>,
@@ -180,7 +183,7 @@ enum AudioTo {
 
 impl Inner {
     fn door_wanted(&self) -> bool {
-        !self.serving.is_empty() || self.audio.as_ref().is_some_and(|a| a.to == AudioTo::Door) || self.proxied.iter().any(Option::is_some)
+        !self.serving.is_empty() || self.audio.as_ref().is_some_and(|a| a.to == AudioTo::Door) || self.proxied.iter().any(Option::is_some) || self.relayed.iter().any(Option::is_some)
     }
 
     /// Plugin `id`'s sink, while the music plays into it.
@@ -367,6 +370,23 @@ impl Lan {
         Some(format!("{}/m/{at}", self.base()?))
     }
 
+    /// A song `fetch` brings, served at the door for caster `id`'s cast; its URL.
+    pub(crate) fn relay(&self, id: &str, fetch: crate::door::Fetch) -> Option<String> {
+        let mut i = self.inner();
+        i.relayed.push(Some((id.to_string(), fetch)));
+        let at = i.relayed.len() - 1;
+        self.keep_door(&mut i);
+        drop(i);
+        Some(format!("{}/f/{at}", self.base()?))
+    }
+
+    /// nori's picture at the door, `big` (512 px, for a screen that draws it large) or small (160 px,
+    /// DLNA's JPEG_TN): what a device shows while it plays nori's sound, which is no one song. None while
+    /// the door is shut.
+    pub(crate) fn picture_url(&self, big: bool) -> Option<String> {
+        Some(format!("{}/i/{}", self.base()?, if big { "nori-512.jpg" } else { "nori-160.jpg" }))
+    }
+
     /// `url` as another device on the LAN reaches it, for plugin `id`: as it is, or through the door
     /// when it is this device's own (a server on localhost).
     pub(crate) fn reachable_url(&self, id: &str, url: String) -> Result<String, (ErrorKind, &'static str)> {
@@ -551,6 +571,15 @@ impl Lan {
 
     pub(crate) fn end_cast(&self, id: &str) {
         let mut i = self.inner();
+        if i.relayed.iter().any(|r| r.as_ref().is_some_and(|(by, _)| by == id)) {
+            for r in i.relayed.iter_mut().filter(|r| r.as_ref().is_some_and(|(by, _)| by == id)) {
+                *r = None;
+            }
+            if i.relayed.iter().all(Option::is_none) {
+                i.relayed.clear();
+            }
+            self.keep_door(&mut i);
+        }
         if let Some(c) = i.cast.take_if(|c| c.plugin == id) {
             drop(i);
             nori_model::alog::info(&format!("plugin {id}: the cast to {} ends", c.device));
@@ -605,9 +634,27 @@ impl Lan {
                 }
             }
             (Some("a"), Some(_), None) => match self.inner().audio.as_ref().filter(|a| a.to == AudioTo::Door).map(|a| a.sink.clone()) {
-                Some(sink) => sink.listen(conn),
+                Some(sink) => sink.listen(conn, &request),
                 None => respond(conn, &Response::status(404)),
             },
+            (Some("f"), Some(at), None) => {
+                let fetch = at.parse::<usize>().ok().and_then(|at| self.inner().relayed.get(at).cloned().flatten()).map(|(_, f)| f);
+                match fetch {
+                    Some(fetch) => crate::door::relay(&fetch, &request, conn),
+                    None => respond(conn, &Response::status(404)),
+                }
+            }
+            (Some("i"), Some(name), None) => {
+                let picture: Option<&[u8]> = match name {
+                    "nori-160.jpg" => Some(include_bytes!("../assets/nori-160.jpg")),
+                    "nori-512.jpg" => Some(include_bytes!("../assets/nori-512.jpg")),
+                    _ => None,
+                };
+                match picture {
+                    Some(p) => respond(conn, &Response { status: 200, headers: vec![("Content-Type".into(), "image/jpeg".into())], body: p.to_vec() }),
+                    None => respond(conn, &Response::status(404)),
+                }
+            }
             (Some("m"), Some(at), None) => {
                 let url = at.parse::<usize>().ok().and_then(|at| self.inner().proxied.get(at).cloned().flatten()).map(|(_, u)| u);
                 match url {

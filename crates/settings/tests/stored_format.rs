@@ -119,7 +119,7 @@ fn sample() -> StoredPrefs {
         remote_control: false,
         local_api: true,
         cast_devices: false,
-        cast_original: true,
+        cast_original: false,
         plugins_off: true,
         profile_per_output: false,
         auto_eq_auto: true,
