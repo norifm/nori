@@ -4,6 +4,9 @@
 //! UPnP's wire formats, with no I/O: the SSDP search and its answers, a device's description, SOAP
 //! calls and their answers.
 
+use crate::casters::{SOUND_CHANNELS, SOUND_RATE};
+use crate::sink::Encoding;
+
 /// Where SSDP searches go.
 pub(crate) const GROUP: &str = "239.255.255.250";
 pub(crate) const PORT: u16 = 1900;
@@ -18,6 +21,8 @@ pub(crate) struct Renderer {
     pub(crate) transport: String,
     /// RenderingControl's, if it has one: its volume.
     pub(crate) rendering: Option<String>,
+    /// ConnectionManager's, if it has one: what it plays (GetProtocolInfo).
+    pub(crate) connection: Option<String>,
 }
 
 /// The search every media renderer answers within a second.
@@ -58,6 +63,7 @@ pub(crate) fn renderer(description: &str, location: &str) -> Option<Renderer> {
         name: unescape(text(description, "friendlyName")?),
         transport: control("AVTransport")?,
         rendering: control("RenderingControl"),
+        connection: control("ConnectionManager"),
     })
 }
 
@@ -101,6 +107,24 @@ pub(crate) fn envelope(service: &str, action: &str, args: &[(&str, &str)]) -> St
     )
 }
 
+/// How nori's sound is sent to a renderer whose ConnectionManager plays `sink` (GetProtocolInfo's
+/// `Sink`: protocolInfo entries, comma-separated): the encoding, and the type as the renderer names it,
+/// for the DIDL. WAV first, then L16, then FLAC, as LMS-uPnP picks from the same list; WAV when the
+/// renderer names none of them (or nothing at all).
+pub(crate) fn sound_format(sink: &str) -> (Encoding, String) {
+    let types: Vec<&str> = sink.split(',').filter_map(|entry| entry.trim().split(':').nth(2)).map(str::trim).collect();
+    let named = |kinds: &[&str]| types.iter().find(|t| kinds.iter().any(|k| t.split(';').next().is_some_and(|base| base.trim().eq_ignore_ascii_case(k)))).map(|t| t.to_string());
+    if let Some(t) = named(&["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]) {
+        (Encoding::Wav, t)
+    } else if named(&["audio/L16"]).is_some() {
+        (Encoding::Pcm16, format!("audio/L16;rate={};channels={}", SOUND_RATE, SOUND_CHANNELS))
+    } else if let Some(t) = named(&["audio/flac", "audio/x-flac"]) {
+        (Encoding::Flac, t)
+    } else {
+        (Encoding::Wav, "audio/wav".into())
+    }
+}
+
 /// What a renderer shows of a song, and how long it is.
 #[derive(Default)]
 pub(crate) struct About<'a> {
@@ -112,17 +136,24 @@ pub(crate) struct About<'a> {
     pub(crate) length_ms: u64,
 }
 
-/// What tells a renderer that `url` is music of type `mime`: some refuse a URL that comes without it.
-pub(crate) fn didl(url: &str, mime: &str, about: &About) -> String {
+/// What tells a renderer that `url` is music of type `mime`, with DLNA's `features` (`*` when none):
+/// some refuse a URL that comes without it.
+pub(crate) fn didl(url: &str, mime: &str, features: &str, about: &About) -> String {
     let tag = |name: &str, value: &str| if value.is_empty() { String::new() } else { format!("<{name}>{}</{name}>", escape(value)) };
     let duration = if about.length_ms > 0 { format!(" duration=\"{}.000\"", clock(about.length_ms)) } else { String::new() };
+    // DLNA renderers look for a cover by its image profile: some show none without it. JPEG_TN is the
+    // one every renderer knows (the DLNA guidelines make it the cover every item should have).
+    let cover = match about.cover.filter(|c| !c.is_empty()) {
+        Some(url) => format!("<upnp:albumArtURI dlna:profileID=\"JPEG_TN\">{}</upnp:albumArtURI>", escape(url)),
+        None => String::new(),
+    };
     format!(
-        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\">{}{}{}{}{}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo=\"http-get:*:{mime}:*\"{duration}>{}</res></item></DIDL-Lite>",
+        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\">{}{}{}{}{}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo=\"http-get:*:{mime}:{features}\"{duration}>{}</res></item></DIDL-Lite>",
         tag("dc:title", about.title),
         tag("dc:creator", about.artist),
         tag("upnp:artist", about.artist),
         tag("upnp:album", about.album),
-        tag("upnp:albumArtURI", about.cover.unwrap_or_default()),
+        cover,
         escape(url)
     )
 }
@@ -151,7 +182,21 @@ mod tests {
         <friendlyName>Living &amp; Room</friendlyName><UDN>uuid:9ab0c000</UDN><serviceList>\
         <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/AVTransport/ctrl</controlURL></service>\
         <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>RenderingControl/ctrl</controlURL></service>\
+        <service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/ConnectionManager/ctrl</controlURL></service>\
         </serviceList></device></root>";
+
+    /// nori's sound goes in what the renderer says it plays: WAV, else L16, else FLAC; WAV when it says
+    /// nothing nori sends. The type is the renderer's own name for it.
+    #[test]
+    fn nori_sound_is_sent_in_a_format_the_renderer_plays() {
+        let sony = "http-get:*:audio/mpeg:DLNA.ORG_PN=MP3,http-get:*:audio/x-wav:*,http-get:*:audio/L16;rate=44100;channels=2:DLNA.ORG_PN=LPCM,http-get:*:audio/flac:*";
+        assert_eq!(sound_format(sony), (Encoding::Wav, "audio/x-wav".into()));
+        let l16 = "http-get:*:audio/mpeg:*, http-get:*:audio/L16;rate=48000;channels=2:DLNA.ORG_PN=LPCM";
+        assert_eq!(sound_format(l16), (Encoding::Pcm16, "audio/L16;rate=44100;channels=2".into()), "at the rate nori sends");
+        assert_eq!(sound_format("http-get:*:audio/x-flac:*,http-get:*:audio/mpeg:*"), (Encoding::Flac, "audio/x-flac".into()));
+        assert_eq!(sound_format("http-get:*:audio/mpeg:*"), (Encoding::Wav, "audio/wav".into()));
+        assert_eq!(sound_format(""), (Encoding::Wav, "audio/wav".into()));
+    }
 
     #[test]
     fn an_answer_says_where_its_description_is() {
@@ -171,6 +216,7 @@ mod tests {
                 name: "Living & Room".into(),
                 transport: "http://192.168.0.20:49154/AVTransport/ctrl".into(),
                 rendering: Some("http://192.168.0.20:49154/MediaRenderer/RenderingControl/ctrl".into()),
+                connection: Some("http://192.168.0.20:49154/ConnectionManager/ctrl".into()),
             }
         );
     }
@@ -200,7 +246,7 @@ mod tests {
     #[test]
     fn a_call_escapes_its_arguments() {
         let url = "http://192.168.1.2:4000/a/wav?x=1&y=2";
-        let body = envelope("AVTransport", "SetAVTransportURI", &[("InstanceID", "0"), ("CurrentURI", url), ("CurrentURIMetaData", &didl(url, "audio/wav", &About::default()))]);
+        let body = envelope("AVTransport", "SetAVTransportURI", &[("InstanceID", "0"), ("CurrentURI", url), ("CurrentURIMetaData", &didl(url, "audio/wav", "*", &About::default()))]);
         assert!(body.contains("<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>http://192.168.1.2:4000/a/wav?x=1&amp;y=2</CurrentURI>"));
         // The metadata is XML inside XML: escaped once more, the URL's own `&` twice.
         assert!(body.contains("<CurrentURIMetaData>&lt;DIDL-Lite "));
@@ -218,11 +264,11 @@ mod tests {
     #[test]
     fn a_song_is_described_by_its_tags_and_length() {
         let about = About { title: "Hey & Ho", artist: "A", album: "", cover: Some("http://h/c?id=1&s=600"), length_ms: 3_725_000 };
-        let item = didl("http://h/s", "audio/flac", &about);
-        assert!(item.contains("<dc:title>Hey &amp; Ho</dc:title><dc:creator>A</dc:creator><upnp:artist>A</upnp:artist><upnp:albumArtURI>http://h/c?id=1&amp;s=600</upnp:albumArtURI>"));
+        let item = didl("http://h/s", "audio/flac", "*", &about);
+        assert!(item.contains("<dc:title>Hey &amp; Ho</dc:title><dc:creator>A</dc:creator><upnp:artist>A</upnp:artist><upnp:albumArtURI dlna:profileID=\"JPEG_TN\">http://h/c?id=1&amp;s=600</upnp:albumArtURI>"));
         assert!(!item.contains("upnp:album>"));
         assert!(item.contains("<res protocolInfo=\"http-get:*:audio/flac:*\" duration=\"1:02:05.000\">http://h/s</res>"));
-        assert!(!didl("http://h/s", "audio/wav", &About::default()).contains("duration"));
+        assert!(!didl("http://h/s", "audio/wav", "*", &About::default()).contains("duration"));
     }
 
     #[test]

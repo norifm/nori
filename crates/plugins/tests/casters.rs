@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use nori_model::{ItemKey, Song};
-use nori_net::transport::{Exchange, FailureKind, HttpMethod, Network, Transport, TransportError, TransportResponse};
+use nori_net::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::wit::types as t;
 use nori_plugins::{Card, Cast, CastButton, CastKind, CastLook, Control, Found, Hook, ItemKind, Library, Media, Moment, Plugins, Profile, Repeat, Service, Side, TxtEntry, Value};
 use nori_testdir::STUCK;
@@ -87,8 +87,10 @@ impl Transport for Http {
         let mut answer = Vec::new();
         c.read_to_end(&mut answer).map_err(|e| TransportError::Failed { kind: FailureKind::Connect, detail: Some(e.to_string()) })?;
         let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-        let status = String::from_utf8_lossy(&answer[9..12]).parse().unwrap();
-        Ok(TransportResponse { status, headers: Vec::new(), body: answer[split + 4..].to_vec() })
+        let head = String::from_utf8_lossy(&answer[..split]).into_owned();
+        let status = head[9..12].parse().unwrap();
+        let headers = head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, v)| HttpHeader { name: k.trim().to_ascii_lowercase(), value: v.trim().into() }).collect();
+        Ok(TransportResponse { status, headers, body: answer[split + 4..].to_vec() })
     }
     fn address_changed(&self) {}
     fn network(&self) -> Network {
@@ -154,11 +156,20 @@ impl Library for Shelf {
     }
 }
 
-struct Urls;
+/// The profile's server: one on the LAN no test reaches, unless a test's own server is set. A song
+/// with a file on this device (`files`) has no stream, as a local profile's song.
+struct Urls(Mutex<String>, Mutex<HashMap<String, Vec<u8>>>);
 
 impl Media for Urls {
     fn stream_url(&self, id: &str) -> Option<String> {
-        Some(format!("http://192.168.77.1:4533/rest/stream?id={id}"))
+        if self.1.lock().unwrap().contains_key(id) {
+            return None;
+        }
+        Some(format!("{}/rest/stream?id={id}", self.0.lock().unwrap()))
+    }
+    fn file(&self, id: &str) -> Option<Box<dyn nori_plugins::SongBytes>> {
+        let bytes = self.1.lock().unwrap().get(id)?.clone();
+        Some(Box::new(std::io::Cursor::new(bytes)))
     }
     fn cover_url(&self, id: &str, _: u32) -> Option<String> {
         Some(format!("http://192.168.77.1:4533/rest/getCoverArt?id={id}"))
@@ -173,7 +184,9 @@ struct Rig {
     plugins: Arc<Plugins>,
     session: Arc<Session>,
     played: Played,
-    _media: Arc<Urls>,
+    media: Arc<Urls>,
+    /// The sink nori's sound plays into while it casts it, as the engine would.
+    sink: Arc<Mutex<Option<Arc<nori_plugins::Sink>>>>,
     /// Where DLNA searches go unless a test's renderer listens: nowhere on the real network.
     _no_renderer: UdpSocket,
 }
@@ -185,12 +198,17 @@ impl Rig {
         let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
         plugins.set_transport(Some(Arc::new(Http)));
         plugins.set_library(Some(Arc::new(Shelf)));
-        let media = Arc::new(Urls);
+        let media = Arc::new(Urls(Mutex::new("http://192.168.77.1:4533".into()), Mutex::default()));
         plugins.set_media(Arc::downgrade(&media) as std::sync::Weak<dyn Media>);
         plugins.use_tasks(Arc::new(nori_tasks::Native::simulated("casters-clock", 0).unwrap()));
         let played: Played = Arc::default();
         let to = played.clone();
+        let sink: Arc<Mutex<Option<Arc<nori_plugins::Sink>>>> = Arc::default();
+        let into = sink.clone();
         plugins.set_cards(Box::new(move |c| {
+            if let Card::Sink(s) = &c {
+                *into.lock().unwrap() = Some(s.clone());
+            }
             to.lock().unwrap().push(
                 match c {
                     Card::Sink(_) => "sink",
@@ -203,7 +221,7 @@ impl Rig {
         }));
         let no_renderer = UdpSocket::bind("127.0.0.1:0").unwrap();
         nori_plugins::testing::dlna_search_at(&plugins, no_renderer.local_addr().unwrap());
-        Rig { _dir: dir, plugins, session, played, _media: media, _no_renderer: no_renderer }
+        Rig { _dir: dir, plugins, session, played, media, sink, _no_renderer: no_renderer }
     }
 
     fn set(&self, key: &str, on: bool) {
@@ -221,11 +239,122 @@ impl Rig {
     }
 }
 
+/// A song server as Navidrome's API is: GET with ranges, HEAD refused (405). Each song is `SONG` bytes.
+const SONG: usize = 700_000;
+
+fn song_bytes() -> Vec<u8> {
+    (0..SONG).map(|i| (i % 251) as u8).collect()
+}
+
+fn navidrome() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let song = song_bytes();
+        for conn in l.incoming() {
+            let Ok(mut c) = conn else { continue };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let mut range = None;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("range")).map(|(_, v)| v.trim().to_string()) {
+                    range = Some(v);
+                }
+            }
+            if line.starts_with("HEAD") {
+                let _ = write!(c, "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, POST\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let (from, to) = range
+                .and_then(|r| r.strip_prefix("bytes=").map(str::to_string))
+                .and_then(|r| r.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().map_or(SONG - 1, |b| b.min(SONG - 1)))))
+                .unwrap_or((0, SONG - 1));
+            let _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes {from}-{to}/{SONG}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", to - from + 1);
+            let _ = c.write_all(&song[from..=to]);
+        }
+    });
+    at
+}
+
+/// A device asking `method` at `url` with `headers`, its connection open: what nori sends comes on it.
+fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> TcpStream {
+    let rest = url.strip_prefix("http://").unwrap();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap());
+    let mut c = TcpStream::connect(authority).unwrap();
+    c.set_read_timeout(Some(STUCK)).unwrap();
+    let headers: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n").unwrap();
+    c
+}
+
+/// The head of what comes on `c`, and its first `n` bytes of body, unchunked if it came so.
+fn read_chunked(mut c: TcpStream, n: usize) -> (String, Vec<u8>) {
+    let mut got = Vec::new();
+    let mut b = [0; 65536];
+    let plain = |got: &[u8]| -> Option<(String, Vec<u8>)> {
+        let split = got.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        let head = String::from_utf8_lossy(&got[..split]).into_owned();
+        let raw = &got[split..];
+        if !head.contains("Transfer-Encoding: chunked") {
+            return Some((head, raw.to_vec()));
+        }
+        let (mut body, mut at) = (Vec::new(), 0);
+        while let Some(eol) = raw[at..].windows(2).position(|w| w == b"\r\n") {
+            let len = usize::from_str_radix(std::str::from_utf8(&raw[at..at + eol]).unwrap(), 16).unwrap();
+            if raw.len() < at + eol + 2 + len {
+                break;
+            }
+            body.extend_from_slice(&raw[at + eol + 2..at + eol + 2 + len]);
+            at += eol + 2 + len + 2;
+        }
+        Some((head, body))
+    };
+    loop {
+        if let Some((head, body)) = plain(&got).filter(|(_, body)| body.len() >= n) {
+            return (head, body[..n].to_vec());
+        }
+        let read = c.read(&mut b).unwrap();
+        assert!(read > 0, "the stream ended before {n} bytes");
+        got.extend_from_slice(&b[..read]);
+    }
+}
+
+/// What a device gets asking `method` at `url` with `headers`, until nori ends it: the head and body.
+fn fetch_with(url: &str, method: &str, headers: &[(&str, &str)]) -> (String, Vec<u8>) {
+    let mut c = open_with(url, method, headers);
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+}
+
+/// What a device gets asking the door `method` at `url`, with `range`: the head and the body.
+fn fetch_at(url: &str, method: &str, range: Option<&str>) -> (String, Vec<u8>) {
+    let rest = url.strip_prefix("http://").unwrap();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap());
+    let mut c = TcpStream::connect(authority).unwrap();
+    c.set_read_timeout(Some(STUCK)).unwrap();
+    let range = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
+    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{range}\r\n").unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+}
+
 // A DLNA renderer.
 
 /// A renderer that answers searches at a UDP port and SOAP at an HTTP one; what it was asked.
 struct Renderer {
     search: std::net::SocketAddr,
+    /// What it won't play: nori's endless stream (an Android-based TV), the songs' files, or both.
+    refuses: Arc<Mutex<(bool, bool)>>,
     searches: Arc<Mutex<u32>>,
     actions: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -234,7 +363,11 @@ const DESCRIPTION: &str = "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp
     <friendlyName>Test renderer</friendlyName><UDN>uuid:test-1</UDN><serviceList>\
     <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/avt</controlURL></service>\
     <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/rc</controlURL></service>\
+    <service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/cm</controlURL></service>\
     </serviceList></device></root>";
+
+/// What it plays, as a Sony BRAVIA (Android TV) lists it in part: no `audio/wav`, but `audio/x-wav`.
+const PLAYS: &str = "http-get:*:audio/mpeg:DLNA.ORG_PN=MP3,http-get:*:audio/x-wav:*,http-get:*:audio/L16;rate=44100;channels=2:DLNA.ORG_PN=LPCM,http-get:*:audio/flac:*";
 
 fn tag<'a>(xml: &'a str, name: &str) -> &'a str {
     let from = xml.find(&format!("<{name}>")).map(|at| at + name.len() + 2).unwrap_or(0);
@@ -246,6 +379,8 @@ impl Renderer {
         let http = TcpListener::bind("127.0.0.1:0").unwrap();
         let http_port = http.local_addr().unwrap().port();
         let (state, volume) = (Arc::new(Mutex::new("STOPPED".to_string())), Arc::new(Mutex::new(30)));
+        let refuses: Arc<Mutex<(bool, bool)>> = Arc::default();
+        let (refusing, mut uri, mut failed) = (refuses.clone(), String::new(), false);
         let actions: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let heard = actions.clone();
         std::thread::spawn(move || {
@@ -276,8 +411,15 @@ impl Renderer {
                 } else {
                     let mut s = state.lock().unwrap();
                     let said = match action.as_str() {
+                        "SetAVTransportURI" => {
+                            uri = tag(&body, "CurrentURI").to_string();
+                            String::new()
+                        }
                         "Play" => {
-                            *s = "PLAYING".into();
+                            let (stream, files) = *refusing.lock().unwrap();
+                            // It fetches what it was sent, can't play it and stops, saying it failed.
+                            failed = if uri.ends_with("/a/wav") { stream } else { files };
+                            *s = if failed { "STOPPED" } else { "PLAYING" }.into();
                             String::new()
                         }
                         "Pause" => {
@@ -288,7 +430,8 @@ impl Renderer {
                             *s = "STOPPED".into();
                             String::new()
                         }
-                        "GetTransportInfo" => format!("<CurrentTransportState>{s}</CurrentTransportState>"),
+                        "GetTransportInfo" => format!("<CurrentTransportState>{s}</CurrentTransportState><CurrentTransportStatus>{}</CurrentTransportStatus>", if failed { "ERROR_OCCURRED" } else { "OK" }),
+                        "GetProtocolInfo" => format!("<Source></Source><Sink>{PLAYS}</Sink>"),
                         "GetVolume" => format!("<CurrentVolume>{}</CurrentVolume>", volume.lock().unwrap()),
                         "SetVolume" => {
                             *volume.lock().unwrap() = tag(&body, "DesiredVolume").parse().unwrap();
@@ -316,7 +459,17 @@ impl Renderer {
                 }
             }
         });
-        Renderer { search, searches, actions }
+        Renderer { search, refuses, searches, actions }
+    }
+
+    /// Whether it was told to play `uri`'s end, as its last SetAVTransportURI.
+    fn playing(&self, ends: &str) -> bool {
+        self.asked("SetAVTransportURI").is_some_and(|b| tag(&b, "CurrentURI").ends_with(ends))
+    }
+
+    /// Whether its last SetAVTransportURI was a song's file, which nori relays.
+    fn playing_file(&self) -> bool {
+        self.asked("SetAVTransportURI").is_some_and(|b| tag(&b, "CurrentURI").contains("/f/"))
     }
 
     fn asked(&self, action: &str) -> Option<String> {
@@ -327,6 +480,7 @@ impl Renderer {
 #[test]
 fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     let rig = Rig::new("casters-dlna");
+    rig.set("castOriginal", false);
     let renderer = Renderer::start();
     nori_plugins::testing::dlna_search_at(&rig.plugins, renderer.search);
 
@@ -350,7 +504,38 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     assert_eq!(rig.played().as_deref(), Some("sink"));
     let uri = renderer.asked("SetAVTransportURI").unwrap();
     assert!(tag(&uri, "CurrentURI").ends_with("/a/wav"), "{uri}");
+    // nori's sound is no one song: the renderer shows nori, with nori's picture as a DLNA thumbnail.
+    let item = tag(&uri, "CurrentURIMetaData");
+    assert!(item.contains("&lt;dc:title&gt;nori&lt;/dc:title&gt;") && item.contains("dlna:profileID=&quot;JPEG_TN&quot;&gt;http://") && item.contains("/i/nori-160.jpg&lt;"), "{item}");
+    // In what the renderer said it plays, by its name, with DLNA's flags (LMS-uPnP's for its stream).
+    assert!(renderer.asked("GetProtocolInfo").is_some());
+    assert!(item.contains("protocolInfo=&quot;http-get:*:audio/x-wav:DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=25700000"), "{item}");
     assert!(renderer.asked("Play").is_some());
+
+    // The renderer fetches it as a Sony BRAVIA does: HEAD, GET, GET from byte 0, a probe near the end,
+    // and a range past the header. Each is answered from one stream, as a file server would.
+    let stream = tag(&uri, "CurrentURI").to_string();
+    let sink = rig.sink.lock().unwrap().clone().expect("nori plays into the cast's sink");
+    sink.open(44_100, 2);
+    sink.write(&[7; 4410]);
+    let dlna = [("transferMode.dlna.org", "Streaming"), ("getcontentFeatures.dlna.org", "1")];
+    let (head, _) = fetch_with(&stream, "HEAD", &dlna);
+    assert!(head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=00") && head.contains("transferMode.dlna.org: Streaming") && head.contains("Accept-Ranges: bytes"), "{head}");
+    let first = open_with(&stream, "GET", &dlna);
+    let again = open_with(&stream, "GET", &[("Range", "bytes=0-")]);
+    let played: Vec<i16> = (0..8820).map(|i| i as i16).collect();
+    sink.write(&played);
+    let (head, probed) = fetch_with(&stream, "GET", &[("Range", "bytes=1380533830-")]);
+    assert!(head.starts_with("HTTP/1.1 206") && !probed.is_empty(), "a probe past it is answered: {head}");
+    let middle = open_with(&stream, "GET", &[("Range", "bytes=1044-")]);
+    sink.write(&[9; 4410]);
+    let expected: Vec<u8> = played.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let (head, body) = read_chunked(first, 44 + expected.len());
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Transfer-Encoding: chunked") && &body[..4] == b"RIFF" && body[44..] == expected[..], "{head}");
+    let (_, body2) = read_chunked(again, 44 + expected.len());
+    assert!(body2 == body, "from byte 0 again: the same bytes");
+    let (head, body3) = read_chunked(middle, expected.len() - 1000);
+    assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 1044-") && body3 == expected[1000..], "byte 1044 is where it was: {head}");
     assert!(rig.plugins.hears(Hook::PlaybackStarted) && rig.plugins.follows(), "casting, the player is followed");
 
     assert!(rig.plugins.cast_button(CastButton::VolumeUp));
@@ -367,6 +552,106 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     assert!(renderer.asked("Stop").is_some());
     assert_eq!(rig.played().as_deref(), Some("here"));
     assert!(!rig.plugins.hears(Hook::PlaybackStarted), "the player isn't followed after");
+}
+
+/// Opens the devices list and casts to the test renderer.
+fn cast_to_renderer(rig: &Rig, renderer: &Renderer) {
+    nori_plugins::testing::dlna_search_at(&rig.plugins, renderer.search);
+    rig.plugins.output_picker(true);
+    until("the renderer is offered", || rig.plugins.cast_targets().iter().any(|t| t.plugin == "nori.dlna"));
+    let target = rig.plugins.cast_targets().into_iter().find(|t| t.plugin == "nori.dlna").unwrap();
+    rig.plugins.cast_to(target);
+}
+
+/// Files are cast unless the user turned it off: the renderer shows the song, its cover and its length.
+/// It fetches the song from nori, which answers what the server's API won't: a Sony BRAVIA asks HEAD
+/// before it plays, and Navidrome answers 405.
+#[test]
+fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
+    let rig = Rig::new("casters-dlna-files");
+    *rig.media.0.lock().unwrap() = navidrome();
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    cast_to_renderer(&rig, &renderer);
+    until("the cast starts", || rig.session.cast().is_some_and(|c| c.kind == CastKind::Target));
+    let uri = renderer.asked("SetAVTransportURI").unwrap();
+    let song = tag(&uri, "CurrentURI").to_string();
+    assert!(song.contains("/f/"), "the song comes from nori's door: {song}");
+    let (head, body) = fetch_at(&song, "HEAD", None);
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {SONG}")) && head.contains("Content-Type: audio/mpeg"), "{head}");
+    assert!(body.is_empty());
+    let (head, body) = fetch_at(&song, "GET", Some("bytes=0-"));
+    assert!(head.starts_with("HTTP/1.1 206") && head.contains(&format!("Content-Range: bytes 0-{}/{SONG}", SONG - 1)), "{head}");
+    assert!(body == song_bytes(), "the whole song, as the server has it");
+    let (_, tail) = fetch_at(&song, "GET", Some(&format!("bytes={}-", SONG - 128)));
+    assert!(tail == song_bytes()[SONG - 128..], "its end, where a renderer reads its tags");
+    let item = tag(&uri, "CurrentURIMetaData");
+    for said in ["&lt;dc:title&gt;A&lt;/dc:title&gt;", "dlna:profileID=&quot;JPEG_TN&quot;&gt;http://192.168.77.1:4533/rest/getCoverArt?id=a&lt;", "duration=&quot;0:03:00.000&quot;"] {
+        assert!(item.contains(said), "{said} in {item}");
+    }
+    assert_eq!(rig.played().as_deref(), Some("elsewhere"));
+
+    // The cast ends: nori no longer serves its songs.
+    assert!(rig.plugins.cast_button(CastButton::Stop));
+    until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
+    let gone = std::panic::catch_unwind(|| fetch_at(&song, "HEAD", None));
+    assert!(gone.map_or(true, |(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
+}
+
+/// A song in a local profile has no server: nori serves its file from this device, as it would serve a
+/// server's song.
+#[test]
+fn a_dlna_renderer_is_sent_a_local_songs_file_from_this_device() {
+    let rig = Rig::new("casters-dlna-local");
+    let local: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+    rig.media.1.lock().unwrap().insert("a".into(), local.clone());
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    cast_to_renderer(&rig, &renderer);
+    until("the cast starts", || rig.session.cast().is_some_and(|c| c.kind == CastKind::Target));
+    let song = tag(&renderer.asked("SetAVTransportURI").unwrap(), "CurrentURI").to_string();
+    assert!(song.contains("/f/"), "{song}");
+    let (head, body) = fetch_at(&song, "HEAD", None);
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Length: 300000") && head.contains("Content-Type: audio/flac"), "{head}");
+    assert!(body.is_empty());
+    let (head, body) = fetch_at(&song, "GET", Some("bytes=0-"));
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert!(body == local, "the file as it is here");
+    let (head, _) = fetch_at(&song, "GET", Some("bytes=300000-"));
+    assert!(head.starts_with("HTTP/1.1 416") && head.contains("Content-Range: bytes */300000"), "{head}");
+}
+
+/// A Sony BRAVIA (Android TV) fetches nori's endless stream, drops it and stops with ERROR_OCCURRED,
+/// but plays a song's file: the cast sends the file instead, even with nori's sound chosen.
+#[test]
+fn a_renderer_that_refuses_noris_sound_is_sent_the_file() {
+    let rig = Rig::new("casters-dlna-refuses-sound");
+    rig.set("castOriginal", false);
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    renderer.refuses.lock().unwrap().0 = true;
+    cast_to_renderer(&rig, &renderer);
+    until("the stream is sent", || renderer.playing("/a/wav"));
+    until("the file is sent instead", || renderer.playing_file());
+    until("the cast plays there", || rig.session.cast().is_some_and(|c| c.kind == CastKind::Target && c.playing));
+    assert_eq!(rig.played().as_deref(), Some("elsewhere"));
+    assert!(rig.session.notices.lock().unwrap().is_empty(), "it plays: nothing failed");
+}
+
+/// A renderer that plays neither: the cast ends, and says so, instead of seeming to play.
+#[test]
+fn a_renderer_that_plays_nothing_it_is_sent_fails_and_says_so() {
+    let rig = Rig::new("casters-dlna-refuses-all");
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    *renderer.refuses.lock().unwrap() = (true, true);
+    cast_to_renderer(&rig, &renderer);
+    until("the file is sent", || renderer.playing_file());
+    until("nori's sound is tried", || renderer.playing("/a/wav"));
+    until("the failure is said", || !rig.session.notices.lock().unwrap().is_empty());
+    assert_eq!(rig.session.notices.lock().unwrap()[0], ("nori.dlna".into(), "failed".into(), vec!["Test renderer".into()]));
+    until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
+    assert_eq!(rig.played().as_deref(), Some("here"));
 }
 
 #[test]
@@ -456,6 +741,8 @@ type Heard = Arc<(Mutex<Vec<(String, Json)>>, Condvar)>;
 struct Chromecast {
     port: u16,
     heard: Heard,
+    /// It let go of what it held while paused: told to play on, it is idle.
+    lets_go: Arc<std::sync::atomic::AtomicBool>,
     say: std::sync::mpsc::Sender<Option<(String, Json)>>,
 }
 
@@ -474,6 +761,8 @@ impl Chromecast {
         let heard: Heard = Arc::default();
         let (say, said) = std::sync::mpsc::channel::<Option<(String, Json)>>();
         let noted = heard.clone();
+        let lets_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gone_when_paused = lets_go.clone();
         std::thread::spawn(move || {
             let (sock, _) = l.accept().unwrap();
             sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
@@ -508,6 +797,9 @@ impl Chromecast {
                         let state = if payload["autoplay"] == true { "PLAYING" } else { "PAUSED" };
                         Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state, "currentTime": payload["currentTime"] }] })))
                     }
+                    (MEDIA, "PLAY") if gone_when_paused.load(std::sync::atomic::Ordering::Relaxed) => {
+                        Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })))
+                    }
                     (MEDIA, kind @ ("PAUSE" | "PLAY")) => {
                         let state = if kind == "PLAY" { "PLAYING" } else { "PAUSED" };
                         Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state }] })))
@@ -515,7 +807,12 @@ impl Chromecast {
                     (HEARTBEAT, "PING") => Some((HEARTBEAT, json!({ "type": "PONG" }))),
                     _ => None,
                 };
-                if let Some((namespace, payload)) = answer {
+                if let Some((namespace, mut answer)) = answer {
+                    // A status answering a request says which, as a device's does.
+                    if namespace == MEDIA {
+                        answer["requestId"] = payload["requestId"].clone();
+                    }
+                    let payload = answer;
                     let from = if namespace == MEDIA { "t1" } else { "receiver-0" };
                     tls.write_all(&cast_message(from, "sender-0", namespace, &payload)).unwrap();
                 }
@@ -524,7 +821,7 @@ impl Chromecast {
                 told.notify_all();
             }
         });
-        Chromecast { port, heard, say }
+        Chromecast { port, heard, lets_go, say }
     }
 
     /// Waits for a message of `kind`, the `n`th (from 1); its payload.
@@ -555,12 +852,19 @@ fn cast_to(rig: &Rig, device: &Chromecast) {
 #[test]
 fn a_chromecast_plays_noris_sound_in_googles_receiver() {
     let rig = Rig::new("casters-chromecast-sound");
+    rig.set("castOriginal", false);
     let device = Chromecast::start();
     cast_to(&rig, &device);
     assert_eq!(device.heard("LAUNCH", 1)["appId"], "CC1AD845");
     let load = device.heard("LOAD", 1);
     assert!(load["media"]["contentId"].as_str().unwrap().ends_with("/a/wav"), "{load}");
-    assert_eq!((load["media"]["streamType"].as_str(), load["media"]["contentType"].as_str()), (Some("LIVE"), Some("audio/wav")));
+    // Buffered, not live: a receiver resumes a live stream at its live edge, loading it anew.
+    assert_eq!((load["media"]["streamType"].as_str(), load["media"]["contentType"].as_str()), (Some("BUFFERED"), Some("audio/wav")));
+    // nori's sound is no one song: the receiver shows nori, with nori's picture from the door.
+    assert_eq!(load["media"]["metadata"]["title"], "nori");
+    let picture = load["media"]["metadata"]["images"][0]["url"].as_str().unwrap().to_string();
+    let (head, body) = fetch_at(&picture, "GET", None);
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Type: image/jpeg") && body.starts_with(&[0xFF, 0xD8]), "{picture}: {head}");
     until("the cast starts with the device's volume", || rig.session.cast().is_some_and(|c| c.volume == Some(40)));
     let cast = rig.session.cast().unwrap();
     assert_eq!((cast.plugin.as_str(), cast.kind, cast.device.as_str()), ("nori.chromecast", CastKind::Sink, "Test TV"));
@@ -574,15 +878,24 @@ fn a_chromecast_plays_noris_sound_in_googles_receiver() {
     assert_eq!(device.heard("SET_VOLUME", 1)["volume"]["level"], 0.7);
     until("the volume is shown", || rig.session.cast().is_some_and(|c| c.volume == Some(70)));
 
-    // nori pauses, then plays again: the live stream is gone after a pause, so it is loaded anew. The
-    // device playing already is left as it is.
+    // nori pauses, then plays again: the device plays on from what it holds, at once, not loading the
+    // stream anew. The device playing already is left as it is.
     rig.moment(0, true);
     rig.moment(0, false);
     assert_eq!(device.heard("PAUSE", 1)["mediaSessionId"], 7);
     rig.moment(0, true);
+    assert_eq!(device.heard("PLAY", 1)["mediaSessionId"], 7);
+    let loads = || device.heard.0.lock().unwrap().iter().filter(|(_, p)| p["type"] == "LOAD").count();
+    assert_eq!(loads(), 1, "played on, not loaded again");
+
+    // A device that let the stream go while paused is idle when told to play on: it is loaded anew.
+    device.lets_go.store(true, std::sync::atomic::Ordering::Relaxed);
+    rig.moment(0, false);
+    device.heard("PAUSE", 2);
+    rig.moment(0, true);
+    device.heard("PLAY", 2);
     device.heard("LOAD", 2);
-    let (h, _) = &*device.heard;
-    assert_eq!(h.lock().unwrap().iter().filter(|(_, p)| p["type"] == "LOAD").count(), 2, "only the paused stream is loaded again");
+    assert!(rig.session.notices.lock().unwrap().is_empty(), "a stream let go is no failure");
 
     assert!(rig.plugins.cast_button(CastButton::Stop));
     assert_eq!(device.heard("STOP", 1)["sessionId"], "s1");
@@ -592,8 +905,8 @@ fn a_chromecast_plays_noris_sound_in_googles_receiver() {
 
 #[test]
 fn a_chromecast_fetches_the_songs_files_and_noris_queue_follows_it() {
+    // Files are cast unless the user turned it off.
     let rig = Rig::new("casters-chromecast-files");
-    rig.set("castOriginal", true);
     rig.moment(0, true);
     let device = Chromecast::start();
     cast_to(&rig, &device);
@@ -624,4 +937,164 @@ fn a_chromecast_fetches_the_songs_files_and_noris_queue_follows_it() {
     device.say.send(None).unwrap();
     until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
     assert_eq!(rig.played().as_deref(), Some("back"));
+}
+
+/// nori's sound, or a song's file, cast to a real renderer for a while: whether it takes and keeps
+/// playing what nori sends. Not run by CI or by default; for open-source renderers such as
+/// gmrender-resurrect and upmpdcli (with mpd), found through `NORI_RENDERER_SEARCH`, an address
+/// answering SSDP searches (never the network's group, where real devices answer):
+/// `NORI_RENDERER_SEARCH=127.0.0.1:41901 NORI_RENDERER=nori-test-gmr NORI_CAST=sound cargo test -p
+/// nori-plugins --features testing --test plugins -- casters::a_real_renderer --ignored --nocapture`.
+/// `NORI_CAST=file` casts `NORI_SONG` (a file here) as a server that refuses HEAD serves it.
+#[test]
+#[ignore]
+fn a_real_renderer_plays_what_nori_casts() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let search: std::net::SocketAddr = var("NORI_RENDERER_SEARCH").parse().unwrap();
+    let name = var("NORI_RENDERER");
+    let files = var("NORI_CAST") == "file";
+    let seconds: u64 = std::env::var("NORI_CAST_S").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let rig = Rig::new("casters-real-renderer");
+    rig.set("castOriginal", files);
+    if files {
+        let song = std::fs::read(var("NORI_SONG")).unwrap();
+        *rig.media.0.lock().unwrap() = serve_song(song);
+    }
+    rig.moment(0, true);
+    nori_plugins::testing::dlna_search_at(&rig.plugins, search);
+    rig.plugins.output_picker(true);
+    until("the renderer is offered", || rig.plugins.cast_targets().iter().any(|t| t.plugin == "nori.dlna" && t.name == name));
+    let target = rig.plugins.cast_targets().into_iter().find(|t| t.plugin == "nori.dlna" && t.name == name).unwrap();
+    rig.plugins.cast_to(target);
+    let start = Instant::now();
+    let mut said = String::new();
+    if files {
+        while start.elapsed() < Duration::from_secs(seconds) {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = format!("{:?}", rig.session.cast().map(|c| (c.kind, c.playing, c.position_ms)));
+            if now != said {
+                println!("{:>5.1}s cast {now}", start.elapsed().as_secs_f64());
+                said = now;
+            }
+        }
+    } else {
+        // A 440 Hz tone at -20 dB, as the engine pumps nori's sound: the sink's lead at once, then in
+        // real time that far ahead (nori_engine::cast).
+        let sink = loop {
+            if let Some(s) = rig.sink.lock().unwrap().clone() {
+                break s;
+            }
+            assert!(start.elapsed() < STUCK, "no sink");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        sink.open(44_100, 2);
+        // `NORI_PAUSE=<at>,<for>` (s): nori pauses then, as long, and plays on; the pump stops
+        // meanwhile, holding its lead, as the engine's does.
+        let mut pause = std::env::var("NORI_PAUSE").ok().and_then(|p| p.split_once(',').map(|(a, b)| (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap())));
+        let (mut frame, block) = (0u64, 441);
+        let mut buf = vec![0i16; block * 2];
+        let began = Instant::now();
+        let mut due = began;
+        let mut paused: Option<Instant> = None;
+        let mut lead = Duration::from_millis(sink.lead.map_or(500, |l| l.start_ms) as u64);
+        while began.elapsed() < Duration::from_secs(seconds) {
+            if let Some((at, long)) = pause {
+                let t = began.elapsed().as_secs_f64();
+                if paused.is_none() && t >= at && t < at + long {
+                    rig.moment(0, false);
+                    paused = Some(Instant::now());
+                    println!("{:>5.1}s paused", start.elapsed().as_secs_f64());
+                } else if let Some(since) = paused.filter(|_| t >= at + long) {
+                    due += since.elapsed();
+                    rig.moment(0, true);
+                    pause.take();
+                    paused = None;
+                    println!("{:>5.1}s played on", start.elapsed().as_secs_f64());
+                }
+                if paused.is_some() {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+            }
+            // Left: the tone; right: a step each 10 ms, so what a renderer played shows any gap or repeat.
+            for i in 0..block {
+                let v = (3277.0 * (2.0 * std::f64::consts::PI * 440.0 * (frame + i as u64) as f64 / 44_100.0).sin()) as i16;
+                buf[2 * i] = v;
+                buf[2 * i + 1] = 1000 + (frame / 441 % 20_000) as i16;
+            }
+            frame += block as u64;
+            sink.write(&buf);
+            due += Duration::from_micros(10_000);
+            sink.set_ahead_us(due.saturating_duration_since(Instant::now()).as_micros() as u64);
+            // The start's lead at once (again for a device that starts the stream anew), then the one kept.
+            let l = sink.lead.unwrap_or(nori_plugins::Lead { start_ms: 500, ms: 500 });
+            if sink.take_started() {
+                lead = Duration::from_millis(l.start_ms as u64);
+            }
+            if lead > Duration::from_millis(l.ms as u64) && due >= Instant::now() + lead {
+                lead = Duration::from_millis(l.ms as u64);
+            }
+            if let Some(wait) = due.checked_duration_since(Instant::now() + lead) {
+                std::thread::sleep(wait);
+            }
+            let now = format!("{:?}", rig.session.cast().map(|c| (c.kind, c.playing)));
+            if now != said {
+                println!("{:>5.1}s cast {now}", start.elapsed().as_secs_f64());
+                said = now;
+            }
+        }
+    }
+    let notices = rig.session.notices.lock().unwrap().clone();
+    let cast = rig.session.cast();
+    println!("after {seconds}s: cast {cast:?}, notices {notices:?}");
+    assert!(notices.is_empty(), "a failure was said: {notices:?}");
+    let kind = if files { CastKind::Target } else { CastKind::Sink };
+    assert!(cast.is_some_and(|c| c.kind == kind), "it plays what was sent");
+    assert!(rig.plugins.cast_button(CastButton::Stop));
+}
+
+/// A server for one song as Navidrome's API serves it: GET with ranges, HEAD refused; its address.
+fn serve_song(song: Vec<u8>) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let song = Arc::new(song);
+    std::thread::spawn(move || {
+        for conn in l.incoming() {
+            let Ok(mut c) = conn else { continue };
+            let song = song.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                if r.read_line(&mut line).is_err() {
+                    return;
+                }
+                let mut range = None;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((_, v)) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("range")) {
+                        range = Some(v.trim().to_string());
+                    }
+                }
+                if line.starts_with("HEAD") {
+                    let _ = write!(c, "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, POST\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let n = song.len();
+                let (from, to) = range
+                    .and_then(|r| r.strip_prefix("bytes=").map(str::to_string))
+                    .and_then(|r| r.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap_or(0), b.parse::<usize>().map_or(n - 1, |b| b.min(n - 1)))))
+                    .unwrap_or((0, n - 1));
+                if from >= n {
+                    let _ = write!(c, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{n}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes {from}-{to}/{n}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", to - from + 1);
+                let _ = c.write_all(&song[from..=to]);
+            });
+        }
+    });
+    at
 }

@@ -50,6 +50,14 @@ pub fn dlna_search_at(plugins: &crate::Plugins, to: std::net::SocketAddr) {
 }
 
 /// Marks `plugins` as calling plugin `id` from now on, as when nori stops in one of its calls.
+/// A sink the engine pumps into a socket as 16-bit little-endian samples, and the device's end of it.
+pub fn socket_sink() -> (crate::Sink, std::net::TcpStream) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let device = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (socket, _) = l.accept().unwrap();
+    (crate::Sink::to_socket(crate::sink::Encoding::Pcm16, socket, None, None), device)
+}
+
 pub fn stop_in_a_call(plugins: &crate::Plugins, id: &str) {
     plugins.marks.mark(id, crate::safe::Caller::Worker).set(crate::safe::CALLING, 1);
 }

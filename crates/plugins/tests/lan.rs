@@ -556,6 +556,14 @@ fn served_audio_reaches_each_device_that_fetches_it() {
     assert_eq!(rig.said("button"), Some(vec!["volume:73".into()]), "the plugin hears where the slider was let go");
     sink.open(44_100, 2);
 
+    // A DLNA renderer asks what it is first (HEAD): it is told, and sent no stream.
+    let mut asked = TcpStream::connect(("127.0.0.1", port_of(&url))).unwrap();
+    asked.set_read_timeout(Some(STUCK)).unwrap();
+    write!(asked, "HEAD {} HTTP/1.1\r\n\r\n", &url[url.find("/a/").unwrap()..]).unwrap();
+    let mut head = String::new();
+    asked.read_to_string(&mut head).unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains("Content-Type: audio/flac") && head.ends_with("\r\n\r\n"), "{head:?}");
+
     let mut device = TcpStream::connect(("127.0.0.1", port_of(&url))).unwrap();
     device.set_read_timeout(Some(STUCK)).unwrap();
     write!(device, "GET {} HTTP/1.1\r\n\r\n", &url[url.find("/a/").unwrap()..]).unwrap();

@@ -287,6 +287,14 @@ plugin under the ids `nori.dlna` and `nori.chromecast`. Each runs native code on
 hears the output picker only while `castDevices` is on. It hears the player only while it casts.
 The DLNA caster stands aside while the `community.dlna` plugin is on, so a renderer is offered once.
 
+Their sound mode serves `/a/wav` as LMS-uPnP serves its continuous stream: chunked, with what was
+sent kept so a renderer that reopens it at an offset reads the same bytes. Renderers built on
+Android's player wait for 2 MiB (12 s of 44.1 kHz WAV) before they play and stop to rebuffer at 2 s,
+so the sink asks the engine's pump for a `Lead`: 12.5 s at once whenever a renderer starts the
+stream, then 4 s kept once it has played down to that. A skip or seek is heard 4 s later. The
+original-file mode relays each song through `/f/<n>` in ranged pieces, as servers such as
+Navidrome refuse the HEAD that renderers send first.
+
 With `Card::Elsewhere` the local output goes silent while the queue tracks the remote device.
 Resume locally at the remote position when casting ends. A sink disables phone offload.
 Android shows the target in its media session and holds a Wi-Fi lock during streaming.
