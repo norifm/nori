@@ -415,7 +415,7 @@ impl Keyed {
             View::Search if m.get_search_picked() == 3 => Self::stacked(vec![grid(m.get_search_playlists())]),
             View::Playlists if m.get_shared_playlists().row_count() == 0 => Self::stacked(vec![grid(m.get_playlists())]),
             View::Genres => Self::stacked(vec![region(List, Rows::Cards(m.get_genres()))]),
-            View::Decades => Self::stacked(vec![region(List, Rows::Decades(m.get_decades()))]),
+            View::Decades => Self::stacked(vec![region(List, Rows::Decades(m.get_decade_list()))]),
             View::Folders => {
                 let tree = m.get_folder_tree();
                 let folds = tree.iter().map(|n| Fold { depth: n.depth, opens: n.has_children, open: n.expanded }).collect();
