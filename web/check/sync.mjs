@@ -104,6 +104,7 @@ try {
   check(await until(() => document.querySelector("#pair-code")), "the welcome shows this browser's code");
   const shown = await sync();
   check(shown.pairing === "Code" && !(await page.$("#paste-link")), "a browser with no profile only shows its code");
+  check(await until(() => /^[2-9A-HJKMNP-Z]{3}-[2-9A-HJKMNP-Z]{3}-[2-9A-HJKMNP-Z]{3}$/.test(document.querySelector("#pair-short")?.textContent ?? "")), "and the short code to type beside it");
   await shot("pair-code-day");
   await desk.ask(`take ${shown.code}`);
   const asked = await desk.until("pairing", /Confirm/);
@@ -127,16 +128,23 @@ try {
     await shot(`your-devices-${name}`);
   }
 
-  // The other way round: a new terminal shows its code, the browser pastes it and confirms.
-  const laptop = new Terminal("Laptop");
-  terminals.push(laptop);
-  await laptop.ask(`server ${server}`);
-  const code = (await laptop.ask("code")).match(/^pairing Code (\S+)$/) ?? (await laptop.until("pairing", /^pairing Code (\S+)$/));
-  check(!!code, "the new terminal shows a code");
+  // The other way round: a new terminal shows its code, the browser types its short code and confirms.
+  // First a short code nobody shows: the browser says so, naming the server it looked on.
   await page.click("#pair-device");
   await until(() => document.querySelector("#paste-link"));
   await page.click("#paste-link");
-  await page.type("#pair-link", code[1]);
+  await page.type("#pair-link", "zzz zzz zzz");
+  await page.click("#pair-take");
+  check(await until((s) => document.querySelector("#pair-refused")?.textContent.includes(s), server, 30000), "a short code nobody shows names the sync server it tried");
+  await shot("pair-no-device-night");
+  const laptop = new Terminal("Laptop");
+  terminals.push(laptop);
+  await laptop.ask(`server ${server}`);
+  const code = (await laptop.ask("code")).match(/^pairing Code (\S+) (\S+)$/) ?? (await laptop.until("pairing", /^pairing Code (\S+) (\S+)$/));
+  check(!!code, "the new terminal shows a code and a short code");
+  await page.click("#pair-link", { clickCount: 3 });
+  await page.type("#pair-link", code[2].toLowerCase().replace(/-/g, " "));
+  await shot("pair-typed-night");
   await page.click("#pair-take");
   check(await until(() => document.querySelector("#pair-confirm-title")), "the browser asks before giving its sign-ins");
   const words = await page.$eval("#pair-words", (e) => e.textContent.replace(/\s+/g, " ").trim());
@@ -187,7 +195,7 @@ try {
 
   // The laptop pairs into the browser's new group and unpairs it: the browser says so over every page until
   // its × closes it, through a reload too, and closed it stays closed.
-  const again = (await laptop.ask("code")).match(/^pairing Code (\S+)$/) ?? (await laptop.until("pairing", /^pairing Code (\S+)$/));
+  const again = (await laptop.ask("code")).match(/^pairing Code (\S+)/) ?? (await laptop.until("pairing", /^pairing Code (\S+)/));
   await page.click("#pair-device");
   await until(() => document.querySelector("#paste-link"));
   await page.click("#paste-link");

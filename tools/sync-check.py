@@ -228,12 +228,20 @@ def jam_playlists():
     return {p["id"]: p["songCount"] for p in items.get("playlist", []) if p["name"].startswith("nori-jam-")}
 
 
-def pair(old, new):
-    """new shows a code, old takes it, and both confirm; whether both say so."""
-    shown = re.search(r"^pairing Code (\S+)", new.ask("code")) or new.until("a code", 20, "pairing", r"^pairing Code (\S+)")
-    if not shown:
+SHOWN = r"^pairing Code (\S+)(?: (\S+))?$"
+
+
+def typed(short):
+    """A short code as someone types it: small letters, spaces between the groups."""
+    return short.lower().replace("-", " ")
+
+
+def pair(old, new, by_short=False):
+    """new shows a code, old takes it (its link, or its short code typed), and both confirm; whether both say so."""
+    shown = re.search(SHOWN, new.ask("code")) or new.until("a code", 20, "pairing", SHOWN)
+    if not shown or (by_short and not shown.group(2)):
         return False
-    old.ask(f"take {shown.group(1)}")
+    old.ask(f"take {typed(shown.group(2)) if by_short else shown.group(1)}")
     asked = old.until("what to confirm", 20, "pairing", r"Confirm")
     if not asked:
         return False
@@ -302,6 +310,7 @@ def main():
             d.quit()
         server.stop()
         check_both_ways(cli, server_binary, work, devices)
+        check_short(cli, server_binary, work, devices)
         check_removal(cli, server_binary, work, devices)
         if web:
             check_web(cli, server_binary, work, web, shots)
@@ -342,8 +351,40 @@ def check_both_ways(cli, server_binary, work, devices):
         check("the second has the profile", second.until("the profile", 20, "profiles", r"^profiles Home$"))
         second.ask("reset")
         check("after Reset pairing the second is alone", second.until("alone", 20, "devices", r"^devices $"))
-        check("the second takes the first's code", pair(second, first))
+        check("the second types the first's short code", pair(second, first, by_short=True))
         check("and both list each other", first.until("the second", 20, "devices", r"Second:online") and second.until("the first", 20, "devices", r"First:online"))
+    finally:
+        server.stop()
+
+
+def check_short(cli, server_binary, work, devices):
+    """Typed short codes: a wrong one is refused and the showing terminal shows a new one; one nobody shows
+    names the server it tried."""
+    server = Server(server_binary, free_port(), work / "server-short", members=4)
+    server.start()
+    address = f"http://127.0.0.1:{server.port}"
+    try:
+        shows, types = Device(cli, work / "shows", "Shows"), Device(cli, work / "types", "Types")
+        devices += [shows, types]
+        for d in (shows, types):
+            d.ask(f"server {address}")
+        types.ask("add Home http://music.example admin secret")
+        shown = re.search(SHOWN, shows.ask("code")) or shows.until("a code", 20, "pairing", SHOWN)
+        check("the code screen shows a short code", shown and shown.group(2))
+        if not (shown and shown.group(2)):
+            return
+        first = shown.group(2)
+        # The same room, another secret: the last letter changed.
+        wrong = first[:-1] + ("2" if first[-1] != "2" else "3")
+        types.ask(f"take {typed(wrong)}")
+        check("a wrong short code is refused", types.until("the refusal", 20, "pairing", r"Refused \{ reason: WrongCode"))
+        again = shows.until("a new short code", 20, "pairing", r"^pairing Code \S+ (?!" + re.escape(first) + r"$)(\S+)$")
+        check("and the showing terminal shows a new one", again)
+        check("the old short code is not shown again", again and again.group(1) != first)
+        shows.ask("cancel")
+        if again:
+            types.ask(f"take {typed(again.group(1))}")
+            check("a short code nobody shows names the server it tried", types.until("nobody there", 30, "pairing", r"NoDevice \{ server: \"" + re.escape(address)))
     finally:
         server.stop()
 
@@ -593,11 +634,12 @@ def check_app(serial, desk, server, address, data, ports):
     run("start")
     run("sync", "server", address)
     run("sync", "code")
-    code = wait_until("the app's code", 30, lambda: re.search(r"(nori://pair#\S+)", run("sync", "pairing")))
-    check("the app shows a code", code)
+    code = wait_until("the app's code", 30, lambda: re.search(r"(nori://pair#\S+) (\S+)", run("sync", "pairing")))
+    check("the app shows a code and a short code", code)
     if not code:
         return
-    desk.ask(f"take {code.group(1)}")
+    # The desk types the app's short code, as a person would read it off the phone.
+    desk.ask(f"take {typed(code.group(2))}")
     asked = desk.until("what to confirm", 30, "pairing", r"Confirm")
     desk.ask("confirm")
     wait_until("the app's question", 30, lambda: "Join" in run("sync", "pairing"))

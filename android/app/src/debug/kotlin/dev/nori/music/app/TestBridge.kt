@@ -168,7 +168,7 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
     val sync = nori.sync.syncing
     val name = dev.nori.music.remote.Remotes.deviceName(context)
     fun pairing() = when (val p = sync.pairing()) {
-        is dev.nori.music.ffi.sync.PairingView.Code -> "pairing Code ${p.link}"
+        is dev.nori.music.ffi.sync.PairingView.Code -> "pairing Code ${p.link}" + (p.short?.let { " $it" } ?: "")
         else -> "pairing $p"
     }
     return when (arg) {
