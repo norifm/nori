@@ -19391,7 +19391,8 @@ export component AppWindow inherits Window {
             visible: root.standing-note != "";
             x: (parent.width - self.width) / 2;
             y: Chrome.top-room;
-            width: min(parent.width - 40px, 560px);
+            // As wide as its words, as the passing note is, up to where they wrap.
+            width: min(parent.width - 40px, 560px, standing-line.preferred-width);
             height: standing-line.preferred-height;
             radius: 16px;
             TouchArea {}

@@ -618,6 +618,9 @@ final class Core {
                 askUseOther(id: field("id"), title: Say.syncRemovedWhileChanged(field("profile"), removed: field("removed"), changed: field("changed")), action: Say.syncRestore)
             case "CertificateDropped":
                 Toast.show(Say.syncCertificateDropped(field("profile")))
+            case "Unpaired":
+                // It stands until OK closes it, as at the next launch until then.
+                (UIApplication.shared.delegate as? AppDelegate)?.sayUnpaired()
             default:
                 if let words = Say.syncEvent(field("kind"), name: field("name"), refused: field("refused")) { Toast.show(words) }
             }

@@ -335,7 +335,7 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     let area = f.area();
     let t = app.look;
     put(f, Block::default().style(t.ground()), area);
-    let area = repair_notice(f, area, app, &t);
+    let area = standing_notice(f, area, app, &t);
     if app.view == View::Login || app.setup.is_some() {
         if app.setup.is_some() {
             setup(f, area, app, &t);
@@ -361,10 +361,12 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     crate::art::finish(f.buffer_mut(), app.colors);
 }
 
-/// The repair notice along the top while it stands, on the raised surface over a hairline: its words
-/// whole, wrapped, and the key that closes it. Returns the area under it.
-fn repair_notice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
-    let Some((words, saved)) = app.repair.as_ref().map(|r| (crate::text::repaired(r), r.saved)) else { return area };
+/// The standing notice along the top while it stands, on the raised surface over a hairline: its words
+/// whole, wrapped, and the key that closes it. The repair's first, then that another device unpaired this
+/// computer. Returns the area under it.
+fn standing_notice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
+    let unpaired = || app.unpaired.clone().map(|name| (crate::text::sync_event(&nori_core::sync::SyncEvent::Unpaired { name }), true));
+    let Some((words, saved)) = app.repair.as_ref().map(|r| (crate::text::repaired(r), r.saved)).or_else(unpaired) else { return area };
     let close = keys_line(crate::text::hints::NOTICE, t);
     let close_w = close.width() as u16;
     let words_w = area.width.saturating_sub(close_w + 4);
@@ -377,7 +379,7 @@ fn repair_notice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
     }
     let r = Rect { x: area.x + area.width.saturating_sub(close_w + 1), y: area.y, width: close_w.min(area.width), height: 1 };
     put(f, Paragraph::new(close), r);
-    app.hits.push((r, Hit::Button(Button::CloseRepair)));
+    app.hits.push((r, Hit::Button(Button::CloseNotice)));
     put(f, Paragraph::new(Span::styled("─".repeat(area.width as usize), Style::default().fg(t.hair))), row_of(area, height.saturating_sub(1)));
     below(area, height)
 }

@@ -35,7 +35,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             let failed = Core.open()
             // Said once the first screen is up: while the alert shows, the welcome can't be presented, and
             // `restyle` dismisses what is over the shell it replaces.
-            defer { self.sayRepair(dir) }
+            defer {
+                self.sayRepair(dir)
+                self.sayUnpaired()
+            }
             if let failed {
                 let active = dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any]
                 DispatchQueue.main.async {
@@ -64,9 +67,32 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             let said = UIAlertController(title: nil, message: text, preferredStyle: .alert)
             said.addAction(UIAlertAction(title: Say.ok, style: .default) { _ in
                 DispatchQueue.global(qos: .utility).async { dir.withCString { nori_ios_repair_said($0) } }
+                self.sayUnpaired()
             })
             top?.present(said, animated: true)
             self.repairAlert = said
+        }
+    }
+
+    /// The unpaired alert while it shows, to say again over a shell `restyle` puts in its place.
+    private weak var unpairedAlert: UIAlertController?
+
+    /// Another device unpaired this iPod (`nori_ios_sync_unpaired_by`): said over whatever shows until OK
+    /// closes it, after the repair's, and again at the next launch until then.
+    func sayUnpaired() {
+        DispatchQueue.global(qos: .utility).async {
+            guard let name = taken(nori_ios_sync_unpaired_by()) else { return }
+            DispatchQueue.main.async {
+                guard self.repairAlert == nil, self.unpairedAlert == nil else { return }
+                var top = self.window?.rootViewController
+                while let next = top?.presentedViewController { top = next }
+                let said = UIAlertController(title: nil, message: Say.syncEvent("Unpaired", name: name, refused: ""), preferredStyle: .alert)
+                said.addAction(UIAlertAction(title: Say.ok, style: .default) { _ in
+                    DispatchQueue.global(qos: .utility).async { nori_ios_sync_unpaired_seen() }
+                })
+                top?.present(said, animated: true)
+                self.unpairedAlert = said
+            }
         }
     }
 
@@ -82,6 +108,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let old = window.rootViewController
         let shown = old?.presentedViewController
         let repairShown = repairAlert != nil
+        let unpairedShown = unpairedAlert != nil
         let tab = (old as? ShellController)?.selectedIndex ?? 0
         let shell = ShellController()
         shell.loadViewIfNeeded()
@@ -101,6 +128,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         })
         // Not said yet: OK did not close it. Read off the main thread, as at launch.
         if repairShown { DispatchQueue.global(qos: .utility).async { self.sayRepair(dataDirectory().path) } }
+        if unpairedShown {
+            unpairedAlert = nil
+            sayUnpaired()
+        }
     }
 
     /// A nori:// link opened from elsewhere (the relay's pages). A link to a song, album or playlist shows

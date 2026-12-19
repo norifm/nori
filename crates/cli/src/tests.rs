@@ -314,10 +314,36 @@ fn the_repair_notice_stands_until_closed() {
     a.repair = Some(Repair { lost: Vec::new(), saved: true });
     a.go(View::Home);
     draw(&mut a, 120, 30);
-    let r = hit_rect(&a, Hit::Button(Button::CloseRepair));
+    let r = hit_rect(&a, Hit::Button(Button::CloseNotice));
     a.cmds.clear();
     click(&mut a, r.x, r.y);
     assert!(a.repair.is_none() && a.cmds == [Cmd::RepairSaid] && a.view == View::Home, "{:?}", a.cmds);
+}
+
+/// Another device having unpaired this computer stands like the repair notice, under it in turn: Esc closes
+/// the repair first, then this, which the runner tells sync.
+#[test]
+fn the_unpaired_notice_stands_after_the_repair_until_closed() {
+    use nori_core::db::repair::Repair;
+    let said = "MacBook unpaired this computer.";
+    let mut a = app();
+    a.go(View::Home);
+    a.repair = Some(Repair { lost: Vec::new(), saved: true });
+    a.unpaired = Some("MacBook".into());
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("repaired it") && !s.contains(said), "the repair first:\n{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.cmds, [Cmd::RepairSaid]);
+    let s = draw(&mut a, 120, 30);
+    dump("unpaired-notice", &s);
+    assert_eq!(notice_words(&s), said, "then this one:\n{s}");
+    a.tick(Instant::now() + crate::app::NOTE_FOR * 2);
+    assert!(draw(&mut a, 120, 30).contains(said), "it does not pass");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.quit && a.unpaired.is_none() && a.cmds == [Cmd::Sync(crate::app::SyncCmd::UnpairedSeen)], "{:?}", a.cmds);
+    assert!(!draw(&mut a, 120, 30).contains(said), "closed");
 }
 
 #[test]

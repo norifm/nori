@@ -384,9 +384,9 @@ impl Runner {
                 self.lyrics_viewed = false;
                 self.heard = None;
                 // Fresh screens for the new server, keeping client-wide state.
-                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.import_serial);
+                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.unpaired.take(), app.import_serial);
                 *app = App::new(app.shared.clone());
-                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.import_serial) = keep;
+                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.unpaired, app.import_serial) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
                 app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
@@ -767,6 +767,7 @@ impl Runner {
             offset_s: nori_core::library::local_offset_s(now_ms / 1000),
         };
         app.sync_shown(shown);
+        app.unpaired = s.unpaired_by();
     }
 
     /// What Your devices, a profile's Sync this profile and the Pair a device sheet ask of sync.
@@ -801,6 +802,7 @@ impl Runner {
             C::Merge(offer) => s.merge(offer),
             C::KeepApart(offer) => s.keep_apart(offer.a, offer.b),
             C::UseOther(id) => s.use_other(id),
+            C::UnpairedSeen => s.unpaired_seen(),
             C::Profile { id, on, elsewhere } => {
                 if !on {
                     s.sync_off(id.clone(), elsewhere);
@@ -892,12 +894,15 @@ impl Runner {
             Msg::SyncChanged => return self.sync_read(app),
             Msg::SyncEvent(e) => {
                 use nori_core::sync::SyncEvent as E;
-                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Unpaired { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
+                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
                 app.sync_other = match &e {
                     E::Conflict { id, .. } | E::RemovedWhileChanged { id, .. } => Some(id.clone()),
                     _ => None,
                 };
-                app.say(crate::text::sync_event(e), trouble);
+                // Being unpaired stands over every screen until closed (`sync_read`), not as a passing note.
+                if !matches!(e, E::Unpaired { .. }) {
+                    app.say(crate::text::sync_event(e), trouble);
+                }
                 return self.sync_read(app);
             }
             Msg::Moved(notice) => {

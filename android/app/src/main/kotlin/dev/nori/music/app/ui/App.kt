@@ -819,20 +819,27 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
         }
         }
-        RepairNotice(settings, noticeRoom)
+        StandingNotice(settings, noticeRoom)
     }
 }
 
 /**
- * nori's data was found damaged at start and repaired (or is kept in memory for the run): said over
- * whatever shows, the first run's pages too, whole, until the user closes it. No other message takes
- * its place: they show under it, [room] pixels down.
+ * nori's data was found damaged at start and repaired (or is kept in memory for the run), or else another
+ * device unpaired this one: said over whatever shows, the first run's pages too, whole, until the user
+ * closes it. No other message takes its place: they show under it, [room] pixels down.
  */
 @Composable
-private fun RepairNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {
+private fun StandingNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {
     val repair by settings.repair.collectAsStateWithLifecycle()
+    val unpaired by settings.unpaired.collectAsStateWithLifecycle()
     val r = repair
-    if (r == null) {
+    val by = unpaired
+    val notice = when {
+        r != null -> say.repaired(r) to settings::repairShown
+        by != null -> say.syncEvent(dev.nori.music.ffi.sync.SyncEvent.Unpaired(by)) to settings::unpairedShown
+        else -> null
+    }
+    if (notice == null) {
         room.intValue = 0
         return
     }
@@ -842,9 +849,9 @@ private fun RepairNotice(settings: SettingsViewModel, room: androidx.compose.run
         contentAlignment = Alignment.TopCenter,
     ) {
         MessagePill(
-            say.repaired(r), rememberChromeLook(),
-            Modifier.widthIn(max = 560.dp).onGloballyPositioned { room.intValue = it.size.height + gap },
-            maxLines = Int.MAX_VALUE, onDismiss = settings::repairShown,
+            notice.first, rememberChromeLook(),
+            Modifier.widthIn(max = 560.dp).onGloballyPositioned { room.intValue = it.size.height + gap }.testTag("standing-notice"),
+            maxLines = Int.MAX_VALUE, onDismiss = notice.second,
         )
     }
 }

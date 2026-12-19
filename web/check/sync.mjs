@@ -184,6 +184,43 @@ try {
   await until(() => document.querySelector("#confirm-yes"));
   await page.click("#confirm-yes");
   check(await desk.until("devices", /^devices (?!.*Browser:online)/), "after Reset pairing the terminal no longer sees the browser online");
+
+  // The laptop pairs into the browser's new group and unpairs it: the browser says so over every page until
+  // its × closes it, through a reload too, and closed it stays closed.
+  const again = (await laptop.ask("code")).match(/^pairing Code (\S+)$/) ?? (await laptop.until("pairing", /^pairing Code (\S+)$/));
+  await page.click("#pair-device");
+  await until(() => document.querySelector("#paste-link"));
+  await page.click("#paste-link");
+  await page.type("#pair-link", again[1]);
+  await page.click("#pair-take");
+  await until(() => document.querySelector("#pair-confirm"));
+  await page.click("#pair-confirm");
+  await laptop.until("pairing", /^pairing Join /);
+  await laptop.ask("join");
+  check(await until(() => !document.querySelector("#pair-device .body")) && (await laptop.until("devices", /Browser:online/)), "the laptop pairs again");
+  await page.evaluate(() => (location.hash = "#/home"));
+  const browserId = (await laptop.ask("device-ids")).match(/([A-Za-z0-9_-]+) "Browser"/)?.[1];
+  check(browserId && (await laptop.ask(`unpair ${browserId}`)) === "unpair true", "the laptop unpairs the browser");
+  const end = Date.now() + 30000;
+  while ((await sync()).devices.length && Date.now() < end) await sleep(250);
+  await sleep(1000);
+  await shot("unpaired-1s");
+  await sleep(6000);
+  await shot("unpaired-7s");
+  const notice = () => document.querySelector("#unpaired-notice")?.textContent.includes("Laptop unpaired this device.");
+  check(await until(notice, undefined, 1000), "the browser still says the laptop unpaired it after a passing note's time");
+  await page.evaluate(() => (location.hash = "#/devices"));
+  await until(() => document.querySelector("#your-devices"));
+  await shot("unpaired-devices");
+  await page.reload({ waitUntil: "load" });
+  check(await until(notice, undefined, 60000), "a reload keeps it");
+  await page.click("#unpaired-notice button");
+  check(await until(() => !document.querySelector("#unpaired-notice")), "its × closes it");
+  await shot("unpaired-closed");
+  await page.reload({ waitUntil: "load" });
+  await until(() => document.querySelector("#your-devices"), undefined, 60000);
+  await sleep(2000);
+  check(!(await page.$("#unpaired-notice")) && (await sync()).unpairedBy === null, "closed, it stays closed after a reload");
 } catch (e) {
   check(false, `the check ran to its end (${e.message})`);
 } finally {

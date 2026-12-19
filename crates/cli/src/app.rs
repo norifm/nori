@@ -343,6 +343,8 @@ pub enum SyncCmd {
     InstallNeeded,
     /// The side of synced profile `.0` that a conflict or a removal set aside, in place of what is here.
     UseOther(String),
+    /// The user closed the notice that another device unpaired this computer.
+    UnpairedSeen,
 }
 
 /// What the runner does with the plugins (Settings › Plugins); each reads them again after.
@@ -2527,8 +2529,8 @@ pub enum Button {
     /// The listening stats' choices: whose plays, how far back (by index into their `ALL`).
     StatsSource(u8),
     StatsPeriod(u8),
-    /// Closes the repair notice.
-    CloseRepair,
+    /// Closes the standing notice.
+    CloseNotice,
     /// A genre's or a decade's page by album or as songs.
     SongsView(SongsView),
 }
@@ -2704,6 +2706,9 @@ pub struct App {
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
     pub repair: Option<nori_core::db::repair::Repair>,
+    /// The device that unpaired this computer (`Syncing::unpaired_by`): over every screen, once the repair
+    /// notice is closed, until the user closes it or pairs again.
+    pub unpaired: Option<String>,
     pub hits: Vec<(Rect, Hit)>,
     pub cmds: Vec<Cmd>,
     pub dirty: bool,
@@ -2763,10 +2768,13 @@ impl App {
         self.cmds.push(Cmd::SetDownloadLocation { parent, move_existing });
     }
 
-    /// Takes the repair notice down; the runner marks it said.
-    fn close_repair(&mut self) {
-        self.repair = None;
-        self.cmds.push(Cmd::RepairSaid);
+    /// Takes the standing notice down, the repair's first; the runner marks it said.
+    fn close_notice(&mut self) {
+        if self.repair.take().is_some() {
+            self.cmds.push(Cmd::RepairSaid);
+        } else if self.unpaired.take().is_some() {
+            self.cmds.push(Cmd::Sync(SyncCmd::UnpairedSeen));
+        }
     }
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
@@ -4198,9 +4206,9 @@ impl App {
             self.overlay_key(k);
             return;
         }
-        // Over the screen, the repair notice takes Esc first.
-        if k.code == KeyCode::Esc && self.repair.is_some() {
-            return self.close_repair();
+        // Over the screen, the standing notice takes Esc first.
+        if k.code == KeyCode::Esc && (self.repair.is_some() || self.unpaired.is_some()) {
+            return self.close_notice();
         }
         if self.setup.is_some() {
             self.setup_key(k);
@@ -7825,7 +7833,7 @@ impl App {
             Button::SetupStart => self.setup = None,
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
-            Button::CloseRepair => self.close_repair(),
+            Button::CloseNotice => self.close_notice(),
             Button::SongsView(v) => self.songs_view_pick(v),
         }
     }

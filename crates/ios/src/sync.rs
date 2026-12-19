@@ -489,6 +489,26 @@ pub extern "C" fn nori_ios_sync_reset_notice() -> *mut c_char {
     })
 }
 
+/// The name of the device that unpaired this iPod, to free; `NULL` once the notice is closed
+/// ([`nori_ios_sync_unpaired_seen`]) or the iPod paired again.
+#[no_mangle]
+pub extern "C" fn nori_ios_sync_unpaired_by() -> *mut c_char {
+    nori_core::door::door(|| match SYNC.get().and_then(|s| s.unpaired_by()) {
+        Some(name) => c(&name).into_raw(),
+        None => std::ptr::null_mut(),
+    })
+}
+
+/// The user closed the notice that another device unpaired this iPod.
+#[no_mangle]
+pub extern "C" fn nori_ios_sync_unpaired_seen() {
+    nori_core::door::door(|| {
+        if let Some(s) = SYNC.get() {
+            s.unpaired_seen();
+        }
+    })
+}
+
 /// The sync or sync server setting changed.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_settings_changed() {

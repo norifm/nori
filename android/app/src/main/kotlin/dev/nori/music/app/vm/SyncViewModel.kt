@@ -121,8 +121,11 @@ fun syncOffAsks(profile: String, view: SyncView): Boolean = view.paired && profi
 /** Whether Install has anything to fetch: a plugin installed from a file on the other device has no repo. */
 fun installOffered(needed: List<NeededPlugin>): Boolean = needed.any { it.repo != null }
 
-/** The events the app tells as its usual notice; a refusal shows where sync stands instead. */
-fun told(event: SyncEvent): Boolean = event !is SyncEvent.Refused
+/**
+ * The events the app tells as its usual notice; a refusal shows where sync stands instead, and being unpaired
+ * stands until closed (`SettingsViewModel.unpaired`).
+ */
+fun told(event: SyncEvent): Boolean = event !is SyncEvent.Refused && event !is SyncEvent.Unpaired
 
 /**
  * Pairing and profile sync for the screens: Your devices, Pair a device, a profile's Sync this profile and

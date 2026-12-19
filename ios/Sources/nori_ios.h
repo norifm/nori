@@ -198,6 +198,10 @@ void nori_ios_sync_merge(const char *a, const char *b);
 void nori_ios_sync_keep_apart(const char *a, const char *b);
 /// What Reset pairing does, as JSON to free: {others, signedIn: [label]}; NULL while not paired.
 char *nori_ios_sync_reset_notice(void);
+/// The name of the device that unpaired this iPod, to free; NULL once the notice is closed or it paired again.
+char *nori_ios_sync_unpaired_by(void);
+/// The user closed the notice that another device unpaired this iPod.
+void nori_ios_sync_unpaired_seen(void);
 /// Sync this profile on (1) or off for saved server id; off with elsewhere 1, the other devices remove it too.
 void nori_ios_profile_sync(const char *data_dir, const char *id, int32_t on, int32_t elsewhere);
 

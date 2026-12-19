@@ -86,11 +86,12 @@ class SyncScreensTest {
         assertFalse(installOffered(emptyList()))
     }
 
-    @Test fun `a refusal shows where sync stands, the rest as the app's notice`() {
+    @Test fun `a refusal shows where sync stands, being unpaired stands until closed, the rest as the app's notice`() {
         assertTrue(told(SyncEvent.NewDevice("MacBook")))
         assertTrue(told(SyncEvent.UpdateOther("MacBook")))
         assertTrue(told(SyncEvent.UpdateThis))
         assertTrue(told(SyncEvent.DeviceLeft("MacBook")))
         assertFalse(told(SyncEvent.Refused(Refusal.LIMIT)))
+        assertFalse(told(SyncEvent.Unpaired("MacBook")))
     }
 }

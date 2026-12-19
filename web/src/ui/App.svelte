@@ -122,6 +122,8 @@
   $effect(() => {
     if (library.opened > 0) void repairAsked();
   });
+  // Another worker took over: the unpaired notice as its sync has it.
+  onRestart(() => void sync.read().catch(() => {}));
   $effect(() => {
     if (library.opened > 0 && !document.hidden) void syncImports();
   });
@@ -136,6 +138,9 @@
     // that drops what the page kept of another's, as every switch does.
     remote.switched();
     void repairAsked();
+    // Where sync stands from the start: another device having unpaired this browser stands over every page
+    // until closed.
+    void sync.read().catch(() => {});
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
     void drawn.then(playerSoon);
@@ -544,6 +549,11 @@
   <div class="standing" class:under-bar={phase === "in"} role="status">
     <span>{W.repaired(repaired)}</span>
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
+  </div>
+{:else if phase === "in" && sync.view?.unpairedBy}
+  <div class="standing under-bar" role="status" id="unpaired-notice">
+    <span>{W.syncEvent({ kind: "Unpaired", name: sync.view.unpairedBy })}</span>
+    <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
   </div>
 {/if}
 {#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}

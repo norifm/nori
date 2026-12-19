@@ -286,6 +286,11 @@ impl Nori {
         self.sync.reset();
     }
 
+    /// The user closed the notice that another device unpaired this browser (`unpairedBy`).
+    pub fn sync_unpaired_seen(&self) {
+        self.sync.unpaired_seen();
+    }
+
     /// Turns the group's kept copy on or off.
     pub fn sync_keep_copy(&self, on: bool) {
         self.sync.keep_copy(on);

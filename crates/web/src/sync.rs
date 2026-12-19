@@ -189,6 +189,8 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
         "keepsCopy": sync.keeps_copy(),
         "offers": sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect::<Vec<_>>(),
         "synced": prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect::<Vec<_>>(),
+        // The device that unpaired this browser, until the notice is closed or it pairs again.
+        "unpairedBy": sync.unpaired_by(),
     });
     match sync.state() {
         SyncState::Offline { retry_ms } => {

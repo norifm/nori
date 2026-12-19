@@ -30,6 +30,8 @@ export type SyncView = {
   keepsCopy: boolean;
   offers: { a: string; b: string }[];
   synced: string[];
+  /** The device that unpaired this browser, until the notice saying so is closed or it pairs again. */
+  unpairedBy: string | null;
 };
 
 class Sync {
@@ -50,6 +52,11 @@ class Sync {
   async act(call: string, ...args: unknown[]) {
     await ask(call, ...args);
     return this.read();
+  }
+
+  /** The user closed the notice that another device unpaired this browser. */
+  unpairedSeen() {
+    return this.act("sync_unpaired_seen");
   }
 
   /** Use a sync server on or off: sync starts or stops with it. */
@@ -73,7 +80,7 @@ class Sync {
         void ui.confirm(said, "", event.kind === "Conflict" ? W.syncUseOther : W.syncRestore).then((yes) => {
           if (yes) void this.act("sync_use_other", event.id);
         });
-      } else if (said) ui.say(said);
+      } else if (said && event?.kind !== "Unpaired") ui.say(said);
       if (typeof s.profiles === "string") {
         this.profiles++;
         profilesChanged(s.profiles !== "Same");

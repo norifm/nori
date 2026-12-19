@@ -2135,7 +2135,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
                 a.update_plugins();
             }
         }
-        a.show_repair();
+        a.show_standing();
     });
     app
 }
@@ -2410,7 +2410,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_back, h, |a| a.back());
     on!(ui.on_forward, h, |a| a.forward());
     on!(ui.on_note_act, h, |a| a.note_act());
-    on!(ui.on_standing_note_closed, h, |a| a.repair_said());
+    on!(ui.on_standing_note_closed, h, |a| a.standing_closed());
     on!(ui.on_open_album, h, |a, card| a.open_card(card));
     on!(ui.on_open_artist, h, |a, card| a.open_card(card));
     on!(ui.on_open_playlist, h, |a, card| a.open_card(card));
@@ -3193,20 +3193,32 @@ impl App {
         ui.set_note_action("".into());
     }
 
-    /// The app's data was found damaged, as it opened or as a profile's core did: said until the user
-    /// closes it.
-    fn show_repair(&self) {
-        if let Some(repair) = self.root.app.settings.repair() {
-            let ui = self.ui();
-            ui.set_standing_note(words::repaired(&repair).into());
-            ui.set_standing_note_error(!repair.saved);
+    /// What stands until its × closes it: the app's data found damaged, as it opened or as a profile's core
+    /// did; else another device having unpaired this one (`Syncing::unpaired_by`), until closed or paired
+    /// again.
+    fn show_standing(&self) {
+        let ui = self.ui();
+        let (words, error) = match self.root.app.settings.repair() {
+            Some(repair) => (words::repaired(&repair), !repair.saved),
+            None => match self.sync.unpaired_by() {
+                Some(name) => (words::sync_event(&nori_core::sync::SyncEvent::Unpaired { name }), false),
+                None => (String::new(), false),
+            },
+        };
+        if ui.get_standing_note() != words.as_str() {
+            ui.set_standing_note(words.into());
         }
+        ui.set_standing_note_error(error);
     }
 
-    /// The user closed the repair notice.
-    fn repair_said(&self) {
-        self.ui().set_standing_note("".into());
-        self.root.app.settings.repair_said();
+    /// The user closed the standing note: what it said stays said.
+    fn standing_closed(&self) {
+        if self.root.app.settings.repair().is_some() {
+            self.root.app.settings.repair_said();
+        } else {
+            self.sync.unpaired_seen();
+        }
+        self.show_standing();
     }
 
     /// Opens `profile` on a thread of its own ([`Msg::Opened`]); `added` says what follows when it was just
@@ -3249,7 +3261,7 @@ impl App {
         match opened {
             Ok(s) => {
                 self.art.borrow_mut().of_profile(&id);
-                self.show_repair();
+                self.show_standing();
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
@@ -8685,6 +8697,8 @@ impl App {
             }
             Msg::ProfilesSynced(synced) => self.profiles_synced(synced),
             Msg::SyncChanged => {
+                // Pairing again takes the unpaired notice down.
+                self.show_standing();
                 self.pair_shown();
                 self.join_nearby_shown();
                 self.settings_shown();
@@ -8694,7 +8708,9 @@ impl App {
                 match &e {
                     E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::USE_OTHER, Asked::UseOther(id.clone())),
                     E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::RESTORE, Asked::UseOther(id.clone())),
-                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Unpaired { .. })),
+                    // It stands until closed, the window in the background or not.
+                    E::Unpaired { .. } => self.show_standing(),
+                    _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
                 }
                 self.settings_shown();
             }

@@ -1160,6 +1160,23 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { nori.settings.repairSaid() }
     }
 
+    private val _unpaired = MutableStateFlow<String?>(null)
+    /** The device that unpaired this one (the core's `unpaired_by`): said until the user closes it or pairs again. */
+    val unpaired: StateFlow<String?> = _unpaired
+
+    // Read again whenever sync says something changed or happened: being unpaired, or paired again.
+    init {
+        viewModelScope.launch {
+            merge(nori.sync.changes, nori.sync.events).collect { _unpaired.value = logged("unpaired notice") { nori.sync.call { it.unpairedBy() } } }
+        }
+    }
+
+    /** The user closed the notice that another device unpaired this one: it is not said again. */
+    fun unpairedShown() {
+        _unpaired.value = null
+        nori.sync.post { it.unpairedSeen() }
+    }
+
     /** What to say about the device that just connected; only while it is still the one playing. */
     val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { n, current ->
         // Only about the device still playing; the words are Say's.
