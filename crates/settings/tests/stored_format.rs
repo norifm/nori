@@ -123,6 +123,7 @@ fn sample() -> StoredPrefs {
         cast_original: true,
         sync: false,
         sync_server: Some("https://sync.example.com".into()),
+        share_in_nori: false,
         plugins_off: true,
         profile_per_output: false,
         auto_eq_auto: true,

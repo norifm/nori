@@ -41,8 +41,8 @@ const NORI_APP: &str = "https://app.norifm.com";
 
 const INVITE_PAGE: &str = "/jam";
 
-
-fn encode(v: &str) -> String {
+/// `v` percent-encoded for a link's query or fragment: everything but unreserved characters.
+pub fn encode(v: &str) -> String {
     v.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -51,7 +51,8 @@ fn encode(v: &str) -> String {
         .collect()
 }
 
-fn decode(v: &str) -> Option<String> {
+/// [`encode`] undone; None for a broken escape or bytes that are no text.
+pub fn decode(v: &str) -> Option<String> {
     let b = v.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -83,9 +84,14 @@ pub enum Invite {
 /// server, the jam's key and the host's public key in the fragment, which a browser keeps out of
 /// requests and so out of access logs.
 pub fn invite_link(server: &str, key: &str, host: &str) -> String {
+    format!("{}{INVITE_PAGE}#s={}&k={}&h={}", link_pages(server), encode(server), encode(key), encode(host))
+}
+
+/// Where the pages a link opens are served for sync server `server`: nori's player for nori's own server,
+/// else the server itself.
+pub fn link_pages(server: &str) -> &str {
     let origin = server.trim_end_matches('/');
-    let page = if origin == NORI_SERVER { NORI_APP } else { origin };
-    format!("{page}{INVITE_PAGE}#s={}&k={}&h={}", encode(server), encode(key), encode(host))
+    if origin == NORI_SERVER { NORI_APP } else { origin }
 }
 
 /// The same invite as the app's own link, which opens nori where the page cannot.

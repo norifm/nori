@@ -1071,6 +1071,10 @@ pub struct StoredPrefs {
     /// The sync server's address; None for nori's own.
     #[setting("syncServer", SYNC_SERVER, default = None, hidden)]
     pub sync_server: Option<String>,
+    /// The share sheet's "Open in nori": the link it makes opens the item in nori (`nori_core::share`).
+    /// Set in the sheet, so it has no row in Settings.
+    #[setting("shareInNori", FLAG, default = true, hidden)]
+    pub share_in_nori: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
     #[setting("pluginsOff", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
