@@ -591,7 +591,9 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bo
 }
 
 /// Takes a paired device's `write` in the library `owner` holds, as a change made here: its ids are the
-/// ones that device's pages gave ([`guest_id`]), each of the owner's own items.
+/// ones that device's pages gave ([`guest_id`]), each of the owner's own items. A browser holds no
+/// library another device reads.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_write(owner: &Arc<Client>, write: HostWrite) -> NetResult<()> {
     let own = |id: String| {
         let key = ItemKey::from_text(&id);
@@ -616,8 +618,10 @@ pub(crate) async fn answer_write(owner: &Arc<Client>, write: HostWrite) -> NetRe
 }
 
 /// A paired device's like moves no mark on this device's screens but through its remote.
+#[cfg(not(target_arch = "wasm32"))]
 struct NotShown;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::library::StarsShown for NotShown {
     fn moved(&self) {}
 }
