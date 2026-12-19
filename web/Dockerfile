@@ -8,8 +8,8 @@ COPY dist/ /
 FROM rust:1-alpine AS relay
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-ADD --checksum=sha256:1c1e2b83f67c299234a05b0fa76b3fc8fbf2b278241440edf9357d1b6597626a \
-    https://codeload.github.com/norifm/nori-sync/tar.gz/fa71642d4a696598f25ab2afc27c4de0bba9622f /tmp/relay.tar.gz
+ADD --checksum=sha256:4ba1136d068d3aedeb9396ceeb8753bd7e61854ab6bc8405778895fda63a684c \
+    https://codeload.github.com/norifm/nori-sync/tar.gz/082ede35984923b8493b14cd43b2db1b68f34fea /tmp/relay.tar.gz
 RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
     && cargo build --locked --release -j4 -p nori-sync-server
 
