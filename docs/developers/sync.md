@@ -293,9 +293,10 @@ A proof advertises whether the device reads the compact encoding in
 [`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
 `0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
 the target token. The body uses MessagePack with named fields so an older reader can retain
-unknown profile fields. Only catalog replies and changes can use zlib, one independent stream per message.
-The receiver checks the connection and sequence before inflating and caps decoded bytes.
-Profile credentials never enter the compressor.
+unknown profile fields. Catalog replies and changes can use zlib, one independent stream per message,
+and so can a playback state outside a jam and a page of the queue, for peers whose proof also says they
+inflate those (`deflate`). The receiver checks the connection and sequence before inflating and caps
+decoded bytes. Profile credentials, keys and a jam's share addresses never enter the compressor.
 
 The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
 copy retain the JSON format. A transport only handles opaque frames and connection events.
@@ -469,7 +470,7 @@ protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The
 the queue and has the last word. The others send it commands and show its state. The core's
 `Remote` speaks it (`crates/core/src/remote.rs`). Sync carries it in the group room as one more kind of
 message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. The codec uses the message
-type to restrict compression to catalog replies and changes. The remote handles the contents.
+type to restrict compression to catalog data and playback. The remote handles the contents.
 
 A remote attaches to its client's `Syncing` with `remote_open`, for the profile it was made for. Sync
 then tells it, through `RemoteRoom`:
@@ -585,6 +586,11 @@ An hour of listening, with another device showing it on screen, costs 19 message
 (`an_hour_of_listening_watched_costs_a_message_a_song` in `crates/core/tests/remote.rs`). The
 octo-fiesta relay this replaced polled and timed for the same hour: about 1,500 requests.
 
+Each state carries the 51 songs around the one playing, so a controller shows the queue without
+asking. It leaves out every field at its default, and goes compressed: the hour's states weigh about
+3 KB each, 62 KB in all sealed, where they weighed 15 KB and 303 KB as JSON-shaped MessagePack
+(`an_hour_of_listening_watched_stays_small`, with a server's real-looking songs).
+
 ### On one network
 
 Two of my devices on one network talk through each other's LAN door (`crates/remote/src/lan`). They use
@@ -679,8 +685,12 @@ The core joins the room when that profile's remote starts.
 
 The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
 to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
-jam's epoch key (`JamEpoch`). A state larger than the server's message (`JAM_MOST`) leaves out the
-songs farthest from the one playing until it fits; guests page the rest. Each guest
+jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed, while every
+guest in the room said in its `Hello` that it reads it so (`packed`); with an older guest there it is
+JSON. Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
+hour of 20 songs weighs about 62 KB sealed, where JSON weighed 291 KB (`a_jams_hour_stays_small`). A
+state larger than the server's message (`JAM_MOST`) leaves out the songs farthest from the one playing
+until it fits; guests page the rest. Each guest
 let in is told that key in a message addressed to it alone (`JamSaid::Key`); when the host sends a
 guest out, and each time it enters the room again, it makes a new key and tells it to the rest, so
 what a guest sent out still holds opens nothing newer. One in the room that never said who it is, or one sent out that comes back, reads no

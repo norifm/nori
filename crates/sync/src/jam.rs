@@ -269,6 +269,25 @@ impl JamEpoch {
     }
 }
 
+/// The most a packed jam state may grow to when unpacked.
+const STATE_UNPACKED_MOST: usize = 1 << 20;
+
+/// A jam's state as the guests that read it packed are sent it: MessagePack with its fields named (a
+/// field left out reads as its default), compressed. Every guest let in reads the whole state, so
+/// compressing it tells none of them more.
+pub fn pack_state<T: serde::Serialize>(state: &T) -> Option<Vec<u8>> {
+    let plain = rmp_serde::to_vec_named(state).ok()?;
+    (plain.len() <= STATE_UNPACKED_MOST).then(|| miniz_oxide::deflate::compress_to_vec_zlib(&plain, 1))
+}
+
+pub fn unpack_state<T: serde::de::DeserializeOwned>(packed: &[u8]) -> Option<T> {
+    let plain = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, STATE_UNPACKED_MOST).ok()?;
+    let mut reader = rmp_serde::Deserializer::new(std::io::Cursor::new(&plain[..]));
+    reader.set_max_depth(64);
+    let state = T::deserialize(&mut reader).ok()?;
+    (reader.position() == plain.len() as u64).then_some(state)
+}
+
 /// What a jam's room said, as [`JamRoom`] is told, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JamHeard {

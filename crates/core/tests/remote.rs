@@ -3760,6 +3760,126 @@ fn an_hour_of_listening_watched_costs_a_message_a_song() {
     relay.close();
 }
 
+/// 200 of a server's songs as they come: random ids as Navidrome gives them, names that seldom repeat,
+/// in albums of ten by artists of two albums each. They compress as real ones do.
+fn a_servers_queue() -> Vec<Song> {
+    let seed = std::cell::Cell::new(0x2545_f491_4f6c_dd1du64);
+    let next = || {
+        let mut x = seed.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        seed.set(x);
+        x
+    };
+    const WORDS: [&str; 24] = ["night", "river", "golden", "echo", "summer", "blue", "heart", "city", "fire", "dream", "wild", "ocean", "light", "ghost", "silver", "rain", "home", "storm", "velvet", "moon", "road", "glass", "shadow", "electric"];
+    let name = |words: u64| (0..words).map(|_| WORDS[next() as usize % WORDS.len()]).collect::<Vec<_>>().join(" ");
+    let hex = || format!("{:016x}{:016x}", next(), next());
+    let albums: Vec<(String, String, String)> = (0..20).map(|_| (name(2), hex(), format!("al-{}_{:08x}", hex(), next() as u32))).collect();
+    let artists: Vec<(String, String)> = (0..10).map(|_| (name(2), hex())).collect();
+    (0..200).map(|n| {
+        let (album, album_id, cover) = &albums[n / 10];
+        let (artist, artist_id) = &artists[n / 20];
+        Song {
+            id: hex(),
+            title: name(2 + next() % 3),
+            album: album.clone(),
+            artist: artist.clone(),
+            album_id: Some(album_id.clone()),
+            artist_id: Some(artist_id.clone()),
+            cover_art: Some(cover.clone()),
+            duration: 120 + (next() % 300) as u32,
+            ..Default::default()
+        }
+    }).collect()
+}
+
+/// What that hour weighs on the sync server: each song's state carries the songs around it, as a
+/// realistic queue of 200 songs has them, and a pause and a play in between carry them again.
+#[test]
+fn an_hour_of_listening_watched_stays_small() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let songs = a_servers_queue();
+    let ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+    phone.core.session.register(songs);
+    phone.core.session.set(ids.iter().map(ItemKey::own).collect(), Some(0), false, None);
+    phone.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(0), volume: Some(40), ..Default::default() });
+    phone.remote.clone().serve(true);
+    let phone_id = phone.remote.id();
+    desk.remote.clone().watch(true);
+    desk.until("the phone", |r| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state));
+    desk.remote.clone().watch(false);
+    desk.remote.clone().pick(Some(phone_id.clone()));
+    desk.until("the phone mirrored", |r| r.active().filter(|m| m.at.is_some()));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    relay.sync.lose(move |payload| {
+        seen.lock().push(payload.len());
+        false
+    });
+    for song in 1..20u32 {
+        relay.sim.pass(Duration::from_secs(180));
+        if song == 10 {
+            phone.remote.clone().played(Playing { playing: false, position_ms: 90_000, index: Some(song - 1), volume: Some(40), ..Default::default() });
+            relay.sim.pass(Duration::from_secs(30));
+            phone.remote.clone().played(Playing { playing: true, position_ms: 90_000, index: Some(song - 1), volume: Some(40), ..Default::default() });
+            relay.sim.pass(Duration::from_secs(1));
+        }
+        phone.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(song), volume: Some(40), ..Default::default() });
+        desk.until("the next song shown", |r| r.active().filter(|m| m.at.is_some_and(|at| m.rows[at as usize].song.id == ids[song as usize])));
+    }
+    relay.sim.pass(Duration::from_secs(180));
+    relay.sync.lose(|_| false);
+    let sent = std::mem::take(&mut *sent.lock());
+    let total: usize = sent.iter().sum();
+    println!("an hour watched: {} messages, {total} bytes sealed, the largest {}", sent.len(), sent.iter().max().unwrap_or(&0));
+    // A pause and a play each also tell the group whether this device plays, in a small note.
+    assert_eq!(sent.len(), 23, "19 songs, a pause and a play: {sent:?}");
+    // 303,459 bytes, a state of 51 songs up to 15,079, before states left out their unset fields
+    // (278,023) and were compressed (62,490).
+    assert!(total <= 70_000 && sent.iter().all(|&n| n <= 3_500), "{total} bytes: {sent:?}");
+    relay.close();
+}
+
+/// What a jam's hour weighs on the sync server: each song's state goes to the guest, sealed for the
+/// members let in.
+#[test]
+fn a_jams_hour_stays_small() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    let songs = a_servers_queue();
+    let ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+    host.core.session.register(songs);
+    host.core.session.set(ids.iter().map(ItemKey::own).collect(), Some(0), false, None);
+    host.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(0), volume: Some(40), ..Default::default() });
+    let link = opened(&host);
+    let gus = Device::guest(&relay, link, "Gus");
+    gus.until("the host's queue", |r| r.jam_view().and_then(|v| v.queue).filter(|q| !q.entries.is_empty()));
+    relay.sim.pass(Duration::from_secs(5));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    relay.sync.lose(move |payload| {
+        seen.lock().push(payload.len());
+        false
+    });
+    for song in 1..20u32 {
+        relay.sim.pass(Duration::from_secs(180));
+        host.remote.clone().played(Playing { playing: true, position_ms: 0, index: Some(song), volume: Some(40), ..Default::default() });
+        gus.until("the next song", |r| r.jam_view().and_then(|v| v.queue).filter(|q| q.index == Some(song)));
+    }
+    relay.sim.pass(Duration::from_secs(180));
+    relay.sync.lose(|_| false);
+    let sent = std::mem::take(&mut *sent.lock());
+    let total: usize = sent.iter().sum();
+    println!("a jam's hour: {} messages, {total} bytes sealed, the largest {}", sent.len(), sent.iter().max().unwrap_or(&0));
+    assert_eq!(sent.len(), 19, "a state a song: {sent:?}");
+    // 291,359 bytes as JSON, a state up to 16,051.
+    assert!(total <= 70_000 && sent.iter().all(|&n| n <= 4_000), "{total} bytes: {sent:?}");
+    relay.close();
+}
+
 /// A command the nearby door does not take reaches the device through the group's room.
 #[test]
 fn a_command_the_door_does_not_take_goes_through_the_group() {
@@ -4417,7 +4537,19 @@ fn what_the_host_tells_one_guest_reads_nowhere_else() {
 fn a_large_jam_state_reaches_the_guests_its_far_songs_left_out_past_a_message() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
-    let long = |n: usize, len: usize| (0..60).map(|i| format!("s{i}-{}", "x".repeat(len))).take(n).collect::<Vec<_>>();
+    // Ids that do not compress, as a long queue's songs don't: the state goes compressed.
+    let seed = std::cell::Cell::new(0x9e37_79b9_7f4a_7c15u64);
+    let noise = |len: usize| {
+        (0..len).map(|_| {
+            let mut x = seed.get();
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            seed.set(x);
+            char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[(x % 64) as usize])
+        }).collect::<String>()
+    };
+    let long = |n: usize, len: usize| (0..60).map(|i| format!("s{i}-{}", noise(len))).take(n).collect::<Vec<_>>();
     let ids = long(60, 600);
     host.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 0);
     let link = opened(&host);
@@ -4425,7 +4557,7 @@ fn a_large_jam_state_reaches_the_guests_its_far_songs_left_out_past_a_message() 
     let queue = gus.until("the host's queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(0)));
     assert_eq!(queue.entries.len(), 41, "every song sent");
 
-    let ids = long(60, 1_500);
+    let ids = long(60, 2_500);
     host.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 5);
     let queue = gus.until("the larger queue", |r| r.jam_view()?.queue.filter(|q| q.index == Some(5)));
     assert!(queue.entries.len() < 46 && queue.entries.iter().any(|e| e.index == 5), "{} songs", queue.entries.len());

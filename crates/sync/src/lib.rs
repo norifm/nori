@@ -29,7 +29,7 @@ mod words;
 
 pub use book::MergeOffer;
 pub use group::{imported_files, paired, ResetNotice, Seen};
-pub use jam::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed, SignedAs, JAM_MOST};
+pub use jam::{pack_state, unpack_state, GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed, SignedAs, JAM_MOST};
 pub use keys::{LibraryKey, RoomName};
 pub use link::{Ended, SocketId, Sockets};
 pub use nearby::{nearby_service_type, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};

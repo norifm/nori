@@ -36,6 +36,10 @@ const PARTS_MOST: usize = 4 << 20;
 struct Card {
     #[serde(default)]
     compact: bool,
+    /// It inflates a compact playback state or queue page too, not only catalog data; an older device
+    /// says nothing and is sent them whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deflate: bool,
     #[serde(default)]
     contacts: Contacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,6 +426,7 @@ impl Session {
     fn card(&self, here: &Here) -> Card {
         Card {
             compact: true,
+            deflate: true,
             contacts: self.contacts(),
             public: Some(self.group().seed.device_lock().key().text()),
             device: self.group().device.clone(),
@@ -1032,7 +1037,7 @@ impl Session {
 pub(crate) fn sealed_bytes(profile: &str, message: Value) -> usize {
     let said = Said::Remote { profile: profile.into(), message };
     let live = Live { sender: random(), target: Some(random()), sequence: 1 << 20 };
-    let plain = compact::encode(&said, &live).expect("a remote message encodes");
+    let plain = compact::encode(&said, &live, true).expect("a remote message encodes");
     let key = GroupKey::new();
     if plain.len() <= PART_BYTES + PART_HEAD {
         return key.seal(Sealed::Message, &plain).len();

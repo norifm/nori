@@ -110,7 +110,7 @@ pub(super) struct RoomJam {
     /// The epoch this guest last asked the host for the key of, and when; and the newest state it could
     /// not open, by its epoch.
     key_asked: Option<(u64, i64)>,
-    unopened: Option<(u64, Vec<u8>)>,
+    unopened: Option<Unopened>,
     /// The guests told the epoch's key, by number and id (the host's).
     keyed: HashSet<(u32, String)>,
     /// The guests that said who they are, by their number in the room (the host's).
@@ -143,6 +143,22 @@ pub(super) struct RoomJam {
 struct InRoom {
     member: Member,
     lock: GuestLock,
+    /// It reads a packed state.
+    packed: bool,
+}
+
+/// The host's newest state, sealed with the key of `epoch`, as a guest heard it.
+struct Unopened {
+    epoch: u64,
+    sealed: Vec<u8>,
+    packed: bool,
+}
+
+impl Unopened {
+    fn open(&self, key: &JamEpoch) -> Option<DeviceState> {
+        let plain = key.open(&self.sealed)?;
+        if self.packed { nori_sync::unpack_state(&plain) } else { serde_json::from_slice(&plain).ok() }
+    }
 }
 
 /// A way a guest streams one of the host's songs, in the order they are tried.
@@ -512,9 +528,12 @@ impl Remote {
             waiting.into_iter().for_each(|n| self.say_in(r, Some(n), &outside, &[]));
         }
         nori_remote::jam::for_guest(&mut state);
-        let said = JamSaid::Members { epoch: *epoch };
+        // Packed only while every guest in the room reads it so.
+        let packs = r.guests.values().all(|g| g.packed);
         loop {
-            let sealed = key.seal(&serde_json::to_vec(&state).expect("a state serializes"));
+            let packed = packs.then(|| nori_sync::pack_state(&state)).flatten();
+            let said = JamSaid::Members { epoch: *epoch, packed: packed.is_some() };
+            let sealed = key.seal(&packed.unwrap_or_else(|| serde_json::to_vec(&state).expect("a state serializes")));
             let Some(payload) = r.sealed(None, &said, &sealed, None) else { return };
             if payload.len() <= nori_sync::JAM_MOST {
                 return self.out(super::Out::Jam { to: None, payload });
@@ -767,7 +786,7 @@ impl Remote {
         let Some(r) = i.room_jam.as_mut() else { return };
         // Let in now, it may ask for the key at once.
         r.key_asked = None;
-        let hello = JamSaid::Hello { member, lock: r.seal.lock_text() };
+        let hello = JamSaid::Hello { member, lock: r.seal.lock_text(), packed: true };
         self.say_in(r, Some(to), &hello, &[]);
     }
 
@@ -873,14 +892,14 @@ impl Remote {
 
     /// Guest `id`'s word, to this host, from number `from`.
     fn guest_said(self: Arc<Self>, from: u32, id: &str, said: JamSaid) {
-        if let JamSaid::Hello { member, lock } = said {
+        if let JamSaid::Hello { member, lock, packed } = said {
             let (Some(lock), true) = (GuestLock::from_text(&lock), member.id == id) else { return };
             let member = Member { kind: crate::remote::DeviceKind::Guest, state: None, ..*member };
             let id = member.id.clone();
             let here = self.inner.lock().room_jam.as_mut().map(|r| {
                 // The same guest on a new connection: its old one is no longer it.
                 r.guests.retain(|_, g| g.member.id != id);
-                r.guests.insert(from, InRoom { member, lock });
+                r.guests.insert(from, InRoom { member, lock, packed });
             });
             if here.is_some() {
                 self.tell_door_key(from, id);
@@ -997,8 +1016,8 @@ impl Remote {
         let me = self.id.clone();
         match said {
             JamSaid::State { mut state } => self.took_state(&mut state),
-            JamSaid::Members { epoch } => {
-                let state = tail.to_vec();
+            JamSaid::Members { epoch, packed } => {
+                let state = Unopened { epoch, sealed: tail.to_vec(), packed };
                 let now = self.now();
                 let (opened, ask) = {
                     let mut i = self.inner.lock();
@@ -1006,7 +1025,7 @@ impl Remote {
                     match r.epoch.as_ref().filter(|(n, _)| *n == epoch) {
                         Some((_, key)) => {
                             r.unopened = None;
-                            (key.open(&state), false)
+                            (state.open(key), false)
                         }
                         // Its key was lost on the way, or this guest is not let in: it asks, now and then.
                         None => {
@@ -1014,7 +1033,7 @@ impl Remote {
                             if ask {
                                 r.key_asked = Some((epoch, now));
                             }
-                            r.unopened = Some((epoch, state));
+                            r.unopened = Some(state);
                             (None, ask)
                         }
                     }
@@ -1022,7 +1041,7 @@ impl Remote {
                 if ask {
                     self.jam_tell(Some(from), &JamSaid::NoKey);
                 }
-                if let Some(mut state) = opened.and_then(|s| serde_json::from_slice::<DeviceState>(&s).ok()) {
+                if let Some(mut state) = opened {
                     self.took_state(&mut state);
                 }
             }
@@ -1030,11 +1049,11 @@ impl Remote {
                 let opened = {
                     let mut i = self.inner.lock();
                     let (Some(r), Some(key)) = (i.room_jam.as_mut(), JamEpoch::from_text(&key)) else { return };
-                    let opened = r.unopened.take_if(|(n, _)| *n == epoch).and_then(|(_, state)| key.open(&state));
+                    let opened = r.unopened.take_if(|u| u.epoch == epoch).and_then(|u| u.open(&key));
                     r.epoch = Some((epoch, key));
                     opened
                 };
-                if let Some(mut state) = opened.and_then(|s| serde_json::from_slice::<DeviceState>(&s).ok()) {
+                if let Some(mut state) = opened {
                     self.took_state(&mut state);
                 }
             }
@@ -1422,7 +1441,7 @@ mod tests {
         let dee = JamSeal::joining(&seal.key_text(), &seal.host_text()).unwrap();
         let mut r = RoomJam::new(seal, Arc::new(Deaf));
         (r.inside, r.me) = (true, Some(0));
-        r.guests.insert(1, InRoom { member: Member { id: "dee".into(), ..Default::default() }, lock: GuestLock::from_text(&dee.lock_text()).unwrap() });
+        r.guests.insert(1, InRoom { member: Member { id: "dee".into(), ..Default::default() }, lock: GuestLock::from_text(&dee.lock_text()).unwrap(), packed: true });
         let page = |to: &str| JamSaid::Page { to: to.into(), id: 3, page: None };
         assert!(r.sealed(Some(1), &page("gus"), &[], None).is_none(), "Gus's page, on the number Dee has now");
         let sealed = r.sealed(Some(1), &page("dee"), &[], None).expect("Dee's page");
@@ -1433,6 +1452,21 @@ mod tests {
         let other = JamSeal::joining(&r.seal.key_text(), &r.seal.host_text()).unwrap();
         assert!(other.open(&sealed).is_none());
         assert!(dee.open(&sealed).unwrap().0.ends_with(b"private"));
+    }
+
+    /// A guest opens the host's state packed or as JSON, as the host's word says it is: an older guest
+    /// in the room is sent JSON.
+    #[test]
+    fn a_guest_opens_a_state_packed_or_as_json() {
+        let key = JamEpoch::default();
+        let state = DeviceState { seq: 4, playing: true, index: Some(1), len: 2, entries: vec![wire::Entry { index: 1, turn: 1, id: "s2".into(), title: "Two".into(), ..Default::default() }], ..Default::default() };
+        let packed = nori_sync::pack_state(&state).unwrap();
+        let json = serde_json::to_vec(&state).unwrap();
+        let unopened = |plain: &[u8], packed: bool| Unopened { epoch: 1, sealed: key.seal(plain), packed };
+        assert_eq!(unopened(&packed, true).open(&key), Some(state.clone()));
+        assert_eq!(unopened(&json, false).open(&key), Some(state));
+        assert_eq!(unopened(&json, true).open(&key), None, "JSON said to be packed");
+        assert_eq!(unopened(&packed, true).open(&JamEpoch::default()), None, "another epoch's key");
     }
 
     #[test]

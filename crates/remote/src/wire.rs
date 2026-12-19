@@ -283,28 +283,46 @@ pub enum Refusal {
     DeviceFiles,
 }
 
+/// A field left at its default, which a state leaves out: its reader (`serde(default)`) fills it back
+/// in, and a state goes out on every song change to each device that shows it.
+fn unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A song as a controller lists it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Entry {
     /// The list index commands name it by.
+    #[serde(skip_serializing_if = "unset")]
     pub index: u32,
     /// Its place in the play order.
+    #[serde(skip_serializing_if = "unset")]
     pub turn: u32,
     pub id: String,
+    #[serde(skip_serializing_if = "unset")]
     pub title: String,
+    #[serde(skip_serializing_if = "unset")]
     pub artist: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub artist_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub cover_art: Option<String>,
     /// Seconds.
+    #[serde(skip_serializing_if = "unset")]
     pub duration: u32,
+    #[serde(skip_serializing_if = "unset")]
     pub starred: bool,
     /// A provider's song, not in the library yet.
+    #[serde(skip_serializing_if = "unset")]
     pub external: bool,
     /// The jam member who asked for it.
+    #[serde(skip_serializing_if = "unset")]
     pub by: Option<String>,
     /// The source of a profile of several it comes from; None for the profile's own, and from an older
     /// device.
@@ -381,49 +399,67 @@ pub struct DeviceState {
     /// Bumped by every publish.
     pub seq: u64,
     /// This device accepts accumulated listening time with a handed queue.
+    #[serde(skip_serializing_if = "unset")]
     pub listen_handoff: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub playing: bool,
     /// Waiting for the song's bytes while it should play.
+    #[serde(skip_serializing_if = "unset")]
     pub buffering: bool,
 
     /// A transition is audible at the host.
+    #[serde(skip_serializing_if = "unset")]
     pub mixing: bool,
     /// Shown on the seek bar before the mix is audible. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_out: Option<MixRange>,
     /// Where the song was at `at_us`, or as this was published.
+    #[serde(skip_serializing_if = "unset")]
     pub position_ms: i64,
     /// When the listener heard `position_ms`, on the device's clock ([`crate::clock::now_us`]); None from
     /// an older device, whose reader takes the position as of when the state arrived.
+    #[serde(skip_serializing_if = "unset")]
     pub at_us: Option<i64>,
     /// The relay's clock less the device's, µs, as the device learned it: a jam's guest who knows the
     /// relay's clock too reads `at_us` on its own without learning the host's.
+    #[serde(skip_serializing_if = "unset")]
     pub server_us: Option<i64>,
     /// The sync server's clock less the device's, µs, as the device learned it: another device of its
     /// group that knows the sync server's clock too reads `at_us` on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_us: Option<i64>,
     /// Song ms per real ms at `at_us`: the speed times a mix's tempo; None from an older device (1).
+    #[serde(skip_serializing_if = "unset")]
     pub rate: Option<f32>,
     /// The current list index.
+    #[serde(skip_serializing_if = "unset")]
     pub index: Option<u32>,
     /// The queue's revision; index-based commands name it.
+    #[serde(skip_serializing_if = "unset")]
     pub rev: u64,
     /// Songs in the queue.
+    #[serde(skip_serializing_if = "unset")]
     pub len: u32,
     /// The songs around the current one, in play order; the rest by [`Op::Page`].
+    #[serde(skip_serializing_if = "unset")]
     pub entries: Vec<Entry>,
     /// The device's media volume, 0 to 100, when it can be set.
+    #[serde(skip_serializing_if = "unset")]
     pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "unset")]
     pub shuffle: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub repeat: u8,
     /// The jam this device hosts.
+    #[serde(skip_serializing_if = "unset")]
     pub jam: Option<JamState>,
     /// The device this one last handed its playback to, until it plays again or a queue is sent to it: its
     /// controllers follow it there.
+    #[serde(skip_serializing_if = "unset")]
     pub handed_to: Option<String>,
     /// The last command this device carried out from each controller: a controller's foresight of it
     /// holds until a state says it was carried out.
+    #[serde(skip_serializing_if = "unset")]
     pub obeyed: Vec<Obeyed>,
     /// Where its songs come from: its profile's kind (`ServerKind::id`); None from an older device.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -529,16 +565,20 @@ pub struct Pending {
 #[serde(default, rename_all = "camelCase")]
 pub struct JamState {
     /// Members may request songs from external providers.
+    #[serde(skip_serializing_if = "unset")]
     pub remote_songs: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub members: Vec<JamMember>,
+    #[serde(skip_serializing_if = "unset")]
     pub pending: Vec<Pending>,
     /// What guests play along by, while the host lets them.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "unset")]
     pub along: Option<Along>,
     /// The lyrics service the host chose for the song playing, which its members ask too.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<JamLyrics>,
     /// Who joins waits until the host or an admin lets them in.
+    #[serde(skip_serializing_if = "unset")]
     pub ask_first: bool,
     /// Who waits to be let in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -555,15 +595,19 @@ pub struct JamState {
 pub struct JamMusic {
     /// The host's server, where a guest with an account of its own on it plays the songs itself; None
     /// for a profile without one.
+    #[serde(skip_serializing_if = "unset")]
     pub server: Option<String>,
     /// A second configured base for the same server and its public share paths.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternate: Option<String>,
     /// The songs of the queue's window shared publicly (a Navidrome share), by list index.
+    #[serde(skip_serializing_if = "unset")]
     pub shared: Vec<SharedSong>,
     /// A shared song is fetched whole from its start: its server answers a part as the whole file.
+    #[serde(skip_serializing_if = "unset")]
     pub whole_from_start: bool,
     /// Why guests can't reach the host's server, as the first of them that could not told the host.
+    #[serde(skip_serializing_if = "unset")]
     pub unreachable: Option<Unreachable>,
     /// The host's door on its network: a guest there streams every song through the host's device first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -665,8 +709,14 @@ pub enum Unreachable {
 pub enum JamSaid {
     /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
     /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
-    /// `GuestLock`).
-    Hello { member: Box<Member>, lock: String },
+    /// `GuestLock`). `packed`: it reads a packed state ([`JamSaid::Members`]); an older guest says
+    /// nothing, and while one is in the room the state goes as JSON.
+    Hello {
+        member: Box<Member>,
+        lock: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        packed: bool,
+    },
     /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
     Command { id: u64, op: Box<Op> },
     Read { id: u64, read: HostRead },
@@ -680,8 +730,12 @@ pub enum JamSaid {
     /// each one that enters after it.
     Here,
     /// The host's playback and the jam, to everyone: the state follows this word as bytes, sealed with
-    /// the key of `epoch` (nori-sync's `JamEpoch`).
-    Members { epoch: u64 },
+    /// the key of `epoch` (nori-sync's `JamEpoch`): JSON, or `packed` (nori-sync's `pack_state`).
+    Members {
+        epoch: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        packed: bool,
+    },
     /// What a guest waiting to be let in sees of the jam, to it alone.
     State { state: Box<DeviceState> },
     /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.

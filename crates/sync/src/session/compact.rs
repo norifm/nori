@@ -19,11 +19,11 @@ impl Session {
         if matches!(said, Said::Challenge { .. } | Said::Proof { .. } | Said::Hello { .. }) {
             return None;
         }
-        let supported = match to {
-            To::Member(m) => self.members.get(&m).is_some_and(|c| c.compact),
-            To::Everyone => !self.members.is_empty() && self.members.values().all(|c| c.compact),
+        let all = |can: fn(&super::Card) -> bool| match to {
+            To::Member(m) => self.members.get(&m).is_some_and(can),
+            To::Everyone => !self.members.is_empty() && self.members.values().all(can),
         };
-        supported.then(|| encode(said, live)).flatten()
+        all(|c| c.compact).then(|| encode(said, live, all(|c| c.deflate))).flatten()
     }
 
     pub(super) fn unpack(&self, from: Member, bytes: &[u8]) -> Option<(Live, Said)> {
@@ -47,11 +47,24 @@ fn catalog(said: &Said) -> bool {
     matches!(said, Said::Remote { message, .. } if matches!(message.get("t").and_then(|v| v.as_str()), Some("catalogPage" | "catalogWrite")))
 }
 
-pub(super) fn encode(said: &Said, live: &Live) -> Option<Vec<u8>> {
+/// A device's playback state outside a jam, or a page of its queue: songs and where they play, never a
+/// key, a sign-in or a jam's public share addresses. One goes to every device showing it on each song
+/// change, with the 50 songs around the current one.
+fn playback(said: &Said) -> bool {
+    let Said::Remote { message, .. } = said else { return false };
+    match message.get("t").and_then(|v| v.as_str()) {
+        Some("here") => message.pointer("/member/state/jam").is_none_or(|jam| jam.is_null()),
+        Some("event") => message.pointer("/body/t").and_then(|v| v.as_str()) == Some("page"),
+        _ => false,
+    }
+}
+
+/// `states`: every receiver inflates [`playback`] messages too.
+pub(super) fn encode(said: &Said, live: &Live, states: bool) -> Option<Vec<u8>> {
     let mut body = rmp_serde::to_vec_named(said).ok()?;
     let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
     // Never mix profile credentials, keys or tokens into the compression context.
-    if catalog(said) && (512..=MAX_INFLATED).contains(&body.len()) {
+    if (catalog(said) || (states && playback(said))) && (512..=MAX_INFLATED).contains(&body.len()) {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
         if compressed.len() < body.len() {
             flags |= DEFLATED;
@@ -91,7 +104,7 @@ fn decode(flags: u8, bytes: &[u8]) -> Option<Said> {
     let mut reader = rmp_serde::Deserializer::new(Cursor::new(body));
     reader.set_max_depth(64);
     let said = Said::deserialize(&mut reader).ok()?;
-    (reader.position() == body.len() as u64 && (flags & DEFLATED == 0 || catalog(&said))).then_some(said)
+    (reader.position() == body.len() as u64 && (flags & DEFLATED == 0 || catalog(&said) || playback(&said))).then_some(said)
 }
 
 #[cfg(test)]
@@ -101,7 +114,7 @@ mod tests {
     #[test]
     fn rejects_truncated_headers_trailing_data_and_oversized_inflation() {
         let live = Live { sender: [1; 16], target: Some([2; 16]), sequence: 17 };
-        let mut frame = encode(&Said::Bye, &live).unwrap();
+        let mut frame = encode(&Said::Bye, &live, true).unwrap();
         for end in 0..frame.len() {
             assert!(header(&frame[..end]).and_then(|(_, flags, bytes)| decode(flags, bytes)).is_none());
         }
@@ -112,6 +125,30 @@ mod tests {
         assert!(header(&frame).is_none());
         let oversized = Said::Remote { profile: "x".into(), message: serde_json::json!({"t":"catalogPage","data":"x".repeat(MAX_INFLATED)}) };
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&rmp_serde::to_vec_named(&oversized).unwrap(), 1);
+        assert!(decode(DEFLATED, &compressed).is_none());
+    }
+
+    /// A playback state is compressed only for devices that said they inflate it, and never with a jam's
+    /// share addresses in it; anything else compressed is refused.
+    #[test]
+    fn compresses_a_playback_state_only_for_who_inflates_it_and_never_a_jam() {
+        let live = Live { sender: [1; 16], target: None, sequence: 3 };
+        let entries: Vec<_> = (0..50).map(|n| serde_json::json!({"id": format!("tr-{n}"), "title": "a song", "album": "an album"})).collect();
+        let here = |jam: serde_json::Value| Said::Remote {
+            profile: "p".into(),
+            message: serde_json::json!({"t": "here", "member": {"id": "m", "state": {"seq": 1, "entries": entries, "jam": jam}}}),
+        };
+        let deflated = |frame: &[u8]| header(frame).unwrap().1 & DEFLATED != 0;
+        let state = here(serde_json::Value::Null);
+        let frame = encode(&state, &live, true).unwrap();
+        assert!(deflated(&frame));
+        let (_, flags, body) = header(&frame).unwrap();
+        assert_eq!(decode(flags, body), Some(state.clone()));
+        assert!(!deflated(&encode(&state, &live, false).unwrap()), "an older device gets it whole");
+        let jam = here(serde_json::json!({"music": {"shared": [{"index": 0, "state": {"t": "ready", "url": "https://music.example/share/secret"}}]}}));
+        assert!(!deflated(&encode(&jam, &live, true).unwrap()), "a jam's share addresses stay out");
+        let other = Said::Remote { profile: "p".into(), message: serde_json::json!({"t": "event", "body": {"t": "command"}}) };
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&rmp_serde::to_vec_named(&other).unwrap(), 1);
         assert!(decode(DEFLATED, &compressed).is_none());
     }
 }
