@@ -59,7 +59,7 @@ Use this map to find the relevant module in [`crates/ios/src/`](../../crates/ios
 These are the files of `ios/Sources/`:
 
 - `AppDelegate.swift` opens the session off the main thread. It passes on background, foreground,
-  memory warnings and `nori://jam` links.
+  memory warnings and `nori://jam` and `nori://share` links.
 - `Bridge.swift` holds `Core`. It turns the library's reports into notifications on the main thread and
   sends page and cover requests.
 - `Shell.swift` holds the tabs, the bottom chrome and the mini player. The pages each have their own
@@ -218,6 +218,11 @@ Pairing and profile sync have their own pages in `Sync.swift`: Your devices and 
 
 The iPod joins a jam only as a guest, from a pasted invite link or a `nori://jam` link. A guest profile
 opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRules` (`nori_ios_rules`).
+
+A link to a song, album or playlist reaches the app only as `nori://share`. The app claims no web
+addresses, so an `https://.../share` link opens its page in Safari, and **Open in nori** there
+hands it over. Safari reports an unknown address when no app takes a `nori://` link, so the page never
+tries by itself on iOS.
 
 ## Memory, storage and network
 

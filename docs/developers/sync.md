@@ -613,8 +613,9 @@ Android verifies both public domains with their `/.well-known/assetlinks.json`. 
 fingerprints and package names in the web deployment and the relay in sync. The web player's
 **Open in nori** passes the invitation to the native app using `nori://jam`.
 
-The desktop app takes `nori://jam` and `nori://pair` links as Android does: an invitation joins the jam,
-and a pairing code opens Pair a device, where both users still compare the words. The Windows installer,
+The desktop app takes `nori://jam`, `nori://pair` and `nori://share` links as Android does: an invitation
+joins the jam, a pairing code opens Pair a device, where both users still compare the words, and a link
+to a song, album or playlist opens it. The Windows installer,
 the Linux desktop file and the macOS bundle register the scheme. On Windows and Linux the system starts
 nori with the link as its argument, and a running app gets it through the single-instance hand-off
 (`crates/host/src/desktop/instance.rs`). macOS sends the app an Apple event
@@ -751,6 +752,45 @@ withdraws it. A browser can neither announce nor look, so the web has neither th
 and the iPod, which can't host, has only the list. On Android 17, Join a Jam asks for the local network
 first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
 
+## Links to a song, album or playlist
+
+The share sheet's **Open in nori** makes a link that opens the item in the receiver's nori
+(`crates/core/src/share.rs`). The switch is on until someone turns it off in the sheet, which is the only
+place it is set (`shareInNori`). Off, the sheet gives the server's own public link, as before.
+
+```
+https://<page>/share#t=<s|a|p>&i=<id>&n=<name>[&u=<public link>]
+nori://share?t=<s|a|p>&i=<id>&n=<name>[&u=<public link>]
+```
+
+`<page>` is where a jam invite's page is (`nori_remote::link_pages`): the public player for the public
+sync server, otherwise the sync server's own address. The link names the kind, the id, the name and the
+server's public link when the server made one. A server that makes no public link still gets a nori
+link, without `u`. Everything sits after `#`, so no server learns what a link names, and making the link
+asks the sync server nothing.
+
+Anyone can write such a link. `Shared::parse` refuses an unknown kind, an empty id and values that are
+too long, and it keeps `u` only when it is an `http` or `https` address that is not itself a link nori
+opens. The pages show every value as text. [The sync server's page](https://github.com/norifm/nori-sync/blob/main/PROTOCOL.md#the-share-page)
+and the web player offer **Open in nori** and, with `u`, **Play in the browser**. Both pages try the
+installed app by themselves where a browser stays silent when no app takes the link
+(`web/src/state/handover.ts` holds the rule and the browsers it was checked in).
+
+A client gives a link from outside to `Client::shared_at`, or to `shared_elsewhere` when no profile is
+open:
+
+| Answer | What the client does |
+|---|---|
+| `Here` | Opens the album or playlist page in that source. A song opens its album |
+| `Elsewhere` with a public link | Opens it in the browser and says the item isn't in this library |
+| `Elsewhere` without one | Says the item isn't in this library |
+
+`Here` means the open profile holds an item with that id and the same name, compared without case or
+surrounding space. An id alone is not enough, because two servers number their items alike. A group
+asks each member. The lookup is one read by id per source, answered from the kept page when there is one.
+
+A web host serves the player at `/share` exactly. Navidrome's own shares live under `/share/`.
+
 ## What a client does
 
 The client owns the sockets, the screens and the words. It makes one `Syncing` when the app starts,
@@ -764,7 +804,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | The audio woke the device (Android, iPod) | `woke` |
 | A screen shows where sync stands | `state` (`SyncState`) |
 | Pairing on the new device | `pair_show`, then `pairing` shows the code |
-| A link opened from outside the app | `is_pairing_code`, then the pairing screen takes it |
+| A link opened from outside the app | `is_pairing_code`, then the pairing screen takes it. `nori_core::share::is_share_link`, then [the item opens](#links-to-a-song-album-or-playlist) |
 | Pairing on the other device | `pair_take`, then `pairing` asks to confirm, `pair_confirm` |
 | Pairing on the new device, once the other took its code | `pairing` shows `Join`, `pair_join` |
 | A conflict's or a removal's notice | Its button calls `use_other` |
