@@ -995,6 +995,49 @@ fn remove_device_rekeys_both_running_sessions_over_the_wire() {
 }
 
 #[test]
+fn the_unpaired_notice_stands_until_closed_through_restarts_and_pairing_again_clears_it() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    let unpair_pixel = || {
+        pixel.told.events.lock().unwrap().clear();
+        pair(&pixel, &mac);
+        assert_eq!(pixel.syncing.unpaired_by(), None, "paired again: the notice went");
+        let target = mac.syncing.devices()[0].device.clone();
+        assert!(mac.syncing.remove_device(target));
+        settle(&[&pixel, &mac]);
+        assert_eq!((pixel.syncing.unpaired_by(), mac.syncing.unpaired_by()), (Some("MacBook".into()), None));
+    };
+    // Sync off reads it from the database; on again starts a session from it, as a restart does.
+    let restart = |on_between: bool| {
+        pixel.set_sync(false);
+        settle(&[&pixel, &mac]);
+        if on_between {
+            assert_eq!(pixel.syncing.unpaired_by(), Some("MacBook".into()), "kept while sync is off");
+        }
+        pixel.set_sync(true);
+        settle(&[&pixel, &mac]);
+    };
+    unpair_pixel();
+    restart(true);
+    assert_eq!(pixel.syncing.unpaired_by(), Some("MacBook".into()), "it stands until closed");
+    // Pairing again clears it without closing it.
+    unpair_pixel();
+    pixel.syncing.unpaired_seen();
+    assert_eq!(pixel.syncing.unpaired_by(), None);
+    restart(false);
+    assert_eq!(pixel.syncing.unpaired_by(), None, "closed stays closed");
+    // Closed while sync is off, too.
+    unpair_pixel();
+    pixel.set_sync(false);
+    pixel.syncing.unpaired_seen();
+    assert_eq!(pixel.syncing.unpaired_by(), None);
+    pixel.set_sync(true);
+    settle(&[&pixel, &mac]);
+    assert_eq!(pixel.syncing.unpaired_by(), None);
+}
+
+#[test]
 fn a_silent_network_failure_recovers_without_restarting_or_losing_an_edit() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

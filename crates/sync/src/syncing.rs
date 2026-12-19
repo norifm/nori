@@ -1233,6 +1233,32 @@ impl Syncing {
         self.tell(tells);
     }
 
+    /// The name of the device that unpaired this one, for the notice that stands until the user closes
+    /// it ([`Syncing::unpaired_seen`]) or pairs again. Read from the database while sync is off.
+    pub fn unpaired_by(&self) -> Option<String> {
+        let inner = self.inner();
+        match inner.running.as_ref().and_then(|r| r.paired.as_ref()) {
+            Some(p) => p.session.unpaired_by().map(str::to_owned),
+            None => crate::group::Kept::load(&self.settings)?.group.unpaired_by,
+        }
+    }
+
+    /// The user closed the notice that another device unpaired this one: it stays closed.
+    pub fn unpaired_seen(&self) {
+        let mut inner = self.inner();
+        match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+            Some(p) => p.session.unpaired_seen(),
+            None => {
+                if let Some(mut kept) = crate::group::Kept::load(&self.settings).filter(|k| k.group.unpaired_by.is_some()) {
+                    kept.group.unpaired_by = None;
+                    kept.save(&self.settings);
+                    // Read again at once, as a page closing the notice does.
+                    self.settings.writer.flush();
+                }
+            }
+        }
+    }
+
     /// What Reset pairing does, for its confirmation; None while not paired.
     pub fn reset_notice(&self) -> Option<ResetNotice> {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.reset_notice())

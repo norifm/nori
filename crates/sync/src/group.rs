@@ -79,6 +79,10 @@ pub(crate) struct Group {
     pub name: String,
     pub seen: Vec<Seen>,
     pub keep: KeepCopy,
+    /// The name of the device that unpaired this one, until the user closes the notice that says so or
+    /// pairs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpaired_by: Option<String>,
 }
 
 impl Group {
@@ -107,7 +111,11 @@ impl Group {
     pub(crate) fn saw(&mut self, device: &str, name: &str, now_ms: i64) {
         match self.seen.iter_mut().find(|s| s.device == device) {
             Some(s) => (s.name, s.last_ms) = (name.to_string(), now_ms),
-            None => self.seen.push(Seen { device: device.to_string(), name: name.to_string(), last_ms: now_ms, online: false }),
+            None => {
+                // Paired again: being unpaired is old news.
+                self.unpaired_by = None;
+                self.seen.push(Seen { device: device.to_string(), name: name.to_string(), last_ms: now_ms, online: false });
+            }
         }
     }
 }

@@ -283,7 +283,8 @@ copy. After it expires, pair that device again.
 
 The removed device finds no key of its own in the handoff. It keeps its profiles and music in a new
 group of its own and tells its user who unpaired it (`SyncEvent::Unpaired`), also when it was
-offline at the time.
+offline at the time. The notice stands until the user closes it or pairs again, across restarts
+(`Syncing::unpaired_by`).
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins

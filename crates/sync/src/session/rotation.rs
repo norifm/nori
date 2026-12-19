@@ -115,7 +115,9 @@ impl Session {
             // No box for this installation. Keep local music and profiles, but
             // never continue to advertise or accept the former group's LAN key.
             // The user of this device is told: it would otherwise only stop syncing.
-            out.events.push(SyncEvent::Unpaired { name: rotation.names.remove(&rotation.sender).unwrap_or_default() });
+            let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
+            group.unpaired_by = Some(name.clone());
+            out.events.push(SyncEvent::Unpaired { name });
             group.key = GroupKey::new();
             group.seed = GroupKey::new();
             group.keep.on = false;

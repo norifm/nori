@@ -406,6 +406,7 @@ impl Joining {
                     name: self.name.clone(),
                     seen: welcome.seen,
                     keep: welcome.keep,
+                    unpaired_by: None,
                 };
                 Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles }))
             }
@@ -705,7 +706,7 @@ impl Admitting {
         let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
         book.notice(servers, here, &device, now_ms);
         let mut group =
-            Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep };
+            Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep, unpaired_by: None };
         let new = self.send(relay, &group, book.state(), now_ms)?;
         if let Some(public) = &self.public {
             group.pin(&new, public);

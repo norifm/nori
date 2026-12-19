@@ -399,6 +399,18 @@ impl Session {
         !there.is_empty()
     }
 
+    /// The device that unpaired this one, while the notice that says so stands.
+    pub fn unpaired_by(&self) -> Option<&str> {
+        self.group().unpaired_by.as_deref()
+    }
+
+    /// The user closed the notice that another device unpaired this one.
+    pub(crate) fn unpaired_seen(&mut self) {
+        if self.kept.group.unpaired_by.take().is_some() {
+            self.save();
+        }
+    }
+
     pub fn reset_notice(&self) -> ResetNotice {
         ResetNotice { others: self.group().seen.len() as u32 }
     }
@@ -984,6 +996,7 @@ impl Session {
         self.removing = None;
         self.kept.group.pins.clear();
         self.kept.group.seen.clear();
+        self.kept.group.unpaired_by = None;
         self.peers.clear();
         self.parts.clear();
         self.on_server = OnServer::Unknown;
