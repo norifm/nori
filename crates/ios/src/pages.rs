@@ -11,7 +11,8 @@ use nori_core::browse::{
     AlbumOrder, album_sorts, artist_rows, artist_sort_direction, artist_sort_kept, artist_sort_saved, artist_sorts, home_row_more, home_row_page,
     next_album_page, playlist_sort_direction, playlist_sort_kept, playlist_sort_saved, playlist_sorts, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts,
     library_sort_direction, library_sort_kept, library_sort_saved, library_sorts, sort_picked, sort_reversed_kept, sort_reversed_saved, sort_way,
-    AlbumSort, HomeShelf, LibrarySection, LibrarySort, SortDirection, SortedList, SortPick,
+    playlist_song_order_kept, playlist_song_order_picked, playlist_song_order_saved, playlist_song_sort_direction, playlist_songs_in_order,
+    AlbumSort, HomeShelf, LibrarySection, LibrarySort, PlaylistSongOrder, PlaylistSongSort, SortDirection, SortedList, SortPick,
 };
 use nori_core::overview::{LibraryShelf, LibraryShelfItems};
 use nori_core::cache_policy::{Page, Read};
@@ -137,6 +138,36 @@ struct List {
     /// The playlist it is, by its id, when downloaded whole it is kept so as it changes: one of a source
     /// of the profile, as the core keeps playlists (`download_playlist`).
     kept: Option<String>,
+    /// A playlist's page: the order `songs` are kept in, as shown.
+    order: Option<ListOrder>,
+}
+
+/// The order a playlist's page shows its songs in (`browse::playlist_songs_in_order`). The list keeps
+/// them as shown, so a tap, Play and the song menus take them as seen. Only a change to the playlist,
+/// or keeping it downloaded, needs its own order back, through `places`.
+struct ListOrder {
+    playlist: Playlist,
+    order: PlaylistSongOrder,
+    /// The playlist's own row of each song shown.
+    places: Vec<u32>,
+}
+
+impl List {
+    /// Row `index` as the playlist holds it, and whether the rows show in the playlist's own order.
+    fn own_row(&self, index: u32) -> Option<(u32, bool)> {
+        match &self.order {
+            Some(o) => Some((*o.places.get(index as usize)?, o.order.is_own())),
+            None => Some((index, true)),
+        }
+    }
+
+    /// The songs in the playlist's own order.
+    fn own_songs(&self) -> Vec<Song> {
+        let Some(o) = &self.order else { return self.songs.clone() };
+        let mut own: Vec<(u32, &Song)> = o.places.iter().copied().zip(&self.songs).collect();
+        own.sort_unstable_by_key(|&(place, _)| place);
+        own.into_iter().map(|(_, s)| s.clone()).collect()
+    }
 }
 
 static LISTS: Mutex<VecDeque<List>> = Mutex::new(VecDeque::new());
@@ -150,7 +181,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Keeps `songs`, read for `token`, as a list of its own; its handle.
 pub(crate) fn keep_list(token: u64, songs: Vec<Song>, origin: Option<PageOrigin>) -> u64 {
-    keep(List { id: 0, token, songs, origin, editable: None, kept: None })
+    keep(List { id: 0, token, songs, origin, editable: None, kept: None, order: None })
 }
 
 /// Keeps `list` under a new handle (its `id` is replaced); the handle. Of its token's lists, the one
@@ -179,16 +210,22 @@ fn with_list(mut v: Value, list: u64) -> Value {
     v
 }
 
-/// What row `index` of list `list` offers to change, when it is a playlist the account may change.
+/// What row `index` of list `list` offers to change, when it is a playlist the account may change. Its
+/// moves only while the rows show in the playlist's own order.
 pub(crate) fn list_edits(list: u64, index: u32) -> Vec<PlaylistEdit> {
-    lock(&LISTS).iter().find(|l| l.id == list).map_or_else(Vec::new, |l| playlist_edits(index, l.songs.len() as u32, l.editable.is_some()))
+    let lists = lock(&LISTS);
+    let Some(l) = lists.iter().find(|l| l.id == list) else { return Vec::new() };
+    let Some((own, own_order)) = l.own_row(index) else { return Vec::new() };
+    playlist_edits(own, l.songs.len() as u32, l.editable.is_some(), own_order)
 }
 
-/// The change `edit` of row `index` of list `list` makes, when it is a playlist the profile may change.
+/// The change `edit` of row `index` of list `list` makes, when it is a playlist the profile may change:
+/// to the playlist's own row, in its own order.
 pub(crate) fn list_edit(list: u64, index: u32, edit: PlaylistEdit) -> Option<(Playlist, nori_host::session::PlaylistChange)> {
     let lists = lock(&LISTS);
     let l = lists.iter().find(|l| l.id == list)?;
-    let songs = l.songs.iter().map(|s| s.id.clone()).collect();
+    let (index, _) = l.own_row(index)?;
+    let songs = l.own_songs().into_iter().map(|s| s.id).collect();
     Some((l.editable.clone()?, nori_host::session::PlaylistChange::Edit { songs, index, edit }))
 }
 
@@ -1489,6 +1526,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         }
         PAGE_PLAYLIST => {
             let it = ItemRef::taken(&arg);
+            let prefs = list_prefs();
             pages_from(token, &mut |got| nori_core::transport::block_on(client.clone().read_each_playlist(it.id.clone(), it.at(), got)), &|p| match p {
             Page::PlaylistPage { v } => {
                 let pl = &v.playlist;
@@ -1496,16 +1534,19 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let imported = v.imported && editable.is_some();
                 let at = nori_core::sources::playlist_at(pl);
                 let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. }).then(|| pl.id.clone());
-                let list = keep(List { id: 0, token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept });
+                let (songs, order, sorts) = in_kept_order(&v.songs, pl, prefs.clone());
+                let section = songs_section("songs", &songs, 0);
+                let list = keep(List { id: 0, token, songs, origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept, order: Some(order) });
                 let mut head = json!({
                         "k": "playlist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
                         // Filling, as many as its source says, its length still unknown.
                         "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
                         "note": pl.comment.as_deref().unwrap_or(""),
                         "imported": imported,
+                        "sorts": sorts,
                 });
                 saved_json(&mut head, pl);
-                Some(with_list(json!({ "head": head, "sections": [songs_section("songs", &v.songs, 0)] }), list))
+                Some(with_list(json!({ "head": head, "sections": [section] }), list))
             }
             _ => None,
             });
@@ -2035,7 +2076,8 @@ pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn nori_ios_download_act(list: u64, act: i32) -> i32 {
     nori_core::door::door(|| {
-        let Some((songs, kept)) = lock(&LISTS).iter().find(|l| l.id == list).map(|l| (l.songs.clone(), l.kept.clone())) else { return 0 };
+        // A playlist kept downloaded keeps its own order, whatever order its page shows.
+        let Some((songs, kept)) = lock(&LISTS).iter().find(|l| l.id == list).map(|l| (if l.kept.is_some() { l.own_songs() } else { l.songs.clone() }, l.kept.clone())) else { return 0 };
         with_session(|s| act_on(s, songs, act, kept)).unwrap_or(0)
     })
 }
@@ -2490,6 +2532,62 @@ pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
             }
         });
     })
+}
+
+/// `songs`, playlist `playlist`'s own list, in the order kept for it in `prefs` (its own the first time):
+/// the songs as shown, the way back to the playlist's rows, and its orders as its page's head gives them,
+/// `{now, all, ways}` as [`nori_ios_sorts`] gives a list's.
+fn in_kept_order(songs: &[Song], playlist: &Playlist, prefs: HashMap<String, String>) -> (Vec<Song>, ListOrder, Value) {
+    let order = playlist_song_order_saved(prefs, playlist.clone());
+    let ordered = playlist_songs_in_order(songs, order);
+    let shown = ordered.places.iter().map(|&i| songs[i as usize].clone()).collect();
+    let sorts = playlist_song_orders(order, &ordered.sorts);
+    (shown, ListOrder { playlist: playlist.clone(), order, places: ordered.places }, sorts)
+}
+
+/// A playlist's orders, as [`nori_ios_sorts`] gives a list's: every order turns around, so `ways` has the
+/// chosen one's turned.
+fn playlist_song_orders(order: PlaylistSongOrder, sorts: &[PlaylistSongSort]) -> Value {
+    json!({
+        "now": order.sort.name(),
+        "all": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(),
+        "ways": sorts.iter().map(|&s| way(sort_way(playlist_song_sort_direction(s), s == order.sort && order.reversed))).collect::<Vec<_>>(),
+    })
+}
+
+/// Keeps `name` (one of its page head's `sorts.all`) as the order of the playlist list `list` shows; the
+/// order already chosen turns around. Its orders now, as the head's `sorts`, JSON to free; null when
+/// `list` is no playlist's page or `name` no order. The page reads again.
+///
+/// # Safety
+/// `name` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_playlist_sort(list: u64, name: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        let Some(sort) = PlaylistSongSort::of_name(&c_text(name)) else { return std::ptr::null_mut() };
+        let Some(playlist) = lock(&LISTS).iter().find(|l| l.id == list).and_then(|l| Some(l.order.as_ref()?.playlist.clone())) else { return std::ptr::null_mut() };
+        let order = with_session(|s| {
+            let settings = &s.core.session.settings;
+            let mut prefs = settings.current()?;
+            let order = keep_playlist_order(&mut prefs.list_prefs, playlist, sort);
+            settings.put(prefs);
+            Some(order)
+        });
+        let Some(order) = order.flatten() else { return std::ptr::null_mut() };
+        // The orders offered follow the songs (Favorite where they were starred), in any order.
+        let lists = lock(&LISTS);
+        let Some(l) = lists.iter().find(|l| l.id == list) else { return std::ptr::null_mut() };
+        owned(&playlist_song_orders(order, &playlist_songs_in_order(&l.songs, order).sorts))
+    })
+}
+
+/// Keeps `picked` as `playlist`'s order in `prefs`, turning it around when it is already the order; the
+/// order now.
+fn keep_playlist_order(prefs: &mut HashMap<String, String>, playlist: Playlist, picked: PlaylistSongSort) -> PlaylistSongOrder {
+    let order = playlist_song_order_picked(playlist_song_order_saved(prefs.clone(), playlist.clone()), picked);
+    let kept = playlist_song_order_kept(playlist, order);
+    prefs.insert(kept.key, kept.value);
+    order
 }
 
 fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String, indexed: bool) -> Option<()> {
@@ -3113,13 +3211,48 @@ mod tests {
         let _turn = lock(&ABI_IN_USE);
         forget_lists();
         let origin = Some(PageOrigin::new(OriginKind::Playlist, "p1"));
-        let own = keep(List { id: 0, token: 70, songs: vec![song("a"), song("b")], origin: origin.clone(), editable: Some(Playlist { id: "p".into(), ..Playlist::default() }), kept: None });
-        let theirs = keep(List { id: 0, token: 71, songs: vec![song("a"), song("b")], origin, editable: None, kept: None });
+        let own = keep(List { id: 0, token: 70, songs: vec![song("a"), song("b")], origin: origin.clone(), editable: Some(Playlist { id: "p".into(), ..Playlist::default() }), kept: None, order: None });
+        let theirs = keep(List { id: 0, token: 71, songs: vec![song("a"), song("b")], origin, editable: None, kept: None, order: None });
         assert_eq!(list_edits(own, 0), [PlaylistEdit::MoveDown, PlaylistEdit::Remove]);
         let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::MoveDown };
         assert_eq!(list_edit(own, 0, PlaylistEdit::MoveDown), Some((Playlist { id: "p".into(), ..Playlist::default() }, change)));
         assert_eq!(list_edits(theirs, 0), []);
         assert_eq!(list_edit(theirs, 0, PlaylistEdit::Remove), None, "another's playlist changes nothing");
+    }
+
+    /// A sorted playlist shows and plays its songs as sorted, but a change names the playlist's own row and
+    /// list, and only removes: a move would shift a row somewhere other than where it is seen.
+    #[test]
+    fn a_sorted_playlists_rows_change_its_own_rows() {
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
+        let named = |id: &str, title: &str| Song { title: title.into(), ..song(id) };
+        let own = vec![named("a", "Cello"), named("b", "Alto"), named("c", "Bass")];
+        let playlist = Playlist { id: "p".into(), ..Playlist::default() };
+        let mut prefs = HashMap::new();
+        assert_eq!(keep_playlist_order(&mut prefs, playlist.clone(), PlaylistSongSort::Title), PlaylistSongOrder { sort: PlaylistSongSort::Title, reversed: false });
+
+        let (shown, order, sorts) = in_kept_order(&own, &playlist, prefs.clone());
+        let ids = |songs: &[Song]| songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&shown), ["b", "c", "a"], "A to Z by title");
+        assert_eq!((&sorts["now"], &sorts["ways"][1]), (&json!("title"), &json!(1)));
+        let list = keep(List { id: 0, token: 72, songs: shown, origin: None, editable: Some(playlist.clone()), kept: Some("p".into()), order: Some(order) });
+        assert_eq!(ids(&list_songs(list).unwrap().0), ["b", "c", "a"], "Play and a tap take the songs as shown");
+        assert_eq!(list_edits(list, 0), [PlaylistEdit::Remove]);
+        let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into(), "c".into()], index: 1, edit: PlaylistEdit::Remove };
+        assert_eq!(list_edit(list, 0, PlaylistEdit::Remove), Some((playlist.clone(), change)), "Alto is the playlist's second row");
+        let kept = lock(&LISTS).iter().find(|l| l.id == list).map(List::own_songs).unwrap();
+        assert_eq!(ids(&kept), ["a", "b", "c"], "kept downloaded in its own order");
+
+        assert!(keep_playlist_order(&mut prefs, playlist.clone(), PlaylistSongSort::Title).reversed, "picked again, it turns around");
+        let (shown, _, sorts) = in_kept_order(&own, &playlist, prefs.clone());
+        assert_eq!((ids(&shown), &sorts["ways"][1]), (vec!["a".to_string(), "c".into(), "b".into()], &json!(-1)));
+
+        keep_playlist_order(&mut prefs, playlist.clone(), PlaylistSongSort::Custom);
+        let (shown, order, _) = in_kept_order(&own, &playlist, prefs);
+        assert_eq!(ids(&shown), ["a", "b", "c"]);
+        let list = keep(List { id: 0, token: 73, songs: shown, origin: None, editable: Some(playlist), kept: None, order: Some(order) });
+        assert_eq!(list_edits(list, 1), [PlaylistEdit::MoveUp, PlaylistEdit::MoveDown, PlaylistEdit::Remove], "its own order moves again");
     }
 
     #[test]

@@ -197,14 +197,19 @@ final class LibraryPage: UIViewController {
     }
 }
 
-/// A long list's bar, as Android's: the order it is in and which way that runs (`nori_ios_sorts`: the core's,
-/// in its order), which opens the others on a sheet (`asking` puts it up); with `favorites`, a Favorites
-/// filter apart from them, its seal lit while on, that `filtered` follows; Shuffle at the end (`shuffle`).
+/// A long list's bar, as Android's: the order it is in and which way that runs (`{now, all, ways}`, the
+/// core's, in its order), which opens the others on a sheet (`asking` puts it up); with `favorites`, a
+/// Favorites filter apart from them, its seal lit while on, that `filtered` follows; Shuffle at the end
+/// (`shuffle`). Under a hero it wears the page's `look`.
 final class SortBar: UIView {
-    private let kind: Int32
     private let all: [String]
     private var ways: [Int]
     private var now: Int
+    /// Picking the order already chosen turns it around.
+    private let reversible: Bool
+    /// Keeps the order named; the orders after it, where their ways may have turned.
+    private let keep: (String) -> [String: Any]?
+    private let look: PageLook?
     private let order = Chip("", chosen: true)
     private var filter: Chip?
     private let filtered: (Bool) -> Void
@@ -212,17 +217,35 @@ final class SortBar: UIView {
     private let changed: () -> Void
     private let asking: (UIViewController) -> Void
 
-    init?(kind: Int32, favorites: Bool?, filtered: @escaping (Bool) -> Void, shuffle: (() -> Void)?, changed: @escaping () -> Void, asking: @escaping (UIViewController) -> Void) {
-        guard let d = takenJSON(nori_ios_sorts(kind)) as? [String: Any], let all = d["all"] as? [String] else { return nil }
-        self.kind = kind
+    /// A Library list's bar: page `kind`'s orders (`nori_ios_sorts`).
+    convenience init?(kind: Int32, favorites: Bool?, filtered: @escaping (Bool) -> Void, shuffle: (() -> Void)?, changed: @escaping () -> Void, asking: @escaping (UIViewController) -> Void) {
+        let reversible = kind == NORI_PAGE_LIBRARY || kind == NORI_PAGE_ALBUMS
+        let keep = { (name: String) -> [String: Any]? in
+            name.withCString { nori_ios_sort(kind, $0) }
+            return reversible ? takenJSON(nori_ios_sorts(kind)) as? [String: Any] : nil
+        }
+        self.init(orders: takenJSON(nori_ios_sorts(kind)) as? [String: Any], reversible: reversible, keep: keep, favorites: favorites,
+                  filtered: filtered, shuffle: shuffle, changed: changed, asking: asking)
+    }
+
+    init?(orders: [String: Any]?, reversible: Bool, keep: @escaping (String) -> [String: Any]?, look: PageLook? = nil, favorites: Bool? = nil,
+          filtered: @escaping (Bool) -> Void = { _ in }, shuffle: (() -> Void)? = nil, changed: @escaping () -> Void, asking: @escaping (UIViewController) -> Void) {
+        guard let d = orders, let all = d["all"] as? [String], !all.isEmpty else { return nil }
         self.all = all
         ways = d["ways"] as? [Int] ?? []
         now = all.firstIndex { $0 == d["now"] as? String } ?? 0
+        self.reversible = reversible
+        self.keep = keep
+        self.look = look
         self.filtered = filtered
         self.shuffle = shuffle
         self.changed = changed
         self.asking = asking
         super.init(frame: .zero)
+        if let look {
+            order.backgroundColor = look.surface
+            order.layer.borderColor = look.hairline.cgColor
+        }
         order.addTarget(self, action: #selector(choose), for: .touchUpInside)
         var parts: [UIView] = [order]
         if let on = favorites {
@@ -263,7 +286,8 @@ final class SortBar: UIView {
     /// The order's words, then which way it runs and the chevron that says it opens.
     private func name() {
         let font = Fonts.font(14, .medium, .subheadline)
-        let words = NSMutableAttributedString(string: Say.sort(all[now]), attributes: [.font: font, .foregroundColor: Theme.label])
+        let (ink, quiet) = (look?.ink ?? Theme.label, look?.quiet ?? Theme.secondary)
+        let words = NSMutableAttributedString(string: Say.sort(all[now]), attributes: [.font: font, .foregroundColor: ink])
         let glyph = { (image: UIImage, colour: UIColor, side: CGFloat) in
             let a = NSTextAttachment()
             a.image = image.tinted(colour)
@@ -272,8 +296,8 @@ final class SortBar: UIView {
             words.append(NSAttributedString(attachment: a))
         }
         let way = ways[safe: now] ?? 0
-        if way != 0 { glyph(Glyph.draw(way > 0 ? Iconoir.arrowUp : Iconoir.arrowDown, 14), Theme.label, 14) }
-        glyph(Glyph.draw(Iconoir.navArrowDown, 16), Theme.secondary, 16)
+        if way != 0 { glyph(Glyph.draw(way > 0 ? Iconoir.arrowUp : Iconoir.arrowDown, 14), ink, 14) }
+        glyph(Glyph.draw(Iconoir.navArrowDown, 16), quiet, 16)
         order.setAttributedTitle(words, for: .normal)
         order.accessibilityLabel = "\(Say.sortBy) \(Say.sort(all[now]))"
     }
@@ -288,11 +312,9 @@ final class SortBar: UIView {
         for (i, name) in all.enumerated() {
             let action = UIAlertAction(title: Say.sort(name), style: .default) { [weak self] _ in
                 guard let self = self else { return }
-                let reversible = self.kind == NORI_PAGE_LIBRARY || self.kind == NORI_PAGE_ALBUMS
-                guard i != self.now || reversible else { return }
+                guard i != self.now || self.reversible else { return }
                 self.now = i
-                name.withCString { nori_ios_sort(self.kind, $0) }
-                if reversible, let d = takenJSON(nori_ios_sorts(self.kind)) as? [String: Any], let ways = d["ways"] as? [Int] {
+                if let d = self.keep(name), let ways = d["ways"] as? [Int] {
                     self.ways = ways
                 }
                 self.name()

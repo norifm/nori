@@ -215,6 +215,11 @@ private fun ListBar(
     }
 }
 
+/** A [ListBar] with only the order and Find, for a page's list outside the Library (a playlist's songs). */
+@Composable
+internal fun OrderBar(orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit, find: String?, onFind: (String) -> Unit) =
+    ListBar(orders, chosen, direction, onOrder, shuffle = null, find = find, onFind = onFind)
+
 /**
  * The order a list is in and which way that runs, which opens the others ([orders], [chosen] among them; the
  * chosen one again turns it around).

@@ -1635,7 +1635,9 @@ pub mod hints {
     pub const SCOPE_SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
     pub const SCOPE_ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
     pub const SCOPE_SONGS: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
-    pub const FILTERED_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("/", "filter"), ("esc", "back"), ("?", "keys")];
+    /// A playlist's page, its order changed as the Library's lists change theirs; a long one also filters.
+    pub const PLAYLIST: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("S", "sort"), ("V", "↑↓"), ("esc", "back"), ("?", "keys")];
+    pub const FILTERED_PLAYLIST: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("/", "filter"), ("esc", "back"), ("?", "keys")];
     pub const ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("?", "keys")];
     pub const FILTERING: Hints = &[("enter", "keep"), ("esc", "clear"), ("ctrl u", "clear text"), ("/", "search, when empty")];
     pub const RESULTS: Hints = &[("enter", "open"), ("m", "menu"), ("/", "type"), ("esc", "back"), ("?", "keys")];
@@ -2085,6 +2087,20 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
         PlaylistSort::ByName => tr("Name"),
         PlaylistSort::Recent => tr("Played"),
         PlaylistSort::Favorite => tr("Favorites"),
+    }
+}
+
+/// One of the orders of a playlist's own songs (`browse::PlaylistSongSort`).
+pub fn playlist_song_sort(sort: nori_core::browse::PlaylistSongSort) -> &'static str {
+    use nori_core::browse::PlaylistSongSort;
+    match sort {
+        PlaylistSongSort::Custom => tr("Custom order"),
+        PlaylistSongSort::Title => tr("Title"),
+        PlaylistSongSort::Artist => tr("Artist"),
+        PlaylistSongSort::Album => tr("Album"),
+        PlaylistSongSort::Added => tr("Added"),
+        PlaylistSongSort::Favorite => tr("Favorites"),
+        PlaylistSongSort::Length => tr("Length"),
     }
 }
 

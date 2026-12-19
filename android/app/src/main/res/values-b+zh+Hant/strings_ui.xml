@@ -822,6 +822,8 @@
     <string name="shelf_other">其他</string>
     <string name="sort_artist">藝人</string>
     <string name="sort_added">新增時間</string>
+    <string name="sort_custom">自訂順序</string>
+    <string name="sort_length">長度</string>
     <string name="sort_played">播放</string>
     <string name="sort_most_played">最常播放</string>
     <string name="sort_year">年份</string>

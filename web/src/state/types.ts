@@ -26,6 +26,9 @@ export type Song = {
   replayGain?: { trackGain?: number; albumGain?: number; trackPeak?: number; albumPeak?: number };
   bpm?: number;
   userRating?: number;
+  /** When the server first saw the file (ISO 8601), and when it was starred (ms since the epoch), where the source says. */
+  created?: string | null;
+  starredAt?: number;
   /** A provider's, not in the library yet. */
   isExternal?: boolean;
   /** Which merged source of the profile it comes from; omitted for the profile's own. Required here, so

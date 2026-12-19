@@ -576,9 +576,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         saved()
     }
 
-    /** What row [at] of [playlist], which holds [songs], offers to change (the core's `playlist_edits`); null for nothing. */
-    fun rowEdits(playlist: Playlist, songs: List<Song>, at: Int): RowEdits? {
-        val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist))
+    /**
+     * What row [at] of [playlist], which holds [songs] in its own order, offers to change (the core's `playlist_edits`);
+     * null for nothing. Moves only while the page shows that order ([ownOrder]).
+     */
+    fun rowEdits(playlist: Playlist, songs: List<Song>, at: Int, ownOrder: Boolean): RowEdits? {
+        val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist), ownOrder)
         if (edits.isEmpty()) return null
         return RowEdits(edits) { edit ->
             attempt(null) { nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(songs.map { it.id }, at.toUInt(), edit)) }

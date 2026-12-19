@@ -10853,6 +10853,12 @@ export component AppWindow inherits Window {
     callback stats-period-chosen(int);
     // A long list's page offers a field that narrows its songs (the core's `filter_offered`).
     in property <bool> page-filter-offered;
+    // A playlist page's orders for its songs, the way each runs (as `album-sort-ways`), and the one in use;
+    // none on other pages.
+    in property <[string]> page-sorts;
+    in property <[int]> page-sort-ways;
+    in property <int> page-sort;
+    callback page-sort-chosen(int);
     in property <[Card]> artists;
     in property <[Card]> playlists;
     in property <[Card]> shared-playlists;
@@ -14945,11 +14951,17 @@ export component AppWindow inherits Window {
                                 if root.page-kind == PageLayout.artist && root.page-songs.length > 0: SectionTitle {
                                     text: L10n.t("Songs");
                                 }
-                                // A long list's field that narrows its songs, as Android's.
-                                if root.page-filter-offered: HorizontalLayout {
+                                // A playlist's order, and a long list's field that narrows its songs, as Android's.
+                                if root.page-filter-offered || root.page-sorts.length > 0: HorizontalLayout {
                                     alignment: start;
                                     spacing: 16px;
-                                    Field {
+                                    if root.page-sorts.length > 0: ListBar {
+                                        orders: root.page-sorts;
+                                        ways: root.page-sort-ways;
+                                        order: root.page-sort;
+                                        ordered(i) => { root.page-sort-chosen(i); }
+                                    }
+                                    if root.page-filter-offered: Field {
                                         width: 260px;
                                         height: 36px;
                                         border-radius: 18px;

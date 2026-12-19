@@ -153,6 +153,7 @@
 "Crossfade (seconds)" = "淡入淡出（秒）";
 "Crossfade, Automix, queue" = "淡入淡出、Automix、播放队列";
 "Currency" = "货币";
+"Custom order" = "自定义顺序";
 "Czech Koruna" = "捷克克朗";
 "DJ" = "DJ";
 "Danish Krone" = "丹麦克朗";
@@ -270,6 +271,7 @@
 "Left only" = "仅左侧";
 "Left out" = "已略过";
 "Legacy authentication" = "旧版认证";
+"Length" = "时长";
 "Less" = "收起";
 "Letter" = "字母";
 "Level" = "电平";

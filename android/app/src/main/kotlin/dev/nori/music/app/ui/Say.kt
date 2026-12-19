@@ -1287,6 +1287,17 @@ class Say(private val r: Resources) {
         PlaylistSort.FAVORITE -> starredFavourites
     }
 
+    /** One of a playlist's songs' orders (`browse::playlist_songs_ordered`). */
+    fun playlistSongSort(s: dev.nori.music.ffi.library.PlaylistSongSort): String = when (s) {
+        dev.nori.music.ffi.library.PlaylistSongSort.CUSTOM -> r.getString(R.string.sort_custom)
+        dev.nori.music.ffi.library.PlaylistSongSort.TITLE -> r.getString(R.string.sort_title)
+        dev.nori.music.ffi.library.PlaylistSongSort.ARTIST -> r.getString(R.string.sort_artist)
+        dev.nori.music.ffi.library.PlaylistSongSort.ALBUM -> r.getString(R.string.sort_album)
+        dev.nori.music.ffi.library.PlaylistSongSort.ADDED -> r.getString(R.string.sort_added)
+        dev.nori.music.ffi.library.PlaylistSongSort.FAVORITE -> starredFavourites
+        dev.nori.music.ffi.library.PlaylistSongSort.LENGTH -> r.getString(R.string.sort_length)
+    }
+
     /** One of the All page's orders (`browse::library_sorts`). */
     fun librarySort(s: LibrarySort): String = when (s) {
         LibrarySort.FAVORITE -> starredFavourites

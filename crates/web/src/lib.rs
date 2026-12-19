@@ -1513,9 +1513,37 @@ impl Nori {
     }
 
     /// What row `index` of a playlist of `songs` songs offers to change, in order (`menus::playlist_edits`),
-    /// by name; nothing unless the account may change it.
-    pub fn playlist_edits(&self, index: u32, songs: u32, editable: bool) -> String {
-        Value::from(nori_core::menus::playlist_edits(index, songs, editable).iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()).to_string()
+    /// by name; nothing unless the account may change it, and no moves unless its rows show in its own order
+    /// (`own_order`).
+    pub fn playlist_edits(&self, index: u32, songs: u32, editable: bool, own_order: bool) -> String {
+        Value::from(nori_core::menus::playlist_edits(index, songs, editable, own_order).iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The order `playlist`'s songs show in (`browse::playlist_song_order_saved`), and with `pick` that order
+    /// picked (the same again turned around: `browse::playlist_song_order_picked`) and kept for the playlist.
+    /// `songs` (JSON) is its own list, each song with the fields its read gave. `{ name, reversed, own, way,
+    /// all, places }`: `places` the rows of `songs` in the order shown, `all` the orders offered, by name.
+    pub fn playlist_song_order(&self, playlist: String, songs: String, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{playlist_song_order_kept, playlist_song_order_picked, playlist_song_order_saved, playlist_song_sort_direction, playlist_songs_ordered, sort_way, PlaylistSongSort, SortDirection};
+        let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
+        let songs: Vec<nori_core::Song> = serde_json::from_str(&songs).map_err(error)?;
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        let mut order = playlist_song_order_saved(prefs.list_prefs.clone(), playlist.clone());
+        if let Some(name) = pick {
+            let sort = PlaylistSongSort::of_name(&name).ok_or_else(|| error(format!("no playlist order {name}")))?;
+            order = playlist_song_order_picked(order, sort);
+            let kept = playlist_song_order_kept(playlist, order);
+            prefs.list_prefs.insert(kept.key, kept.value);
+            self.app.settings.put(prefs);
+        }
+        let way = match sort_way(playlist_song_sort_direction(order.sort), order.reversed) {
+            SortDirection::Ascending => "up",
+            SortDirection::Descending => "down",
+            SortDirection::Shuffled => "",
+        };
+        let shown = playlist_songs_ordered(songs, order);
+        let all: Vec<_> = shown.sorts.iter().map(|s| s.name()).collect();
+        Ok(json!({ "name": order.sort.name(), "reversed": order.reversed, "own": order.is_own(), "way": way, "all": all, "places": shown.places }).to_string())
     }
 
     /// The language the page speaks, the setting resolved against the browser's `system_locale`

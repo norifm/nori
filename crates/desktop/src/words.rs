@@ -934,6 +934,20 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     }
 }
 
+/// One of a playlist's own songs' orders (`browse::playlist_songs_in_order`).
+pub fn playlist_song_sort(sort: nori_core::browse::PlaylistSongSort) -> &'static str {
+    use nori_core::browse::PlaylistSongSort;
+    match sort {
+        PlaylistSongSort::Custom => tr("Custom order"),
+        PlaylistSongSort::Title => tr("Title"),
+        PlaylistSongSort::Artist => tr("Artist"),
+        PlaylistSongSort::Album => tr("Album"),
+        PlaylistSongSort::Added => tr("Added"),
+        PlaylistSongSort::Favorite => tr("Favorites"),
+        PlaylistSongSort::Length => tr("Length"),
+    }
+}
+
 /// The Library's All page's order, as its sort menu names it.
 pub fn library_sort(sort: nori_core::browse::LibrarySort) -> &'static str {
     use nori_core::browse::LibrarySort;

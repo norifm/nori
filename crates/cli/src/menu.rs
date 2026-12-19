@@ -246,14 +246,22 @@ impl App {
         Some(d)
     }
 
+    /// The account's own playlist shown, the row of its own list that `song` at row `at` of its songs as
+    /// shown stands for, and whether they show in its own order.
+    fn own_row(&self, song: &Song, at: usize) -> Option<(&nori_core::PlaylistDetail, usize, bool)> {
+        let Some(Page::Playlist { detail: Load::Ready(d), editable: true, order, places, .. }) = self.page() else { return None };
+        let own = *places.get(at)? as usize;
+        d.songs.get(own).is_some_and(|s| s.id == song.id).then_some((&**d, own, order.is_own()))
+    }
+
     /// What `song`'s row `at` of the account's own playlist shown offers to change.
     fn row_edits(&self, song: &Song, at: usize) -> Vec<PlaylistEdit> {
-        let Some(d) = self.own_playlist().filter(|d| d.songs.get(at).is_some_and(|s| s.id == song.id)) else { return Vec::new() };
-        nori_core::menus::playlist_edits(at as u32, d.songs.len() as u32, true)
+        let Some((d, own, own_order)) = self.own_row(song, at) else { return Vec::new() };
+        nori_core::menus::playlist_edits(own as u32, d.songs.len() as u32, true, own_order)
     }
 
     fn edit_row(&mut self, e: PlaylistEdit, song: &Song, at: usize) {
-        let Some(d) = self.own_playlist().filter(|d| d.songs.get(at).is_some_and(|s| s.id == song.id)) else { return };
+        let Some((d, at, _)) = self.own_row(song, at) else { return };
         let (playlist, songs) = (d.playlist.clone(), d.songs.iter().map(|s| s.id.clone()).collect());
         let said = match e {
             PlaylistEdit::Remove => crate::text::removed_from(&d.playlist.name),

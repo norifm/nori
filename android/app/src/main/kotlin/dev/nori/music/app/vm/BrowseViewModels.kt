@@ -32,6 +32,11 @@ import dev.nori.music.ffi.library.librarySortSaved
 import dev.nori.music.ffi.library.librarySorts
 import dev.nori.music.ffi.library.playlistSortDirection
 import dev.nori.music.ffi.library.playlistSortKept
+import dev.nori.music.ffi.library.PlaylistSongOrder
+import dev.nori.music.ffi.library.PlaylistSongSort
+import dev.nori.music.ffi.library.playlistSongOrderKept
+import dev.nori.music.ffi.library.playlistSongOrderPicked
+import dev.nori.music.ffi.library.playlistSongOrderSaved
 import dev.nori.music.ffi.library.playlistSortSaved
 import dev.nori.music.ffi.library.playlistSorts
 import dev.nori.music.ffi.library.songSortKept
@@ -930,6 +935,24 @@ open class PlaylistViewModel(app: Application) : NoriViewModel(app) {
     /** Read again after a playlist changed here (renamed, a song moved or taken out). */
     val ui: StateFlow<Load<PlaylistDetail>> by lazy {
         shown.flatMapLatest { s -> if (s == null) flow { } else loadPlaylist(s.first, s.second) }.asLoad()
+    }
+
+    /** The playlist whose songs' order is read and kept, and that order (each playlist keeps its own). */
+    private var ordered: Pair<dev.nori.music.ffi.model.Playlist, MutableStateFlow<PlaylistSongOrder>>? = null
+
+    /** The order [playlist]'s songs were left in (the core's `playlist_song_order_saved`), read once per playlist. */
+    fun order(playlist: dev.nori.music.ffi.model.Playlist): StateFlow<PlaylistSongOrder> {
+        ordered?.let { (p, order) -> if (p.id == playlist.id && p.source == playlist.source && p.mixed == playlist.mixed) return order }
+        return MutableStateFlow(playlistSongOrderSaved(nori.settings.value.listPrefs, playlist)).also { ordered = playlist to it }
+    }
+
+    /** A tap on [sort]: the order shown turns around, another starts its own way, and the playlist keeps it. */
+    fun pickOrder(sort: PlaylistSongSort) {
+        val (playlist, order) = ordered ?: return
+        val next = playlistSongOrderPicked(order.value, sort)
+        order.value = next
+        val kept = playlistSongOrderKept(playlist, next)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value)) }
     }
 }
 
