@@ -21,9 +21,9 @@ use nori_host::desktop::Root;
 use nori_host::session::Session;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
-add <name> <url> <user> <password>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
+add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
-enqueue <query>, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+enqueue <query>, like <query>, playlist <name> <query>, favorites, playlists, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
@@ -136,6 +136,12 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 edit(&settings, |list| servers_activated(list, profile));
                 profiles(&settings)
             }
+            // A local files profile of one folder, in use.
+            ["files", name, folder] => {
+                let profile = nori_core::settings::SavedServer { id: nori_core::settings::new_server_id(), name: name.to_string(), kind: nori_core::settings::ServerKind::Local, folders: vec![folder.to_string()], ..Default::default() };
+                edit(&settings, |list| servers_activated(list, profile));
+                profiles(&settings)
+            }
             ["rename", from, to] => {
                 edit(&settings, |mut list| {
                     list.servers.iter_mut().filter(|s| s.name == *from).for_each(|s| s.name = to.to_string());
@@ -227,6 +233,35 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                     format!("enqueue {}", songs[0].title)
                 }
                 _ => "enqueue nothing".into(),
+            },
+            // The first song found, liked.
+            ["like", query @ ..] => match session.as_ref().map(|s| (s, found(s, query))) {
+                Some((s, songs)) if !songs.is_empty() => {
+                    s.star(None, nori_core::client::Starrable::Song, songs[0].id.clone(), true);
+                    format!("like {}", songs[0].title)
+                }
+                _ => "like nothing".into(),
+            },
+            // A playlist of the songs found.
+            ["playlist", name, query @ ..] => match session.as_ref().map(|s| (s, found(s, query))) {
+                Some((s, songs)) if !songs.is_empty() => {
+                    let made = crate::backend::block_on(s.client.write(nori_core::client::Write::CreatePlaylist { name: name.to_string(), song_ids: songs.iter().map(|s| s.id.clone()).collect() }));
+                    match made {
+                        Ok(()) => format!("playlist {name} {}", songs.len()),
+                        Err(e) => format!("playlist failed: {e}"),
+                    }
+                }
+                _ => "playlist nothing".into(),
+            },
+            ["favorites"] => match session.as_ref().map(|s| crate::backend::block_on(s.client.read_now(nori_core::cache_policy::Read::StarredItems))) {
+                Some(Ok(nori_core::cache_policy::Page::StarredPage { v })) => format!("favorites {}", v.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>().join("|")),
+                Some(Err(e)) => format!("favorites failed: {e}"),
+                _ => "favorites closed".into(),
+            },
+            ["playlists"] => match session.as_ref().map(|s| crate::backend::block_on(s.client.read_now(nori_core::cache_policy::Read::PlaylistList))) {
+                Some(Ok(nori_core::cache_policy::Page::Playlists { v })) => format!("playlists {}", v.iter().map(|p| format!("{}:{}", p.name, p.song_count.unwrap_or(0))).collect::<Vec<_>>().join("|")),
+                Some(Err(e)) => format!("playlists failed: {e}"),
+                _ => "playlists closed".into(),
             },
             ["now"] => session.as_ref().map_or("now closed".into(), |s| now(&s.now())),
             // A guest's 'now' mirrors the host. Read the local output for the next sample.

@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import wave
 import time
 import urllib.parse
 import urllib.request
@@ -312,6 +313,7 @@ def main():
         check_both_ways(cli, server_binary, work, devices)
         check_short(cli, server_binary, work, devices)
         check_removal(cli, server_binary, work, devices)
+        check_files(cli, server_binary, work, devices)
         if web:
             check_web(cli, server_binary, work, web, shots)
         if not fixture_up():
@@ -420,6 +422,43 @@ def check_removal(cli, server_binary, work, devices):
         third.ask("rename Home Private")
         check("only the remaining device gets the change", second.until("rename", 20, "profiles", "^profiles Private$") and first.ask("profiles") == "profiles Home")
     finally:
+        server.stop()
+
+
+def check_files(cli, server_binary, work, devices):
+    """A desk's local files on a paired laptop: what the laptop likes and the playlist it makes are kept on
+    the desk, through the server, and the laptop reads the desk's favorites and playlists."""
+    music = work / "music"
+    music.mkdir()
+    for title in ("Morning Light", "River Song", "Night Drive", "Silver Rain"):
+        with wave.open(str(music / f"{title}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(bytes(16000))
+    server = Server(server_binary, free_port(), work / "server-files", members=2)
+    server.start()
+    address = f"http://127.0.0.1:{server.port}"
+    desk, laptop = Device(cli, work / "files-desk", "Desk"), Device(cli, work / "files-laptop", "Laptop")
+    devices += [desk, laptop]
+    try:
+        for d in (desk, laptop):
+            d.ask(f"server {address}")
+        desk.ask(f"files Records {music}")
+        check("a desk with local files pairs a laptop", pair(desk, laptop))
+        check("the laptop has the desk's library", laptop.until("the library", 20, "profiles", r"^profiles Records$"))
+        check("the desk opens its files", desk.ask("open").startswith("open Records"))
+        check("the desk likes one of them", desk.until("the files read", 20, "like Morning Light", r"^like Morning Light$"))
+        check("the laptop opens the desk's library", laptop.ask("open").startswith("open Records"))
+        check("and reads the desk's favorites", laptop.until("the desk's like", 30, "favorites", r"^favorites Morning Light$"))
+        laptop.ask("like Night Drive")
+        check("a like on the laptop is kept on the desk", desk.until("the laptop's like", 30, "favorites", r"Night Drive"))
+        check("a playlist made on the laptop", laptop.ask("playlist Evening Silver Rain") == "playlist Evening 1")
+        check("is the desk's", desk.until("the playlist", 30, "playlists", r"Evening:1"))
+        check("and the laptop lists it", laptop.until("the playlist", 30, "playlists", r"Evening:1"))
+    finally:
+        desk.quit()
+        laptop.quit()
         server.stop()
 
 
