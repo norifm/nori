@@ -209,6 +209,7 @@ fn lists(read: &Read) -> bool {
             | Read::StarredItems
             | Read::GenreList
             | Read::Search { .. }
+            | Read::SearchMore { .. }
             | Read::SongPage { .. }
             | Read::RandomSongs { .. }
             | Read::SongsByGenre { .. }

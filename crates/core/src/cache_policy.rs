@@ -74,6 +74,9 @@ pub enum Read {
     Ping,
     /// Never kept, so octo-fiesta's provider results show; one big page since the proxy repeats them per offset.
     Search { query: String, songs: i32, albums: i32, artists: i32 },
+    /// The next page of a search's `kind`: `count` from `offset` of each source's own list, as Subsonic's
+    /// search3 pages it. Never kept either.
+    SearchMore { query: String, kind: crate::search::SearchKind, offset: i32, count: i32 },
     /// Every song of the source, `count` from `offset`, in its order: the songs list of a profile that
     /// keeps no offline index (a jam guest's).
     SongPage { offset: i32, count: i32 },
@@ -195,6 +198,7 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::MusicFolders
         | Read::Ping
         | Read::Search { .. }
+        | Read::SearchMore { .. }
         | Read::SongPage { .. }
         | Read::RandomSongs { .. }
         | Read::SongsByGenre { .. }
@@ -330,7 +334,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::RadioList => Page::Stations { v: Vec::<RadioStation>::new() },
         Read::LyricsBySong { .. } => Page::LyricsPage { v: crate::lyrics::build(Vec::new()) },
         Read::FolderById { .. } => Page::DirectoryPage { v: Directory::default() },
-        Read::Search { .. } | Read::SongPage { .. } => Page::Found { v: SearchResult::default() },
+        Read::Search { .. } | Read::SearchMore { .. } | Read::SongPage { .. } => Page::Found { v: SearchResult::default() },
         Read::MusicFolders => Page::Folders { v: Vec::<MusicFolder>::new() },
         Read::Ping | Read::NowPlaying { .. } => Page::Status { v: ServerInfo::default() },
         Read::ShareLink { .. } => return Err(crate::CoreError::Parse { reason: "The server did not return a share URL".into() }.into()),

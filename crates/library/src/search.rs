@@ -244,6 +244,11 @@ pub struct SearchView {
     pub kind: Option<SearchKind>,
     /// How the results page lays out the answer shown ([`search_layout`]); empty while there is none.
     pub layout: SearchLayout,
+    /// The kinds the server has another page of ([`PAGED_KINDS`]): the page with that kind's chip picked
+    /// asks for it ([`Session::more_to_ask`]) once its end is in sight.
+    pub more_to_load: Vec<SearchKind>,
+    /// The kind whose next page is being asked: its list ends in a loading row.
+    pub loading_more: Option<SearchKind>,
 }
 
 /// Where the answer on the search screen stands.
@@ -310,6 +315,11 @@ impl Answer {
     }
 }
 
+use crate::paged::{PageState, Paged};
+
+/// The kinds the server's answer goes on past its first page for, as Subsonic's search3 pages them.
+pub const PAGED_KINDS: [SearchKind; 2] = [SearchKind::Songs, SearchKind::Albums];
+
 /// What the search field holds and what answers it has had: the state of the core's `SearchSession`.
 #[derive(Default)]
 pub struct Session {
@@ -318,9 +328,89 @@ pub struct Session {
     pub library_only: bool,
     /// The kind picked for the query; None for all of them.
     pub kind: Option<SearchKind>,
+    /// The server's answer read further, per kind of [`PAGED_KINDS`], by offset into each source's own
+    /// list; None before the server answers.
+    pub paged: [Option<Paged<i32>>; 2],
+}
+
+/// The page size of `kind` (of [`PAGED_KINDS`]): what the first search asks for.
+pub fn page_size(kind: SearchKind) -> i32 {
+    let sizes = crate::browse::library_sizes();
+    match kind {
+        SearchKind::Albums => sizes.search_albums,
+        _ => sizes.search_songs,
+    }
+}
+
+/// Appends the items of `page` that `list` lacks; how many it added.
+fn append_new<T: crate::merged::OneItem>(list: &mut Vec<T>, page: Vec<T>) -> usize {
+    let before = list.len();
+    for item in page {
+        if !list.iter().any(|had| had.source() == item.source() && had.id() == item.id()) {
+            list.push(item);
+        }
+    }
+    list.len() - before
 }
 
 impl Session {
+    fn paged_mut(&mut self, kind: SearchKind) -> Option<&mut Paged<i32>> {
+        PAGED_KINDS.iter().position(|&k| k == kind).and_then(|i| self.paged[i].as_mut())
+    }
+
+    /// The server answered: `answer` shows, and each kind of [`PAGED_KINDS`] whose page came back full
+    /// (`counts`, as the server sent them, before ranking) goes on from the page size.
+    pub fn answered(&mut self, answer: SearchResult, counts: [usize; 2]) {
+        self.answer = Answer::Server(answer);
+        self.paged = std::array::from_fn(|i| {
+            let size = page_size(PAGED_KINDS[i]);
+            let mut p = Paged::new(0);
+            p.ask();
+            p.answered(&0, (counts[i] as i32 >= size).then_some(size));
+            Some(p)
+        });
+    }
+
+    /// Forgets the pages read, as the answer they extend is gone.
+    pub fn unpaged(&mut self) {
+        self.paged = Default::default();
+    }
+
+    /// The next page of `kind` to ask for, as (offset, count), now on its way; None while the answer has
+    /// no more of it or a page is on its way. A page that failed is asked again.
+    pub fn more_to_ask(&mut self, kind: SearchKind) -> Option<(i32, i32)> {
+        if !matches!(self.answer, Answer::Server(_)) {
+            return None;
+        }
+        Some((self.paged_mut(kind)?.ask()?, page_size(kind)))
+    }
+
+    /// The page of `kind` from `offset` came: what the answer lacks is added at its end. It goes on while
+    /// a page comes back full and adds something: a server that answers every offset with its first page
+    /// (stock octo-fiesta) so ends after one more ask.
+    pub fn more_found(&mut self, kind: SearchKind, offset: i32, page: SearchResult) {
+        let size = page_size(kind);
+        let full = count_of(&page, kind) as i32 >= size;
+        let Answer::Server(r) = &mut self.answer else { return };
+        let added = match kind {
+            SearchKind::Songs => append_new(&mut r.songs, page.songs),
+            SearchKind::Albums => append_new(&mut r.albums, page.albums),
+            SearchKind::Artists => append_new(&mut r.artists, page.artists),
+            SearchKind::Playlists => append_new(&mut r.playlists, page.playlists),
+        };
+        if let Some(p) = self.paged_mut(kind) {
+            p.answered(&offset, (full && added > 0).then_some(offset + size));
+        }
+    }
+
+    /// The page of `kind` from `offset` could not be read: the rows read stay, and the next ask asks it
+    /// again.
+    pub fn more_failed(&mut self, kind: SearchKind, offset: i32) {
+        if let Some(p) = self.paged_mut(kind) {
+            p.failed(&offset);
+        }
+    }
+
     /// The kind chip `kind` picked (None: All); the chip lit picked again is All.
     pub fn pick(&mut self, kind: Option<SearchKind>) {
         self.kind = if kind == self.kind { None } else { kind };
@@ -355,6 +445,8 @@ impl Session {
             kinds,
             kind,
             layout,
+            more_to_load: PAGED_KINDS.into_iter().zip(&self.paged).filter(|(_, p)| p.as_ref().is_some_and(|p| matches!(p.state(), PageState::More | PageState::Failed))).map(|(k, _)| k).collect(),
+            loading_more: PAGED_KINDS.into_iter().zip(&self.paged).find(|(_, p)| p.as_ref().is_some_and(|p| p.state() == PageState::Reading)).map(|(k, _)| k),
         }
     }
 }
@@ -548,6 +640,56 @@ mod tests {
             albums: named(albums, |id, name| Album { id, name, ..Default::default() }),
             playlists: named(playlists, |id, name| Playlist { id, name, ..Default::default() }),
         }
+    }
+
+    fn songs(from: usize, count: usize) -> SearchResult {
+        SearchResult { songs: (from..from + count).map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_full_page_of_songs_is_read_on_page_by_page_until_one_adds_nothing() {
+        let size = page_size(SearchKind::Songs);
+        let n = size as usize;
+        let mut s = Session { text: "q".into(), ..Default::default() };
+        let first = songs(0, n);
+        s.answered(first.clone(), [n, 3]);
+        assert_eq!(s.view().more_to_load, vec![SearchKind::Songs], "a short page of albums is all there is");
+        assert_eq!(s.more_to_ask(SearchKind::Albums), None);
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((size, size)), "the next page, from each source's own offset");
+        assert_eq!(s.view().loading_more, Some(SearchKind::Songs));
+        assert_eq!(s.more_to_ask(SearchKind::Songs), None, "asked once at a time");
+        let mut next = songs(n, n);
+        next.songs.insert(0, first.songs[0].clone());
+        s.more_found(SearchKind::Songs, size, next);
+        let shown = s.view();
+        assert_eq!(shown.answer.result().unwrap().songs.len(), 2 * n, "only what the answer lacked is added, at its end");
+        assert_eq!((shown.loading_more, shown.more_to_load), (None, vec![SearchKind::Songs]));
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((2 * size, size)));
+        // A server that answers every offset with its first page (stock octo-fiesta) adds nothing: it ends.
+        s.more_found(SearchKind::Songs, 2 * size, songs(0, n));
+        assert!(s.view().more_to_load.is_empty());
+        assert_eq!(s.view().answer.result().unwrap().songs.len(), 2 * n);
+    }
+
+    #[test]
+    fn a_short_page_ends_the_paging_and_a_failed_one_is_asked_again() {
+        let size = page_size(SearchKind::Songs);
+        let n = size as usize;
+        let mut s = Session { text: "q".into(), ..Default::default() };
+        s.answered(songs(0, n), [n, 0]);
+        s.more_to_ask(SearchKind::Songs);
+        s.more_found(SearchKind::Songs, size, songs(n, 2));
+        assert!(s.view().more_to_load.is_empty(), "the last page");
+        s.answered(songs(0, n), [n, 0]);
+        s.more_to_ask(SearchKind::Songs);
+        s.more_failed(SearchKind::Songs, size);
+        let v = s.view();
+        assert_eq!((v.more_to_load, v.loading_more), (vec![SearchKind::Songs], None));
+        assert_eq!(v.answer.result().unwrap().songs.len(), n, "the rows read stay");
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((size, size)), "the same page again");
+        s.unpaged();
+        s.answer = Answer::Asking(None);
+        assert_eq!(s.more_to_ask(SearchKind::Songs), None, "nothing to read on without the server's answer");
     }
 
     #[test]

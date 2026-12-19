@@ -355,6 +355,22 @@ page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
 ended: ok
 asked search3&query=a&songCount=5&albumCount=5&artistCount=5&musicFolderId=7
 asked search3&query=a&songCount=5&albumCount=5&artistCount=5&musicFolderId=7
+read_now SearchMore { query: "a", kind: Songs, offset: 5, count: 5 }
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
+stored SearchMore { query: "a", kind: Songs, offset: 5, count: 5 }: none digest=false fresh=false
+read_each SearchMore { query: "a", kind: Songs, offset: 5, count: 5 }
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
+ended: ok
+asked search3&query=a&albumCount=0&artistCount=0&songCount=5&songOffset=5&musicFolderId=7
+asked search3&query=a&albumCount=0&artistCount=0&songCount=5&songOffset=5&musicFolderId=7
+read_now SearchMore { query: "a", kind: Albums, offset: 5, count: 5 }
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
+stored SearchMore { query: "a", kind: Albums, offset: 5, count: 5 }: none digest=false fresh=false
+read_each SearchMore { query: "a", kind: Albums, offset: 5, count: 5 }
+page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
+ended: ok
+asked search3&query=a&songCount=0&artistCount=0&albumCount=5&albumOffset=5&musicFolderId=7
+asked search3&query=a&songCount=0&artistCount=0&albumCount=5&albumOffset=5&musicFolderId=7
 read_now SongPage { offset: 0, count: 10 }
 page found [ar1*] [al1/2] [s1/200,ext-deezer-song-9/100] [] #cfbcdf66a5cbb528
 stored SongPage { offset: 0, count: 10 }: none digest=false fresh=false
