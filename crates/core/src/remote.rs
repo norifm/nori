@@ -1615,9 +1615,11 @@ impl Inner {
     }
 
     /// How a send to device `id` goes: through its door when it is near, the group's room otherwise;
-    /// None when neither reaches it.
+    /// None when neither reaches it. A door is sent to once it answered a poll: its answer to a command
+    /// waits there for the next poll, and the first poll takes none, it only learns where the door's
+    /// events stand. A queue asked for before that would be handed over and never arrive.
     fn link_to(&self, id: &str) -> Option<Link> {
-        match self.peers.iter().find(|p| p.member.id == id) {
+        match self.peers.iter().find(|p| p.member.id == id && p.since.is_some()) {
             Some(p) => Some(Link::Lan { base: p.base(), then: self.route(id) }),
             None => self.route(id).map(Link::Group),
         }
@@ -6016,6 +6018,21 @@ mod tests {
         assert!(first_id(1) > before + 1_000);
     }
 
+    /// A nearby device whose door has not answered a poll yet is sent to through the group's room. Its
+    /// door would keep the queue it hands over for a poll, and the first poll takes none: the device
+    /// paused, and nothing played here.
+    #[test]
+    fn a_door_is_sent_to_once_it_answered_a_poll() {
+        let mut i = Inner::default();
+        let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
+        i.peers.push(Peer { clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        assert!(i.link_to("phone").is_none(), "nothing reaches it yet");
+        i.routes.insert("phone".into(), "its-group-id".into());
+        assert!(matches!(i.link_to("phone"), Some(Link::Group(device)) if device == "its-group-id"), "the room, until its door answered");
+        i.peers[0].since = Some(4);
+        assert!(matches!(i.link_to("phone"), Some(Link::Lan { then: Some(device), .. }) if device == "its-group-id"), "its door, with the room behind it");
+    }
+
     /// This device picked again while the queue it asked for is on its way keeps waiting for that
     /// queue: asked once, it is still taken when it comes, also after the controls came back here. The
     /// request is held in flight: one that failed would end the wait.
@@ -6028,7 +6045,7 @@ mod tests {
         {
             let mut i = remote.inner.lock();
             let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: Some(playing.clone()) };
-            i.peers.push(Peer { clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+            i.peers.push(Peer { clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: Some(1), poller: None, lost: false });
             let mut phone = Mirrored::new("phone".into(), 0);
             phone.shown = Some(playing);
             i.active.set_mirror(Some(phone));
