@@ -232,9 +232,12 @@
     display: flex;
     align-items: center;
     gap: 12px;
+    /* A status line only: taps pass through to whatever it covers, and only its own button takes them. */
+    pointer-events: none;
   }
   .toast button {
     font-weight: 600;
     font-size: 15px;
+    pointer-events: auto;
   }
 </style>
