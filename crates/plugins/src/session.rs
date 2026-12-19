@@ -147,8 +147,9 @@ pub trait Library: Send + Sync {
     fn songs_of(&self, kind: ItemKind, id: &str) -> Result<Vec<Song>, t::Error>;
     fn star(&self, kind: ItemKind, id: &str, on: bool) -> Result<(), t::Error>;
     fn add_to_playlist(&self, playlist: &str, ids: &[String]) -> Result<(), t::Error>;
-    /// The profile's Subsonic API: `method`'s JSON answer.
-    fn subsonic(&self, method: &str, params: &[(String, String)]) -> Result<Vec<u8>, t::Error>;
+    /// The profile's Subsonic API: `method`'s JSON answer. `source` names the other source (a group's
+    /// member) of the item the call is about, whose server it goes to; None for the profile's own.
+    fn subsonic(&self, method: &str, params: &[(String, String)], source: Option<&str>) -> Result<Vec<u8>, t::Error>;
     /// The song's synced lyrics, as start ms and words; None without them.
     fn synced_lyrics(&self, song: &Song) -> Option<Vec<(u32, String)>>;
 }
@@ -352,7 +353,10 @@ impl subsonic::Host for Host {
         if method.is_empty() || !method.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(error(t::ErrorKind::Refused, "a method is its name alone"));
         }
-        self.library()?.subsonic(&method, &params)
+        // A menu action's call about one of its items goes to the source that item came from.
+        let id = params.iter().find(|(k, _)| k == "id").map(|(_, v)| v);
+        let source = id.and_then(|id| self.subjects.iter().find(|(s, _)| s == id)).and_then(|(_, source)| source.as_deref());
+        self.library()?.subsonic(&method, &params, source)
     }
 }
 

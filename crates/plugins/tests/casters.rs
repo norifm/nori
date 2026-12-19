@@ -146,7 +146,7 @@ impl Library for Shelf {
     fn add_to_playlist(&self, _: &str, _: &[String]) -> Result<(), t::Error> {
         Ok(())
     }
-    fn subsonic(&self, _: &str, _: &[(String, String)]) -> Result<Vec<u8>, t::Error> {
+    fn subsonic(&self, _: &str, _: &[(String, String)], _: Option<&str>) -> Result<Vec<u8>, t::Error> {
         Ok(Vec::new())
     }
     fn synced_lyrics(&self, _: &Song) -> Option<Vec<(u32, String)>> {

@@ -157,8 +157,13 @@ impl Library for Opened {
         nori_tasks::block_on(c.write(Write::AddToPlaylist { id: playlist.to_string(), song_ids: ids.to_vec() })).map_err(failed)
     }
 
-    fn subsonic(&self, method: &str, params: &[(String, String)]) -> Result<Vec<u8>, t::Error> {
-        let c = self.client()?;
+    fn subsonic(&self, method: &str, params: &[(String, String)], source: Option<&str>) -> Result<Vec<u8>, t::Error> {
+        let own = self.client()?;
+        // A group's own core has no server: a call about a member's item goes to that member.
+        let c = match source {
+            Some(id) => own.core.source(id).ok_or_else(|| t::Error { kind: t::ErrorKind::NotFound, detail: "the item's source is no longer the profile's".into() })?,
+            None => own.clone(),
+        };
         if !c.core.provider().subsonic_api() {
             return Err(t::Error { kind: t::ErrorKind::Unsupported, detail: "the profile has no Subsonic API".into() });
         }
@@ -170,6 +175,10 @@ impl Library for Opened {
                 params.iter().find(|(k, _)| k == "rating").and_then(|(_, v)| v.parse::<u8>().ok()),
             ) {
                 c.core.record_rating(id, rating);
+                // The profile's screens read ratings from its own core.
+                if !Arc::ptr_eq(&c, &own) {
+                    own.core.record_rating_optimistic(id, rating);
+                }
             }
         }
         Ok(body)
@@ -250,14 +259,38 @@ mod tests {
         crate::db::index(&mut c.core.db.lock(), &[], &[], &[Song { id: "s1".into(), title: "One".into(), ..Default::default() }]).unwrap();
         let opened = Opened(Arc::downgrade(&c));
         fake.answer(r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#);
-        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "4".into())]).unwrap();
+        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "4".into())], None).unwrap();
         assert_eq!(c.core.rating("s1", 0), 4);
         assert_eq!(c.core.indexed_song("s1").unwrap().user_rating, 4);
         assert_eq!(c.core.song_shown(Song { id: "s1".into(), ..Default::default() }, None).user_rating, 4);
 
         // A server error leaves the recorded rating alone.
         fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"missing"}}}"#);
-        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "1".into())]).unwrap();
+        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "1".into())], None).unwrap();
         assert_eq!(c.core.rating("s1", 0), 4);
+    }
+
+    /// A group's own core has no server: a rating of a member's song goes to that member's server and
+    /// shows on the group's screens (#399).
+    #[test]
+    fn a_groups_rating_goes_to_the_songs_member() {
+        let (g, group_wire) = client(NetProfile::default());
+        g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        let (nd, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        crate::db::index(&mut nd.core.db.lock(), &[], &[], &[Song { id: "s1".into(), title: "One".into(), ..Default::default() }]).unwrap();
+        g.core.source_added("nd".into(), nd.clone()).unwrap();
+        let opened = Opened(Arc::downgrade(&g));
+
+        wire.answer(r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#);
+        opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "4".into())], Some("nd")).unwrap();
+        assert!(wire.asked().iter().any(|u| u.starts_with("http://nd/rest/setRating") && u.contains("id=s1") && u.contains("rating=4")), "{:?}", wire.asked());
+        assert!(group_wire.asked().is_empty());
+        assert_eq!(nd.core.indexed_song("s1").unwrap().user_rating, 4);
+        assert_eq!(g.core.rating("s1", 0), 4);
+
+        // An item of a member the group no longer has reaches no other server.
+        let gone = opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "2".into())], Some("old"));
+        assert_eq!(gone.unwrap_err().kind, t::ErrorKind::NotFound);
+        assert_eq!(g.core.rating("s1", 0), 4);
     }
 }

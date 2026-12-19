@@ -140,8 +140,9 @@ impl Library for Shelf {
     fn add_to_playlist(&self, _: &str, _: &[String]) -> Result<(), t::Error> {
         Ok(())
     }
-    fn subsonic(&self, method: &str, params: &[(String, String)]) -> Result<Vec<u8>, t::Error> {
-        Ok(format!("{method}?{}", params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")).into_bytes())
+    fn subsonic(&self, method: &str, params: &[(String, String)], source: Option<&str>) -> Result<Vec<u8>, t::Error> {
+        let at = source.map(|s| format!("@{s}")).unwrap_or_default();
+        Ok(format!("{method}?{}{at}", params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")).into_bytes())
     }
     fn synced_lyrics(&self, s: &Song) -> Option<Vec<(u32, String)>> {
         drop(self.lyrics_given.wait_while(self.lyrics_held.lock().unwrap(), |held| *held).unwrap());
