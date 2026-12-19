@@ -183,7 +183,7 @@
     <input type="checkbox" class="switch" aria-label={W.pluginsEvery} title={W.pluginsEvery} data-plugins-every checked={!host.allOff} onchange={(e) => void host!.setAllOff(!e.currentTarget.checked)} />
   {/if}
   {#if !named}<a class="glyph" href={sub(GET)} aria-label={W.pluginsGet} title={W.pluginsGet} data-plugins-get><Icon name="plus" /></a>
-  {:else if host && host.installed.length > 0}<a class="chip edged" href={sub(GET)} data-plugins-get><Icon name="plus" />{W.pluginsGet}</a>{/if}
+  {:else if host && host.installed.length > 0}<a class="chip list-action" href={sub(GET)} data-plugins-get><Icon name="plus" />{W.pluginsGet}</a>{/if}
 {/snippet}
 
 {#snippet list()}
@@ -270,7 +270,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="group" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
+          <button class="chip edged" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
         {/each}
       </div>
     </div>
@@ -281,7 +281,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}>{o}</button>
+          <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}><span>{o}</span></button>
         {/each}
       </div>
     </div>
@@ -445,14 +445,6 @@
     gap: 8px;
     margin-top: 8px;
     margin-bottom: -14px;
-  }
-  .tools .chip {
-    gap: 6px;
-    color: var(--ink);
-  }
-  .tools .chip :global(.icon) {
-    width: 16px;
-    height: 16px;
   }
   .plugin {
     gap: 12px;

@@ -2155,7 +2155,11 @@ fn search_results_list() {
     let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w} in {s}"));
     assert!(at(" All ") < at("Top result") && at("Top result") < at("One Album") && at("One Album") < at("The Ones") && at("The Ones") < at("One Mix"), "the chips, the top result, then the core's sections in order: {s}");
     assert!(s.contains("Ann • 17 views"), "an uncounted playlist shows its own line: {s}");
+    assert!(s.contains("Songs 1") && s.contains("Playlists 1"), "counts include the top result: {s}");
     dump("search", &s);
+    let narrow = draw(&mut a, 48, 30);
+    let tabs = narrow.lines().find(|line| line.contains(" All ")).unwrap();
+    assert!(tabs.contains("Playlists") && !tabs.contains("Songs 1"), "{tabs}");
     assert!(matches!(a.selected(), Some(crate::app::Item::Song(..))), "the top result, not its title");
     key(&mut a, KeyCode::Down);
     assert!(matches!(a.selected(), Some(crate::app::Item::Album(_))), "over the albums' title");

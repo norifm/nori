@@ -2988,27 +2988,47 @@ component CardView inherits Moving {
     }
 }
 
-// The selected choice is underlined. Standalone actions keep their outline.
+export struct CountedTab {
+    label: string,
+    count: string,
+}
+
+// Underline the selected choice.
 component Chip inherits Rectangle {
+    in property <string> count;
     in property <string> text;
     in property <bool> lit;
-    // Edged while not lit too: a button that does something once (a preset), not one of a choice.
+    // Only independent toggles, links and pickers use a plate.
     in property <bool> edged;
     callback clicked;
     in property <bool> compact;
+    in property <bool> section;
     // Its width where nothing else sets it.
-    out property <length> natural: cl.preferred-width + (root.compact ? 14px : 28px);
+    out property <length> natural: cl.preferred-width + (root.section ? 16px : root.compact ? 14px : 28px);
     height: 34px;
     width: root.natural;
     border-radius: self.height / 2;
     background: root.edged && root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
     border-width: root.edged ? 1px : 0;
     border-color: Theme.hairline;
-    cl := Text {
-        text: root.text;
-        color: root.lit ? Theme.text : Theme.dim;
-        font-size: root.compact ? 13px : 14px;
-        font-weight: root.lit ? 650 : 500;
+    cl := HorizontalLayout {
+        width: self.preferred-width;
+        x: (parent.width - self.width) / 2;
+        spacing: 5px;
+        Text {
+            text: root.text;
+            color: root.lit ? Theme.text : Theme.dim;
+            font-size: root.compact ? 13px : root.section ? 15px : 14px;
+            font-weight: root.section ? 600 : 500;
+            vertical-alignment: center;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            color: root.lit ? Theme.accent : Theme.dim;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
     }
     if root.lit && !root.edged: Rectangle {
         width: min(parent.width, cl.preferred-width);
@@ -3024,7 +3044,16 @@ component Chip inherits Rectangle {
     }
 }
 
-component LibraryTab inherits Chip {
+component SectionTab inherits Chip {
+    section: true;
+    accessible-role: tab;
+    accessible-label: self.count == "" ? self.text : self.text + " " + self.count;
+    accessible-checkable: true;
+    accessible-checked: self.lit;
+    accessible-action-default => { self.clicked(); }
+}
+
+component LibraryTab inherits SectionTab {
     callback reveal(length, length);
     function follow() {
         if self.lit { self.reveal(self.x, self.width); }
@@ -3035,20 +3064,15 @@ component LibraryTab inherits Chip {
     changed width => { self.follow(); }
 }
 
-// A pill of a [ListBar], a [Chip]'s size: raised while `raised` (the order, a filter that is on), quiet words
-// otherwise, and edged either way so it reads as a control.
-component BarPill inherits Rectangle {
-    in property <bool> raised;
-    in property <length> inset: 13px;
+// List actions extend into the gutter so the first label lines up with the covers.
+component BarAction inherits Rectangle {
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
     border-radius: self.height / 2;
-    background: root.raised ? Theme.panel : Theme.wash(bt.has-hover, bt.pressed, transparent);
-    border-width: 1px;
-    border-color: Theme.hairline;
+    background: Theme.wash(bt.has-hover, bt.pressed, transparent);
     HorizontalLayout {
-        padding-left: root.inset;
+        padding-left: 8px;
         padding-right: self.padding-left;
         spacing: 6px;
         @children
@@ -3059,7 +3083,7 @@ component BarPill inherits Rectangle {
     }
 }
 
-component PlacePill inherits BarPill {
+component PlaceAction inherits BarAction {
     in property <string> label;
     in property <Glyph> icon;
     in property <bool> named;
@@ -3103,9 +3127,10 @@ component FilterStrip inherits Rectangle {
             y: 0;
             spacing: 8px;
             alignment: start;
-            for chip in root.chips: BarPill {
-                raised: true;
-                inset: root.width < 400px ? 11px : 13px;
+            for chip in root.chips: BarAction {
+                accessible-role: button;
+                accessible-label: chip.label;
+                accessible-action-default => { self.clicked(); }
                 clicked => { root.removed(chip.field); }
                 if chip.field == "favorites": Icon {
                     y: (parent.height - self.height) / 2;
@@ -3167,15 +3192,18 @@ component ListBar inherits HorizontalLayout {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
-    // A pill after the others doing what it says (Playlists' Import playlist), when set.
+    // An optional action after the order, such as Import playlist.
     in property <string> action;
     callback acted();
     height: 34px;
     spacing: 8px;
-    // The pills keep their own width; the room left goes before Shuffle.
+    padding-left: -8px;
+    // Leave the remaining room before Shuffle.
     alignment: root.shuffle || root.meta-chips.length > 0 ? stretch : start;
-    order-pill := BarPill {
-        raised: true;
+    BarAction {
+        accessible-role: button;
+        accessible-label: L10n.f("Sort by %1$s", root.orders[root.order]);
+        accessible-action-default => { self.clicked(); }
         clicked => { orders-menu.show(); }
         Text {
             text: root.orders[root.order];
@@ -3190,13 +3218,6 @@ component ListBar inherits HorizontalLayout {
             colour: Theme.text;
             width: 14px;
             height: 14px;
-        }
-        Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.nav-arrow-down;
-            colour: Theme.dim;
-            width: 16px;
-            height: 16px;
         }
         orders-menu := PopupWindow {
             y: parent.height + 6px;
@@ -3218,8 +3239,10 @@ component ListBar inherits HorizontalLayout {
             }
         }
     }
-    if root.meta-offered: BarPill {
-        raised: root.meta-chips.length > 0;
+    if root.meta-offered: BarAction {
+        accessible-role: button;
+        accessible-label: L10n.t("Filter");
+        accessible-action-default => { self.clicked(); }
         clicked => { root.meta-opened(); }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -3240,7 +3263,10 @@ component ListBar inherits HorizontalLayout {
         chips: root.meta-chips;
         removed(field) => { root.meta-removed(field); }
     }
-    if root.action != "": BarPill {
+    if root.action != "": BarAction {
+        accessible-role: button;
+        accessible-label: root.action;
+        accessible-action-default => { self.clicked(); }
         clicked => { root.acted(); }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -8339,6 +8365,7 @@ component SettingLine inherits VerticalLayout {
                     chip := Chip {
                         width: parent.width;
                         text: o;
+                        edged: root.item.kind == 24;
                         lit: root.item.kind == 24 ? root.item.lit[i] : i == root.item.chosen;
                         clicked => {
                             if root.item.enabled && root.item.kind == 24 {
@@ -8561,7 +8588,10 @@ component PluginHead inherits VerticalLayout {
             toggled(v) => { root.toggled("plugins-off", !v); }
         }
         // Each tool named beside its glyph: the desktop has the room.
-        for t in root.top.tools: BarPill {
+        for t in root.top.tools: BarAction {
+            accessible-role: button;
+            accessible-label: t.label;
+            accessible-action-default => { self.clicked(); }
             y: (parent.height - self.height) / 2;
             clicked => { root.action(t.name); }
             Icon {
@@ -8653,7 +8683,7 @@ component PluginHead inherits VerticalLayout {
     if root.top.chips.length > 0: HorizontalLayout {
         alignment: start;
         spacing: 4px;
-        for c[i] in root.top.chips: Chip {
+        for c[i] in root.top.chips: SectionTab {
             text: c;
             lit: i == root.top.chip;
             clicked => { root.chosen("plugin-chip", i); }
@@ -8662,7 +8692,7 @@ component PluginHead inherits VerticalLayout {
     if root.top.categories.length > 0: HorizontalLayout {
         alignment: start;
         spacing: 4px;
-        for c[i] in root.top.categories: Chip {
+        for c[i] in root.top.categories: SectionTab {
             text: c;
             lit: i == root.top.category;
             clicked => { root.chosen("plugin-category", i); }
@@ -8914,12 +8944,12 @@ component EqualizerPage inherits Flickable {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            Chip {
+            SectionTab {
                 text: L10n.t("Graphic");
                 lit: root.graphic;
                 clicked => { root.set("eqMode", "GRAPHIC"); }
             }
-            Chip {
+            SectionTab {
                 text: L10n.t("Parametric");
                 lit: !root.graphic;
                 clicked => { root.set("eqMode", "PARAMETRIC"); }
@@ -9156,6 +9186,7 @@ component EqualizerPage inherits Flickable {
             HorizontalLayout {
                 spacing: 6px;
                 Chip {
+                    edged: true;
                     text: (root.pick.kind < root.kinds.length ? root.kinds[root.pick.kind] : "") + "  ▾";
                     lit: true;
                     clicked => { kind-list.show(); }
@@ -9251,7 +9282,6 @@ component EqualizerPage inherits Flickable {
             alignment: start;
             Chip {
                 text: L10n.t("Reset");
-                edged: true;
                 clicked => { root.tool("reset", 0); }
             }
         }
@@ -9265,7 +9295,6 @@ component EqualizerPage inherits Flickable {
             alignment: start;
             for pr[i] in root.presets: Chip {
                 text: pr;
-                edged: true;
                 clicked => { root.tool("preset", i); }
             }
         }
@@ -10770,7 +10799,7 @@ export component AppWindow inherits Window {
     // `Scope`), under its own head in the Library's (the page's title, picture, Play and Shuffle, and
     // glyphs). Its views as pills, each saying what it holds ("11 albums", "8 artists", "42 songs"),
     // `scope-view` the one shown, picked with `scope-view-picked`; none on any other page.
-    in property <[string]> scope-views;
+    in property <[CountedTab]> scope-views;
     in property <int> scope-view;
     callback scope-view-picked(int);
     // The page opened before its answer: its head and list stand already, its views and counts to come.
@@ -10874,7 +10903,7 @@ export component AppWindow inherits Window {
     // the Library switch, the top result, the songs listed and a
     // row (or with a kind picked, the whole) of each other kind. `search-picked`: the kind picked, 0 songs,
     // 1 albums, 2 artists, 3 playlists, -1 All.
-    in property <[string]> search-chips;
+    in property <[CountedTab]> search-chips;
     in property <int> search-chip;
     in property <bool> search-library-only;
     // The chip each section title opens, in SEARCH_KINDS order.
@@ -12348,10 +12377,7 @@ export component AppWindow inherits Window {
                                         height: 34px;
                                         spacing: 4px;
                                         alignment: start;
-                                        for label[i] in root.home-filters: Chip {
-                                            accessible-role: button;
-                                            accessible-label: label;
-                                            accessible-action-default => { root.home-filter-picked(i); }
+                                        for label[i] in root.home-filters: SectionTab {
                                             text: label;
                                             lit: i == root.home-filter;
                                             function reveal() {
@@ -12753,6 +12779,7 @@ export component AppWindow inherits Window {
                                                 spacing: 8px;
                                                 alignment: start;
                                                 for d in root.decades: Chip {
+                                                    edged: true;
                                                     text: d.name;
                                                     lit: true;
                                                     clicked => { root.open-decade(d.start); }
@@ -12764,8 +12791,9 @@ export component AppWindow inherits Window {
                                 if root.search-chips.length > 0: HorizontalLayout {
                                     padding-bottom: 24px;
                                     spacing: 8px;
-                                    for c[i] in root.search-chips: Chip {
-                                        text: c;
+                                    for c[i] in root.search-chips: SectionTab {
+                                        text: c.label;
+                                        count: c.count;
                                         lit: i == root.search-chip;
                                         clicked => { root.search-chip-picked(i); }
                                     }
@@ -14428,7 +14456,7 @@ export component AppWindow inherits Window {
                             padding-bottom: 20px;
                             spacing: 8px;
                             alignment: start;
-                            for c[i] in root.downloads-chips: Chip {
+                            for c[i] in root.downloads-chips: SectionTab {
                                 text: c;
                                 lit: i == root.downloads-chip;
                                 clicked => { root.downloads-chip-picked(i); }
@@ -15421,17 +15449,14 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.scope-shown: HorizontalLayout {
-                    x: root.page-gutter;
+                    x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
                     height: 34px;
                     alignment: start;
-                    for v[i] in root.scope-views: Chip {
-                        text: v;
+                    for v[i] in root.scope-views: SectionTab {
+                        text: v.label;
+                        count: v.count;
                         lit: i == root.scope-view;
-                        accessible-role: tab;
-                        accessible-label: v;
-                        accessible-checkable: true;
-                        accessible-checked: self.lit;
                         clicked => { root.scope-view-picked(i); }
                     }
                 }
@@ -15452,13 +15477,13 @@ export component AppWindow inherits Window {
                     height: 34px;
                     spacing: 8px;
                     alignment: end;
-                    if root.library-tabs.downloads: PlacePill {
+                    if root.library-tabs.downloads: PlaceAction {
                         label: L10n.t("Downloads");
                         icon: Icons.download;
                         named: places.named;
                         clicked => { root.open-place(View.downloads); }
                     }
-                    if root.library-tabs.history: PlacePill {
+                    if root.library-tabs.history: PlaceAction {
                         label: L10n.t("History");
                         icon: Icons.clock-rotate-right;
                         named: places.named;
@@ -15487,9 +15512,9 @@ export component AppWindow inherits Window {
                     function reveal(left: length, span: length) {
                         self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
                     }
-                    x: root.page-gutter;
+                    x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
-                    width: parent.width - 2 * root.page-gutter;
+                    width: parent.width - 2 * self.x;
                     height: 34px;
                     content-width: max(self.width, library-chips.preferred-width);
                     content-height: self.height;

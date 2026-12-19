@@ -706,11 +706,19 @@ final class SearchPage: PageController, UITextFieldDelegate {
     private func showChips(_ a: PageAnswer?) {
         let found = a?.raw["kinds"] as? [String] ?? []
         let chosen = (a?.raw["kind"] as? String).flatMap { found.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        let counts = a?.raw["counts"] as? [String: Int] ?? [:]
+        let labels = [Say.searchAll] + found.map { key in
+            Say.shelf(key) + (counts[key].map { " \($0)" } ?? "")
+        }
         if found != kinds {
             kinds = found
-            chips.set([Say.searchAll] + found.map { Say.shelf($0) }, chosen: chosen)
+            chips.set(labels, chosen: chosen)
         } else {
-            for chip in chips.chips { chip.chosen = chip.tag == chosen }
+            // The server can return more results for the same kinds as the local index.
+            for (chip, label) in zip(chips.chips, labels) {
+                chip.setTitle(label, for: .normal)
+                chip.chosen = chip.tag == chosen
+            }
         }
         let show = !found.isEmpty && !arg.isEmpty
         let bottom: CGFloat = chosen == 0 ? 0 : Space.row

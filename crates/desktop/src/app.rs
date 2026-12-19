@@ -40,7 +40,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -477,13 +477,13 @@ impl Scope {
 fn show_scope_tabs(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
     use nori_core::browse::{songs_views, SongsView};
     let views = songs_views(summary);
-    let label = |v: &SongsView| -> SharedString {
+    let label = |v: &SongsView| {
         let (name, count) = match v {
             SongsView::Albums => (crate::i18n_gen::tr("Albums"), summary.albums),
             SongsView::Artists => (crate::i18n_gen::tr("Artists"), summary.artists),
             SongsView::Songs => (crate::i18n_gen::tr("Songs"), summary.songs),
         };
-        format!("{name} {count}").into()
+        CountedTab { label: name.into(), count: count.to_string().into() }
     };
     ui.set_scope_views(ModelRc::new(VecModel::from(views.iter().map(label).collect::<Vec<_>>())));
     ui.set_scope_view(views.iter().position(|v| Some(*v) == scope_view_of(ui.get_view())).map_or(-1, |at| at as i32));
@@ -10461,12 +10461,12 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
-    let mut chips: Vec<SharedString> = Vec::new();
+    let mut chips = Vec::new();
     if !v.kinds.is_empty() {
-        chips.push(words::all().into());
+        chips.push(CountedTab { label: words::all().into(), ..Default::default() });
         for &kind in &v.kinds {
             let count = nori_core::search::count_of(&found, kind);
-            chips.push(format!("{}  {count}", words::search_kind(kind)).into());
+            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.to_string().into() });
         }
     }
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
@@ -11022,7 +11022,7 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_settings_tab_chosen(move |i| seen.borrow_mut().push(format!("category {i}")));
         let words = |n: usize| ModelRc::new(VecModel::from((0..n).map(|i| SharedString::from(format!("Chip {i}"))).collect::<Vec<_>>()));
-        ui.set_search_chips(words(4));
+        ui.set_search_chips(ModelRc::new(VecModel::from(vec![CountedTab::default(); 4])));
         ui.set_search_chip(1);
         ui.set_downloads_chips(words(3));
         ui.set_downloads_chip(2);
@@ -11434,7 +11434,7 @@ pub(crate) mod tests {
         let shelf = Shelf { title: "Quick picks".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)) };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf])));
-        let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button));
+        let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab));
         rig.shot("home-no-filters");
         assert!(chip("Lo-fi").is_none());
         let weak = ui.as_weak();
@@ -18213,7 +18213,7 @@ pub(crate) mod tests {
         ui.show().unwrap();
         ui.set_view(View::All);
         keep_shot(&settled(&ui), "all");
-        let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarPill").filter(|e| e.absolute_position().y > 130.0).count();
+        let bar_pills = || ElementHandle::find_by_element_type_name(&ui, "BarAction").filter(|e| e.absolute_position().y > 130.0).count();
         assert_eq!(bar_pills(), 1, "only the order above the shelves");
         let (_, playlists_y) = middle(&ui, "Playlists").expect("the playlists' shelf");
         let (_, albums_y) = middle(&ui, "Albums").filter(|(_, y)| *y > playlists_y).expect("the albums' shelf under it");
@@ -18376,7 +18376,8 @@ pub(crate) mod tests {
                     .map(|e| rect(&e))
                     .find(|r| shown.iter().any(|c| meet(*c, *r)))
                     .unwrap_or_else(|| panic!("{view:?} at {width}: selected tab in {shown:?}"));
-                assert!(active.0 >= 0.0 && active.2 <= edge + 0.5, "{view:?} at {width}: {active:?} past {edge}");
+                // Section tabs reach 8px into the gutter, where their labels line up with the page.
+                assert!(active.0 >= 0.0 && active.2 <= edge + 8.5, "{view:?} at {width}: {active:?} past {edge}");
                 if view == View::All {
                     assert!(shown.len() >= 7, "{view:?} at {width}: section chips");
                     assert!(shown[0].0 >= 0.0, "{view:?} at {width}: first section chip: {shown:?}");
@@ -18386,8 +18387,10 @@ pub(crate) mod tests {
                     let at = slint::LogicalPosition::new(shown[0].0 + 10.0, (shown[0].1 + shown[0].3) / 2.0);
                     ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -400.0 });
                     settled(&ui);
-                    let last = *chips().last().unwrap();
-                    assert!(last.2 <= edge + 0.5, "{view:?} at {width}: the wheel brings the last section chip clear of the sidebar: {last:?} past {edge}");
+                    // The tabs reach 8px into the gutter so their labels line up with the page; the label ends at it.
+                    let tab = ElementHandle::find_by_element_type_name(&ui, "Chip").last().unwrap();
+                    let (last, label) = (rect(&tab), rect(&tab.query_descendants().match_inherits("Text").find_first().unwrap()));
+                    assert!(label.2 <= edge + 0.5 && last.2 <= edge + 8.5, "{view:?} at {width}: the wheel brings the last section tab clear of the sidebar: {label:?} in {last:?} past {edge}");
                     ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 400.0 });
                     settled(&ui);
                 }
@@ -18469,8 +18472,8 @@ pub(crate) mod tests {
         assert_eq!(*menued.borrow(), [(7, "f-1".to_string(), "".to_string()), (7, "f-2-a-1".to_string(), "local".to_string())]);
     }
 
-    fn texts(m: ModelRc<SharedString>) -> Vec<String> {
-        m.iter().map(|s| s.to_string()).collect()
+    fn texts(m: ModelRc<CountedTab>) -> Vec<String> {
+        m.iter().map(|t| format!("{} {}", t.label, t.count)).collect()
     }
 
     /// A genre's or a decade's page offers its albums, its artists and its songs where it has albums and

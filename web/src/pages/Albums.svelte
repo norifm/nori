@@ -11,12 +11,12 @@
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { go } from "../state/route.svelte";
-  import { ui } from "../state/ui.svelte";
   import type { LibraryFacets, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
   let { sort: named = "", scope, top = "albums", lead }: { sort?: string; scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
@@ -67,26 +67,18 @@
   {#if sort}
     <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
-        <div class="bar">
-          <button
-            class="chip on"
-            aria-label="{W.sortBy} {W.albumSorts[sort] ?? sort}"
-            onclick={(e) => ui.drop(e, (order?.names ?? []).map((s) => ({ label: W.albumSorts[s] ?? s, chosen: s === sort, run: () => void choose(s) })))}
-          >
-            {W.albumSorts[sort] ?? sort}
-            {#if way === "up"}<Icon name="arrow-up" />{:else if way === "down"}<Icon name="arrow-down" />{/if}
-            <Icon name="nav-arrow-down" />
-          </button>
-          <button class="chip filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
+        <div class="bar list-bar">
+          <SortButton name={sort} {way} orders={order?.names ?? []} labels={W.albumSorts} {choose} />
+          <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
             <Icon name="filter-list" />{W.filter}
           </button>
           {#if favorites}
-            <button class="chip on active-filter" onclick={() => (favorites = false)}>
+            <button class="chip on list-action active-filter" onclick={() => (favorites = false)}>
               <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
             </button>
           {/if}
           {#each chips as c (c.field)}
-            <button class="chip on active-filter" onclick={() => (metaFilter = removeFilterField(metaFilter, c.field))}>
+            <button class="chip on list-action active-filter" onclick={() => (metaFilter = removeFilterField(metaFilter, c.field))}>
               {c.label}<Icon name="xmark" />
             </button>
           {/each}
@@ -107,26 +99,6 @@
   }
   .tools .filter {
     width: 226px;
-  }
-  /* The order raised, the filter quiet until it is on; both edged, so the filter reads as a control. */
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 0 0 18px;
-  }
-  .bar .chip {
-    gap: 6px;
-  }
-  .bar .chip :global(svg) {
-    width: 15px;
-    height: 15px;
-  }
-  .bar .filter {
-    border: var(--hairline) solid var(--hair);
-  }
-  .bar .filter.on :global(svg) {
-    color: var(--accent);
   }
   @media (min-width: 720px) {
     .bar {

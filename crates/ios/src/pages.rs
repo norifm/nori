@@ -764,6 +764,7 @@ fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
         "server": server,
         "sections": sections,
         "kinds": v.kinds.iter().map(|&k| kind_key(k)).collect::<Vec<_>>(),
+        "counts": v.kinds.iter().map(|&k| (kind_key(k), nori_core::search::count_of(&r, k))).collect::<HashMap<_, _>>(),
         "kind": v.kind.map(kind_key),
         "libraryOnly": v.library_only,
         "libraryOffered": v.library_offered,
@@ -3263,6 +3264,7 @@ mod tests {
         let session = nori_core::search::Session { text: "mix".into(), answer: nori_core::search::Answer::Server(r), library_only: true, ..Default::default() };
         let v = found(77, &session.view(), true);
         assert_eq!(v["kinds"], json!(["playlists"]));
+        assert_eq!(v["counts"]["playlists"], 15, "includes the top result and rows past the preview");
         assert_eq!(v["libraryOffered"], true);
         assert_eq!(v["libraryOnly"], true);
         assert_eq!(v["sections"][0]["items"][0]["x"], true);

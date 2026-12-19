@@ -133,12 +133,6 @@
     gap: 8px;
     margin: -6px 0 28px;
   }
-  .chip {
-    border-color: transparent;
-  }
-  .chip.on {
-    border-color: var(--hair);
-  }
   .rule {
     width: 1px;
     height: 20px;

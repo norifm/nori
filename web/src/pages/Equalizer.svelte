@@ -219,12 +219,12 @@
     {#if eq.bypass}<p class="bypass">{W.eq.bypass[eq.bypass] ?? ""}</p>{/if}
     <div class="group plate">
       <div class="chips-line">
-        <button class="chip" class:on={eq.graphic} onclick={() => !eq!.graphic && void set("eqMode", "GRAPHIC")}>{W.eq.graphic}</button>
-        <button class="chip" class:on={!eq.graphic} onclick={() => eq!.graphic && void set("eqMode", "PARAMETRIC")}>{W.eq.parametric}</button>
+        <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && void set("eqMode", "GRAPHIC")}>{W.eq.graphic}</button>
+        <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && void set("eqMode", "PARAMETRIC")}>{W.eq.parametric}</button>
         {#if eq.graphic}
           <span class="gap"></span>
           {#each eq.layouts as n (n)}
-            <button class="chip" class:on={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
+            <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
           {/each}
         {/if}
       </div>
@@ -273,10 +273,10 @@
         {@const width = band.kind === 8 || band.kind === 9 ? W.eq.slope : W.eq.q}
         <div class="editor">
           <div class="tools">
-            <button class="chip on" onclick={chooseKind}>{W.eq.kinds[band.kind]}<Icon name="nav-arrow-down" /></button>
+            <button class="chip edged on" onclick={chooseKind}>{W.eq.kinds[band.kind]}<Icon name="nav-arrow-down" /></button>
             <span class="gap"></span>
             {#each W.eq.channels as c, ci (ci)}
-              <button class="chip" class:on={band.channel === ci} onclick={() => place(chosen, band.x, band.gain, band.q, band.kind, ci)}>{c}</button>
+              <button class="chip" class:on={band.channel === ci} aria-pressed={band.channel === ci} onclick={() => place(chosen, band.x, band.gain, band.q, band.kind, ci)}>{c}</button>
             {/each}
             <span class="fill"></span>
             <button class="glyph quiet" aria-label={W.eq.remove} title={W.eq.remove} onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
@@ -286,13 +286,13 @@
           {@render level(width, band.shape, band.q, eq.ranges.q, 0.01, (v) => place(chosen, band.x, band.gain, v), "q")}
         </div>
       {/if}
-      <div class="chips-line"><button class="chip edged" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button></div>
+      <div class="chips-line"><button class="chip" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button></div>
     </div>
 
     <div class="group-label">{W.eq.presets}</div>
     <div class="group plate">
       <div class="chips-line wrap">
-        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip edged" onclick={() => void send(() => ask<string>("eq_tool", "preset", i))}>{W.eq.presetNames[p] ?? p}</button>{/each}
+        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip" onclick={() => void send(() => ask<string>("eq_tool", "preset", i))}>{W.eq.presetNames[p] ?? p}</button>{/each}
       </div>
       <label class="group-row">
         <span class="words"><span>{W.eq.preampAuto}</span></span>
