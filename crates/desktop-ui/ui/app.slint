@@ -19228,11 +19228,13 @@ export component AppWindow inherits Window {
             }
             if PairSheet.stage == 3 || PairSheet.stage == 6: VerticalLayout {
                 spacing: 4px;
+                // The code alone is centered: the question over it and the line under it keep the edge.
                 Text {
                     text: PairSheet.code-words;
                     color: Theme.text;
                     font-size: 18px;
                     font-weight: 600;
+                    horizontal-alignment: center;
                 }
                 Wrapped {
                     text: PairSheet.words.check;

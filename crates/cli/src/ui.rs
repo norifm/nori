@@ -3172,7 +3172,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
         Stage::Confirm { question, words, leaves, asks_keep } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
             said(&mut lines, crate::text::CHECK_WORDS, t.dim());
             lines.push(Line::from(""));
             if let Some(l) = leaves {
@@ -3190,7 +3190,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
         Stage::Join { question, words } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))));
+            lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
             said(&mut lines, crate::text::CHECK_WORDS, t.dim());
             lines.push(Line::from(""));
             crate::text::PAIR_JOIN_KEYS

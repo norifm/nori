@@ -106,7 +106,7 @@
         <!-- A browser with no profile yet gives none: the question names only the device. -->
         <h3 id="pair-confirm-title">{c.profiles === 0 ? `${W.syncPair} · ${c.name}` : W.syncConfirmTitle(c.name, c.profiles)}</h3>
         <p class="words" id="pair-words">{c.words.join("  ")}</p>
-        <p class="sub">{W.syncConfirmWords}</p>
+        <p class="sub check">{W.syncConfirmWords}</p>
         {#if c.leaves !== null}<p>{W.syncConfirmLeaves(c.name, c.leaves)}</p>{/if}
         {#if c.asksKeepCopy}
           <label class="keep" id="keep-copy">
@@ -121,7 +121,7 @@
       {:else if v?.pairing === "Join" && v.join}
         <h3 id="pair-join-title">{W.syncJoinTitle(v.join.name)}</h3>
         <p class="words" id="pair-words">{v.join.words.join("  ")}</p>
-        <p class="sub">{W.syncConfirmWords}</p>
+        <p class="sub check">{W.syncConfirmWords}</p>
         <div class="buttons">
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
           <button type="button" class="pill small" id="pair-join" onclick={() => void sync.act("sync_join")}>{W.syncJoinAction}</button>
@@ -218,10 +218,8 @@
     font: 700 17px/22px var(--font);
     text-align: center;
   }
-  /* The question sits over the centered words. */
   h3 {
     font: 600 15px/20px var(--font);
-    text-align: center;
   }
   p {
     margin: 0;
@@ -231,9 +229,13 @@
     color: var(--ink2);
     text-align: center;
   }
+  /* The code alone is centered: the question over it and the line under it keep the edge. */
   .words {
     font: 600 20px/26px var(--font);
     text-align: center;
+  }
+  .sub.check {
+    text-align: left;
   }
   .sides {
     display: flex;

@@ -304,8 +304,8 @@ private fun CopyLink(link: String, modifier: Modifier) {
 @Composable
 private fun Words(words: List<String>, modifier: Modifier = Modifier) {
     Text(
-        // At the dialog's leading edge, as its title and the line under it.
-        words.joinToString("  "), modifier.testTag("pair-words"),
+        // The code alone is centered: the question over it and the line under it keep the leading edge.
+        words.joinToString("  "), modifier.testTag("pair-words"), textAlign = TextAlign.Center,
         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface,
     )
 }
