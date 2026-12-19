@@ -2925,6 +2925,15 @@
     "No equalizer or AutoMix. The device must reach your server": "Bez EQ i AutoMix. Urządzenie musi mieć dostęp do twojego serwera",
     "Offline mode": "Tryb offline",
     "Offline mode: downloads only": "Tryb offline: tylko pobrane",
-    "Turn off": "Wyłącz"
+    "Turn off": "Wyłącz",
+    "Prevents clipping. Adds 5 ms of delay.": "Zapobiega przesterowaniu. Dodaje 5 ms opóźnienia.",
+    "No saved profiles": "Brak zapisanych profili",
+    "Replace": "Zastąp",
+    "Replace “%1$s”?": "Zastąpić „%1$s”?",
+    "%1$s will go back to Automatic.": "Ustawienie Automatycznie wróci dla: %1$s.",
+    "Reset the graphic equalizer?": "Zresetować graficzny EQ?",
+    "Every band goes back to 0 dB, and the pre-amp to automatic.": "Wszystkie pasma wrócą do 0 dB, a preamp do automatycznego.",
+    "Reset the parametric equalizer?": "Zresetować parametryczny EQ?",
+    "Every band is removed, and the pre-amp goes back to automatic.": "Wszystkie pasma zostaną usunięte, a preamp wróci do automatycznego."
   }
 }

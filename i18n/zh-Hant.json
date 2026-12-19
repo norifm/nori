@@ -2787,6 +2787,15 @@
     "No equalizer or AutoMix. The device must reach your server": "不使用等化器和 AutoMix。裝置必須能連到你的伺服器",
     "Offline mode": "離線模式",
     "Offline mode: downloads only": "離線模式：僅限已下載",
-    "Turn off": "關閉"
+    "Turn off": "關閉",
+    "Prevents clipping. Adds 5 ms of delay.": "防止削波。增加 5 ms 延遲。",
+    "No saved profiles": "沒有已儲存的設定檔",
+    "Replace": "取代",
+    "Replace “%1$s”?": "要取代「%1$s」嗎？",
+    "%1$s will go back to Automatic.": "%1$s 會恢復為「自動」。",
+    "Reset the graphic equalizer?": "要重設圖形等化器嗎？",
+    "Every band goes back to 0 dB, and the pre-amp to automatic.": "所有頻段恢復為 0 dB，前級增益恢復為自動。",
+    "Reset the parametric equalizer?": "要重設參數等化器嗎？",
+    "Every band is removed, and the pre-amp goes back to automatic.": "移除所有頻段，前級增益恢復為自動。"
   }
 }

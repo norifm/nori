@@ -1181,12 +1181,25 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** Saves the sound settings as they are now under [name]. */
-    fun saveProfile(name: String) = profilesChange {
+    /**
+     * Saves the sound settings as they are now under [name]; [onSaved] hears null once the profile is kept,
+     * or why it was not, so the dialog naming it can stay open.
+     */
+    fun saveProfile(name: String, onSaved: (String?) -> Unit = {}) = viewModelScope.launch {
         val sound = prefs.value.sound()
-        // Saving over a profile keeps the devices it is chosen for (the core's profile_save_sound).
-        withContext(Dispatchers.IO) { nori.core.profileSaveSound(name, sound) }
-        refreshProfiles()
+        val why = try {
+            // Saving over a profile keeps the devices it is chosen for (the core's profile_save_sound).
+            withContext(Dispatchers.IO) { nori.core.profileSaveSound(name, sound) }
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("sound profile save", e)
+            // The core's reason when it gave one (the database).
+            (e as? SoundException)?.let(dev.nori.music.net.Failures::known) ?: say.soundProfileNotSaved
+        }
+        if (why == null) refreshProfiles()
+        onSaved(why)
     }
 
     fun applyProfile(p: SoundProfile) = soundFromJson(p.json)?.let { s -> update { it.withSound(s) } }

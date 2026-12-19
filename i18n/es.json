@@ -2833,6 +2833,15 @@
     "No equalizer or AutoMix. The device must reach your server": "Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor",
     "Offline mode": "Modo sin conexión",
     "Offline mode: downloads only": "Sin conexión: solo descargas",
-    "Turn off": "Desactivar"
+    "Turn off": "Desactivar",
+    "Prevents clipping. Adds 5 ms of delay.": "Evita la saturación. Añade 5 ms de retardo.",
+    "No saved profiles": "No hay perfiles guardados",
+    "Replace": "Sustituir",
+    "Replace “%1$s”?": "¿Sustituir «%1$s»?",
+    "%1$s will go back to Automatic.": "Se volverá a Automático en: %1$s.",
+    "Reset the graphic equalizer?": "¿Restablecer el ecualizador gráfico?",
+    "Every band goes back to 0 dB, and the pre-amp to automatic.": "Todas las bandas vuelven a 0 dB y el preamp a automático.",
+    "Reset the parametric equalizer?": "¿Restablecer el ecualizador paramétrico?",
+    "Every band is removed, and the pre-amp goes back to automatic.": "Se quitan todas las bandas y el preamp vuelve a automático."
   }
 }
