@@ -2188,12 +2188,13 @@ sync_checks() {
   check "the phone keeps it" app_has Probe
 
   # The server stopped and back: the page says where sync stands.
+  # The line goes on with where the group lives ("Connected · 127.0.0.1"): its start is matched.
   devices_page
-  check "connected" wait_until 20 on_screen 'text="Connected"'
+  check "connected" wait_until 20 on_screen 'text="Connected'
   kill "$sync_server"; wait "$sync_server" 2>/dev/null
-  check "the server stopped, the page says offline" wait_until 30 on_screen 'text="Offline"'
+  check "the server stopped, the page says offline" wait_until 30 on_screen 'text="Offline'
   check "the sync server starts again" sync_server_start
-  check "and connected again" wait_until 60 on_screen 'text="Connected"'
+  check "and connected again" wait_until 60 on_screen 'text="Connected'
 
   # Reset pairing.
   tapnode text "Unpair this device"
@@ -2596,9 +2597,9 @@ jam_checks() {
   check "watching is clearly marked" wait_until 10 on_screen 'text="Watching the Jam · Tap Listen here to hear the music"'
   check "the host's clock advances while watching" wait_for advancing True 10
   "$app" open library >/dev/null
-  # A guest has no library of its own: it searches the host's, and opens its pages.
-  guest_library() { on_screen 'text="Nothing is kept here: search for songs, albums and artists to play."' && off_screen 'text="Playlists"'; }
-  check "its Library sends it to the host's search, without the account's playlists" wait_until 10 guest_library
+  # A guest has no library of its own: it browses the host's, without the host account's playlists.
+  check "its Library lists the host's albums" wait_until 10 on_screen 'text="Albums"'
+  check "without the account's playlists" off_screen 'text="Playlists"'
   far=$(api search3 "&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two" | python3 -c 'import sys,json; print(json.load(sys.stdin)["subsonic-response"]["searchResult3"]["song"][0]["albumId"])')
   "$app" open "album/$far" >/dev/null
   scrolled_to 'text="Far Song Two"'

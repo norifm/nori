@@ -142,7 +142,8 @@ if (!only || only.includes("playon")) {
   const pace = ((await json(guest, "now")).positionMs - onGuest.positionMs) / (Date.now() - paceT);
   await until(host, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
   const onHost = await json(host, "now");
-  const shownThere = await host.$eval("#bar", (b) => b.textContent);
+  // The bar's output button is a glyph: its label names the device.
+  const shownThere = await host.$eval("#bar .output", (b) => b.getAttribute("aria-label")).catch(() => "");
   const hostHeard = await heard(host);
   await new Promise((r) => setTimeout(r, 1500));
   const hostQuiet = (await heard(host)) - hostHeard;
