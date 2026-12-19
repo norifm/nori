@@ -10482,6 +10482,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
         _ => String::new(),
     };
     ui.set_search_note(note.into());
+    let more: Vec<SearchKind> = nori_core::search::SEARCH_KINDS.into_iter().filter(|&k| v.has_more(k)).collect();
     let found = v.answer.into_result().unwrap_or_default();
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
@@ -10490,8 +10491,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     if !v.kinds.is_empty() {
         chips.push(CountedTab { label: words::all().into(), ..Default::default() });
         for &kind in &v.kinds {
-            let count = nori_core::search::count_of(&found, kind);
-            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.to_string().into() });
+            let count = nori_core::search::chip_count(&found, kind, more.contains(&kind));
+            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.into() });
         }
     }
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));

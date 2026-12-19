@@ -85,6 +85,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                         null -> null
                     }
                 },
+                more = { index -> ui.kinds.getOrNull(index - 1)?.let { it in ui.moreToLoad || it == ui.loadingMore } == true },
             ) { vm.pick(ui.kinds.getOrNull(it - 1)) }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.

@@ -475,6 +475,20 @@ pub fn count_of(r: &SearchResult, kind: SearchKind) -> usize {
     }
 }
 
+/// What `kind`'s chip counts: the results read so far, with "+" while the server has more of them
+/// ([`SearchView::has_more`]). Neither Subsonic's search nor the providers behind it say how many in all.
+pub fn chip_count(r: &SearchResult, kind: SearchKind, more: bool) -> String {
+    format!("{}{}", count_of(r, kind), if more { "+" } else { "" })
+}
+
+impl SearchView {
+    /// Whether the server has more of `kind` than shown: a page of it to read, or on its way (the "+"
+    /// stays while it reads, so the count never drops it for a moment).
+    pub fn has_more(&self, kind: SearchKind) -> bool {
+        self.more_to_load.contains(&kind) || self.loading_more == Some(kind)
+    }
+}
+
 /// The kinds `r` has, in their chips' order.
 pub fn kinds_found(r: &SearchResult) -> Vec<SearchKind> {
     SEARCH_KINDS.into_iter().filter(|&k| count_of(r, k) > 0).collect()
@@ -657,6 +671,9 @@ mod tests {
         assert_eq!(s.more_to_ask(SearchKind::Albums), None);
         assert_eq!(s.more_to_ask(SearchKind::Songs), Some((size, size)), "the next page, from each source's own offset");
         assert_eq!(s.view().loading_more, Some(SearchKind::Songs));
+        let r = |s: &Session| s.view().answer.result().cloned().unwrap();
+        assert_eq!(chip_count(&r(&s), SearchKind::Songs, s.view().has_more(SearchKind::Songs)), format!("{n}+"), "read so far, more to come");
+        assert!(!s.view().has_more(SearchKind::Albums), "a short page of albums: no +");
         assert_eq!(s.more_to_ask(SearchKind::Songs), None, "asked once at a time");
         let mut next = songs(n, n);
         next.songs.insert(0, first.songs[0].clone());
@@ -668,6 +685,7 @@ mod tests {
         // A server that answers every offset with its first page (stock octo-fiesta) adds nothing: it ends.
         s.more_found(SearchKind::Songs, 2 * size, songs(0, n));
         assert!(s.view().more_to_load.is_empty());
+        assert_eq!(chip_count(&r(&s), SearchKind::Songs, s.view().has_more(SearchKind::Songs)), (2 * n).to_string(), "all there is");
         assert_eq!(s.view().answer.result().unwrap().songs.len(), 2 * n);
     }
 

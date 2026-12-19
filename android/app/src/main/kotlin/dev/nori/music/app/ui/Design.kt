@@ -1021,6 +1021,8 @@ private fun DrawScope.selectionLine(color: Color, left: Float, width: Float) {
 fun SectionStrip(
     labels: List<String>, active: Int, modifier: Modifier = Modifier,
     count: (Int) -> Int? = { null }, tabModifier: (Int) -> Modifier = { Modifier },
+    // Whether a tab's count is only what was read so far ("20+"): a search's server never says how many in all.
+    more: (Int) -> Boolean = { false },
     onClick: (Int) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1064,7 +1066,7 @@ fun SectionStrip(
                 Text(label, color = color.value,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
                 count(index)?.let {
-                    Text(it.toString(), Modifier.padding(start = 5.dp), color = if (selectedTab) accent else scheme.onSurfaceVariant,
+                    Text(if (more(index)) "$it+" else it.toString(), Modifier.padding(start = 5.dp), color = if (selectedTab) accent else scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }

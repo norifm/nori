@@ -1193,7 +1193,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         let mut tabs = vec![(crate::text::search_all(), None, String::new())];
         for &kind in &v.kinds {
             let name = crate::text::search_title(crate::app::SearchTitle::Kind(kind));
-            let count = v.answer.result().map(|r| format!(" {}", nori_core::search::count_of(r, kind))).unwrap_or_default();
+            let count = v.answer.result().map(|r| format!(" {}", nori_core::search::chip_count(r, kind, v.has_more(kind)))).unwrap_or_default();
             tabs.push((name, Some(kind), count));
         }
         let width = tabs.iter().map(|(name, _, count)| name.width() + count.len() + 3).sum::<usize>();
