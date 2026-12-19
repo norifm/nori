@@ -386,11 +386,12 @@ impl Session {
     }
 
     /// The page of `kind` from `offset` came: what the answer lacks is added at its end. It goes on while
-    /// a page comes back full and adds something: a server that answers every offset with its first page
-    /// (stock octo-fiesta) so ends after one more ask.
+    /// a page adds something, short or not: octo-fiesta merges its library's page with its providers' and
+    /// drops the provider songs it has downloaded, so a page short of the size need not be the last. The
+    /// end is a page that adds nothing: an empty one, or a server that answers every offset with its
+    /// first page (stock octo-fiesta) repeating it.
     pub fn more_found(&mut self, kind: SearchKind, offset: i32, page: SearchResult) {
         let size = page_size(kind);
-        let full = count_of(&page, kind) as i32 >= size;
         let Answer::Server(r) = &mut self.answer else { return };
         let added = match kind {
             SearchKind::Songs => append_new(&mut r.songs, page.songs),
@@ -399,7 +400,7 @@ impl Session {
             SearchKind::Playlists => append_new(&mut r.playlists, page.playlists),
         };
         if let Some(p) = self.paged_mut(kind) {
-            p.answered(&offset, (full && added > 0).then_some(offset + size));
+            p.answered(&offset, (added > 0).then_some(offset + size));
         }
     }
 
@@ -690,13 +691,17 @@ mod tests {
     }
 
     #[test]
-    fn a_short_page_ends_the_paging_and_a_failed_one_is_asked_again() {
+    fn an_empty_page_ends_the_paging_and_a_failed_one_is_asked_again() {
         let size = page_size(SearchKind::Songs);
         let n = size as usize;
         let mut s = Session { text: "q".into(), ..Default::default() };
         s.answered(songs(0, n), [n, 0]);
         s.more_to_ask(SearchKind::Songs);
+        // Short of the size, as when octo-fiesta drops a provider song it has downloaded: read on.
         s.more_found(SearchKind::Songs, size, songs(n, 2));
+        assert_eq!(s.view().more_to_load, vec![SearchKind::Songs], "a short page may not be the last");
+        assert_eq!(s.more_to_ask(SearchKind::Songs), Some((2 * size, size)));
+        s.more_found(SearchKind::Songs, 2 * size, SearchResult::default());
         assert!(s.view().more_to_load.is_empty(), "the last page");
         s.answered(songs(0, n), [n, 0]);
         s.more_to_ask(SearchKind::Songs);
