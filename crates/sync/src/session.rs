@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
-use crate::keys::{random, sha256, GroupKey, RoomName, Sealed};
+use crate::keys::{b64, random, sha256, GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
 use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
 
@@ -46,6 +46,10 @@ struct Card {
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    /// A hash of the profiles and the copy's choice the device holds ([`Session::held`]): a device that
+    /// holds the same sends it nothing of them. An older device names none, and hears them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 /// The synced profile a device has open for remote control, and who its remote control says it is.
@@ -425,7 +429,18 @@ impl Session {
             plays: here.plays,
             version: VERSION,
             open: self.open.clone(),
+            held: Some(self.held()),
         }
+    }
+
+    /// The profiles, removal markers and copy's choice this device holds, as a short hash that is the
+    /// same on every device holding the same, whatever order each keeps them in.
+    fn held(&self) -> String {
+        let mut state = self.kept.book.state();
+        state.profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        state.removed.sort_by(|a, b| a.id.cmp(&b.id));
+        let held = serde_json::to_vec(&(state, &self.group().keep)).expect("what is held serializes");
+        b64(&sha256(&held)[..12])
     }
 
     /// A switch requested by a peer must not invite the rest of the group to follow again.
@@ -806,8 +821,12 @@ impl Session {
                 if card.open.is_some() {
                     out.remote.push(RemoteHeard::Opened);
                 }
+                // A device that holds what this one holds hears nothing of it: their next change still goes.
+                let same = card.held.as_ref().is_some_and(|held| *held == self.held());
                 self.members.insert(from, card);
-                self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
+                if !same {
+                    self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
+                }
                 self.save();
             }
             Said::Profiles { changes, keep, whole } => {

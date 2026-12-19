@@ -268,7 +268,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { compact: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None };
+    let older = Card { compact: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -771,4 +771,38 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
         let out = desk.session.as_mut().unwrap().heard(&desk.link, message, &desk.servers, &desk.here, NOW + 1);
         assert_eq!(out.servers.unwrap()[0].name, "Legacy");
     }
+}
+
+/// What two devices that already agree say when one of them comes back to the server (a network change, a
+/// server restart): who each is, and nothing of the profiles they both hold.
+#[test]
+fn a_device_back_with_nothing_new_says_who_it_is_and_not_its_profiles() {
+    let hub = Hub::new(NOW);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![navidrome("a", "https://music.example"), navidrome("b", "https://work.example"), youtube("c")]);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
+    pair(&mut pixel, &mut mac, NOW);
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    assert_eq!(mac.names(), ["Home", "Home", "YT"]);
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    hub.lose(move |payload| {
+        seen.lock().unwrap().push(payload.len());
+        false
+    });
+    mac.link.drop_connection();
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    let back = std::mem::take(&mut *sent.lock().unwrap());
+    let total: usize = back.iter().sum();
+    println!("back on the server with nothing new: {} messages, {total} bytes sealed: {back:?}", back.len());
+    assert_eq!(mac.names(), ["Home", "Home", "YT"]);
+    // A challenge and a proof each way; the profiles both hold stay home.
+    assert_eq!(back.len(), 4, "{back:?}");
+    assert!(total <= 2_000, "{back:?}");
+    // A change made while one was away still goes, whole state or not.
+    mac.link.drop_connection();
+    pixel.edit(NOW + 2, |s| s[0].name = "Music".into());
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert_eq!(mac.names(), ["Home", "Music", "YT"]);
 }
