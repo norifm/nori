@@ -987,7 +987,7 @@ impl Remote {
     }
 
     async fn answer_read(&self, read: HostRead) -> Option<HostPage> {
-        let page = crate::providers::hosted::answer_read(&self.client, read).await.ok()?;
+        let page = crate::providers::hosted::answer_read(&self.client, read, false).await.ok()?;
         self.observe_providers(&page);
         Some(page)
     }

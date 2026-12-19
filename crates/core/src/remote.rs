@@ -3854,7 +3854,7 @@ impl Remote {
             lan::Ask::Read(read) => {
                 let mut page = None;
                 {
-                    let mut asked = std::pin::pin!(async { page = Some(hosted::answer_read(&self.client, read).await) });
+                    let mut asked = std::pin::pin!(async { page = Some(hosted::answer_read(&self.client, read, false).await) });
                     self.tasks.block_on(asked.as_mut());
                 }
                 let page = page.ok_or(lan::Unanswered::Failed)?.map_err(failed)?;
@@ -5168,6 +5168,10 @@ impl Remote {
                 GroupSaid::CatalogRead { id, member, read } => {
                     drop(i);
                     return self.serve_catalog(device, id, member, read);
+                }
+                GroupSaid::CatalogWrite { id, member, write } => {
+                    drop(i);
+                    return self.serve_write(device, id, member, write);
                 }
                 GroupSaid::CatalogPage { id, page } => return i.catalogs.answer(device, id, page),
                 GroupSaid::Here { member, ask, instance, catalogs } => {

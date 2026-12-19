@@ -854,6 +854,147 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     relay.close();
 }
 
+/// A library of local files another device of the group reads keeps its favorites and playlists on the
+/// device that holds the files: a paired device reads them there and changes them there, through the group
+/// room or that device's door. A jam guest reads none of them.
+#[test]
+fn a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device() {
+    use nori_core::browse::LibrarySection;
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::client::Write as Change;
+    use nori_core::settings::ServerKind;
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-local-lists");
+    for (n, title) in ["One", "Two", "Three"].into_iter().enumerate() {
+        let bytes = nori_local::testing::flac(220. * (n + 1) as f64, &[&format!("TITLE={title}"), "ALBUM=Home", "ARTIST=Test"], None);
+        std::fs::write(dir.join(format!("{n}.flac")), bytes).unwrap();
+    }
+    let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.core.session.settings.change(|p| {
+        let local = SavedServer { id: "local".into(), name: "Desktop music".into(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() };
+        StoredPrefs { servers: p.servers.iter().cloned().chain([local]).collect(), ..p.clone() }
+    });
+    desk.group.as_ref().unwrap().0.settings_changed();
+    let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.until("desktop library", |_| phone.core.session.settings.with_prefs(|p| p.servers.iter().any(|s| s.kind == ServerKind::Local)).filter(|&b| b));
+    desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Local);
+    assert_eq!(desk.sim.run("scan", desk.client.sync_library()).unwrap().songs, 3);
+    phone.reopen(&relay, DeviceKind::Phone, "Phone", ServerKind::Local);
+    let rules = phone.core.rules();
+    assert!(rules.stars && rules.playlists, "a paired library takes likes and playlist changes");
+    assert!(rules.sections.contains(&LibrarySection::Favourites) && rules.sections.contains(&LibrarySection::Playlists));
+    assert!(!rules.rescans);
+    desk.until("paired phone", |r| r.devices().into_iter().find(|d| d.id == phone.remote.id()));
+    phone.until("the computer's catalog", |r| r.devices().into_iter().find(|d| d.id == desk.remote.id()));
+
+    // Away from the computer's network: everything goes through the group room.
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let Page::Found { v: found } = phone.sim.run("songs", phone.client.read_now(PageRead::Search { query: "test".into(), songs: 10, albums: 0, artists: 0 })).unwrap() else { panic!("no songs") };
+    let songs = found.songs;
+    let id = |title: &str| songs.iter().find(|s| s.title == title).unwrap().id.clone();
+    assert!(songs.iter().all(|s| !s.starred));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    relay.sync.lose(move |payload| {
+        seen.lock().push(payload.len());
+        false
+    });
+    phone.sim.run("a like", phone.client.star(Starrable::Song, id("One"), true, Arc::new(NoMarks))).unwrap();
+    let like = std::mem::take(&mut *sent.lock());
+    let titles = |page: Page| match page {
+        Page::StarredPage { v } => v.songs.iter().map(|s| (s.title.clone(), s.starred)).collect::<Vec<_>>(),
+        Page::Playlists { v } => v.iter().map(|p| (p.name.clone(), p.song_count.unwrap_or(0) > 0)).collect(),
+        Page::PlaylistPage { v } => v.songs.iter().map(|s| (s.title.clone(), s.starred)).collect(),
+        page => panic!("not a list: {page:?}"),
+    };
+    assert_eq!(titles(desk.sim.run("the computer's favorites", desk.client.read_now(PageRead::StarredItems)).unwrap()), [("One".to_string(), true)]);
+    assert_eq!(titles(phone.sim.run("the phone's view of them", phone.client.read_now(PageRead::StarredItems)).unwrap()), [("One".to_string(), true)]);
+    phone.sim.run("a new playlist", phone.client.write(Change::CreatePlaylist { name: "Road".into(), song_ids: vec![id("Two"), id("Three")] })).unwrap();
+    let Page::Playlists { v: lists } = phone.sim.run("its playlists", phone.client.read_now(PageRead::PlaylistList)).unwrap() else { panic!("no playlists") };
+    assert_eq!(lists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Road"]);
+    let road = lists[0].id.clone();
+    let Page::Playlists { v: there } = desk.sim.run("the computer's playlists", desk.client.read_now(PageRead::PlaylistList)).unwrap() else { panic!("no playlists") };
+    assert_eq!((there.len(), there[0].id.as_str(), there[0].song_count), (1, road.as_str(), Some(2)));
+
+    // On one network: through the computer's door.
+    *relay.doors_refuse.lock() = None;
+    phone.until("the computer's door", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    sent.lock().clear();
+    phone.sim.run("a song added", phone.client.write(Change::AddToPlaylist { id: road.clone(), song_ids: vec![id("One")] })).unwrap();
+    assert!(sent.lock().is_empty(), "a change through the door costs the sync server nothing");
+    let songs_in = |d: &Device| titles(d.sim.run("the playlist", d.client.read_now(PageRead::PlaylistById { id: road.clone() })).unwrap());
+    assert_eq!(songs_in(&desk), [("Two".into(), false), ("Three".into(), false), ("One".into(), true)]);
+    assert_eq!(songs_in(&phone), songs_in(&desk), "the phone sees what the computer holds, favorites marked");
+    // A song the computer does not hold is refused, and changes nothing.
+    assert!(phone.sim.run("a song from elsewhere", phone.client.write(Change::AddToPlaylist { id: road.clone(), song_ids: vec!["local-999".into()] })).is_err());
+    assert_eq!(songs_in(&desk).len(), 3);
+    phone.sim.run("an unlike", phone.client.star(Starrable::Song, id("One"), false, Arc::new(NoMarks))).unwrap();
+    assert!(titles(desk.sim.run("no favorites", desk.client.read_now(PageRead::StarredItems)).unwrap()).is_empty());
+    relay.sync.lose(|_| false);
+
+    // What it costs on the sync server, sealed: a like and its answer through the group room, as measured
+    // above, and what the larger messages weigh, from the records the phone was given.
+    let profile = "a".repeat(22);
+    let bytes = |said: &GroupSaid| nori_sync::hub::sealed_bytes(&profile, serde_json::to_value(said).unwrap());
+    // A library's rows and names as they come, not in order: they compress as real ones do.
+    let seed = std::cell::Cell::new(0x9e37_79b9_7f4a_7c15u64);
+    let next = || {
+        let mut x = seed.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        seed.set(x);
+        x
+    };
+    const WORDS: [&str; 24] = ["night", "river", "golden", "echo", "summer", "blue", "heart", "city", "fire", "dream", "wild", "ocean", "light", "ghost", "silver", "rain", "home", "storm", "velvet", "moon", "road", "glass", "shadow", "electric"];
+    let name = |words: usize| (0..words).map(|_| WORDS[next() as usize % WORDS.len()]).collect::<Vec<_>>().join(" ");
+    let rows: Vec<u64> = (0..5000).map(|_| next() % 60_000).collect();
+    let ids = |n: usize| rows.iter().take(n).map(|row| format!("local-{row}")).collect::<Vec<_>>();
+    let add = |n: usize| bytes(&GroupSaid::CatalogWrite { id: 7, member: None, write: nori_remote::wire::HostWrite::Add { id: road.clone(), songs: ids(n) } });
+    let record = songs.iter().find(|s| s.title == "One").unwrap().clone();
+    let records: Vec<Song> = rows.iter().map(|row| {
+        let (album, artist) = (name(2), name(2));
+        let hex = |x: u64| format!("{x:016x}");
+        Song {
+            id: format!("local-{row}"),
+            title: name(3),
+            album_id: Some(format!("local-al-{}", hex(next()))),
+            artist_id: Some(format!("local-ar-{}", hex(next()))),
+            cover_art: record.cover_art.as_ref().map(|_| format!("local-art-{}", hex(next()))),
+            duration: 120 + (next() % 300) as u32,
+            track: (next() % 14) as u32 + 1,
+            year: 1970 + (next() % 55) as u32,
+            size: 3_000_000 + next() % 40_000_000,
+            starred: true,
+            album,
+            artist,
+            ..record.clone()
+        }
+    }).collect();
+    let page = |n: usize| {
+        let songs = records.iter().take(n).cloned().collect();
+        bytes(&GroupSaid::CatalogPage { id: 7, page: Some(Box::new(nori_remote::wire::HostPage::Favorites { songs, albums: Vec::new(), artists: Vec::new() })) })
+    };
+    let favorites_page = page(nori_core::providers::FAVORITES_PAGE as usize);
+    let measured = format!(
+        "a like through the room: {like:?} (asked, answered); adding 1, 50, 1000 songs: {}, {}, {}; a favorites page of {} songs: {favorites_page}; 5000 favorites: {} pages, {} bytes",
+        add(1), add(50), add(1000), nori_core::providers::FAVORITES_PAGE, 5000usize.div_ceil(nori_core::providers::FAVORITES_PAGE as usize), 5000usize.div_ceil(nori_core::providers::FAVORITES_PAGE as usize) * favorites_page,
+    );
+    println!("paired library costs, sealed bytes: {measured}");
+    assert!(like.len() == 2 && like.iter().all(|&b| b <= 200), "a like is one small message each way: {measured}");
+    assert!([1, 50, 1000].into_iter().all(|n| add(n) <= 240 + 4 * n), "a playlist change grows by a few bytes a song: {measured}");
+    assert!(favorites_page <= nori_sync::hub::FRAME_BYTES, "a favorites page fits one frame: {measured}");
+
+    // A jam guest reads the computer's library, but not its favorites or playlists.
+    let guest = Device::guest(&relay, opened(&desk), "Guest");
+    guest.until("admission", |r| r.jam_view()?.queue);
+    assert!(!guest.core.rules().sections.contains(&LibrarySection::Favourites));
+    assert!(guest.sim.run("a guest's like", guest.client.star(Starrable::Song, id("Two"), true, Arc::new(NoMarks))).is_err());
+    desk.remote.clone().jam_close();
+    stop(&guest);
+    relay.close();
+}
+
 /// Pairing creates different local ids, even though both devices open the same two servers.
 #[test]
 fn paired_groups_route_art_and_transfers_to_the_right_member() {

@@ -41,11 +41,13 @@ impl Session {
     }
 }
 
+/// A catalog page, or a change in a paired library (a playlist's songs): library data, never a key or a
+/// sign-in.
 fn catalog(said: &Said) -> bool {
-    matches!(said, Said::Remote { message, .. } if message.get("t").and_then(|v| v.as_str()) == Some("catalogPage"))
+    matches!(said, Said::Remote { message, .. } if matches!(message.get("t").and_then(|v| v.as_str()), Some("catalogPage" | "catalogWrite")))
 }
 
-fn encode(said: &Said, live: &Live) -> Option<Vec<u8>> {
+pub(super) fn encode(said: &Said, live: &Live) -> Option<Vec<u8>> {
     let mut body = rmp_serde::to_vec_named(said).ok()?;
     let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
     // Never mix profile credentials, keys or tokens into the compression context.

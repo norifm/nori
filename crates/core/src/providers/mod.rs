@@ -9,6 +9,7 @@ mod plugin;
 #[cfg(feature = "plugins")]
 mod plugged;
 pub(crate) mod hosted;
+pub use hosted::FAVORITES_PAGE;
 mod group;
 pub mod local;
 pub mod flow;

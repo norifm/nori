@@ -124,6 +124,14 @@ pub enum GroupSaid {
     },
     /// A directed read on a paired profile. Audio has no representation here.
     CatalogRead { id: u64, member: Option<String>, read: HostRead },
+    /// A directed change on a paired profile, answered as a read ([`HostPage::Written`], or None when
+    /// refused).
+    CatalogWrite {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        write: HostWrite,
+    },
     CatalogPage { id: u64, page: Option<Box<HostPage>> },
     /// Its remote stopped.
     Gone { id: String, instance: Option<u64> },
@@ -758,6 +766,32 @@ pub enum HostRead {
     Artist { id: String },
     Playlist { id: String },
     Song { id: String },
+    /// A paired library's favorites, never a jam guest's: `count` songs from `offset`, newest first, with
+    /// the albums and artists on the first page.
+    Favorites { offset: u32, count: u32 },
+    /// A paired library's playlists, never a jam guest's.
+    Playlists,
+}
+
+/// A change a paired device makes in a library another of the group's devices holds (its local files):
+/// that device keeps it, as it keeps the files. Ids are those its pages gave.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostWrite {
+    Star { kind: nori_model::Starrable, id: String, on: bool },
+    Create { name: String, songs: Vec<String> },
+    Add { id: String, songs: Vec<String> },
+    Remove { id: String, index: i32 },
+    Rename { id: String, name: String },
+    Replace { id: String, songs: Vec<String> },
+    Delete { id: String },
+}
+
+impl HostWrite {
+    /// Whether taking it twice changes nothing more: only those are asked again after no answer.
+    pub fn repeatable(&self) -> bool {
+        !matches!(self, HostWrite::Create { .. } | HostWrite::Add { .. } | HostWrite::Remove { .. })
+    }
 }
 
 /// The host's answer to a [`HostRead`], as its provider gave it.
@@ -776,6 +810,10 @@ pub enum HostPage {
     Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
     Playlist { playlist: nori_model::Playlist, songs: Vec<Song> },
     Song { song: Option<Box<Song>> },
+    Favorites { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist> },
+    Playlists { playlists: Vec<nori_model::Playlist> },
+    /// The answer to a [`HostWrite`] the library's device took.
+    Written,
 }
 
 /// Where a song of a LAN jam streams from, as its host's provider resolved it (a door's

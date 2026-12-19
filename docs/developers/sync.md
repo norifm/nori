@@ -293,7 +293,7 @@ A proof advertises whether the device reads the compact encoding in
 [`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
 `0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
 the target token. The body uses MessagePack with named fields so an older reader can retain
-unknown profile fields. Only catalog replies can use zlib, one independent stream per reply.
+unknown profile fields. Only catalog replies and changes can use zlib, one independent stream per message.
 The receiver checks the connection and sequence before inflating and caps decoded bytes.
 Profile credentials never enter the compressor.
 
@@ -469,7 +469,7 @@ protocol is remote control's own (`crates/remote/src/wire.rs`, `GroupSaid`). The
 the queue and has the last word. The others send it commands and show its state. The core's
 `Remote` speaks it (`crates/core/src/remote.rs`). Sync carries it in the group room as one more kind of
 message, `Said::Remote`, sealed like the rest and named with the profile's sync identity. The codec uses the message
-type to restrict compression to catalog replies. The remote handles the contents.
+type to restrict compression to catalog replies and changes. The remote handles the contents.
 
 A remote attaches to its client's `Syncing` with `remote_open`, for the profile it was made for. Sync
 then tells it, through `RemoteRoom`:
@@ -539,6 +539,18 @@ An unanswered catalog read retries once after three seconds. A disconnect cancel
 reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB before
 encoding. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the
 Jam's separate admission and read path.
+
+The library's favorites and playlists stay on the owner, beside the files: there is no server to keep
+them, and another device can play those songs only through the owner anyway. A paired device reads
+them as catalog pages (`HostRead::Favorites`, in pages of 500 songs, and `HostRead::Playlists`) and
+sees which songs are favorites. Its likes and playlist changes go to the owner as one message each
+(`HostWrite`, `GroupSaid::CatalogWrite` through the room, or the door), which the owner takes as a
+change made there and answers. A change that adding twice would alter, such as adding songs, is not
+asked again after no answer. A jam guest reads neither list and sees no favorites. Nothing is sent
+until a screen asks, and nothing is kept on the server. Sealed sizes, from
+`a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device` in
+`crates/core/tests/remote.rs`: a like costs about 200 bytes and its answer 170; adding 1,000 songs
+to a playlist costs about 3.8 KB, compressed; 5,000 favorites read in 10 pages of about 38 KB.
 
 Audio goes directly to the owning device in seekable 256 KiB blocks. The relay never carries
 audio, including on self-hosted servers. For a transfer, open the library on the receiving

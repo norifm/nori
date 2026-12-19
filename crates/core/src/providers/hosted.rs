@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
-use nori_remote::wire::{HostPage, HostRead, HostSource};
+use nori_remote::wire::{HostPage, HostRead, HostSource, HostWrite};
 use parking_lot::Mutex;
 
 use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, SignInCopy, StreamParts};
@@ -52,7 +52,13 @@ impl Provider for HostedProvider {
     fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
         let mut rules = crate::browse::profile_rules(true);
         if self.files {
+            // A paired device's library keeps its favorites and playlists there, and takes changes made
+            // here (`HostWrite`): only a jam guest goes without.
+            use crate::browse::LibrarySection::*;
             rules.asks = false;
+            rules.stars = true;
+            rules.playlists = true;
+            rules.sections = vec![Albums, Favourites, Artists, Songs, Playlists, Genres];
         }
         if !matches!(self.kind, ServerKind::Subsonic | ServerKind::Local) {
             rules.sections.clear();
@@ -71,13 +77,31 @@ impl Provider for HostedProvider {
     }
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
+        if self.files {
+            if let Some(page) = paired_read(client, &read).await? {
+                return Ok(Some(Answer::Page(Box::new(page))));
+            }
+        }
         let Some(asked) = host_read(&read, &self.kind) else { return Ok(None) };
         let page = guest_page(client, asked).await?;
         Ok(Some(Answer::Page(Box::new(page_of(&read, page)?))))
     }
 
-    async fn write(&self, _: &Client, _: Write) -> NetResult<()> {
-        Err(nowhere("place for this change"))
+    /// A paired library's device takes the change; a jam guest changes nothing.
+    async fn write(&self, client: &Client, write: Write) -> NetResult<()> {
+        let write = match write {
+            _ if !self.files => return Err(nowhere("place for this change")),
+            Write::Star { kind, id, on } => HostWrite::Star { kind, id, on },
+            Write::CreatePlaylist { name, song_ids } => HostWrite::Create { name, songs: song_ids },
+            Write::AddToPlaylist { id, song_ids } => HostWrite::Add { id, songs: song_ids },
+            Write::RemoveFromPlaylist { id, index } => HostWrite::Remove { id, index },
+            Write::RenamePlaylist { id, name } => HostWrite::Rename { id, name },
+            Write::ReplacePlaylist { id, song_ids } => HostWrite::Replace { id, songs: song_ids },
+            Write::DeletePlaylist { id } => HostWrite::Delete { id },
+            _ => return Err(nowhere("place for this change")),
+        };
+        let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("paired library"))?;
+        remote.paired_write(client, write).await
     }
 
     fn stream(&self, _: &Client, id: String, q: StreamQuality) -> Stream {
@@ -106,6 +130,43 @@ impl Provider for HostedProvider {
     fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
         Some(Arc::new(HostedResolver { client: client.clone(), parts: Mutex::default(), refusals: Mutex::default() }))
     }
+}
+
+/// The favorites a paired library's device sends in one page, the most a read asks for: compressed, a page
+/// stays within one of the sync server's frames (about 39 KB sealed;
+/// `a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device` in crates/core/tests/remote.rs).
+pub const FAVORITES_PAGE: u32 = 500;
+
+/// The reads only a paired library answers, its favorites and playlists; None for the others.
+async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
+    Ok(Some(match read {
+        Read::StarredItems => {
+            let (mut songs, mut albums, mut artists) = (Vec::new(), Vec::new(), Vec::new());
+            loop {
+                let page = guest_page(client, HostRead::Favorites { offset: songs.len() as u32, count: FAVORITES_PAGE }).await?;
+                let HostPage::Favorites { songs: more, albums: a, artists: r } = page else { return Err(nowhere("paired favorites")) };
+                let last = more.len() < FAVORITES_PAGE as usize;
+                if songs.is_empty() {
+                    (albums, artists) = (a, r);
+                }
+                songs.extend(more);
+                if last {
+                    break;
+                }
+            }
+            Page::StarredPage { v: crate::Starred::new(artists, albums, songs) }
+        }
+        Read::FavouriteAlbums { size } => {
+            let HostPage::Favorites { mut albums, .. } = guest_page(client, HostRead::Favorites { offset: 0, count: 0 }).await? else { return Err(nowhere("paired favorites")) };
+            albums.truncate((*size).max(0) as usize);
+            Page::Albums { v: albums }
+        }
+        Read::PlaylistList => {
+            let HostPage::Playlists { playlists } = guest_page(client, HostRead::Playlists).await? else { return Err(nowhere("paired playlists")) };
+            Page::Playlists { v: playlists }
+        }
+        _ => return Ok(None),
+    }))
 }
 
 async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
@@ -186,7 +247,9 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
 /// The page `read` asked for, from the host's answer.
 fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
     Ok(match (read, page) {
-        (_, HostPage::Cover { .. }) => return Err(nowhere("library page")),
+        (_, HostPage::Cover { .. } | HostPage::Written) => return Err(nowhere("library page")),
+        (_, HostPage::Favorites { songs, albums, artists }) => Page::StarredPage { v: crate::Starred::new(artists, albums, songs) },
+        (_, HostPage::Playlists { playlists }) => Page::Playlists { v: playlists },
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
         (_, HostPage::Albums { albums }) => Page::Albums { v: albums },
         (_, HostPage::Artists { artists }) => Page::Artists { v: artists },
@@ -316,7 +379,7 @@ fn guest_art(art: Option<String>) -> Option<String> {
 /// Song `s` of the host as its guests have it: of no source, its ids naming its member ([`guest_id`]).
 pub(crate) fn guest_song(s: Song) -> Song {
     let of = |id: String| guest_id(id, &s.source);
-    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, cover_art: guest_art(s.cover_art), starred: false, user_rating: 0, play_count: 0, played: None, path: None, comment: None, ..s }
+    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, cover_art: guest_art(s.cover_art), starred: false, starred_at: None, user_rating: 0, play_count: 0, played: None, path: None, comment: None, ..s }
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
@@ -329,8 +392,8 @@ pub(crate) fn host_song(s: Song) -> Song {
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } => return false,
-        HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written => return false,
+        HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Favorites { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
     };
@@ -394,14 +457,16 @@ fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
 }
 
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
-/// named by its source ([`guest_id`]).
-pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
+/// named by its source ([`guest_id`]). A `paired` device of the group, reading a library this device
+/// holds, also reads its favorites and playlists and sees which items are favorites; a jam guest never.
+pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bool) -> NetResult<HostPage> {
     let n = |v: u32| v.min(500) as i32;
     let start = |v: u32| v.min(i32::MAX as u32 - 500) as i32;
     let of = |id: String, read: fn(String) -> Read| {
         let key = ItemKey::from_text(&id);
         (key.source, read(key.id))
     };
+    let asked_favorites = read.clone();
     let (source, read) = match read {
         HostRead::Cover { id } => {
             // The guest supplies an opaque id, never a URL, a local path, a size or an endpoint.
@@ -454,6 +519,13 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
         HostRead::Artist { id } => of(id, |id| Read::ArtistById { id }),
         HostRead::Playlist { id } => of(id, |id| Read::PlaylistById { id }),
         HostRead::Song { id } => of(id, |id| Read::SongById { id }),
+        HostRead::Favorites { .. } if paired => (None, Read::StarredItems),
+        HostRead::Playlists if paired => (None, Read::PlaylistList),
+        HostRead::Favorites { .. } | HostRead::Playlists => return Err(nowhere("the host's own lists")),
+    };
+    let favorites = match asked_favorites {
+        HostRead::Favorites { offset, count } => Some((offset as usize, count.min(500) as usize)),
+        _ => None,
     };
     let subsonic = match &source {
         Some(_) => client.in_source(&source)?.core.kind() == ServerKind::Subsonic,
@@ -481,11 +553,16 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
         }
     }
     use crate::{Album, Artist, Playlist};
-    // The host's favorites are its own: a guest sees none of them.
-    let songs = |v: Vec<Song>| v.into_iter().map(guest_song).collect::<Vec<_>>();
-    let album = |a: Album| Album { id: guest_id(a.id.clone(), &a.source), artist_id: a.artist_id.clone().map(|id| guest_id(id, &a.source)), starred: false, user_rating: 0, play_count: 0, source: None, cover_art: guest_art(a.cover_art), ..a };
+    // The host's favorites are its own: a guest sees none of them. A paired device sees them, as they are
+    // the same person's.
+    let paired_song = |s: Song| {
+        let (starred, at) = (s.starred, s.starred_at);
+        Song { starred: paired && starred, starred_at: at.filter(|_| paired), ..guest_song(s) }
+    };
+    let songs = |v: Vec<Song>| v.into_iter().map(paired_song).collect::<Vec<_>>();
+    let album = |a: Album| Album { id: guest_id(a.id.clone(), &a.source), artist_id: a.artist_id.clone().map(|id| guest_id(id, &a.source)), starred: paired && a.starred, starred_at: a.starred_at.filter(|_| paired), user_rating: 0, play_count: 0, source: None, cover_art: guest_art(a.cover_art), ..a };
     let albums = |v: Vec<Album>| v.into_iter().map(album).collect::<Vec<_>>();
-    let artist = |a: Artist| Artist { id: guest_id(a.id.clone(), &a.source), starred: false, artist_image_url: None, source: None, cover_art: guest_art(a.cover_art), ..a };
+    let artist = |a: Artist| Artist { id: guest_id(a.id.clone(), &a.source), starred: paired && a.starred, starred_at: a.starred_at.filter(|_| paired), artist_image_url: None, source: None, cover_art: guest_art(a.cover_art), ..a };
     let playlist = |p: Playlist| Playlist { id: guest_id(p.id.clone(), &p.source), source: None, cover_art: guest_art(p.cover_art), owner: None, comment: None, ..p };
     Ok(match page {
         Page::Albums { v } => HostPage::Albums { albums: albums(v) },
@@ -498,9 +575,51 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
         Page::AlbumPage { v } => HostPage::Album { album: Box::new(album(v.album)), songs: songs(v.songs) },
         Page::ArtistPage { v } => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs) },
         Page::PlaylistPage { v } if v.playlist.public || !subsonic => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs) },
-        Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(guest_song(s))) },
+        Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(paired_song(s))) },
+        Page::StarredPage { v } if favorites.is_some() => {
+            let (offset, count) = favorites.unwrap_or_default();
+            let first = offset == 0;
+            HostPage::Favorites {
+                songs: songs(v.songs.into_iter().skip(offset).take(count).collect()),
+                albums: if first { albums(v.albums) } else { Vec::new() },
+                artists: if first { v.artists.into_iter().map(artist).collect() } else { Vec::new() },
+            }
+        }
+        Page::Playlists { v } if paired => HostPage::Playlists { playlists: v.into_iter().map(playlist).collect() },
         _ => return Err(nowhere("guest page")),
     })
+}
+
+/// Takes a paired device's `write` in the library `owner` holds, as a change made here: its ids are the
+/// ones that device's pages gave ([`guest_id`]), each of the owner's own items.
+pub(crate) async fn answer_write(owner: &Arc<Client>, write: HostWrite) -> NetResult<()> {
+    let own = |id: String| {
+        let key = ItemKey::from_text(&id);
+        if key.source.is_some() || key.id.is_empty() {
+            return Err(nowhere("an item of another source"));
+        }
+        Ok(key.id)
+    };
+    let songs = |ids: Vec<String>| ids.into_iter().map(own).collect::<NetResult<Vec<_>>>();
+    let write = match write {
+        // A playlist's seal is the reading device's own (favorites.rs).
+        HostWrite::Star { kind: crate::client::Starrable::Playlist, .. } => return Err(nowhere("a playlist seal")),
+        HostWrite::Star { kind, id, on } => return owner.star(kind, own(id)?, on, Arc::new(NotShown)).await,
+        HostWrite::Create { name, songs: ids } => Write::CreatePlaylist { name, song_ids: songs(ids)? },
+        HostWrite::Add { id, songs: ids } => Write::AddToPlaylist { id: own(id)?, song_ids: songs(ids)? },
+        HostWrite::Remove { id, index } => Write::RemoveFromPlaylist { id: own(id)?, index },
+        HostWrite::Rename { id, name } => Write::RenamePlaylist { id: own(id)?, name },
+        HostWrite::Replace { id, songs: ids } => Write::ReplacePlaylist { id: own(id)?, song_ids: songs(ids)? },
+        HostWrite::Delete { id } => Write::DeletePlaylist { id: own(id)? },
+    };
+    owner.write(write).await
+}
+
+/// A paired device's like moves no mark on this device's screens but through its remote.
+struct NotShown;
+
+impl crate::library::StarsShown for NotShown {
+    fn moved(&self) {}
 }
 
 /// Where song `key` streams from at most `kbps` (0: as it is), as its source's provider resolves it;
@@ -580,10 +699,20 @@ mod tests {
         let (c, wire) = crate::client::tests::client(crate::client::NetProfile::default());
         for order in ["starred", "frequent", "recent", "undefined"] {
             let read = HostRead::Albums { order: order.into(), size: 10, offset: 0, genre: None };
-            assert!(block(answer_read(&c, read)).is_err());
+            assert!(block(answer_read(&c, read, false)).is_err());
         }
-        assert!(block(answer_read(&c, HostRead::Cover { id: "https://other.invalid".into() })).is_err());
+        assert!(block(answer_read(&c, HostRead::Cover { id: "https://other.invalid".into() }, false)).is_err());
+        // The host's favorites and playlists are its own: only a paired device of the group reads them.
+        assert!(block(answer_read(&c, HostRead::Favorites { offset: 0, count: 10 }, false)).is_err());
+        assert!(block(answer_read(&c, HostRead::Playlists, false)).is_err());
         assert!(wire.asked().is_empty());
+    }
+
+    #[test]
+    fn a_guest_never_learns_the_host_s_favorites() {
+        let song = Song { id: "s".into(), starred: true, starred_at: Some(5), user_rating: 4, play_count: 9, ..Default::default() };
+        let guest = guest_song(song.clone());
+        assert_eq!((guest.starred, guest.starred_at, guest.user_rating, guest.play_count), (false, None, 0, 0));
     }
 
     #[test]
@@ -599,7 +728,7 @@ mod tests {
     fn a_group_host_reads_its_guests_items_from_their_members() {
         let (_dir, g, a, b) = crate::sources::tests::saved_group();
         a.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Same","artistId":"ar","song":[{"id":"1","title":"One","isDir":false,"albumId":"al","artistId":"ar"}]}}}"#);
-        let HostPage::Album { album, songs } = block(answer_read(&g, HostRead::Album { id: "al\u{1f}a".into() })).unwrap() else { panic!("an album") };
+        let HostPage::Album { album, songs } = block(answer_read(&g, HostRead::Album { id: "al\u{1f}a".into() }, false)).unwrap() else { panic!("an album") };
         assert_eq!((album.id.as_str(), album.source.as_deref()), ("al\u{1f}a", None));
         let ids: Vec<_> = songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect();
         assert_eq!(ids, [("1\u{1f}a", Some("al\u{1f}a"), None)]);

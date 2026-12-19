@@ -49,6 +49,15 @@ impl Default for Clock {
     }
 }
 
+/// The bytes the server carries for remote control's `message` to one device, sealed as a device seals it
+/// (crates/sync/src/session.rs), for synced profile `profile`.
+pub fn sealed_bytes(profile: &str, message: serde_json::Value) -> usize {
+    crate::session::sealed_bytes(profile, message)
+}
+
+/// The most one sealed message carries in a single frame of the server: more goes in parts.
+pub const FRAME_BYTES: usize = crate::session::FRAME_BYTES;
+
 /// Picks the messages the server loses, by their payload.
 type Lost = dyn FnMut(&[u8]) -> bool + Send;
 

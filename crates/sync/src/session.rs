@@ -1006,6 +1006,25 @@ impl Session {
     }
 }
 
+/// The bytes the sync server carries for remote control's `message` to one device of the group, for synced
+/// profile `profile`: sealed as a session seals it for a device that reads the compact form, in parts past
+/// one frame. For tests that hold what is said to a budget.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn sealed_bytes(profile: &str, message: Value) -> usize {
+    let said = Said::Remote { profile: profile.into(), message };
+    let live = Live { sender: random(), target: Some(random()), sequence: 1 << 20 };
+    let plain = compact::encode(&said, &live).expect("a remote message encodes");
+    let key = GroupKey::new();
+    if plain.len() <= PART_BYTES + PART_HEAD {
+        return key.seal(Sealed::Message, &plain).len();
+    }
+    plain.chunks(PART_BYTES).map(|piece| key.seal(Sealed::Part, &[&[0; PART_HEAD][..], piece].concat()).len()).sum()
+}
+
+/// The most one sealed message carries in a single frame of the sync server.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) const FRAME_BYTES: usize = PART_BYTES + PART_HEAD + 24 + 16;
+
 // Only enrolled public keys and display names travel. A missing entry is
 // unknown, while None means the device explicitly left the group.
 type Contacts = BTreeMap<String, Option<(String, String)>>;

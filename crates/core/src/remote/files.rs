@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::{select, Either};
-use nori_remote::wire::{GroupSaid, HostPage, HostRead};
+use nori_remote::wire::{GroupSaid, HostPage, HostRead, HostWrite};
 use nori_time::Duration;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,8 @@ struct Request {
 enum Ask {
     Page(HostRead),
     Audio { id: String, from: u64 },
+    /// Answered with the page it wrote (`HostPage::Written`), or null when refused.
+    Write(HostWrite),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -117,7 +119,7 @@ impl Remote {
         }
         let me = self.clone();
         self.spawn(async move {
-            let page = crate::providers::hosted::answer_read(&owner, read).await.ok()
+            let page = crate::providers::hosted::answer_read(&owner, read, true).await.ok()
                 .filter(|p| serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= MAX_CATALOG)).map(Box::new);
             let mut i = me.inner.lock();
             if i.catalogs.serving.remove(&request) && i.serving && !i.stopped && i.catalogs.offered.contains(&member) {
@@ -129,7 +131,56 @@ impl Remote {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn serve_catalog(&self, _: String, _: u64, _: Option<String>, _: HostRead) {}
 
+    /// A paired device's change in a library this device holds, through the group room: taken as one made
+    /// here, then answered.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn serve_write(self: &Arc<Self>, device: String, id: u64, member: Option<String>, write: HostWrite) {
+        let Some(owner) = self.file_owner(member.as_deref()) else { return };
+        {
+            let i = self.inner.lock();
+            if !i.serving || i.stopped || !i.catalogs.offered.contains(&member) {
+                return;
+            }
+        }
+        let me = self.clone();
+        self.spawn(async move {
+            let page = me.take_write(&owner, write).await.then(|| Box::new(HostPage::Written));
+            let i = me.inner.lock();
+            if i.serving && !i.stopped {
+                me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
+            }
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn serve_write(&self, _: String, _: u64, _: Option<String>, _: HostWrite) {}
+
+    /// Takes `write` in `owner`'s library, and shows what it changed on this device's screens; whether it
+    /// was taken.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn take_write(&self, owner: &Arc<Client>, write: HostWrite) -> bool {
+        let star = matches!(write, HostWrite::Star { .. });
+        match crate::providers::hosted::answer_write(owner, write).await {
+            Ok(()) => {
+                if star {
+                    self.shown.marks_changed();
+                }
+                true
+            }
+            Err(e) => {
+                crate::alog::info(&format!("remote: a paired device's change was refused: {e}"));
+                false
+            }
+        }
+    }
+
     async fn relay_page(&self, member: Option<String>, read: HostRead) -> Option<HostPage> {
+        self.relay_ask(member, true, |id, member| GroupSaid::CatalogRead { id, member, read: read.clone() }).await
+    }
+
+    /// Asks the device that holds `member`'s library through the group room, `again` once after three
+    /// seconds without an answer.
+    async fn relay_ask(&self, member: Option<String>, again: bool, said: impl Fn(u64, Option<String>) -> GroupSaid) -> Option<HostPage> {
         let (reply, answered) = futures_channel::oneshot::channel();
         let (device, id) = {
             let mut i = self.inner.lock();
@@ -141,13 +192,17 @@ impl Remote {
             i.catalogs.pending.insert((device.clone(), id), reply);
             (device, id)
         };
-        let ask = || self.out(Out::Group { to: Some(device.clone()), said: Box::new(GroupSaid::CatalogRead { id, member: member.clone(), read: read.clone() }) });
+        let ask = || self.out(Out::Group { to: Some(device.clone()), said: Box::new(said(id, member.clone())) });
         ask();
         // One retry of the same read. A late first answer still wins, and a
         // disconnect drops the sender rather than replaying into another room.
-        let answered = match select(answered, self.tasks.sleep(Duration::from_secs(3))).await {
+        let answered = match select(answered, self.tasks.sleep(Duration::from_secs(if again { 3 } else { 8 }))).await {
             Either::Left((page, _)) => return page.ok()?.map(|p| *p),
-            Either::Right((_, pending)) => pending,
+            Either::Right((_, pending)) if again => pending,
+            Either::Right(_) => {
+                self.inner.lock().catalogs.pending.remove(&(device, id));
+                return None;
+            }
         };
         ask();
         match select(answered, self.tasks.sleep(Duration::from_secs(5))).await {
@@ -213,8 +268,12 @@ impl Remote {
     fn read_files(&self, request: &Request) -> Option<Vec<u8>> {
         let owner = self.file_owner(request.member.as_deref())?;
         match &request.ask {
+            Ask::Write(write) => {
+                let taken = block_on(self.take_write(&owner, write.clone()));
+                serde_json::to_vec(&taken.then_some(HostPage::Written)).ok()
+            }
             Ask::Page(read) => {
-                let page = block_on(crate::providers::hosted::answer_read(&owner, read.clone())).ok()?;
+                let page = block_on(crate::providers::hosted::answer_read(&owner, read.clone(), true)).ok()?;
                 let bytes = serde_json::to_vec(&page).ok()?;
                 (bytes.len() <= MAX_PAGE).then_some(bytes)
             }
@@ -269,6 +328,13 @@ impl Remote {
     }
 
     async fn read_library(&self, member: Option<String>, ask: Ask) -> Option<Vec<u8>> {
+        self.ask_library(member, ask, &mut false).await
+    }
+
+    /// [`Remote::read_library`]; `reached` is set when an ask may have reached a door without its answer
+    /// coming back (a timeout, an answer that does not read), so it may have been taken.
+    async fn ask_library(&self, member: Option<String>, ask: Ask, reached: &mut bool) -> Option<Vec<u8>> {
+        use crate::transport::{FailureKind, TransportError};
         let group = self.group.as_ref()?;
         let key = group.library_key(&self.profile)?;
         let secret = group.lan_secret(&self.profile)?;
@@ -281,7 +347,12 @@ impl Remote {
         for address in lan::door_order(endpoints, &nets) {
             let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", body.as_bytes(), self.tasks.unix_ms());
             let exchange = Exchange { url: format!("http://{address}{target}"), json: Some(body.clone()), timeout_ms: 5000, ..Default::default() };
-            if let Ok(r) = self.client.transport.send(exchange).await {
+            let sent = self.client.transport.send(exchange).await;
+            *reached |= match &sent {
+                Ok(r) => r.status == 200,
+                Err(TransportError::Failed { kind, .. }) => matches!(kind, FailureKind::Timeout | FailureKind::Interrupted),
+            };
+            if let Ok(r) = sent {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
                     if let Some(reply) = key.reply(&request, &r.body) {
                         let endpoint = address.to_string();
@@ -313,6 +384,28 @@ impl Remote {
             return serde_json::from_slice(&bytes).map_err(|_| nowhere("paired library page"));
         }
         self.relay_page(member, read).await.ok_or_else(|| nowhere("connected device sharing this library"))
+    }
+
+    /// Sends `write` to the device that holds the library `client` reads: through its door when it has
+    /// one, else through the group room. A change taking it twice would alter (adding songs) goes once.
+    pub(crate) async fn paired_write(&self, client: &Client, write: HostWrite) -> NetResult<()> {
+        let member = self.file_member(client);
+        let star = matches!(write, HostWrite::Star { .. });
+        let mut reached = false;
+        let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), &mut reached).await {
+            Some(bytes) => serde_json::from_slice::<Option<HostPage>>(&bytes).map_err(|_| nowhere("paired library answer"))?,
+            // It may have been taken: asked again it could be taken twice.
+            None if reached && !write.repeatable() => return Err(nowhere("connected device sharing this library")),
+            None => {
+                let again = write.repeatable();
+                self.relay_ask(member, again, |id, member| GroupSaid::CatalogWrite { id, member, write: write.clone() }).await
+            }
+        };
+        match answer {
+            Some(HostPage::Written) => Ok(()),
+            _ if star => Err(nowhere("a favorite the library's device took")),
+            _ => Err(crate::transport::NetError::PlaylistReadOnly),
+        }
     }
 
     pub(crate) fn paired_song(self: &Arc<Self>, client: &Client, id: &str) -> Option<SongFile> {

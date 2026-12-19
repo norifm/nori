@@ -47,7 +47,8 @@ impl Client {
     pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
-        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars).collect(), marked).await
+        // A paired device's library is asked only when shown: its songs carry their marks already.
+        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars && !c.core.provider.read().hosted).collect(), marked).await
     }
 
     /// [`Client::queue_favourites`] of the sources it could not reach, asked as the network comes back:
