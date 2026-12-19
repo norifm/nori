@@ -211,6 +211,9 @@ pub struct Host {
     /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
     pub(crate) parts: Option<crate::worker::Parts>,
     pub(crate) home_filters: Option<crate::host::HomeFilters>,
+    /// The items the menu action running now acts on, by id, each with the source it came from
+    /// ([`nori_model::Song::source`]): its `subsonic` calls on one go to that source.
+    pub(crate) subjects: Vec<(String, Option<String>)>,
     /// Its sockets and pipes.
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
@@ -276,6 +279,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         started: Default::default(),
         parts: None,
         home_filters: None,
+        subjects: Vec::new(),
         table: Default::default(),
         radio,
         lan,
