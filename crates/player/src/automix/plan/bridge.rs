@@ -1,0 +1,1599 @@
+//! Look inside the bars for a rest spanning the handoff. Only a
+//! forecast here. The mixer listens for the actual drop and recovery.
+
+use super::{Room, sings_after, sings_before};
+use crate::automix::mixer::{deck_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::types::{Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
+
+const STEP: i64 = Edge::LEVEL_MS;
+
+struct Levels<'a> {
+    start: i64,
+    data: &'a [u8],
+}
+
+impl<'a> Levels<'a> {
+    fn outro(a: &'a TrackAnalysis) -> Option<Self> {
+        let data = &a.tail.as_ref()?.levels;
+        Some(Self { start: (a.duration_ms - data.len() as i64 * STEP).max(0), data })
+    }
+
+    fn power(&self, ms: i64) -> Option<f64> {
+        let i = usize::try_from((ms - self.start).div_euclid(STEP)).ok()?;
+        Some(10f64.powf(-0.05 * f64::from(*self.data.get(i)?)))
+    }
+
+    fn db(&self, ms: i64, blocks: i64) -> Option<f32> {
+        let mut sum = 0.0;
+        for i in 0..blocks {
+            sum += self.power(ms + i * STEP + STEP / 2)?;
+        }
+        Some((10.0 * (sum / blocks as f64).log10()) as f32)
+    }
+}
+
+/// Pitch tracking can end on the attack of the final sung note. If
+/// it rose from a quiet accompaniment, wait for the level to fall
+/// again before letting the next singer in. A steady beat or a single
+/// transient is not enough evidence to move the handoff.
+pub(super) fn held_note(a: &TrackAnalysis) -> Option<i64> {
+    let at = a.vocal_end_ms;
+    if at <= 0 || !a.vocals.is_empty() {
+        return None;
+    }
+    let tail = Levels::outro(a)?;
+    let bed = tail.db(at - 1400, 5)?;
+    let note = tail.db(at - STEP, 2)?;
+    if note < bed + 7.0 || tail.db(at + STEP, 2)? < bed + 5.0 {
+        return None;
+    }
+    (600..=1800).step_by(STEP as usize).map(|t| at + t).find(|&t| {
+        t < a.silence_end_ms && tail.db(t, 2).is_some_and(|db| db <= bed + 3.0)
+    })
+}
+
+/// Don't repeat an empty beat at the end of a steep fade.
+pub(super) fn faded_beat(a: &TrackAnalysis, at: i64) -> bool {
+    let Some(tail) = Levels::outro(a) else { return false };
+    let Some(beat) = tail.db(at, 2) else { return false };
+    beat < -24.0 && tail.db(at - 1400, 5).is_some_and(|db| db > beat + 10.0)
+}
+
+/// A short lock at the end of a long fade may have no audible beat
+/// left to trade. Give a much louder entrance a longer blend instead.
+pub(super) fn spent_lock(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    if m.duration_ms >= 4500 || m.in_loop.is_some() || m.out_loop.is_some() {
+        return false;
+    }
+    let (Some(tail), Some(edge)) = (Levels::outro(a), &b.head) else { return false };
+    let head = Levels { start: 0, data: &edge.levels };
+    let at = m.out_start_ms;
+    tail.db(at - 1000, 5).is_some_and(|db| db < -38.0
+        && tail.db(at, 5).is_some_and(|next| next < db - 3.0)
+        && head.db(m.in_start_ms, 5).is_some_and(|first| first > db + 22.0))
+}
+
+/// A solo tempo glide should still have a band to land on.
+pub(super) fn fades_away(a: &TrackAnalysis, start: i64, end: i64) -> bool {
+    let Some(tail) = Levels::outro(a) else { return false };
+    tail.db(start, 5).zip(tail.db(end - 1000, 5)).is_some_and(|(x, y)| x - y > 9.0)
+}
+
+/// A beatless opening can land between two widely spaced notes. Start
+/// on the previous note so the room has a chord to carry through the rest.
+pub(super) fn last_note(a: &TrackAnalysis, b: &TrackAnalysis, at: i64, music: i64) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let quiet = tail.db(at, 3)?.max(head.db(music, 3)?);
+    let note = (1..=12).map(|i| at - STEP * i)
+        .find(|&t| tail.db(t, 2).is_some_and(|db| db > quiet + 12.0))?;
+    let start = note - 2 * STEP;
+    (start >= a.silence_start_ms && !sings_after(a, start as f64)).then_some(start)
+}
+
+/// A short wash that starts in the dying resonance can miss the chord
+/// entirely. Catch it before the drop, keeping the stop on the same beat.
+pub(super) fn stop_preroll(a: &TrackAnalysis, b: &TrackAnalysis, at: i64, entry: i64) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let quiet = tail.db(at - 1000, 5)?;
+    let faded = tail.db(at - 2000, 5)? >= quiet + 9.0 && tail.db(at, 2)? <= quiet + 6.0;
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let early = head.db(entry, 6)?;
+    let lead = if faded && early > quiet + 4.0 {
+        2400
+    } else if early < quiet - 11.0 && !sings_before(b, (entry + 2400) as f64) {
+        1200
+    } else {
+        return None;
+    };
+    (at - lead >= a.silence_start_ms).then_some(lead)
+}
+
+/// Follow both clocks through loops and tempo changes. Two quiet
+/// blocks in a row leave room for a return. A single offbeat does not.
+fn has_rest(m: &TransitionPlan, tail: &Levels, head: &Levels, db: f32) -> bool {
+    let gains = deck_gains(m);
+    let target = 10f64.powf((db as f64 - 3.0) / 10.0);
+    let mut previous = false;
+    for ms in (STEP / 2..m.duration_ms).step_by(STEP as usize) {
+        let t = ms as f64;
+        let (x, y) = gains(t);
+        let out = tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or_default();
+        let inc = head.power(m.in_start_ms + m.in_song_ms(t) as i64).unwrap_or_default();
+        let quiet = x * x * out + y * y * inc < target * (x * x + y * y).max(1.0);
+        if quiet && previous {
+            return true;
+        }
+        previous = quiet;
+    }
+    false
+}
+
+/// A short equal-power rise can expose a full drum kit all at once
+/// after a solo instrument dies away. Ease the first attack in without
+/// shifting either cue, or fading across a word or a tempo lock.
+fn ease_entry(m: &mut TransitionPlan, tail: &Levels, head: &Levels, a: &TrackAnalysis, b: &TrackAnalysis) {
+    if !matches!(m.kind, TransitionKind::MixRampFade | TransitionKind::ReverbWash)
+        || m.in_fade_start_ms != m.in_delay_ms || m.in_fade_end_ms <= m.in_fade_start_ms
+        || (sings_after(a, m.out_start_ms as f64) && !a.vocals.is_empty()) {
+        return;
+    }
+    let at = m.out_start_ms + m.in_delay_ms;
+    let (Some(last), Some(first)) = (tail.db(at - 600, 3), head.db(m.in_start_ms, 5)) else { return };
+    // Whole-track matching may ask for a boost just as the old
+    // recording fades into silence. Check the actual pickup first.
+    let rise = first - last;
+    let quiet = m.kind == TransitionKind::MixRampFade && last < -30.0 && b.vocals.is_empty()
+        && m.in_gain_db > -6.0 && rise + m.in_gain_db > 12.0
+        && m.in_fade_end_ms - m.in_delay_ms <= 600;
+    if !quiet && sings_after(a, m.out_start_ms as f64) {
+        return;
+    }
+    if quiet {
+        m.in_gain_db = m.in_gain_db.min(0.0);
+        let span = ((rise - 3.0) * 170.0).clamp(1500.0, 3600.0) as i64;
+        m.in_fade_end_ms = (m.in_delay_ms + span).min(m.duration_ms);
+        m.fade_curve = FadeCurve::SineSquared;
+        return;
+    }
+    if rise < 20.0 {
+        return;
+    }
+    // Leave at most 6 dB for the initial attack. Give the rest of the
+    // rise about 100 ms per dB, up to 3.2 s.
+    let span = ((rise - 6.0) * 100.0).min(3200.0) as i64;
+    let open = m.in_fade_end_ms.max((m.in_delay_ms + span).min(m.duration_ms));
+    if !sings_before(b, (m.in_start_ms + open - m.in_delay_ms) as f64) {
+        // A final note coming out of near silence can start the
+        // rise by itself. Wait for it before opening the other deck.
+        if last < -40.0 && rise > 24.0 && open - m.in_delay_ms >= 5000 && tail.db(at + 1200, 5).is_some_and(|x| x > last + 6.0) {
+            m.in_delay_ms += 1400;
+            m.in_fade_start_ms += 1400;
+        }
+        m.in_fade_end_ms = open;
+        m.fade_curve = FadeCurve::SineSquared;
+    }
+}
+
+/// A short sweep can expose the whole band at once. Estimate the
+/// steepest rise across the entrance, allowing for both deck clocks.
+fn ease_rise(m: &TransitionPlan, head: &Levels, tail: &Levels, before: f32, b: &TrackAnalysis) -> Option<FaderRide> {
+    let heard = m.in_heard_ms();
+    let sweep = m.in_high_pass.filter(|hp| hp.end_ms - hp.start_ms <= 2400);
+    let from = sweep.map_or(heard, |hp| heard.max(hp.end_ms - 600));
+    if from + 1200 > m.duration_ms {
+        return None;
+    }
+    let gains = deck_gains(m);
+    // Five blocks per second. Keep the two decks separate so a final
+    // accent on the outgoing track cannot turn down the new one.
+    let mut outgoing = [0.0; 30];
+    let mut power = [0.0; 30];
+    for (i, sample) in power.iter_mut().enumerate() {
+        let t = from + (i as i64 - 5) * STEP + STEP / 2;
+        let wall = t.max(0) as f64;
+        let (x, y) = gains(wall);
+        let out = m.out_start_ms + if t < 0 { t } else { m.out_heard_ms(wall) as i64 };
+        outgoing[i] = x * x * tail.power(out).unwrap_or_default();
+        *sample = outgoing[i];
+        if t >= heard {
+            let at = m.in_start_ms + m.in_song_ms(wall) as i64;
+            let filtered = sweep.is_some_and(|s| t < s.end_ms - (s.end_ms - s.start_ms) / 3);
+            *sample += y * y * head.power(at)? * if filtered { 0.06 } else { 1.0 };
+        }
+    }
+    let floor = 5.0 * 10f64.powf((before as f64 - 6.0) / 10.0);
+    let rise = |w: &[f64]| w[5..].iter().sum::<f64>() / w[..5].iter().sum::<f64>().max(floor);
+    let (i, ratio) = power.windows(10).take(11).map(rise).enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if ratio < 8.0 || rise(&outgoing[i..i + 10]) > 4.0 {
+        return None;
+    }
+    let at = from + (i as i64 + 2) * STEP;
+    // A long beat-matched build already rides the fader. Releasing
+    // another cut while it is still opening steepens the same rise.
+    if m.kind.beat_matched() && m.in_fade_end_ms > at + 1200 {
+        return None;
+    }
+    let room = m.duration_ms - at;
+    if room < 950 {
+        return None;
+    }
+    // An echo ducks under the next hit, leaving the full attack
+    // exposed. Release at no more than 5 dB per second.
+    let attack = match m.kind {
+        TransitionKind::MixRampFade if before < -32.0 && ratio > 32.0 => 1.0,
+        TransitionKind::MixRampFade => 3.0,
+        TransitionKind::EchoOut => 0.0,
+        _ => 2.0,
+    };
+    let hold = if m.kind == TransitionKind::EchoOut && ratio > 10.0 { 600 } else { 0 };
+    let mut depth = (10.0 * ratio.log10() - attack).min(if before < -32.0 { 16.0 } else { 12.0 }).min(room as f64 / 200.0);
+    let end_ms = at + room.min((depth * 300.0) as i64) + hold;
+    if sings_before(b, m.in_start_ms as f64 + m.in_song_ms(end_ms as f64)) {
+        // When the outgoing fader is already closing on a quiet
+        // chord, a loud first word has more room to come down.
+        let solo = matches!(m.kind, TransitionKind::ReverbWash | TransitionKind::MixRampFade) && before < -25.0 && m.out_fade_start_ms <= at + 300;
+        depth = depth.min(if solo && ratio > 100.0 && before < -32.0 { 10.0 } else if solo { 7.5 } else { 5.5 });
+    }
+    // If the band is already building, releasing a cut at the same
+    // time can exaggerate the next accent.
+    if power[i + 5..].windows(10).any(|w| rise(w) > 3.2) {
+        return None;
+    }
+    Some(FaderRide { approach: None, outgoing: false, window: Window { start_ms: at + hold, end_ms }, db: -depth as f32 })
+}
+
+/// Leave some power for the upper harmonics even if the opening is
+/// all bass. Older analyses use the original 75% estimate.
+fn bass_share(m: &TransitionPlan, b: &TrackAnalysis) -> f64 {
+    let Some(swap) = m.bass_swap.filter(|s| s.len_ms <= 2000) else { return 0.75 };
+    let at = m.in_start_ms + m.in_song_ms((swap.at_ms + swap.len_ms / 2) as f64) as i64;
+    let share = b.head.as_ref().and_then(|h| h.bass_percent.get((at / STEP) as usize));
+    match share {
+        Some(&pct) if pct <= 100 => (f64::from(pct) / 100.0).min(0.94),
+        _ => 0.75,
+    }
+}
+
+fn bass_remaining(m: &TransitionPlan, t: i64, outgoing: f64, share: f64) -> f64 {
+    let Some(swap) = m.bass_swap else { return 1.0 };
+    let open = ((t - swap.at_ms) as f64 / swap.len_ms.max(1) as f64).clamp(0.0, 1.0);
+    // The outgoing fader relinquishes the bass as it closes.
+    1.0 - share * (1.0 - open) * (outgoing / SWAP_HEARD).min(1.0)
+}
+
+/// A drum entrance can be several bars into an otherwise quiet pickup.
+/// Compare a second on either side, with the current faders and the
+/// incoming high-pass. Only ride a rise carried by the incoming song.
+fn late_rise(m: &TransitionPlan, head: &Levels, tail: &Levels, before: f32, bass_share: f64) -> Option<(i64, f64)> {
+    let gains = deck_gains(m);
+    // Ten 200 ms blocks span the seconds before and after each hit.
+    let mut power = [[0.0; 2]; 10];
+    let mut best = None;
+    let mut peak = 4.5;
+    let floor = 5.0 * 10f64.powf((before as f64 - 14.0) / 10.0);
+    for t in (STEP / 2..m.duration_ms + 1000).step_by(STEP as usize) {
+        let wall = t as f64;
+        let (x, y) = gains(wall);
+        let out = m.out_start_ms + m.out_heard_ms(wall) as i64;
+        let inc = m.in_start_ms + m.in_song_ms(wall) as i64;
+        // Approximate the power left during a sweep or a fast bass
+        // handover. Combining both losses would count the lows twice.
+        let filter = m.in_high_pass.map_or(1.0, |hp| {
+            let span = (hp.end_ms - hp.start_ms).max(1);
+            let open = ((t - hp.start_ms) as f64 / span as f64).clamp(0.0, 1.0);
+            0.04 + 0.96 * open.powi(3)
+        });
+        let bass = if m.bass_swap.is_some_and(|s| s.len_ms <= 2000) { bass_remaining(m, t, x, bass_share) } else { 1.0 };
+        let Some(level) = head.power(inc) else { break };
+        power.rotate_left(1);
+        power[9] = [x * x * tail.power(out).unwrap_or_default(), y * y * filter.min(bass) * level];
+        let at = t + STEP / 2 - 1000;
+        let early = at < m.in_fade_end_ms - 1500;
+        if at < m.in_heard_ms().max(1000) || at >= m.duration_ms || (early && (m.kind != TransitionKind::FilterRide || m.in_high_pass.is_some())) {
+            continue;
+        }
+        let prior = power[..5].iter().map(|p| p[0] + p[1]).sum::<f64>().max(floor);
+        let incoming = power[5..].iter().map(|p| p[1]).sum::<f64>();
+        let outgoing = power[5..].iter().map(|p| p[0]).sum::<f64>();
+        let ratio = incoming / prior;
+        if ratio > peak && incoming > 2.0 * outgoing && (!early || ratio > 7.0) {
+            best = Some((at, ratio));
+            peak = ratio;
+        }
+    }
+    best
+}
+
+/// Keep the pickup at its natural level. Approach the cut before
+/// the hit, hold it through the attack, then ease back to unity.
+/// A tempo lock keeps its duration even when the gain outlasts it.
+fn settle(m: &mut TransitionPlan, head: &Levels, tail: &Levels, before: f32, b: &TrackAnalysis, room: Room, fixed: bool) {
+    if m.in_loop.is_some() || m.out_loop.is_some() || (m.fader_ride.is_some() && m.highs_in.is_none()) {
+        return;
+    }
+    let bass = bass_share(m, b);
+    let Some((at, ratio)) = late_rise(m, head, tail, before, bass) else { return };
+    if m.fader_ride.is_some_and(|g| at < g.window.end_ms + 1000) {
+        return;
+    }
+    let onset = m.in_start_ms + m.in_song_ms(at as f64) as i64;
+    let Some(hit) = head.db(onset, 4) else { return };
+    if head.db(onset + 1000, 5).is_some_and(|db| db > hit + 5.0) {
+        return;
+    }
+    // Keep the pickup and the first word clear over a fading chord
+    // when they merely restore the previous level after a rest.
+    let first_word = b.vocal_start_ms >= onset - 800 && sings_before(b, (onset + 400) as f64);
+    if m.kind == TransitionKind::MixRampFade && m.in_delay_ms > 0 && hit <= before + 3.0 && at - m.in_heard_ms() < 2500 {
+        return;
+    }
+    if m.kind == TransitionKind::ReverbWash && hit <= before + 3.0 && (at - m.in_heard_ms() < 1500 || first_word) {
+        return;
+    }
+    let available = room.in_dur - m.in_start_ms + m.in_delay_ms;
+    let limit = if fixed { m.duration_ms } else { room.max_len.min(available) };
+    // A band can enter on the last beat of the blend. The overlap
+    // stays bounded even if the fader continues on the incoming deck.
+    let late = limit - at < 2200;
+    let mut start_ms = (at + if late { 350 } else { 650 }).min(limit);
+    let mut solo = late && (!fixed || m.echo.is_some() || bass > 0.9) && ratio > 7.0 && hit > before + 5.0
+        && [1000, 1400].into_iter().all(|dt| head.db(onset + dt, 3).is_some_and(|db| db > hit - 6.0));
+    // Releasing through a rest would exaggerate the next accent.
+    // Hold through the second hit unless a vocal needs to come up.
+    if !fixed && ratio > 10.0 && hit > before + 8.0 && !sings_before(b, (onset + 3200) as f64) {
+        for dt in (1400..=2800).step_by(STEP as usize) {
+            if at + dt + 600 > limit {
+                break;
+            }
+            let t = onset + dt;
+            if head.db(t - 1000, 5).zip(head.db(t, 5)).is_some_and(|(x, y)| y > x + 7.0 && y > hit - 4.0) {
+                start_ms = at + dt + 600;
+                solo = true;
+                break;
+            }
+        }
+    }
+    // When the voice filter opens onto a much louder band, keep
+    // the quiet pickup audible right up to the attack. A late cut
+    // can then absorb the entrance without burying the lead-in.
+    let exposed = m.kind == TransitionKind::MixRampFade && m.vocal_duck.is_some() && b.vocals.is_empty()
+        && before < -22.0 && hit > before + 10.0;
+    // Two bands can open at once when the bass changes hands just
+    // as the voice filter lifts. Release the trim across that opening.
+    if m.kind == TransitionKind::MixRampFade && before < -20.0 && hit > before + 6.0
+        && b.vocals.is_empty() && m.bass_swap.is_some() {
+        if let Some(duck) = m.vocal_duck.filter(|d| d.until_ms > start_ms && d.until_ms < limit - 1800) {
+            start_ms = duck.until_ms;
+        }
+    }
+    let release_limit = if solo || exposed { available.min(limit + SOLO_RELEASE_MS) } else { limit };
+    let rise = 10.0 * ratio.log10();
+    let mut depth = if exposed { rise.min(12.0) } else { (rise - 2.0).min(10.0) };
+    let ms_per_db = if exposed { 500.0 } else { 320.0 };
+    let release = |db: f64| (start_ms + (db * ms_per_db) as i64).min(release_limit);
+    if !exposed && sings_before(b, m.in_start_ms as f64 + m.in_song_ms(release(depth) as f64)) {
+        depth = depth.min(if solo && hit > before + 12.0 { 7.0 } else { 5.5 });
+    }
+    let end_ms = release(depth);
+    // Let an isolated note speak when it is already quieter than
+    // the outgoing phrase and fades straight back into silence.
+    if hit < before && end_ms > m.duration_ms {
+        let landing = m.in_start_ms + m.in_song_ms(end_ms as f64) as i64;
+        if head.db(landing, 5).is_some_and(|db| db < hit - 8.0) {
+            return;
+        }
+    }
+    if end_ms < start_ms + 550 {
+        return;
+    }
+    depth = depth.min((end_ms - start_ms) as f64 / 200.0);
+    if end_ms > m.duration_ms {
+        m.lengthen(end_ms.min(limit));
+    }
+    let lead = if exposed { 250 } else { 700 };
+    let approach = Window { start_ms: (at - lead).max(0), end_ms: at };
+    m.fader_ride = Some(FaderRide { approach: Some(approach), outgoing: false, window: Window { start_ms, end_ms }, db: -depth as f32 });
+}
+
+/// Listen past a pickup. Two 400 ms windows confirm that the band is
+/// back. Favor a third so the return can taper underneath the phrase.
+/// A deep rest followed by a short answer gets the earlier release.
+fn recovery(head: &Levels, end: i64, target: f32, horizon: i64, deep: bool) -> Option<(i64, i64)> {
+    for dt in (0..horizon).step_by(STEP as usize) {
+        let sustained = |offset| head.db(end + dt + offset, 2).is_some_and(|x| x > target - 2.0);
+        if head.db(end + dt, 2).is_some_and(|x| x > target) && sustained(400) {
+            if sustained(800) {
+                return Some((dt, 800));
+            }
+            if deep {
+                return Some((dt, 400));
+            }
+        }
+    }
+    None
+}
+
+/// A cue in the rest between two notes stacks the opening on the
+/// returning chord. Start on the 400 ms of sound before the rest,
+/// keeping the outgoing endpoint and the first word on each deck.
+fn catch_answer(m: &mut TransitionPlan, tail: &Levels, a: &TrackAnalysis, before: f32, room: Room) -> bool {
+    let at = m.out_start_ms;
+    let lead = 1400;
+    if m.kind != TransitionKind::MixRampFade || m.in_delay_ms != 0 || m.in_fade_start_ms != 0
+        || m.out_tail.is_some() || m.vocal_duck.is_some() || m.mid_dip.is_some() || m.highs_in.is_some()
+        || m.duration_ms + lead > room.max_len || m.in_start_ms + m.duration_ms + lead > room.in_dur
+        || at - lead < a.silence_start_ms || sings_after(a, (at - lead) as f64) {
+        return false;
+    }
+    let (Some(note), Some(rest), Some(next)) = (tail.db(at - lead, 2), tail.db(at - 1000, 5), tail.db(at + 400, 5)) else { return false };
+    if rest >= -32.0 || rest + 8.0 >= before.min(note) || next <= rest + 6.0 {
+        return false;
+    }
+    m.out_start_ms -= lead;
+    m.out_fade_end_ms += lead;
+    m.duration_ms += lead;
+    true
+}
+
+/// A short answer in a quiet coda can be speech that the pitch
+/// tracker missed. When another sustained phrase follows, leave
+/// the answer clear of the incoming singer. Both cues stay intact.
+fn leave_answer_clear(m: &mut TransitionPlan, tail: &Levels, b: &TrackAnalysis, before: f32) {
+    if !sings_before(b, (m.in_start_ms + 800) as f64) || m.out_fade_start_ms != 0
+        || m.in_high_pass.is_some() || m.in_low_pass.is_some() || m.in_fade_end_ms <= 0 {
+        return;
+    }
+    let latest = (m.duration_ms - m.in_fade_end_ms).min(m.out_fade_end_ms - 1000).min(6000);
+    for t in (2000..=latest).step_by(STEP as usize) {
+        let at = m.out_start_ms + t;
+        let (Some(rest), Some(reply)) = (tail.db(at - 2000, 4), tail.db(at - 600, 3)) else { break };
+        if rest > before - 4.0 || reply < before + 3.0 {
+            continue;
+        }
+        m.in_delay_ms = t;
+        m.in_fade_start_ms = t;
+        m.in_fade_end_ms += t;
+        m.out_fade_start_ms = t;
+        if let Some(swap) = &mut m.bass_swap {
+            swap.at_ms += t;
+        }
+        break;
+    }
+}
+
+/// Start the reverb send early enough to catch the last
+/// chord. The opening, faders, filters and handoff keep their timing.
+fn prime(m: &mut TransitionPlan, tail: &Levels, a: &TrackAnalysis, room: Room) -> bool {
+    let wash = m.kind == TransitionKind::ReverbWash && m.in_delay_ms <= 1000;
+    let gap = matches!(m.kind, TransitionKind::FilterRide | TransitionKind::MixRampFade) && m.in_delay_ms == 0;
+    if !(wash || gap) || m.vocal_duck.is_some() || m.highs_in.is_some() || m.out_tail.is_some() || m.mid_dip.is_some() {
+        return false;
+    }
+    let at = m.out_start_ms;
+    let lead = (room.max_len - m.duration_ms).min(if wash { 1000 } else { 1400 }).min(at - a.silence_start_ms);
+    if lead < 1000 {
+        return false;
+    }
+    let Some(note) = tail.db(at - lead, 5) else { return false };
+    if !wash && tail.db(at - lead - 1000, 5).is_none_or(|db| db <= note - 5.0) {
+        return false;
+    }
+    if wash {
+        if tail.db(at + 400, 3).is_none_or(|rest| rest > note - 10.0) {
+            return false;
+        }
+    } else {
+        let (Some(rest), Some(next)) = (tail.db(at, 5), tail.db(at + 1400, 5)) else { return false };
+        if rest + 7.0 > note.min(next) {
+            return false;
+        }
+    }
+    preroll(m, lead);
+    true
+}
+
+fn preroll(m: &mut TransitionPlan, lead: i64) {
+    m.out_start_ms -= lead;
+    m.duration_ms += lead;
+    m.in_delay_ms += lead;
+    m.out_fade_start_ms += lead;
+    m.out_fade_end_ms += lead;
+    m.in_fade_start_ms += lead;
+    m.in_fade_end_ms += lead;
+    if let Some(ride) = &mut m.fader_ride {
+        for w in [Some(&mut ride.window), ride.approach.as_mut()].into_iter().flatten() {
+            w.start_ms += lead;
+            w.end_ms += lead;
+        }
+    }
+    if let Some(Opening::Pickup { end_ms, .. }) = &mut m.opening {
+        *end_ms += lead;
+    }
+    for s in [&mut m.low_pass, &mut m.high_pass, &mut m.in_low_pass, &mut m.in_high_pass].into_iter().flatten() {
+        s.start_ms += lead;
+        s.end_ms += lead;
+    }
+    if let Some(s) = &mut m.bass_swap {
+        s.at_ms += lead;
+    }
+    if let Some(r) = &mut m.reverb {
+        r.send.start_ms = 0;
+        r.send.end_ms += lead;
+    }
+}
+
+/// A loud chord can return just as the other deck finishes opening.
+/// Lower it gently during the preceding rest.
+fn returning_chord(m: &TransitionPlan, tail: &Levels, before: f32) -> Option<FaderRide> {
+    let at = m.in_fade_end_ms;
+    if at < 1200 || at > m.out_fade_start_ms {
+        return None;
+    }
+    let cue = m.out_start_ms + at;
+    let (rest, hit) = (tail.db(cue - 1200, 5)?, tail.db(cue, 5)?);
+    if hit <= rest + 12.0 || hit <= before + 5.0 {
+        return None;
+    }
+    let window = Window { start_ms: at - 900, end_ms: at + 100 };
+    Some(FaderRide { approach: None, outgoing: true, window, db: -(hit - before - 3.0).min(4.0) })
+}
+
+/// A delayed fade can hand over both the bass and the midrange
+/// before a quiet pickup has built up. Keep the last chord until the
+/// band comes in, within the time already reserved for its tail.
+fn hold_through_pickup(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, head: &Levels, before: f32) {
+    let Some(tail) = m.out_tail else { return };
+    let from = m.in_delay_ms;
+    if m.kind != TransitionKind::MixRampFade || from <= 0 || m.out_fade_start_ms != from
+        || sings_after(a, (m.out_start_ms + from) as f64) || !b.vocals.is_empty()
+        || head.db(m.in_start_ms, 7).is_none_or(|db| db > before - 16.0) {
+        return;
+    }
+    let Some(dt) = (1400..=2800).step_by(STEP as usize).find(|&dt| head.db(m.in_start_ms + dt, 3).is_some_and(|db| db > before - 6.0)) else { return };
+    // The attack can fall in the last of the three blocks. Hold
+    // through the first two, leaving room for the tail to decay.
+    let attack = from + dt + 2 * STEP;
+    let shift = (attack - from).min(tail.end_ms - m.out_fade_end_ms - STEP);
+    if shift > 0 {
+        // There is no competing midrange during the quiet pickup.
+        // Leave the last chord intact until the fader hands it over.
+        if m.mid_dip.is_some_and(|d| d.window.start_ms >= from && d.window.end_ms <= attack) {
+            m.mid_dip = None;
+        }
+        m.out_fade_start_ms += shift;
+        m.out_fade_end_ms += shift;
+        if let Some(swap) = &mut m.bass_swap {
+            swap.at_ms = swap.at_ms.max((attack - swap.len_ms / 2).min(m.out_fade_end_ms - swap.len_ms));
+        }
+    }
+}
+
+/// Catch a last note already fading away. Even when the handoff is
+/// shorter than a second, keep the next singer after the last word.
+fn catch_last_note(m: &mut TransitionPlan, tail: &Levels, head: &Levels, before: f32, room: Room, a: &TrackAnalysis) -> bool {
+    let lead = 800.min(room.max_len - m.duration_ms).min(m.out_start_ms - a.silence_start_ms);
+    if m.kind != TransitionKind::MixRampFade || lead < 500 || m.in_fade_start_ms != 0 || m.in_delay_ms != 0
+        || m.vocal_duck.is_some() || m.highs_in.is_some() || m.out_tail.is_some() || m.mid_dip.is_some()
+        || tail.db(m.out_start_ms, 2).is_none_or(|db| db >= before - 9.0)
+        || head.db(m.in_start_ms, 4).is_none_or(|db| db <= before - 6.0) {
+        return false;
+    }
+    m.in_fade_end_ms = m.in_fade_end_ms.min(300);
+    preroll(m, lead);
+    true
+}
+
+/// A short count-in can be 30 dB below the first chord. Look for
+/// distinct syllables followed by a sustained entrance, not a rising
+/// noise floor. Stop before the block containing the first attack.
+fn count_in(head: &Levels, start: i64, last: f32, sung: bool) -> Option<(f32, i64)> {
+    let first = start.div_euclid(STEP) * STEP;
+    let quiet = head.db(first, 5)?;
+    if !(-48.0..=-30.0).contains(&quiet) {
+        return None;
+    }
+    let mut loudest = -100.0f32;
+    let mut softest = 0.0f32;
+    for block in 0..=16 {
+        let t = first + block * STEP;
+        let db = head.db(t, 1)?;
+        if db > quiet + 11.0 {
+            if t - start < 1100 || loudest - softest < 5.0 || head.db(t, 5)? < quiet + 18.0 {
+                return None;
+            }
+            // Even when pitch tracking misses a spoken pickup, a
+            // distinct call followed by a pause is worth keeping.
+            if !sung && (softest > loudest - 14.0 || loudest < -38.0) {
+                return None;
+            }
+            let lift = ((last + 6.0).min(-17.0) - loudest).min(20.0);
+            return (lift >= 3.0).then_some((lift, t - start));
+        }
+        loudest = loudest.max(db);
+        softest = softest.min(db);
+    }
+    None
+}
+
+/// Forecast the largest rise across adjacent seconds, including the
+/// last second before the incoming deck opens. Use the same faders and
+/// song clocks as playback. A louder second beat can rule out a ramp
+/// that would sound fine over a steady intro.
+fn opening_rise(m: &TransitionPlan, head: &Levels, tail: &Levels, bass: f64) -> f64 {
+    let gains = deck_gains(m);
+    let at = m.in_heard_ms();
+    let mut power = [0.0; 10];
+    let mut peak = 1.0_f64;
+    for dt in (-900..5500).step_by(STEP as usize) {
+        let t = at + dt;
+        let wall = t.max(0) as f64;
+        let (x, y) = gains(wall);
+        let out = m.out_start_ms + if t < 0 { t } else { m.out_heard_ms(wall) as i64 };
+        let mut sum = x * x * tail.power(out).unwrap_or_default();
+        if dt >= 0 {
+            let time = m.in_start_ms + m.in_song_ms(wall) as i64;
+            let Some(level) = head.power(time) else { break };
+            let high = bass_remaining(m, t, x, bass);
+            sum += y * y * high * level;
+        }
+        power.rotate_left(1);
+        power[9] = sum;
+        if dt >= 900 {
+            let prior = power[..5].iter().sum::<f64>().max(5e-6);
+            peak = peak.max(power[5..].iter().sum::<f64>() / prior);
+        }
+    }
+    peak
+}
+
+/// If the last note has already faded, an equal-power opening
+/// spends most of its level change on the first beat. Start near
+/// the actual note and spread the climb over the next few beats.
+fn shape_opening(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, tail: &Levels, head: &Levels) {
+    let at = m.in_heard_ms();
+    if m.in_fade_start_ms != at || m.in_fade_end_ms <= at || m.in_loop.is_some() || m.brake.is_some()
+        || m.in_high_pass.is_some() || m.in_low_pass.is_some() || !b.vocals.is_empty() || !a.vocals.is_empty()
+        || !matches!(m.kind, TransitionKind::MixRampFade | TransitionKind::ReverbWash | TransitionKind::BeatMatched) {
+        return;
+    }
+    let cue = m.out_start_ms + m.out_heard_ms(at as f64).round() as i64;
+    let start = m.in_start_ms + m.in_song_ms(at as f64).round() as i64;
+    let Some(last) = tail.db(cue - 1000, 5) else { return };
+    if at == m.in_delay_ms && !m.kind.beat_matched() && m.tempo_ratio == 1.0 && !sings_after(a, cue as f64)
+        && m.vocal_duck.is_none_or(|d| d.until_ms <= at) && m.in_rates.is_empty() && m.bend.is_none() {
+        let pickup = count_in(head, start, last, sings_before(b, (start + 1200) as f64));
+        if let Some((lift_db, end_ms)) = pickup.filter(|&(_, end)| at + end < m.duration_ms) {
+            m.opening = Some(Opening::Pickup { lift_db, end_ms: at + end_ms });
+            return;
+        }
+    }
+    let Some(first) = head.db(start, 5) else { return };
+    let rise = first + m.in_gain_db - last;
+    if !(-52.0..=-27.0).contains(&last) || rise < 8.0 || m.in_fade_end_ms - at > 4500 {
+        return;
+    }
+    let bass = bass_share(m, b);
+    let baseline = opening_rise(m, head, tail, bass);
+    if baseline < 4.5 {
+        return;
+    }
+    // If the original attack already cleared the first word, keep
+    // it. A bounded trim can ease a loud entrance without fading
+    // across the syllable. Retain any later ride the song needs.
+    let first_word = b.vocal_start_ms as f64 - m.in_start_ms as f64;
+    if b.vocal_end_ms > 0 && first_word >= m.in_song_ms(m.in_fade_end_ms as f64)
+        && first_word < m.in_song_ms((at + 4400).min(m.duration_ms) as f64) {
+        let start_ms = at + 900;
+        let end_ms = (start_ms + 3000).min(m.duration_ms);
+        if m.fader_ride.is_none() && end_ms > start_ms + 1000 {
+            let depth = (rise - 6.0).clamp(0.0, 10.0).min((end_ms - start_ms) as f32 * 0.004);
+            m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms, end_ms }, db: -depth });
+            if opening_rise(m, head, tail, bass) > baseline * 0.8 {
+                m.fader_ride = None;
+            }
+        }
+        return;
+    }
+    // Require a material improvement over the existing plan. Try the
+    // shorter fades first so the first line gets as much space as possible.
+    let mut best = baseline * 0.8;
+    let original = (m.opening, m.in_fade_end_ms, m.fader_ride);
+    let mut choice = original;
+    for span in [2400, 3400, 4400, 5400] {
+        let end = (at + span).min(m.duration_ms);
+        if end - at < 1400 || end < original.1 || (span > 4400 && sings_before(b, m.in_start_ms as f64 + m.in_song_ms(end as f64))) {
+            continue;
+        }
+        m.in_fade_end_ms = end;
+        // Don't release two cuts across the same downbeat.
+        m.fader_ride = original.2.filter(|g| g.outgoing || g.window.start_ms >= end || g.window.end_ms > end + 1400);
+        for attack in [3.0, 6.0, 0.0] {
+            m.opening = Some(Opening::Ramp { from_db: -(rise - attack).clamp(6.0, 40.0) });
+            let score = opening_rise(m, head, tail, bass);
+            if score < best {
+                best = score * 0.94;
+                choice = (m.opening, end, m.fader_ride);
+            }
+        }
+        if best < 4.0 {
+            break;
+        }
+    }
+    (m.opening, m.in_fade_end_ms, m.fader_ride) = choice;
+}
+
+/// A brief rest can straddle the handoff even if the two-second
+/// average looks healthy. Wait for a sustained return in the new
+/// recording. A real stop with no answer keeps its original decay.
+fn ring_through_rest(m: &mut TransitionPlan, b: &TrackAnalysis, head: &Levels) {
+    let end = m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+    let Some(body) = head.db(end - 1000, 5) else { return };
+    let body = body.max(head.db(end - 1800, 5).unwrap_or(body));
+    if body < -35.0 {
+        return;
+    }
+    let depth = if m.kind == TransitionKind::ReverbWash && body < -26.0 { 5.0 } else { 7.0 };
+    for dt in (-800..=800).step_by(STEP as usize) {
+        let Some(rest) = head.db(end + dt, 3) else { return };
+        if rest > body - depth {
+            continue;
+        }
+        for back in ((dt + 600).max(200)..=ROOM_TAIL_MS - 400).step_by(STEP as usize) {
+            let Some(answer) = head.db(end + back, 4) else { return };
+            if answer < body - 5.0 || answer < rest + 7.0 {
+                continue;
+            }
+            if end + back + 400 < b.duration_ms {
+                m.room_tail_ms = back + 400;
+                if let Some(r) = m.reverb.as_mut() {
+                    r.landing_db = r.landing_db.map(|db| db.max(body.min(answer)));
+                }
+            }
+            return;
+        }
+    }
+}
+
+pub(super) fn support(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
+    if m.duration_ms < 500 || a.outro_bars.is_empty() || b.intro_bars.is_empty() {
+        return;
+    }
+    let (Some(tail), Some(edge)) = (Levels::outro(a), &b.head) else { return };
+    let head = Levels { start: 0, data: &edge.levels };
+    let end = m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+    let (Some(before), Some(after)) = (tail.db(m.out_start_ms - 2000, 10), head.db(end, 10)) else { return };
+    let fixed = m.kind.beat_matched() || m.tempo_ratio != 1.0 || m.in_loop.is_some() || m.out_loop.is_some()
+        || m.in_key.is_some() || m.brake.is_some() || m.echo.is_some()
+        || m.out_glide.is_some() || m.bend.is_some() || !m.in_rates.is_empty() || !m.out_rates.is_empty();
+    let short = m.duration_ms < 1000;
+    if short && (fixed || !catch_last_note(m, &tail, &head, before, room, a)) {
+        return;
+    }
+    // A stop can be a rest before one last hit. If both recordings
+    // go quiet together, start feeding the room before the rest.
+    let pickup = matches!(m.kind, TransitionKind::ReverbWash | TransitionKind::MixRampFade)
+        && head.db(m.in_start_ms, 5).is_some_and(|db| db < before - 12.0)
+        && head.db(m.in_start_ms + 2000, 5).is_some_and(|db| db > before - 12.0);
+    if !fixed {
+        hold_through_pickup(m, a, b, &head, before);
+        // Keep a spoken count-in out of the last dry phrase. Rap and
+        // speech can lack enough sustained pitch to mark a vocal.
+        let wait = m.out_fade_end_ms;
+        if m.kind == TransitionKind::ReverbWash && m.in_delay_ms == 0 && m.in_fade_start_ms == 0
+            && (500..=2000).contains(&wait) && m.duration_ms + wait <= room.max_len
+            && m.bass_swap.is_none() && m.vocal_duck.is_none() && m.mid_dip.is_none()
+            && a.vocals.is_empty() && b.vocals.is_empty() && before > -30.0
+            // A fader can still be open over silence. In that case the
+            // count-in fills the rest and the send needs the earlier note.
+            && tail.db(m.out_start_ms + wait - 600, 3).is_some_and(|db| db > before - 6.0)
+            && sings_before(b, (m.in_start_ms + 1200) as f64) && count_in(&head, m.in_start_ms, before, true).is_some() {
+            m.lengthen(m.duration_ms + wait);
+            m.in_delay_ms = wait;
+            m.in_fade_start_ms = wait;
+            m.in_fade_end_ms += wait;
+        }
+    }
+    let caught = !fixed && catch_answer(m, &tail, a, before, room);
+    if caught {
+        leave_answer_clear(m, &tail, b, before);
+    }
+    let primed = short || caught || (!fixed && (m.kind == TransitionKind::FilterRide || pickup) && prime(m, &tail, a, room));
+    if !fixed {
+        ease_entry(m, &tail, &head, a, b);
+    }
+    m.fader_ride = ease_rise(m, &head, &tail, before, b);
+    // When both decks are nearly silent at first, keep the fader
+    // moving through the entrance of the band.
+    if !fixed && before < -30.0 && matches!(m.kind, TransitionKind::ReverbWash | TransitionKind::MixRampFade)
+        && m.in_fade_start_ms == m.in_delay_ms && b.vocals.is_empty()
+        && (a.vocals.is_empty() || !sings_after(a, m.out_start_ms as f64))
+        && head.db(m.in_start_ms, 5).is_some_and(|db| db < -32.0) {
+        if let Some(dt) = (1000..=3000).step_by(STEP as usize).find(|&dt| head.db(m.in_start_ms + dt, 3).is_some_and(|db| db > before + 15.0)) {
+            m.in_fade_end_ms = m.in_fade_end_ms.max((m.in_delay_ms + 3 * dt + 2000).min(m.duration_ms));
+            m.fade_curve = FadeCurve::SineSquared;
+        }
+    }
+    settle(m, &head, &tail, before, b, room, fixed);
+    shape_opening(m, a, b, &tail, &head);
+    let end = m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+    let after = head.db(end, 10).unwrap_or(after);
+    let mut landing = after;
+    // An earlier entrance has a different reference level. Use the
+    // chord before the revised cue, not the silence it now covers.
+    let mut db = if caught {
+        tail.db(m.out_start_ms - 2000, 10).unwrap_or(before).min(after)
+    } else if primed {
+        before
+    } else {
+        before.min(after)
+    };
+    if db < crate::automix::loudness::SILENCE_DB as f32 {
+        return;
+    }
+    // A brake and the filters on a build remove power even with both
+    // faders open. A short wash has little time to catch a stop.
+    let first = head.db(end, 3);
+    let stop = first.is_some_and(|x| x < b.lufs - 14.0);
+    let following = head.db(end + 400, 4);
+    let silent = following.is_some_and(|x| x < -45.0);
+    let soft_entry = before - after > 10.0;
+    let low = head.db(end - 200, 4).unwrap_or(after);
+    let drops = before - low > 10.0 && low < after - 3.0;
+    let short_rest = following.is_some_and(|rest| rest < db - 7.0);
+    let steep = before - after - m.in_gain_db.max(0.0) > 12.0;
+    let shaped = (steep && (m.kind == TransitionKind::FilterRide || m.out_fade_end_ms - m.out_fade_start_ms < 1500))
+        || drops || (short_rest && m.reverb.is_some()) || (m.in_high_pass.is_some() && after > before + 7.0)
+        || (m.fader_ride.is_some() && (m.in_high_pass.is_some() || after - before > 10.0))
+        || m.brake.is_some() || m.highs_in.is_some() || m.echo.is_some()
+        || (m.reverb.is_some() && (before > after + 8.0 || m.duration_ms <= 1600));
+    if !primed && !stop && !silent && !shaped && !has_rest(m, &tail, &head, db) {
+        return;
+    }
+    // Hold the return into a nearby attack without shifting either cue.
+    // Leave tempo locks, loops and deliberate stops alone.
+    let closed = m.out_fade_start_ms >= 0 && m.out_fade_end_ms >= m.out_fade_start_ms && m.out_fade_end_ms <= m.duration_ms;
+    if !fixed && closed {
+        let old = m.duration_ms;
+        let limit = room.max_len.min(old + room.in_dur - end);
+        let short_tail = old - m.out_fade_end_ms < 1000;
+        let pause = m.fader_ride.is_some() && head.db(end + STEP, 2).is_some_and(|rest| rest < db - 3.0 && rest < after - 8.0);
+        if stop || silent || pause || head.db(end - 600, 3).is_some_and(|x| x < db - 3.0) {
+            // A fresh chord can cover more time than a wash already
+            // several seconds into its decay.
+            let horizon = if silent || (stop && short_tail) { 2600 } else { 1800 };
+            let target = if pause { after - 6.0 } else { (db - 4.0).max(b.lufs - 12.0) };
+            let deep = first.is_some_and(|x| x < db - 8.0);
+            if let Some((dt, release)) = recovery(&head, end, target, horizon, deep) {
+                // Leave a normal entrance alone if it already recovered.
+                let recovered = dt == 0 && !pause && !stop && !silent && before <= after + 6.0;
+                if !recovered && old + dt + 400 <= limit {
+                    m.lengthen((old + dt + release).min(limit));
+                }
+            }
+        }
+        // A held ending can leave only a fraction of a beat for the
+        // level change. Give the room time to follow the last note into
+        // a soft intro, without releasing into the next rest.
+        if m.duration_ms == old && soft_entry {
+            let drop = before - after - m.in_gain_db.max(0.0);
+            let fall = ((drop - 4.0) * 165.0).min(5600.0) as i64;
+            let from = (m.out_fade_start_ms + m.out_fade_end_ms) / 2;
+            let to = (from + fall).min(limit);
+            let next = end + to - old;
+            if to >= old + 600 && head.db(next, 5).is_some_and(|x| x >= after - 4.0) {
+                let attack = (0..1600).step_by(STEP as usize).find(|&dt| head.db(next + dt, 3).is_some_and(|x| x > after + 8.0));
+                m.lengthen(attack.map_or(to, |dt| (to + dt + 600).min(limit)));
+            }
+        }
+        // A single pickup can give a false sense of recovery. Listen
+        // through the next rest before letting the last reflection go.
+        let at = end + m.duration_ms - old;
+        if let (Some(hit), Some(rest)) = (head.db(at - 600, 5), head.db(at + 400, 4)) {
+            if hit > rest + 7.0 && rest < db - 4.0 && db > -32.0 {
+                if let Some((dt, release)) = recovery(&head, at + 600, db - 3.0, 2400, true) {
+                    let to = m.duration_ms + 600 + dt + release;
+                    if to <= limit {
+                        m.lengthen(to);
+                    }
+                }
+            }
+        }
+        if m.duration_ms > old {
+            // The extra time can expose a downbeat beyond the original mix.
+            if m.fader_ride.is_none() && after > before + 6.0 {
+                settle(m, &head, &tail, before, b, room, fixed);
+            }
+            let next = end + m.duration_ms - old;
+            landing = after.max(head.db(next, 10).unwrap_or(after));
+            if soft_entry {
+                landing = landing.min(head.db(next, 4).unwrap_or(landing) + 2.0);
+            }
+            db = before.min(landing);
+        }
+    }
+    if !fixed && m.kind == TransitionKind::FilterRide && m.fader_ride.is_none() && a.vocals.is_empty() {
+        m.fader_ride = returning_chord(m, &tail, before);
+    }
+    // A very short incoming track or a locked mix can leave too
+    // little room to carry the drop with the return alone.
+    if (drops || before - after > 8.0) && m.fader_ride.is_none() && closed && m.out_fade_start_ms >= 1800 {
+        let end_ms = (m.out_fade_start_ms + m.out_fade_end_ms) / 2;
+        let left = m.duration_ms - end_ms;
+        let drop = before - after.min(low) - left as f32 * 0.005;
+        if drop > 7.0 {
+            let end_ms = (end_ms - 500).max(1500);
+            let start_ms = (end_ms - 2400).max(0);
+            let voice = sings_after(a, m.out_start_ms as f64 + m.out_heard_ms(start_ms as f64));
+            // The main fade can be holding a timed last line above
+            // the next singer. Do not undo that separation here.
+            if !voice || a.vocals.is_empty() {
+                let db = -(drop - 3.0).min(if voice { 5.5 } else { 9.0 });
+                m.fader_ride = Some(FaderRide { approach: None, outgoing: true, window: Window { start_ms, end_ms }, db });
+            }
+        }
+    }
+    // Pick the end of the wash before moving the send. An earlier
+    // send must not shorten the decay needed to cover a second rest.
+    // A cut on the next song can coincide with a sharp final hit.
+    // Move its whole envelope with the cue when priming the wash.
+    let last_hit = m.fader_ride.is_some_and(|g| !g.outgoing && g.approach.is_some())
+        && tail.db(m.out_start_ms - 600, 3).is_some_and(|db| db >= before)
+        && tail.db(m.out_start_ms + 600, 4).is_some_and(|db| db < before - 10.0);
+    if !primed && !fixed && m.kind == TransitionKind::ReverbWash && (m.fader_ride.is_none() || last_hit) && (6.0..=18.0).contains(&(before - landing))
+        && prime(m, &tail, a, room) {
+        db = before.min(landing + 6.0);
+    }
+    // A very fast exit can expose a quiet first beat even though
+    // the next one is loud. Keep the return through a longer fade.
+    if drops && before - landing <= 18.0 && m.out_fade_end_ms - m.out_fade_start_ms < 1000 {
+        let at = m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+        if let Some(first) = head.db(at, 5) {
+            landing = landing.min(first.max(landing - 6.0));
+        }
+    }
+    // When the band takes several seconds to enter, a short decay
+    // runs out of energy even with the return fully open.
+    let mut quiet_seconds = 0;
+    let sparse = m.kind != TransitionKind::ReverbWash && m.duration_ms >= 5000 && db > -26.0
+        && (1000..=m.duration_ms - 1000).step_by(1000).any(|at| {
+            let t = at as f64;
+            let quiet = head.db(m.in_start_ms + m.in_song_ms(t) as i64, 5).is_some_and(|v| v < db - 9.0)
+                && tail.db(m.out_start_ms + m.out_heard_ms(t) as i64, 5).is_none_or(|v| v < db - 5.0);
+            quiet_seconds = if quiet { quiet_seconds + 1 } else { 0 };
+            quiet_seconds >= 4
+        });
+    let r = m.reverb.get_or_insert(Reverb {
+        send: Window { start_ms: 0, end_ms: m.duration_ms },
+        decay_s: 10.0, wet_db: 0.0, fill_break: true, low_cut_hz: 250.0, phrase_db: None, landing_db: None,
+    });
+    r.fill_break = true;
+    r.phrase_db = Some(db);
+    r.landing_db = Some(landing);
+    if m.kind == TransitionKind::ReverbWash {
+        // Keep the low mids of the departing chord above the bass swap.
+        r.low_cut_hz = r.low_cut_hz.min(180.0);
+        // On a sparse intro allow at most 30 dB of decay between the
+        // end of the send and the handoff. Busy intros keep a short accent.
+        let pickup = if stop || silent || soft_entry { (m.duration_ms - r.send.end_ms) as f32 * 0.002 } else { 0.0 };
+        // A quiet instrumental pickup may lead into a loud first word.
+        // Keep the accent alive until the music rises under it.
+        let mut lead = m.in_delay_ms;
+        if head.db(m.in_start_ms, 4).is_some_and(|x| x < db - 12.0) {
+            let horizon = (m.duration_ms - lead).clamp(0, 3000);
+            let at = (0..horizon).step_by(STEP as usize)
+                .find(|&t| head.db(m.in_start_ms + t, 2).is_some_and(|x| x > db - 6.0));
+            lead += at.unwrap_or(horizon);
+        }
+        let decay = lead as f32 * if primed && lead > 2000 { 0.0035 } else { 0.002 };
+        r.decay_s = r.decay_s.max(decay.max(pickup).min(10.0));
+    } else {
+        r.wet_db = 0.0;
+        r.decay_s = r.decay_s.max(10.0);
+        if sparse {
+            r.low_cut_hz = r.low_cut_hz.min(150.0);
+            r.decay_s = r.decay_s.max(LONG_BREAK_DECAY_S);
+        }
+        if pickup && m.out_tail.is_some() && m.in_delay_ms > 0 {
+            // A long vocal hold can use up the decay before the
+            // pickup starts. Keep the low mids of the fading chord
+            // until the swap, with at most three more seconds of decay.
+            r.low_cut_hz = r.low_cut_hz.min(180.0);
+            r.decay_s = r.decay_s.max((m.in_delay_ms as f32 * 0.001).min(13.0));
+        }
+        r.send.end_ms = m.duration_ms;
+    }
+    ring_through_rest(m, b, &head);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::BarProfile;
+
+    #[test]
+    fn a_quiet_beat_is_still_an_echo_source_unless_the_music_has_faded() {
+        let mut a = TrackAnalysis {
+            duration_ms: 60_000, tail: Some(Edge { levels: vec![60; Edge::LEVELS], ..Edge::default() }),
+            ..TrackAnalysis::default()
+        };
+        assert!(!faded_beat(&a, 40_000));
+        a.tail.as_mut().unwrap().levels[193..198].fill(28);
+        assert!(faded_beat(&a, 40_000));
+        assert!(!faded_beat(&a, 0));
+    }
+
+    #[test]
+    fn a_short_lock_needs_a_beat_loud_enough_to_mix_over() {
+        let mut tail = Edge { levels: vec![30; Edge::LEVELS], ..Edge::default() };
+        tail.levels[245..250].fill(86);
+        tail.levels[250..].fill(102);
+        let a = TrackAnalysis { duration_ms: 60_000, tail: Some(tail), ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { head: Some(Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() }), ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 50_000, 0, 3200, String::new());
+        assert!(spent_lock(&m, &a, &b));
+        m.duration_ms = 8000;
+        assert!(!spent_lock(&m, &a, &b));
+        m.duration_ms = 3200;
+        b.head.as_mut().unwrap().levels.fill(68);
+        assert!(!spent_lock(&m, &a, &b));
+    }
+
+    #[test]
+    fn start_on_the_note_before_a_return_unless_it_would_cover_a_word() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let mut levels = [40; Edge::LEVELS];
+        levels[245..250].fill(84);
+        let tail = Levels { start: 0, data: &levels };
+        let mut a = TrackAnalysis { vocal_end_ms: 49_000, ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 50_000, 0, 6000, String::new());
+        assert!(!catch_answer(&mut m, &tail, &a, -23.0, room));
+        a.vocal_end_ms = 48_000;
+        assert!(!catch_answer(&mut m, &tail, &a, -23.0, Room { max_len: 7000, ..room }));
+        assert!(catch_answer(&mut m, &tail, &a, -23.0, room));
+        assert_eq!(m.out_start_ms, 48_600);
+        assert_eq!(m.out_start_ms + m.out_fade_end_ms, 56_000);
+        assert_eq!(m.in_start_ms, 0);
+    }
+
+    #[test]
+    fn let_a_spoken_answer_finish_before_the_first_sung_line() {
+        let mut levels = [80; Edge::LEVELS];
+        levels[265..].fill(42);
+        let tail = Levels { start: 0, data: &levels };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 50_000, 0, 9000, String::new());
+        m.in_fade_end_ms = 1400;
+        m.bass_swap = Some(crate::types::BassSwap { at_ms: 0, len_ms: 1400, cut_hz: 180.0 });
+        let mut b = TrackAnalysis { vocal_start_ms: 9000, vocal_end_ms: 45_000, ..TrackAnalysis::default() };
+        leave_answer_clear(&mut m, &tail, &b, -30.0);
+        assert_eq!(m.in_delay_ms, 0, "an instrumental opening can play underneath");
+        b.vocal_start_ms = 100;
+        leave_answer_clear(&mut m, &tail, &b, -30.0);
+        assert!(m.in_delay_ms > 3000 && m.in_fade_end_ms <= m.duration_ms);
+        assert_eq!(m.bass_swap.unwrap().at_ms, m.in_delay_ms);
+        assert_eq!(m.in_fade_start_ms, m.out_fade_start_ms);
+        assert_eq!((m.in_start_ms, m.out_fade_end_ms), (0, 9000));
+    }
+
+    #[test]
+    fn only_a_sustained_hole_needs_a_longer_return() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 10_000, slows: None };
+        let mut tail = Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() };
+        tail.levels[260..].fill(72);
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(tail), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let plan = |seconds: usize| {
+            let mut head = Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() };
+            head.levels[10..10 + 5 * seconds].fill(64);
+            let b = TrackAnalysis { duration_ms: room.in_dur, head: Some(head), intro_bars: vec![BarProfile::default()], lufs: -14.0, ..TrackAnalysis::default() };
+            let mut m = super::super::blank(TransitionKind::BeatMatched, 50_000, 0, 10_000, String::new());
+            support(&mut m, &a, &b, room);
+            assert_eq!(m.duration_ms, 10_000);
+            m.reverb.unwrap()
+        };
+        let (short, long) = (plan(1), plan(5));
+        assert!(short.decay_s < long.decay_s && short.low_cut_hz > long.low_cut_hz);
+        assert_eq!(short.send.end_ms, long.send.end_ms);
+    }
+
+    #[test]
+    fn a_spoken_pickup_can_answer_the_last_phrase_instead_of_singing_over_it() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge(48)), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut head = edge(24);
+        head.levels[..10].fill(80);
+        head.levels[3] = 100;
+        let b = TrackAnalysis {
+            duration_ms: room.in_dur, vocal_start_ms: 100, vocal_end_ms: 15000,
+            intro_bars: vec![BarProfile::default()], head: Some(head), ..TrackAnalysis::default()
+        };
+        let mut m = super::super::blank(TransitionKind::ReverbWash, 50_000, 0, 4000, String::new());
+        m.out_fade_end_ms = 1400;
+        m.in_fade_end_ms = 300;
+        let mut stop = m.clone();
+        support(&mut m, &a, &b, room);
+        assert_eq!(m.in_delay_ms, m.out_fade_end_ms);
+        assert_eq!(m.in_start_ms, 0);
+        assert!(matches!(m.opening, Some(Opening::Pickup { end_ms: 3400, .. })));
+        assert!(m.duration_ms <= room.max_len);
+
+        let mut stopped = a;
+        stopped.tail.as_mut().unwrap().levels[250..].fill(104);
+        support(&mut stop, &stopped, &b, room);
+        assert_eq!(stop.out_start_ms + stop.in_delay_ms, 50_000);
+        assert!(matches!(stop.opening, Some(Opening::Pickup { .. })));
+    }
+
+    #[test]
+    fn moving_the_send_keeps_the_count_in_and_both_sides_of_the_ride_in_sync() {
+        let mut m = super::super::blank(TransitionKind::ReverbWash, 50_000, 0, 4000, String::new());
+        m.in_fade_end_ms = 300;
+        m.opening = Some(Opening::Pickup { lift_db: 12.0, end_ms: 1500 });
+        m.fader_ride = Some(FaderRide {
+            approach: Some(Window { start_ms: 1200, end_ms: 1600 }), window: Window { start_ms: 2200, end_ms: 3700 },
+            outgoing: false, db: -6.0,
+        });
+        let mut early = m.clone();
+        preroll(&mut early, 1000);
+        for at in [0.0, 500.0, 1400.0, 1500.0, 1800.0, 2600.0, 3800.0] {
+            assert_eq!(deck_gains(&m)(at), deck_gains(&early)(at + 1000.0));
+        }
+    }
+
+    #[test]
+    fn wait_out_a_sustained_last_note_but_not_a_single_hit() {
+        let mut edge = Edge { levels: vec![62; Edge::LEVELS], ..Edge::default() };
+        edge.levels[199..206].fill(40);
+        let mut a = TrackAnalysis { duration_ms: 60_000, silence_end_ms: 60_000, tail: Some(edge),
+            vocal_end_ms: 40_000, ..TrackAnalysis::default() };
+        assert_eq!(held_note(&a), Some(41_200));
+        a.tail.as_mut().unwrap().levels[200..].fill(62);
+        assert_eq!(held_note(&a), None);
+    }
+
+    #[test]
+    fn lift_only_the_count_in_and_finish_before_the_first_loud_block() {
+        let mut blocks = [24; 24];
+        blocks[..11].fill(80);
+        blocks[3] = 100;
+        let head = Levels { start: 0, data: &blocks };
+        assert_eq!(count_in(&head, 300, -13.0, true), Some((20.0, 1900)));
+        assert_eq!(count_in(&head, 300, -13.0, false), None);
+        assert_eq!(count_in(&head, 300, -44.0, true), None);
+        // Hiss before a song, or a single click, is not a count-in.
+        blocks[3] = 80;
+        assert_eq!(count_in(&Levels { start: 0, data: &blocks }, 300, -13.0, true), None);
+        blocks[3] = 100;
+        blocks[11..].fill(80);
+        blocks[11] = 54;
+        assert_eq!(count_in(&Levels { start: 0, data: &blocks }, 300, -13.0, true), None);
+    }
+
+    #[test]
+    fn keep_the_room_only_for_a_rest_with_an_answer() {
+        let b = TrackAnalysis { duration_ms: 60_000, ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 54_000, 0, 6000, String::new());
+        let mut blocks = [32; 60];
+        blocks[30..].fill(62);
+        ring_through_rest(&mut m, &b, &Levels { start: 0, data: &blocks });
+        assert_eq!(m.room_tail_ms, 0);
+        blocks[35..].fill(32);
+        ring_through_rest(&mut m, &b, &Levels { start: 0, data: &blocks });
+        assert!((1000..=1600).contains(&m.room_tail_ms));
+        m.squeeze(4000);
+        assert_eq!(m.room_tail_ms, 0);
+    }
+
+    #[test]
+    fn start_a_beatless_pickup_on_a_note_but_never_over_a_last_word() {
+        let mut tail = Edge { levels: vec![80; Edge::LEVELS], ..Edge::default() };
+        tail.levels[192..194].fill(32);
+        let mut a = TrackAnalysis { duration_ms: 60_000, tail: Some(tail), ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { head: Some(Edge { levels: vec![80; Edge::LEVELS], ..Edge::default() }), ..TrackAnalysis::default() };
+        let start = last_note(&a, &b, 40_000, 0).unwrap();
+        assert!((38_000..=38_400).contains(&start));
+        a.vocal_end_ms = 39_000;
+        assert_eq!(last_note(&a, &b, 40_000, 0), None);
+        a.vocal_end_ms = 0;
+        b.head.as_mut().unwrap().levels[..3].fill(32);
+        assert_eq!(last_note(&a, &b, 40_000, 0), None);
+    }
+
+    #[test]
+    fn prime_the_room_before_a_fading_chord_but_stay_inside_the_recording() {
+        let mut tail = Edge { levels: vec![72; Edge::LEVELS], ..Edge::default() };
+        tail.levels[190..195].fill(32);
+        let mut a = TrackAnalysis { duration_ms: 60_000, tail: Some(tail), ..TrackAnalysis::default() };
+        let b = TrackAnalysis { head: Some(Edge { levels: vec![32; Edge::LEVELS], ..Edge::default() }), ..TrackAnalysis::default() };
+        assert_eq!(stop_preroll(&a, &b, 40_000, 0), Some(2400));
+        a.silence_start_ms = 38_000;
+        assert_eq!(stop_preroll(&a, &b, 40_000, 0), None);
+        a.silence_start_ms = 0;
+        a.tail.as_mut().unwrap().levels.fill(32);
+        assert_eq!(stop_preroll(&a, &b, 40_000, 0), None);
+    }
+
+    #[test]
+    fn ease_the_band_coming_in_but_leave_a_final_outgoing_accent_alone() {
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let mut a = TrackAnalysis { duration_ms: 60_000, tail: Some(edge(64)), ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { head: Some(edge(24)), ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::FilterRide, 54_000, 0, 6000, String::new());
+        m.in_fade_end_ms = 300;
+        let ride = |a: &TrackAnalysis, b: &TrackAnalysis| {
+            let head = Levels { start: 0, data: &b.head.as_ref().unwrap().levels };
+            ease_rise(&m, &head, &Levels::outro(a).unwrap(), -32.0, b)
+        };
+        let g = ride(&a, &b).unwrap();
+        assert!(!g.outgoing && g.db < -6.0 && g.window.end_ms <= m.duration_ms);
+        b.vocal_start_ms = 200;
+        b.vocal_end_ms = 5000;
+        assert_eq!(ride(&a, &b).unwrap().db, -5.5);
+        a.tail.as_mut().unwrap().levels[270..275].fill(28);
+        assert_eq!(ride(&a, &b), None);
+        a.tail.as_mut().unwrap().levels.fill(64);
+        b.head.as_mut().unwrap().levels.fill(64);
+        assert_eq!(ride(&a, &b), None);
+    }
+
+    #[test]
+    fn catch_the_note_before_a_filter_sweep_without_moving_the_music() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 12_000, slows: None };
+        let mut levels = [40; Edge::LEVELS];
+        levels[250..257].fill(72);
+        let tail = Levels { start: 0, data: &levels };
+        let a = TrackAnalysis::default();
+        let mut m = super::super::blank(TransitionKind::FilterRide, 50_000, 0, 10_000, String::new());
+        m.out_fade_start_ms = 3000;
+        m.bass_swap = Some(crate::types::BassSwap { at_ms: 4000, len_ms: 1500, cut_hz: 180.0 });
+        let initial = m.clone();
+        assert!(!prime(&mut m, &tail, &a, Room { max_len: 10_800, ..room }));
+        assert_eq!(m, initial);
+        assert!(prime(&mut m, &tail, &a, room));
+        assert!(m.out_start_ms < 50_000 && m.duration_ms <= room.max_len);
+        assert_eq!(m.out_start_ms + m.in_heard_ms(), 50_000);
+        assert_eq!(m.out_start_ms + m.out_fade_start_ms, 53_000);
+        assert_eq!(m.out_start_ms + m.bass_swap.unwrap().at_ms, 54_000);
+        assert_eq!(m.out_start_ms + m.duration_ms, 60_000);
+        assert_eq!(m.in_song_ms(m.duration_ms as f64), 10_000.0);
+    }
+
+    #[test]
+    fn leave_a_quiet_pickup_alone_when_the_previous_chord_stops() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 12_000, slows: None };
+        let tail = Levels { start: 0, data: &[24; Edge::LEVELS] };
+        let mut levels = [32; Edge::LEVELS];
+        levels[..6].fill(96);
+        let head = Levels { start: 0, data: &levels };
+        let mut m = super::super::blank(TransitionKind::ReverbWash, 59_000, 0, 3000, String::new());
+        m.out_fade_end_ms = 300;
+        m.in_fade_end_ms = 300;
+        let original = m.clone();
+        settle(&mut m, &head, &tail, -12.0, &TrackAnalysis::default(), room, false);
+        assert_eq!(m, original);
+    }
+
+    #[test]
+    fn a_wash_can_catch_the_chord_before_a_stop_without_delaying_the_next_song() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 12_000, slows: None };
+        let mut levels = [40; Edge::LEVELS];
+        let a = TrackAnalysis::default();
+        let mut m = super::super::blank(TransitionKind::ReverbWash, 50_000, 0, 6000, String::new());
+        m.in_delay_ms = 700;
+        m.in_fade_start_ms = 700;
+        assert!(!prime(&mut m, &Levels { start: 0, data: &levels }, &a, room));
+        levels[252..].fill(76);
+        assert!(prime(&mut m, &Levels { start: 0, data: &levels }, &a, room));
+        assert_eq!(m.out_start_ms + m.in_heard_ms(), 50_700);
+        assert_eq!(m.out_start_ms + m.duration_ms, 56_000);
+        assert_eq!(m.out_start_ms, 49_000);
+    }
+
+    #[test]
+    fn avoid_stacking_a_returning_chord_on_the_opening_fader() {
+        let mut m = super::super::blank(TransitionKind::FilterRide, 50_000, 0, 10_000, String::new());
+        m.in_fade_end_ms = 2000;
+        m.out_fade_start_ms = 3000;
+        let mut levels = [48; Edge::LEVELS];
+        levels[254..260].fill(72);
+        assert!(returning_chord(&m, &Levels { start: 0, data: &levels }, -24.0).is_none());
+        levels[260..265].fill(26);
+        let ride = returning_chord(&m, &Levels { start: 0, data: &levels }, -24.0).unwrap();
+        assert!(ride.outgoing && ride.window.end_ms < m.out_fade_start_ms);
+        assert_eq!(ride.db, -4.0);
+    }
+
+    #[test]
+    fn read_bass_at_the_handoff_on_the_incoming_clock() {
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 48_000, 3200, 12_000, String::new());
+        m.in_delay_ms = 2000;
+        m.bass_swap = Some(crate::types::BassSwap { at_ms: 4200, len_ms: 1200, cut_hz: 180.0 });
+        let mut b = TrackAnalysis::default();
+        assert_eq!(bass_share(&m, &b), 0.75);
+        let mut bass_percent = vec![0; Edge::LEVELS];
+        bass_percent[30] = 90;
+        bass_percent[31] = u8::MAX;
+        b.head = Some(Edge { bass_percent, ..Edge::default() });
+        assert_eq!(bass_share(&m, &b), 0.90);
+        m.in_start_ms += 200;
+        assert_eq!(bass_share(&m, &b), 0.75);
+    }
+
+    #[test]
+    fn do_not_release_over_the_second_hit_of_a_broken_entrance() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 12_000, slows: None };
+        let tail = Levels { start: 0, data: &[80; Edge::LEVELS] };
+        let mut levels = [80; Edge::LEVELS];
+        levels[42..47].fill(32);
+        levels[52..].fill(36);
+        let head = Levels { start: 0, data: &levels };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 48_000, 0, 12_000, String::new());
+        m.in_fade_end_ms = 8400;
+        settle(&mut m, &head, &tail, -40.0, &TrackAnalysis::default(), room, false);
+        let ride = m.fader_ride.unwrap();
+        assert_eq!(ride.approach.unwrap().end_ms, 8400);
+        assert!(ride.window.start_ms > 10_400);
+        assert!(ride.window.end_ms > m.duration_ms);
+    }
+
+    #[test]
+    fn ease_a_boost_after_a_fade_without_burying_a_timed_first_word() {
+        let tail = Levels { start: 0, data: &[80; Edge::LEVELS] };
+        let head = Levels { start: 0, data: &[44; Edge::LEVELS] };
+        let a = TrackAnalysis::default();
+        let mut original = super::super::blank(TransitionKind::MixRampFade, 50_000, 0, 10_000, String::new());
+        original.in_fade_end_ms = 300;
+        original.in_gain_db = 8.0;
+        let mut fade = original.clone();
+        ease_entry(&mut fade, &tail, &head, &a, &TrackAnalysis::default());
+        assert_eq!(fade.in_gain_db, 0.0);
+        assert!(fade.in_fade_end_ms > 2000);
+        let b = TrackAnalysis { vocals: vec![crate::types::VocalSpan { start_ms: 0, end_ms: 1000 }], vocal_end_ms: 1000, ..TrackAnalysis::default() };
+        let mut sung = original.clone();
+        ease_entry(&mut sung, &tail, &head, &a, &b);
+        assert_eq!(sung, original);
+
+        let mut cut = original;
+        cut.in_gain_db = -9.0;
+        ease_entry(&mut cut, &tail, &head, &a, &TrackAnalysis::default());
+        assert_eq!(cut.in_fade_end_ms, 300);
+    }
+
+    #[test]
+    fn catch_a_fading_last_note_without_moving_a_short_vocal_handoff() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let mut tail = Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() };
+        tail.levels[250..].fill(64);
+        let a = TrackAnalysis { duration_ms: room.out_dur, vocal_end_ms: 50_000, tail: Some(tail), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let head = Edge { levels: vec![30; Edge::LEVELS], ..Edge::default() };
+        let b = TrackAnalysis { duration_ms: room.in_dur, lufs: -15.0, intro_bars: vec![BarProfile::default()], head: Some(head), ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 50_000, 0, 750, String::new());
+        support(&mut m, &a, &b, room);
+        assert!(m.out_start_ms < a.vocal_end_ms && m.reverb.is_some_and(|r| r.fill_break));
+        assert_eq!(m.out_start_ms + m.in_heard_ms(), a.vocal_end_ms);
+        assert_eq!(m.out_start_ms + m.out_fade_end_ms, 50_750);
+    }
+
+    #[test]
+    fn catch_the_note_before_two_coincident_rests_without_moving_the_pickup() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let mut tail = Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() };
+        tail.levels[250..260].fill(72);
+        let mut head = Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() };
+        head.levels[..10].fill(80);
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(tail), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let b = TrackAnalysis { duration_ms: room.in_dur, head: Some(head), intro_bars: vec![BarProfile::default()], lufs: -12.0, ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 50_000, 0, 6000, String::new());
+        m.in_fade_end_ms = 300;
+        support(&mut m, &a, &b, room);
+        assert!(m.out_start_ms < 50_000 && m.reverb.is_some_and(|r| r.fill_break && r.send.start_ms == 0));
+        assert_eq!(m.out_start_ms + m.in_heard_ms(), 50_000);
+        assert_eq!(m.out_start_ms + m.out_fade_end_ms, 56_000);
+        assert!(m.duration_ms <= room.max_len);
+    }
+
+    #[test]
+    fn keep_the_last_chord_under_a_delayed_pickup_until_the_band_arrives() {
+        use crate::types::{BassSwap, MidDip, Tail};
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 40_000, 0, 10_000, String::new());
+        m.in_delay_ms = 4000;
+        m.out_fade_start_ms = 4000;
+        m.out_fade_end_ms = 5600;
+        m.out_tail = Some(Tail { db: -12.0, end_ms: 8000 });
+        m.bass_swap = Some(BassSwap { at_ms: 3200, len_ms: 2000, cut_hz: 180.0 });
+        m.mid_dip = Some(MidDip { window: Window { start_ms: 4000, end_ms: 5600 }, db: -6.0, hz: 1000.0, outgoing: true, incoming: true });
+        let mut levels = [24; Edge::LEVELS];
+        levels[..11].fill(80);
+        let head = Levels { start: 0, data: &levels };
+        hold_through_pickup(&mut m, &TrackAnalysis::default(), &TrackAnalysis::default(), &head, -13.0);
+        assert!(m.out_fade_start_ms > 4000 && (6200..8000).contains(&m.out_fade_end_ms));
+        assert_eq!(m.in_delay_ms, 4000);
+        assert!(m.bass_swap.unwrap().at_ms > 4000);
+        assert!(m.mid_dip.is_none());
+    }
+
+    #[test]
+    fn let_a_last_beat_entrance_recover_without_extending_the_overlap() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 12_000, slows: None };
+        let tail = Levels { start: 0, data: &[60; Edge::LEVELS] };
+        let mut levels = [72; Edge::LEVELS];
+        levels[58..].fill(24);
+        let head = Levels { start: 0, data: &levels };
+        let mut m = super::super::blank(TransitionKind::BeatlessBlend, 48_000, 0, 12_000, String::new());
+        m.in_fade_end_ms = 8200;
+        let mut short = m.clone();
+        let b = TrackAnalysis::default();
+        settle(&mut m, &head, &tail, -30.0, &b, room, false);
+        let ride = m.fader_ride.unwrap();
+        assert_eq!(ride.approach.unwrap().end_ms, 11_600);
+        assert!(ride.window.start_ms <= 12_000 && (12_550..=14_800).contains(&ride.window.end_ms));
+        assert_eq!((m.duration_ms, m.out_start_ms, m.in_start_ms), (12_000, 48_000, 0));
+        settle(&mut short, &head, &tail, -30.0, &b, Room { in_dur: 12_000, ..room }, false);
+        assert!(short.fader_ride.is_none());
+    }
+
+    #[test]
+    fn catch_a_late_band_entrance_and_respect_the_time_left_to_recover() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 9000, slows: None };
+        let tail = Levels { start: 0, data: &[60; Edge::LEVELS] };
+        let mut levels = [64; Edge::LEVELS];
+        levels[25..].fill(24);
+        let head = Levels { start: 0, data: &levels };
+        let b = TrackAnalysis::default();
+        let mut m = super::super::blank(TransitionKind::BeatlessBlend, 54_000, 0, 6000, String::new());
+        m.in_fade_end_ms = 2200;
+        let mut fixed = m.clone();
+        settle(&mut m, &head, &tail, -30.0, &b, room, false);
+        let ride = m.fader_ride.unwrap();
+        assert_eq!(ride.approach.unwrap().end_ms, 5000);
+        assert!(ride.db < -5.5 && ride.window.start_ms > 5000);
+        assert!(ride.window.end_ms <= m.duration_ms && m.duration_ms <= room.max_len);
+        assert_eq!(m.out_held_ms(), 6000.0);
+        settle(&mut fixed, &head, &tail, -30.0, &b, room, true);
+        assert_eq!(fixed.duration_ms, 6000);
+        let cut = fixed.fader_ride.unwrap();
+        assert!(cut.db > ride.db && cut.window.end_ms <= 6000);
+    }
+
+    #[test]
+    fn a_long_beat_matched_build_should_not_stack_two_rises() {
+        let tail = Levels { start: 0, data: &[64; Edge::LEVELS] };
+        let head = Levels { start: 0, data: &[24; Edge::LEVELS] };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 54_000, 0, 6000, String::new());
+        m.in_fade_end_ms = 3000;
+        assert_eq!(ease_rise(&m, &head, &tail, -32.0, &TrackAnalysis::default()), None);
+        m.in_fade_end_ms = 300;
+        assert!(ease_rise(&m, &head, &tail, -32.0, &TrackAnalysis::default()).is_some());
+    }
+
+    #[test]
+    fn a_quiet_pickup_before_the_first_word_needs_more_decay_than_a_loud_one() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = Edge { levels: vec![24; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge.clone()), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis {
+            duration_ms: room.in_dur, lufs: -12.0, intro_bars: vec![BarProfile::default()], head: Some(edge),
+            vocal_start_ms: 1500, vocal_end_ms: 5000, ..TrackAnalysis::default()
+        };
+        let mut wash = super::super::blank(TransitionKind::ReverbWash, 57_000, 0, 3000, String::new());
+        wash.in_delay_ms = 500;
+        wash.in_fade_start_ms = 500;
+        wash.in_fade_end_ms = 800;
+        wash.out_fade_start_ms = 500;
+        wash.out_fade_end_ms = 1000;
+        wash.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 1000 }, decay_s: 1.8, wet_db: -10.0, low_cut_hz: 250.0,
+            fill_break: false, phrase_db: None, landing_db: None,
+        });
+        let mut busy = wash.clone();
+        support(&mut busy, &a, &b, room);
+        assert_eq!(busy.reverb.unwrap().decay_s, 1.8);
+        b.head.as_mut().unwrap().levels[..9].fill(80);
+        support(&mut wash, &a, &b, room);
+        assert!(wash.reverb.unwrap().decay_s >= 4.0);
+        assert_eq!((wash.in_delay_ms, wash.in_fade_end_ms, wash.duration_ms), (500, 800, 3000));
+    }
+
+    #[test]
+    fn ease_a_loud_entry_after_a_solo_but_keep_the_first_word() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge(80)), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { duration_ms: room.in_dur, lufs: -12.0, intro_bars: vec![BarProfile::default()], head: Some(edge(24)), ..TrackAnalysis::default() };
+        let mut original = super::super::blank(TransitionKind::ReverbWash, 56_000, 0, 4000, String::new());
+        original.in_fade_end_ms = 300;
+        let mut m = original.clone();
+        support(&mut m, &a, &b, room);
+        assert!(m.in_fade_end_ms >= 1800);
+        assert_eq!(m.fade_curve, FadeCurve::SineSquared);
+        assert_eq!((m.out_start_ms, m.in_start_ms), (56_000, 0));
+
+        b.vocal_start_ms = 400;
+        b.vocal_end_ms = 5000;
+        let mut voice = original.clone();
+        support(&mut voice, &a, &b, room);
+        assert_eq!(voice.in_fade_end_ms, original.in_fade_end_ms);
+        assert_eq!(voice.fade_curve, original.fade_curve);
+    }
+
+    #[test]
+    fn give_a_held_last_note_time_to_fall_into_a_quiet_intro() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge(20)), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let b = TrackAnalysis { duration_ms: room.in_dur, lufs: -32.0, intro_bars: vec![BarProfile::default()], head: Some(edge(64)), ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::MixRampFade, 56_000, 0, 4000, String::new());
+        m.out_fade_start_ms = 3700;
+        m.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 4000 }, decay_s: 6.0, wet_db: 0.0, fill_break: true,
+            low_cut_hz: 250.0, phrase_db: None, landing_db: None,
+        });
+        let mut locked = TransitionPlan { kind: TransitionKind::BeatMatched, ..m.clone() };
+        support(&mut m, &a, &b, room);
+        assert!(m.duration_ms >= 6000 && m.duration_ms <= room.max_len);
+        assert_eq!(m.out_held_ms(), 4000.0);
+        assert_eq!((m.out_fade_start_ms, m.out_fade_end_ms), (3700, 4000));
+        assert_eq!(m.reverb.unwrap().landing_db, Some(-32.0));
+        let mut sung = locked.clone();
+        support(&mut locked, &a, &b, room);
+        assert_eq!(locked.duration_ms, 4000);
+        assert!(locked.fader_ride.unwrap().outgoing);
+
+        let line = crate::types::VocalSpan { start_ms: 57_000, end_ms: 59_700 };
+        let singer = TrackAnalysis { vocal_start_ms: line.start_ms, vocal_end_ms: line.end_ms, vocals: vec![line], ..a };
+        support(&mut sung, &singer, &b, room);
+        assert_eq!(sung.fader_ride, None, "preserve the timed last line");
+        assert_eq!(sung.out_fade_start_ms, 3700);
+        assert!(sung.reverb.unwrap().fill_break);
+    }
+
+    #[test]
+    fn let_a_pickup_ring_through_a_second_rest_before_releasing_the_return() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 9000, slows: None };
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge(32)), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { duration_ms: room.in_dur, lufs: -20.0, intro_bars: vec![BarProfile::default()], head: Some(edge(40)), ..TrackAnalysis::default() };
+        b.head.as_mut().unwrap().levels[32..38].fill(120);
+        let mut m = super::super::blank(TransitionKind::ReverbWash, 54_000, 0, 6000, String::new());
+        m.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 5000 }, decay_s: 6.0, wet_db: 0.0, fill_break: true,
+            low_cut_hz: 250.0, phrase_db: None, landing_db: None,
+        });
+        m.out_fade_end_ms = 4800;
+        m.in_fade_end_ms = 1000;
+        support(&mut m, &a, &b, room);
+        assert!(m.duration_ms >= 8000 && m.duration_ms <= room.max_len, "{}", m.duration_ms);
+        assert_eq!(m.out_held_ms(), 4800.0);
+        assert_eq!(m.reverb.unwrap().send.end_ms, 5000);
+    }
+
+    #[test]
+    fn wait_for_the_band_after_a_pickup_without_moving_either_cue() {
+        let room = Room { out_dur: 60_000, in_dur: 60_000, max_len: 8000, slows: None };
+        let edge = Edge { levels: vec![30; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { duration_ms: room.out_dur, tail: Some(edge.clone()), outro_bars: vec![BarProfile::default()], ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { duration_ms: room.in_dur, lufs: -15.0, intro_bars: vec![BarProfile::default()], head: Some(edge), ..TrackAnalysis::default() };
+        let original = super::super::blank(TransitionKind::MixRampFade, 54_000, 0, 6000, String::new());
+        let mut m = original.clone();
+        support(&mut m, &a, &b, room);
+        assert_eq!(m, original, "two steady decks need no fill");
+
+        let levels = &mut b.head.as_mut().unwrap().levels;
+        levels[25..35].fill(120);
+        levels[30] = 30; // One hit at 6 s, then another rest until 7 s.
+        support(&mut m, &a, &b, room);
+        // The first window containing the downbeat starts at 6.8 s.
+        assert!((7500..=7800).contains(&m.duration_ms));
+        assert_eq!(m.out_held_ms(), original.out_held_ms());
+        assert_eq!((m.out_start_ms, m.in_start_ms), (54_000, 0));
+        assert_eq!((m.out_fade_end_ms, m.in_fade_end_ms), (6000, 6000));
+        assert!(m.reverb.unwrap().fill_break);
+
+        let mut limited = original.clone();
+        support(&mut limited, &a, &b, Room { max_len: 6500, ..room });
+        assert!(limited.duration_ms <= 6500);
+        let mut locked = TransitionPlan { kind: TransitionKind::BeatMatched, ..original };
+        support(&mut locked, &a, &b, room);
+        assert_eq!(locked.duration_ms, 6000);
+    }
+}

@@ -1,11 +1,11 @@
 //! The `track_analysis` and `vocal_curve` tables, and the streaming analyser that feeds them.
 
-use nori_model::TrackAnalysis;
+use nori_model::{BarProfile, Beat, Edge, TrackAnalysis, VocalSpan};
 use nori_player::automix::vocal::VocalCurve;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::analysis::Analyzer;
-use super::ANALYSIS_VERSION;
+use super::{VocalPhrases, ANALYSIS_VERSION};
 
 /// The `track_analysis` columns in [`TrackAnalysis`] field order; `or` gives what a column that does not read as
 /// its type stands for.
@@ -19,7 +19,7 @@ macro_rules! columns {
 
         fn row(r: &rusqlite::Row) -> rusqlite::Result<TrackAnalysis> {
             let mut at = 0..;
-            Ok(TrackAnalysis { $($field: column!(r, at.next().expect("unbounded") $(, $default)?)),* })
+            Ok(TrackAnalysis { $($field: column!(r, at.next().expect("unbounded") $(, $default)?),)* ..TrackAnalysis::default() })
         }
     };
 }
@@ -42,19 +42,132 @@ columns! {
     intro_stability or 0.0, intro_downbeat_phase or 0, beats_per_bar or 0, drop_ms or 0,
     exit_ms or 0, gap_ms or 0, gap_end_ms or 0, drop_runup_tonal_db or 0.0,
     intro_beats_per_bar or 0, outro_beats_per_bar or 0, intro_grid_source or 0, outro_grid_source or 0, last_drop_ms or 0, vocal_start_ms or 0, vocal_end_ms or 0,
-    steady_intro_ms or 0, steady_end_ms or 0, steady_exit_ms or 0,
-    intro_grid_from_ms or 0, intro_grid_to_ms or 0, outro_grid_from_ms or 0, outro_grid_to_ms or 0,
+    steady_intro_ms or 0,
+    intro_grid_from_ms or 0, intro_grid_to_ms or 0, outro_grid_from_ms or 0, outro_grid_to_ms or 0, stop_ms or 0,
 }
 
+/// The bar profile, beat and edge columns, after [`COLUMNS`].
+const BARS: [&str; 5] = ["intro_bars", "outro_bars", "intro_beats", "outro_beats", "edges"];
+
 pub fn put(c: &Connection, a: &TrackAnalysis) -> rusqlite::Result<()> {
-    let marks: Vec<String> = (1..=COLUMNS.len()).map(|i| format!("?{i}")).collect();
-    c.prepare_cached(&format!("INSERT OR REPLACE INTO track_analysis(server, {}) VALUES(sid(), {})", COLUMNS.join(", "), marks.join(",")))?
-        .execute(&values(a)[..])
+    let marks: Vec<String> = (1..=COLUMNS.len() + BARS.len()).map(|i| format!("?{i}")).collect();
+    let bars = [encode_bars(&a.intro_bars, a.analysis_version), encode_bars(&a.outro_bars, a.analysis_version), encode_beats(&a.intro_beats), encode_beats(&a.outro_beats), encode_edges(a)];
+    let mut all: Vec<&dyn rusqlite::ToSql> = values(a).to_vec();
+    all.extend(bars.iter().map(|b| b as &dyn rusqlite::ToSql));
+    c.prepare_cached(&format!("INSERT OR REPLACE INTO track_analysis(server, {}, {}) VALUES(sid(), {})", COLUMNS.join(", "), BARS.join(", "), marks.join(",")))?
+        .execute(&all[..])
         .map(|_| ())
 }
 
 pub fn get(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalysis>> {
-    c.prepare_cached(&format!("SELECT {} FROM track_analysis WHERE server=sid() AND song_id=?1", COLUMNS.join(", ")))?.query_row([song_id], row).optional()
+    c.prepare_cached(&format!("SELECT {}, {} FROM track_analysis WHERE server=sid() AND song_id=?1", COLUMNS.join(", "), BARS.join(", ")))?
+        .query_row([song_id], |r| {
+            let mut a = row(r)?;
+            let blob = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_bars(&b, a.analysis_version)).unwrap_or_default();
+            (a.intro_bars, a.outro_bars) = (blob(0), blob(1));
+            let beats = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_beats(&b)).unwrap_or_default();
+            (a.intro_beats, a.outro_beats) = (beats(2), beats(3));
+            (a.head, a.tail) = r.get::<_, Vec<u8>>(COLUMNS.len() + 4).map(|b| decode_edges(&b)).unwrap_or_default();
+            Ok(a)
+        })
+        .optional()
+}
+
+/// Bytes per stored bar: its start (ms, i32) and its level, lows, pulse, voice, change and repeats 1, 4 and 8 bars on
+/// (f32 each, NaN for none), as measured; before analysis version 27, without the repeats.
+const BAR_BYTES: usize = 36;
+const BAR_BYTES_26: usize = 24;
+const REPEATS_FROM_VERSION: i32 = 27;
+
+/// `bars` as analysis `version` stores them.
+fn encode_bars(bars: &[BarProfile], version: i32) -> Vec<u8> {
+    let size = if version < REPEATS_FROM_VERSION { BAR_BYTES_26 } else { BAR_BYTES };
+    bars.iter()
+        .flat_map(|b| {
+            let mut x = [0u8; BAR_BYTES];
+            x[..4].copy_from_slice(&(b.start_ms.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_le_bytes());
+            let repeat = |r: Option<f32>| r.unwrap_or(f32::NAN);
+            for (i, v) in [b.level_db, b.low_db, b.pulse, b.voice, b.change, repeat(b.repeat1), repeat(b.repeat4), repeat(b.repeat8)].into_iter().enumerate() {
+                x[4 + 4 * i..8 + 4 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            x.into_iter().take(size)
+        })
+        .collect()
+}
+
+/// The bars stored in `b` by analysis `version`.
+fn decode_bars(b: &[u8], version: i32) -> Vec<BarProfile> {
+    let f = |x: &[u8], i: usize| f32::from_le_bytes([x[4 + 4 * i], x[5 + 4 * i], x[6 + 4 * i], x[7 + 4 * i]]);
+    let bar = |x: &[u8]| BarProfile { start_ms: i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as i64, level_db: f(x, 0), low_db: f(x, 1), pulse: f(x, 2), voice: f(x, 3), change: f(x, 4), ..BarProfile::default() };
+    let repeat = |v: f32| (!v.is_nan()).then_some(v);
+    if version < REPEATS_FROM_VERSION {
+        return b.as_chunks::<BAR_BYTES_26>().0.iter().map(|x| bar(x)).collect();
+    }
+    b.as_chunks::<BAR_BYTES>().0.iter().map(|x| BarProfile { repeat1: repeat(f(x, 5)), repeat4: repeat(f(x, 6)), repeat8: repeat(f(x, 7)), ..bar(x) }).collect()
+}
+
+/// Bytes per stored beat: its time (ms, i32) and flags (bit 0 downbeat, bit 1 sure).
+const BEAT_BYTES: usize = 5;
+
+fn encode_beats(beats: &[Beat]) -> Vec<u8> {
+    beats
+        .iter()
+        .flat_map(|b| {
+            let t = (b.at_ms.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_le_bytes();
+            [t[0], t[1], t[2], t[3], b.downbeat as u8 | (b.sure as u8) << 1]
+        })
+        .collect()
+}
+
+fn decode_beats(b: &[u8]) -> Vec<Beat> {
+    b.as_chunks::<BEAT_BYTES>().0.iter().map(|x| Beat { at_ms: i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as i64, downbeat: x[4] & 1 != 0, sure: x[4] & 2 != 0 }).collect()
+}
+
+
+/// Each edge holds its level, eight frequency bands and twelve pitch classes.
+const EDGE_FLOATS: usize = 1 + 8 + 12;
+
+/// Both fingerprints as little-endian f32s, head then tail. Version 34
+/// appends two equally long level curves with their shared sample count.
+/// Version 35 appends the incoming bass percentages at the same times.
+/// Keep the original prefix readable when the curves are missing or damaged.
+fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
+    let (Some(h), Some(t)) = (&a.head, &a.tail) else { return Vec::new() };
+    if [h, t].iter().any(|e| e.bands.len() != 8 || e.chroma.len() != 12) {
+        return Vec::new();
+    }
+    let mut bytes: Vec<u8> = [h, t].into_iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().chain(&e.chroma).copied())).flat_map(f32::to_le_bytes).collect();
+    let n = h.levels.len();
+    if (1..=Edge::LEVELS).contains(&n) && n == t.levels.len() {
+        bytes.extend((n as u16).to_le_bytes());
+        bytes.extend_from_slice(&h.levels);
+        bytes.extend_from_slice(&t.levels);
+        if h.bass_percent.len() == n {
+            bytes.extend_from_slice(&h.bass_percent);
+        }
+    }
+    bytes
+}
+
+fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
+    let Some((fingerprints, curves)) = b.split_at_checked(2 * EDGE_FLOATS * 4) else { return (None, None) };
+    let mut head = &[][..];
+    let mut tail = &[][..];
+    let mut bass = &[][..];
+    if let &[lo, hi, ref data @ ..] = curves {
+        let n = u16::from_le_bytes([lo, hi]) as usize;
+        if (1..=Edge::LEVELS).contains(&n) && (2 * n..=3 * n).contains(&data.len()) {
+            (head, tail) = data[..2 * n].split_at(n);
+            if data.len() == 3 * n {
+                bass = &data[2 * n..];
+            }
+        }
+    }
+    let v: Vec<f32> = fingerprints.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
+    let edge = |e: &[f32], levels: &[u8], bass: &[u8]| Some(Edge {
+        db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec(), levels: levels.to_vec(), bass_percent: bass.to_vec(),
+    });
+    (edge(&v[..EDGE_FLOATS], head, bass), edge(&v[EDGE_FLOATS..], tail, &[]))
 }
 
 /// Stores a fresh classical analysis, keeping the Beat This! grids and "model has looked" marks of the stored row
@@ -91,30 +204,49 @@ pub fn get_voice(c: &Connection, song_id: &str) -> rusqlite::Result<Option<Vocal
     Ok(blob.and_then(|b| VocalCurve::decode(&b)))
 }
 
-/// Keeps where song `song_id`'s synced lyrics are sung, ms of the song (`nori_lyrics::sync::sung_span`); true when
-/// that changed.
-pub fn put_sung(c: &Connection, song_id: &str, (start, end): (i64, i64)) -> rusqlite::Result<bool> {
+/// Store the time pairs and whether their releases are estimates. An empty set restores the measured vocal.
+pub fn put_sung(c: &Connection, song_id: &str, phrases: &VocalPhrases) -> rusqlite::Result<bool> {
+    use std::fmt::Write;
     let key = sung_key(song_id);
-    let value = format!("{start} {end}");
-    if nori_db::kv_get(c, &key)?.as_deref() == Some(value.as_str()) {
+    let old = nori_db::kv_get(c, &key)?;
+    if phrases.spans().is_empty() {
+        if old.is_none() {
+            return Ok(false);
+        }
+        return nori_db::kv_delete(c, &key).map(|_| true);
+    }
+    let mut value = match phrases {
+        VocalPhrases::Timed(_) => String::new(),
+        VocalPhrases::LineStarts(_) => String::from("starts"),
+    };
+    for span in phrases.spans() {
+        if !value.is_empty() {
+            value.push(' ');
+        }
+        let _ = write!(value, "{} {}", span.start_ms, span.end_ms);
+    }
+    if old.as_deref() == Some(value.as_str()) {
         return Ok(false);
     }
     nori_db::kv_put(c, &key, &value).map(|_| true)
 }
 
-/// Song `song_id`'s analysis, with where it is sung taken from its lyrics when they were heard to fit: their lines
-/// say it better than the voice measured under the band.
+/// The original two integers still give the first and last word. Discard an incomplete
+/// set together so a damaged record cannot turn a rest into a safe cue.
+fn phrases(value: &str) -> Option<VocalPhrases> {
+    let estimated = value.strip_prefix("starts ");
+    let mut fields = estimated.unwrap_or(value).split_ascii_whitespace();
+    let mut spans = Vec::new();
+    while let Some(start) = fields.next() {
+        spans.push(VocalSpan { start_ms: start.parse().ok()?, end_ms: fields.next()?.parse().ok()? });
+    }
+    Some(if estimated.is_some() { VocalPhrases::LineStarts(spans) } else { VocalPhrases::Timed(spans) })
+}
+
 pub fn get_with_lyrics(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalysis>> {
     let Some(mut a) = get(c, song_id)? else { return Ok(None) };
-    let sung = nori_db::kv_get(c, &sung_key(song_id))?.and_then(|v| {
-        let (start, end) = v.split_once(' ')?;
-        Some((start.parse::<i64>().ok()?, end.parse::<i64>().ok()?))
-    });
-    if let Some((start, end)) = sung {
-        let (start, end) = (start.max(0), end.min(a.duration_ms));
-        if start < end {
-            (a.vocal_start_ms, a.vocal_end_ms) = (start, end);
-        }
+    if let Some(spans) = nori_db::kv_get(c, &sung_key(song_id))?.and_then(|v| phrases(&v)) {
+        a.apply_vocals(spans);
     }
     Ok(Some(a))
 }
@@ -186,6 +318,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bar_profiles_come_back() {
+        let c = nori_db::open("", "s").unwrap();
+        let bar = |i: i64| BarProfile {
+            start_ms: 1_000 + 2_000 * i,
+            level_db: -3.5 - i as f32,
+            low_db: -40.0,
+            pulse: 0.25 * i as f32,
+            voice: 1.0 - 0.25 * i as f32,
+            change: 0.1 * i as f32,
+            repeat1: (i > 0).then_some(0.3),
+            repeat4: (i % 2 == 0).then_some(0.9 - 0.1 * i as f32),
+            repeat8: (i == 1).then_some(0.5),
+        };
+        let beat = |i: i64| Beat { at_ms: 500 * i - 250, downbeat: i % 4 == 0, sure: i % 3 != 0 };
+        let edge = |db: f32| Edge { db, levels: vec![(-db * 2.0) as u8; 300], bass_percent: vec![], bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
+        let a = TrackAnalysis {
+            song_id: "a".into(),
+            analysis_version: crate::ANALYSIS_VERSION,
+            intro_bars: (0..4).map(bar).collect(),
+            outro_bars: vec![bar(2)],
+            intro_beats: (0..9).map(beat).collect(),
+            outro_beats: vec![beat(7)],
+            head: Some(Edge { bass_percent: vec![84; Edge::LEVELS], ..edge(-20.0) }),
+            tail: Some(edge(-33.5)),
+            ..TrackAnalysis::default()
+        };
+        put(&c, &a).unwrap();
+        let got = get(&c, "a").unwrap().expect("the row");
+        assert_eq!((got.intro_bars.len(), got.outro_bars.len()), (4, 1));
+        assert_eq!((&got.intro_beats, &got.outro_beats), (&a.intro_beats, &a.outro_beats), "beats come back as they went in");
+        assert_eq!((&got.intro_bars, &got.outro_bars), (&a.intro_bars, &a.outro_bars), "bars come back as measured");
+        assert_eq!((&got.head, &got.tail), (&a.head, &a.tail), "edges come back as measured");
+        put(&c, &TrackAnalysis { song_id: "b".into(), head: None, ..a.clone() }).unwrap();
+        assert_eq!(get(&c, "b").unwrap().map(|b| (b.head, b.tail)), Some((None, None)), "half measured is not measured");
+        let bytes = encode_edges(&a);
+        let v34 = bytes.len() - Edge::LEVELS;
+        for prefix in [v34, bytes.len() - 1] {
+            let (h, t) = decode_edges(&bytes[..prefix]);
+            assert_eq!(h, Some(edge(-20.0)), "older rows and partial bass curves keep the level measurements");
+            assert_eq!(t, a.tail);
+        }
+        for prefix in [2 * EDGE_FLOATS * 4, v34 - 1] {
+            let (h, t) = decode_edges(&bytes[..prefix]);
+            for (edge, original) in [(h, &a.head), (t, &a.tail)] {
+                let mut expected = original.clone().unwrap();
+                expected.levels.clear();
+                expected.bass_percent.clear();
+                assert_eq!(edge, Some(expected), "old and truncated rows retain the fingerprint");
+            }
+        }
+        // A row measured before bars kept their repeats: 24 bytes a bar, read as such.
+        put(&c, &TrackAnalysis { analysis_version: REPEATS_FROM_VERSION - 1, ..a.clone() }).unwrap();
+        let stored: Vec<u8> = c.query_row("SELECT intro_bars FROM track_analysis WHERE song_id = 'a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored.len(), 4 * BAR_BYTES_26);
+        let got = get(&c, "a").unwrap().expect("the row");
+        let unrepeated: Vec<BarProfile> = a.intro_bars.iter().map(|b| BarProfile { repeat1: None, repeat4: None, repeat8: None, ..*b }).collect();
+        assert_eq!(got.intro_bars, unrepeated, "old bars come back as they were measured");
+    }
+
+    #[test]
     fn rows_keep_the_stored_format() {
         let c = nori_db::open("", "s").unwrap();
         // A row as stored: each column holds its position, so a field read from another column shows.
@@ -210,12 +402,29 @@ mod tests {
         put(&c, &TrackAnalysis { song_id: "a".into(), duration_ms: 200_000, vocal_start_ms: 5_000, vocal_end_ms: 150_000, ..Default::default() }).unwrap();
         let sung = |id: &str| get_with_lyrics(&c, id).unwrap().map(|a| (a.vocal_start_ms, a.vocal_end_ms));
         assert_eq!(sung("a"), Some((5_000, 150_000)), "the voice measured");
-        assert!(put_sung(&c, "a", (12_000, 190_000)).unwrap());
-        assert!(!put_sung(&c, "a", (12_000, 190_000)).unwrap(), "unchanged");
+        let span = |start_ms, end_ms| VocalSpan { start_ms, end_ms };
+        let vocals = VocalPhrases::Timed(vec![span(12_000, 13_500), span(187_000, 190_000)]);
+        assert!(put_sung(&c, "a", &vocals).unwrap());
+        assert_eq!(get_with_lyrics(&c, "a").unwrap().unwrap().vocals, vocals.spans());
+        assert!(get(&c, "a").unwrap().unwrap().vocals.is_empty());
+        assert!(!put_sung(&c, "a", &vocals).unwrap(), "unchanged");
         assert_eq!(sung("a"), Some((12_000, 190_000)));
-        put_sung(&c, "a", (-300, 230_000)).unwrap();
+        let inferred = VocalPhrases::LineStarts(vec![span(6_000, 9_000), span(140_000, 148_500)]);
+        put_sung(&c, "a", &inferred).unwrap();
+        assert_eq!(sung("a"), Some((5_000, 150_000)));
+        put_sung(&c, "a", &VocalPhrases::Timed(inferred.spans().to_vec())).unwrap();
+        assert_eq!(sung("a"), Some((6_000, 148_500)));
+        assert!(put_sung(&c, "a", &VocalPhrases::Timed(vec![])).unwrap());
+        assert!(!put_sung(&c, "a", &VocalPhrases::Timed(vec![])).unwrap());
+        assert_eq!(sung("a"), Some((5_000, 150_000)));
+        for bad in ["12000 15000 17000", "1 5 3 6", "5 2", "0 1 bad 4"] {
+            nori_db::kv_put(&c, &sung_key("a"), bad).unwrap();
+            assert_eq!(sung("a"), Some((5_000, 150_000)), "{bad}");
+        }
+        nori_db::kv_put(&c, &sung_key("a"), "-300 230000").unwrap();
+        assert!(get_with_lyrics(&c, "a").unwrap().unwrap().vocals.is_empty());
         assert_eq!(sung("a"), Some((0, 200_000)), "within the song");
-        put_sung(&c, "a", (210_000, 230_000)).unwrap();
+        put_sung(&c, "a", &VocalPhrases::Timed(vec![span(210_000, 230_000)])).unwrap();
         assert_eq!(sung("a"), Some((5_000, 150_000)), "words past its end say nothing");
         assert_eq!(sung("b"), None);
     }

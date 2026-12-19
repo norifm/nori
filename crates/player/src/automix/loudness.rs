@@ -3,6 +3,8 @@
 
 /// Block length for every level measurement.
 pub(crate) const BLOCK_MS: i64 = 100;
+/// Keep only the first and last minute of unweighted stereo level.
+const END_BLOCKS: usize = crate::types::Edge::LEVELS * (crate::types::Edge::LEVEL_MS / BLOCK_MS) as usize;
 /// Silence trim threshold, dBFS RMS.
 pub(crate) const SILENCE_DB: f64 = -55.0;
 /// MixRamp threshold relative to integrated loudness, dB.
@@ -81,6 +83,8 @@ pub struct Meter {
     n: usize,
     acc_k: f64,
     acc_raw: f64,
+    acc_side: f64,
+    stereo: Vec<f32>,
     /// Mean square per block, K-weighted.
     pub blocks_k: Vec<f32>,
     /// Mean square per block, unweighted.
@@ -96,15 +100,29 @@ impl Meter {
             n: 0,
             acc_k: 0.0,
             acc_raw: 0.0,
+            acc_side: 0.0,
+            stereo: Vec::with_capacity(2 * END_BLOCKS),
             blocks_k: Vec::with_capacity(expected_blocks),
             blocks_raw: Vec::with_capacity(expected_blocks),
         }
     }
 
     /// Mono samples in [-1, 1]; non-finite samples count as silence.
-    pub fn feed(&mut self, mut x: &[f32]) {
+    pub fn feed(&mut self, x: &[f32]) {
+        self.feed_stereo(x, &[]);
+    }
+
+    pub(super) fn feed_stereo(&mut self, mut x: &[f32], mut side: &[f32]) {
         while !x.is_empty() {
             let (part, rest) = x.split_at((self.block - self.n).min(x.len()));
+            if !side.is_empty() {
+                let (s, tail) = side.split_at(part.len());
+                let energy = sum_of_squares(s);
+                if energy.is_finite() {
+                    self.acc_side += energy;
+                }
+                side = tail;
+            }
             // Non-finite samples make the sum non-finite; only then are they cleaned one by one.
             let raw = sum_of_squares(part);
             if raw.is_finite() {
@@ -137,8 +155,16 @@ impl Meter {
             return;
         }
         self.blocks_k.push((self.acc_k / self.n as f64) as f32);
+        // Mean power of the two channels is mid power plus side power.
+        // Leave the mono measurements used for song cues and LUFS alone.
+        let power = ((self.acc_raw + self.acc_side) / self.n as f64) as f32;
+        if self.stereo.len() < 2 * END_BLOCKS {
+            self.stereo.push(power);
+        } else {
+            self.stereo[END_BLOCKS + self.blocks_raw.len() % END_BLOCKS] = power;
+        }
         self.blocks_raw.push((self.acc_raw / self.n as f64) as f32);
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
     }
 
     /// Closes a partial last block when at least a quarter full (a shorter one would read as a fade).
@@ -146,15 +172,25 @@ impl Meter {
         if self.n * 4 >= self.block {
             self.flush_block();
         }
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
+    }
+
+    /// Unwrap the final minute once, before taking the mono blocks.
+    pub(super) fn stereo_ends(&mut self) -> (&[f32], &[f32]) {
+        if self.blocks_raw.len() > 2 * END_BLOCKS {
+            self.stereo[END_BLOCKS..].rotate_left(self.blocks_raw.len() % END_BLOCKS);
+        }
+        let n = self.stereo.len().min(END_BLOCKS);
+        (&self.stereo[..n], &self.stereo[self.stereo.len() - n..])
     }
 
     /// Ready for the next song, keeping allocations.
     pub fn reset(&mut self) {
         self.k.state = [0.0; 5];
-        (self.acc_k, self.acc_raw, self.n) = (0.0, 0.0, 0);
+        (self.acc_k, self.acc_raw, self.acc_side, self.n) = (0.0, 0.0, 0.0, 0);
         self.blocks_k.clear();
         self.blocks_raw.clear();
+        self.stereo.clear();
     }
 }
 
@@ -233,34 +269,57 @@ pub(crate) fn last_gap(blocks_raw: &[f32], min_ms: i64) -> Option<(i64, i64)> {
     None
 }
 
+/// Where the music stops cold, ms, before `end_ms`: the end of the last block in its last [`STOP_REACH_MS`] that, and
+/// the second up to it, is within [`STOP_LOUD_DB`] of the song's level, after which, past a [`STOP_RING_MS`] ring, the
+/// level stays [`STOP_FALL_DB`] under that second for [`STOP_HOLD_MS`] or to the end of the file. None for a song that
+/// fades out.
+pub(crate) fn cold_stop(blocks_raw: &[f32], end_ms: i64) -> Option<i64> {
+    let level = |v: &[f32]| db(v.iter().map(|x| *x as f64).sum::<f64>() / v.len().max(1) as f64);
+    let blocks = |ms: i64| (ms / BLOCK_MS) as usize;
+    let heard: Vec<f32> = blocks_raw.iter().copied().filter(|v| db(*v as f64) > SILENCE_DB).collect();
+    let loud = level(&heard) - STOP_LOUD_DB;
+    let second = blocks(1_000);
+    let last = blocks_raw[..blocks(end_ms).min(blocks_raw.len())].iter().rposition(|v| db(*v as f64) > SILENCE_DB)?;
+    (second..=last).rev().take(blocks(STOP_REACH_MS)).find(|&j| {
+        let before = level(&blocks_raw[j + 1 - second..=j]);
+        let after = blocks_raw.get(j + 1 + blocks(STOP_RING_MS)..).unwrap_or(&[]);
+        let after = &after[..after.len().min(blocks(STOP_HOLD_MS))];
+        db(blocks_raw[j] as f64) >= loud && before >= loud && after.iter().all(|v| db(*v as f64) <= before - STOP_FALL_DB)
+    })
+    .map(|j| (j as i64 + 1) * BLOCK_MS)
+}
+
+/// How far back from the end of the music a cold stop is looked for, ms.
+const STOP_REACH_MS: i64 = 30_000;
+/// The music before a stop is loud: within this of the song's level, dB.
+const STOP_LOUD_DB: f64 = 10.0;
+/// How far it falls, against the second before, dB,
+const STOP_FALL_DB: f64 = 15.0;
+/// after a ring this long, ms,
+const STOP_RING_MS: i64 = 200;
+/// staying down this long, ms.
+const STOP_HOLD_MS: i64 = 1_000;
+
 /// The most bars a steady run is counted over: more than any loop.
 const STEADY_BARS: i64 = 16;
 
-/// Where the music is steady enough to loop, ms, in bars of `bar` from the bar line `first`: the end of the run of
-/// opening bars, and the starts of the runs before the last bar line of the music and of `exit`, every bar of a run
-/// within `STEADY_DB` of the others (a loop of them jumps by no more each time round).
-pub(crate) fn steady_ends(blocks_raw: &[f32], music: (i64, i64), first: i64, bar: i64, exit: Option<i64>) -> (i64, i64, i64) {
+/// Where the opening is steady enough to loop up to, ms, in bars of `bar` from the bar line `first`: the end of the run
+/// of opening bars each within `STEADY_DB` of the others (a loop of them jumps by no more each time round).
+pub(crate) fn steady_intro(blocks_raw: &[f32], music: (i64, i64), first: i64, bar: i64) -> i64 {
     let level = |from: i64| {
         let (a, b) = ((from / BLOCK_MS).max(0) as usize, (((from + bar) / BLOCK_MS) as usize).min(blocks_raw.len()));
         db(blocks_raw[a..b.max(a)].iter().map(|v| *v as f64).sum::<f64>() / (b - a).max(1) as f64)
     };
-    // How many of the bars starting at `starts` keep together.
-    let run = |starts: &mut dyn Iterator<Item = i64>| {
-        let (mut lo, mut hi, mut n) = (f64::MAX, f64::MIN, 0);
-        for t in starts.take(STEADY_BARS as usize).filter(|&t| t >= music.0 && t + bar <= music.1) {
-            let l = level(t);
-            (lo, hi) = (lo.min(l), hi.max(l));
-            if hi - lo > STEADY_DB {
-                break;
-            }
-            n += 1;
+    let (mut lo, mut hi, mut n) = (f64::MAX, f64::MIN, 0);
+    for t in (0..).map(|m| first + m * bar).take(STEADY_BARS as usize).filter(|&t| t >= music.0 && t + bar <= music.1) {
+        let l = level(t);
+        (lo, hi) = (lo.min(l), hi.max(l));
+        if hi - lo > STEADY_DB {
+            break;
         }
-        n
-    };
-    let line_before = |t: i64| first + (t - first).div_euclid(bar) * bar;
-    let back_from = |end: i64| end - run(&mut (1..).map(|m| end - m * bar)) * bar;
-    let intro = first + run(&mut (0..).map(|m| first + m * bar)) * bar;
-    (intro, back_from(line_before(music.1)), exit.map_or(0, |e| back_from(line_before(e))))
+        n += 1;
+    }
+    first + n * bar
 }
 
 /// MixRamp points, ms: centres of the first and last 400 ms windows at or above `lufs + MIXRAMP_DB`.
@@ -281,6 +340,21 @@ pub fn mixramp(blocks_k: &[f32], lufs: f64) -> Option<(i64, i64)> {
 mod tests {
     use super::*;
     use ebur128::{EbuR128, Mode};
+
+    #[test]
+    fn the_last_minute_wraps_in_playback_order() {
+        let mut m = Meter::new(1000.0, 0);
+        for i in 0..(2 * END_BLOCKS + 17) {
+            m.feed(&[i as f32 / 2000.0; 100]);
+        }
+        m.finish();
+        let (head, tail) = m.stereo_ends();
+        assert_eq!((head.len(), tail.len()), (END_BLOCKS, END_BLOCKS));
+        for (i, &v) in head.iter().chain(tail).enumerate() {
+            let step = if i < END_BLOCKS { i } else { i + 17 };
+            assert!((v.sqrt() - step as f32 / 2000.0).abs() < 1e-6);
+        }
+    }
 
     fn meter(x: &[f32], rate: f64) -> Meter {
         let mut m = Meter::new(rate, 0);
@@ -350,23 +424,36 @@ mod tests {
         levels.iter().flat_map(|&(secs, db)| std::iter::repeat_n(10f64.powf(db / 10.0) as f32, (secs * 10.0).round() as usize)).collect()
     }
 
+    /// A cold stop is the last moment of loud music before it falls silent, a short ring aside, or the file ends; a
+    /// fade-out, an ending already quiet before it stops, a pause the music comes back from and a stop past the end
+    /// given are none.
     #[test]
-    fn steady_ends_stop_where_the_level_moves() {
-        // Silence, 8 s of intro, a jump of 8 dB, the body, a 12 s fade to silence (40 dB, a step a second); 2 s bars
-        // from 1 s.
-        let fade: Vec<(f64, f64)> = (0..12).map(|i| (1.0, -20.0 - 40.0 * (i as f64 + 0.5) / 12.0)).collect();
-        let song = [vec![(1.0, -90.0), (8.0, -28.0), (100.0, -20.0)], fade, vec![(2.0, -90.0)]].concat();
-        let b = blocks(&song);
-        let music = silence_trim(&b);
-        let (intro, end, exit) = steady_ends(&b, music, 1_000, 2_000, Some(109_000));
-        assert_eq!(intro, 9_000, "the opening's bars keep together until the jump at 9 s");
-        assert_eq!(end, 117_000, "only the last bar of a fade: {music:?}");
-        assert_eq!(exit, 109_000 - STEADY_BARS * 2_000, "the body before the fade, as many bars as are counted");
+    fn a_cold_stop_is_where_loud_music_falls_silent() {
+        let fade: Vec<(f64, f64)> = (0..40).map(|i| (0.1, -8.0 - i as f64)).collect();
+        let cases = [
+            (vec![(30.0, -8.0), (3.0, -90.0)], 33_000, Some(30_000)),
+            (vec![(30.0, -8.0), (0.2, -25.0), (1.0, -45.0), (2.0, -90.0)], 33_200, Some(30_000)),
+            (vec![(30.0, -8.0)], 30_000, Some(30_000)),
+            ([vec![(30.0, -8.0)], fade.clone(), vec![(2.0, -90.0)]].concat(), 36_000, None),
+            (vec![(30.0, -8.0), (5.0, -22.0), (2.0, -90.0)], 35_000, None),
+            ([vec![(30.0, -8.0), (0.5, -90.0), (10.0, -8.0)], fade.clone(), vec![(2.0, -90.0)]].concat(), 46_500, None),
+            (vec![(30.0, -8.0), (3.0, -90.0)], 20_000, None),
+        ];
+        for (i, (song, end, want)) in cases.iter().enumerate() {
+            assert_eq!(cold_stop(&blocks(song), *end), *want, "case {i}");
+        }
+    }
+
+    #[test]
+    fn a_steady_opening_ends_where_the_level_moves() {
+        // Silence, 8 s of intro, a jump of 8 dB, the body; 2 s bars from 1 s.
+        let b = blocks(&[(1.0, -90.0), (8.0, -28.0), (100.0, -20.0), (2.0, -90.0)]);
+        assert_eq!(steady_intro(&b, silence_trim(&b), 1_000, 2_000), 9_000, "the opening's bars keep together until the jump at 9 s");
         // A bar that swings within itself, the same each time, is steady.
         let swing: Vec<(f64, f64)> = (0..30).flat_map(|_| [(1.2, -12.0), (0.8, -20.0)]).collect();
         let b = blocks(&[vec![(1.0, -90.0)], swing, vec![(2.0, -90.0)]].concat());
         let (s0, s1) = silence_trim(&b);
-        assert_eq!(steady_ends(&b, (s0, s1), s0, 2_000, None), (s0 + STEADY_BARS * 2_000, s1 - STEADY_BARS * 2_000, 0));
+        assert_eq!(steady_intro(&b, (s0, s1), s0, 2_000), s0 + STEADY_BARS * 2_000);
     }
 
     #[test]

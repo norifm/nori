@@ -1,6 +1,6 @@
 //! Analysis store calls on the core's database. AutoMix itself is nori-automix's.
 
-use nori_automix::beats::{EndGrid, MixEnd};
+use nori_automix::beats::{EndRead, MixEnd};
 use nori_automix::analysis::Analyzer;
 use nori_automix::store::{get, get_voice, measure, missing, neural_missing, put, put_finished, AnalysisStream};
 
@@ -173,19 +173,11 @@ impl Core {
         Ok(found)
     }
 
-    /// Keeps where `lyrics` of song `song_id`, as shown, are sung, for AutoMix to mix around; only when their timing
-    /// was heard to fit the voice. Server lyrics are shown unchecked, so they are checked here.
+    /// Give the planner the lead phrases at the timing the listener sees.
     pub(crate) fn analysis_sung(&self, song_id: &ItemKey, lyrics: &crate::Lyrics) {
-        let timing = match lyrics.timing {
-            nori_model::LyricsTiming::NotChecked if lyrics.synced => match self.analysis_voice(song_id).ok().flatten() {
-                Some(voice) => nori_lyrics::sync::timing_against(lyrics, &voice),
-                None => return,
-            },
-            timing => timing,
-        };
-        let Some(span) = nori_lyrics::sync::sung_span(lyrics, timing) else { return };
+        let spans = nori_lyrics::sync::sung_phrases(lyrics, lyrics.timing);
         let Some(db) = self.rows(&song_id.source) else { return };
-        let kept = nori_automix::store::put_sung(&db.lock(), &song_id.id, span);
+        let kept = nori_automix::store::put_sung(&db.lock(), &song_id.id, &spans);
         match kept {
             Ok(true) => self.session.planner.analyses_changed(),
             Ok(false) => {}
@@ -215,13 +207,13 @@ impl Core {
         self.in_rows(song_ids, neural_missing)
     }
 
-    /// Stores the beat model's `grid` for `end` (adopted if confident) and marks the end checked, which a
+    /// Stores the beat model's beats and grid for `end` (adopted if confident) and marks the end checked, which a
     /// plan waits for either way. Returns whether it was adopted; false without an analysis.
-    pub fn analysis_neural_store(&self, song_id: &ItemKey, end: MixEnd, grid: Option<EndGrid>) -> Result<bool> {
+    pub fn analysis_neural_store(&self, song_id: &ItemKey, end: MixEnd, read: &EndRead) -> Result<bool> {
         let Some(db) = self.rows(&song_id.source) else { return Ok(false) };
         let c = db.lock();
         let Some(mut row) = get(&c, &song_id.id)? else { return Ok(false) };
-        let adopted = nori_automix::beats::merge(&mut row, end, grid);
+        let adopted = nori_automix::beats::merge(&mut row, end, read);
         put(&c, &row)?;
         drop(c);
         self.session.planner.analyses_changed();

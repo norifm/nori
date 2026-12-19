@@ -25,6 +25,13 @@ const NOTES_KEPT: usize = 4;
 /// Reads the user's transition settings; None before they are open.
 pub type ReadSettings = Box<dyn Fn() -> Option<TransitionPrefs> + Send + Sync>;
 
+struct Made {
+    /// A transition handed over by another device has no local queue entries yet.
+    pair: Option<(u64, u64)>,
+    note: TransitionNote,
+    plan: Option<Plan>,
+}
+
 /// The planner's memory between questions.
 struct State {
     /// The settings last read.
@@ -40,7 +47,7 @@ struct State {
     none: Option<(u64, u64, Option<Skip>)>,
     /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
     /// learn the plan out of the song heard once the host's decoder has planned the next one.
-    made: Vec<(TransitionNote, Option<Plan>)>,
+    made: Vec<Made>,
     /// The transition another device was in the middle of when it handed its queue here, out of that
     /// song (its id): played on as it was planned there rather than planned again.
     handed: Option<(ItemKey, Plan)>,
@@ -62,12 +69,17 @@ impl State {
         self.window.iter().find(|s| s.id == *song_id).map_or(0, |s| s.duration_ms)
     }
 
-    fn keep(&mut self, n: TransitionNote, plan: Option<Plan>) {
-        self.made.retain(|(k, _)| k.outgoing_id != n.outgoing_id);
+    fn previous(&self, out: usize) -> Option<TransitionKind> {
+        let pair = (*self.seqs.get(out.checked_sub(1)?)?, *self.seqs.get(out)?);
+        self.made.iter().rev().find(|m| m.pair == Some(pair)).map(|m| m.note.kind)
+    }
+
+    fn keep(&mut self, pair: Option<(u64, u64)>, note: TransitionNote, plan: Option<Plan>) {
+        self.made.retain(|m| m.pair.map(|p| p.0) != pair.map(|p| p.0));
         if self.made.len() >= NOTES_KEPT {
             self.made.remove(0);
         }
-        self.made.push((n, plan));
+        self.made.push(Made { pair, note, plan });
     }
 }
 
@@ -194,7 +206,7 @@ impl Planner {
             self.measured_lengths();
             p = self.state.lock();
         }
-        let chosen = match pick(&prefs, p.transitions_off, &p.window, &p.seqs, seq, p.shuffling) {
+        let mut chosen = match pick(&prefs, p.transitions_off, &p.window, &p.seqs, seq, p.shuffling) {
             Ok(chosen) => chosen,
             Err(skip) => {
                 if !p.none.is_some_and(|(s, _, k)| k == Some(skip) && s == seq) {
@@ -205,15 +217,14 @@ impl Planner {
             }
         };
         let (o, n) = (p.window[chosen.out].clone(), p.window[chosen.next].clone());
+        let pair = Some((seq, p.seqs[chosen.next]));
+        chosen.settings.previous = p.previous(chosen.out);
         drop(p);
         let mixing = self.mixing.lock().clone();
-        let mut chosen = chosen;
-        // nori mixes a pair unless they follow on an album in order.
-        if let Some(mixes) = mixing.as_ref().and_then(|m| m.mixes(&o.id, &n.id, !chosen.settings.same_album_in_order)) {
-            chosen.settings.same_album_in_order = !mixes;
-        }
         // Database reads happen without the planner locked.
         let (a, b) = if prefs.auto_mix { (self.analysis(&o.id), self.analysis(&n.id)) } else { (None, None) };
+        let gapless = chosen.gapless(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms);
+        chosen.settings.gapless = mixing.as_ref().and_then(|m| m.mixes(&o.id, &n.id, !gapless)).map_or(gapless, |mixes| !mixes);
         let mut t = nori_player::automix::plan::plan(a.as_ref(), b.as_ref(), o.duration_ms, n.duration_ms, &chosen.settings);
         let theirs = mixing.as_ref().and_then(|m| m.plan(&o.id, &n.id, a.as_ref(), b.as_ref(), &t));
         if let Some(p) = theirs {
@@ -227,8 +238,8 @@ impl Planner {
         let planned_before = {
             let mut p = self.state.lock();
             p.none = plan.is_none().then_some((seq, generation, None));
-            let before = p.made.iter().any(|(made, _)| *made == note);
-            p.keep(note, plan.clone());
+            let before = p.made.iter().any(|m| m.pair == pair && m.note == note);
+            p.keep(pair, note, plan.clone());
             before
         };
         if let Some(told) = &*self.planned.lock() {
@@ -287,13 +298,13 @@ impl Planner {
     pub fn handed(&self, outgoing_id: &ItemKey, incoming_id: &ItemKey, t: &TransitionPlan) {
         let plan = engine_plan(t, incoming_id);
         let mut p = self.state.lock();
-        p.keep(TransitionNote::of(outgoing_id, incoming_id, t, plan.is_some()), plan.clone());
+        p.keep(None, TransitionNote::of(outgoing_id, incoming_id, t, plan.is_some()), plan.clone());
         p.handed = plan.map(|plan| (outgoing_id.clone(), plan));
     }
 
     /// The plan last made out of `outgoing_id`: None while none was, Some(None) when gapless.
     pub fn made(&self, outgoing_id: &ItemKey) -> Option<Option<Plan>> {
-        self.state.lock().made.iter().rev().find(|(n, _)| n.outgoing_id == *outgoing_id).map(|(_, p)| p.clone())
+        self.state.lock().made.iter().rev().find(|m| m.note.outgoing_id == *outgoing_id).map(|m| m.plan.clone())
     }
 
     /// Tells `told` after each plan made, from the thread that asked for it; None stops.
@@ -303,12 +314,12 @@ impl Planner {
 
     /// The last plan out of `outgoing_id`.
     pub fn transition_note(&self, outgoing_id: &ItemKey) -> Option<TransitionNote> {
-        self.state.lock().made.iter().rev().find(|(n, _)| n.outgoing_id == *outgoing_id).map(|(n, _)| n.clone())
+        self.state.lock().made.iter().rev().find(|m| m.note.outgoing_id == *outgoing_id).map(|m| m.note.clone())
     }
 
     /// The last plan into `incoming_id`.
     pub fn transition_into(&self, incoming_id: &ItemKey) -> Option<TransitionNote> {
-        self.state.lock().made.iter().rev().find(|(n, _)| n.incoming_id == *incoming_id).map(|(n, _)| n.clone())
+        self.state.lock().made.iter().rev().find(|m| m.note.incoming_id == *incoming_id).map(|m| m.note.clone())
     }
 
     /// Whether `song_id` should be measured as it plays, and its length in ms (0 unknown) to size the measurement.
@@ -676,16 +687,28 @@ mod tests {
     }
 
     #[test]
+    fn previous_move_follows_the_queue_entries() {
+        let mut p = State::new();
+        p.seqs = vec![1, 2, 3, 4];
+        p.keep(Some((1, 2)), n("a", "b"), None);
+        p.keep(Some((3, 4)), TransitionNote { kind: TransitionKind::EchoOut, ..n("a", "b") }, None);
+        assert_eq!(p.previous(1), Some(TransitionKind::BeatMatched));
+        assert_eq!(p.previous(3), Some(TransitionKind::EchoOut));
+        p.seqs.swap(0, 2);
+        assert_eq!(p.previous(1), None, "a different entry now leads into b");
+    }
+
+    #[test]
     fn notes() {
         let mut p = State::new();
-        p.keep(n("a", "b"), None);
-        p.keep(TransitionNote { kind: TransitionKind::EchoOut, ..n("a", "b") }, None);
-        assert_eq!(p.made.iter().map(|(n, _)| n.kind).collect::<Vec<_>>(), [TransitionKind::EchoOut], "a replan replaces the note");
+        p.keep(Some((1, 2)), n("a", "b"), None);
+        p.keep(Some((1, 2)), TransitionNote { kind: TransitionKind::EchoOut, ..n("a", "b") }, None);
+        assert_eq!(p.made.iter().map(|m| m.note.kind).collect::<Vec<_>>(), [TransitionKind::EchoOut], "a replan replaces the note");
         for i in 0..8 {
-            p.keep(n(&format!("x{i}"), "y"), None);
+            p.keep(Some((i + 2, i + 3)), n(&format!("x{i}"), "y"), None);
         }
         assert_eq!(p.made.len(), NOTES_KEPT);
-        assert_eq!(p.made.last().unwrap().0.outgoing_id.id, "x7");
+        assert_eq!(p.made.last().unwrap().note.outgoing_id.id, "x7");
 
         // Kind names log as screaming snake.
         assert_eq!(screaming_snake("BeatMatched"), "BEAT_MATCHED");

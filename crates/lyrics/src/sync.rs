@@ -7,8 +7,8 @@
 //! Lines the voice's movement places nowhere (a rapped voice the curve loses to a melodic beat) may still be
 //! moved by the voice band's loudness ([`LOUD_SCORE`]).
 
-use nori_model::Lyrics;
-use nori_player::automix::vocal::VocalCurve;
+use nori_model::{LyricLine, Lyrics, VocalSpan};
+use nori_player::automix::{vocal::VocalCurve, VocalPhrases};
 
 /// How far the lines are slid each way for the best fit.
 pub(crate) const REACH_MS: i64 = 3_000;
@@ -32,9 +32,8 @@ const PART_SURE: f64 = 0.3;
 const PART_GAIN: f64 = 0.1;
 /// A move is not sure when a smaller one fits this share as well.
 const NEAR_TIE: f64 = 0.75;
-/// Word-timed lyrics are moved only when it raises their words' contrast (activity 0 to 1 inside them less
-/// around them) by this much: the rise at the line starts alone follows a band that comes in a beat before
-/// the voice. Line-timed spans are guessed, too loosely to say: those are moved only when it raises the score.
+/// Gain in activity inside the words over the rests. Smaller gains need independent
+/// support from both halves. A beat before the singer can fool the onset cue alone.
 const SPAN_GAIN: f64 = 0.02;
 /// Any move must lift the fit by this many times its spread at shifts over [`NOISE_APART_S`] from the best:
 /// less is within the noise of a busy band. Both tuned on 22 songs of real audio (testdata/sync).
@@ -137,18 +136,56 @@ pub(crate) fn timing(check: Option<SyncCheck>) -> nori_model::LyricsTiming {
     }
 }
 
-/// Where `l`'s words are sung in the song's own time, ms: the first sung line's start to the last one's end, less
-/// the offset `timing` shows them with. None unless they are synced and `timing` was heard against the voice to fit
-/// (or set by the listener); a line of no letters or digits (a "♪") sings nothing.
-pub fn sung_span(l: &Lyrics, timing: nori_model::LyricsTiming) -> Option<(i64, i64)> {
+/// Timed lead lines, in playback order. A backing part can outlast the lead on screen.
+fn lead_lines(l: &Lyrics) -> Vec<&LyricLine> {
+    let mut lines: Vec<_> = l.lines.iter().filter(|x| {
+        x.start_ms >= 0 && !x.background && x.text.chars().any(char::is_alphanumeric) && !crate::credits::is_credit(&x.text, "", "")
+    }).collect();
+    lines.sort_by_key(|x| x.start_ms);
+    lines
+}
+
+fn words(line: &LyricLine, timed: bool) -> impl Iterator<Item = VocalSpan> + '_ {
+    line.words.iter().filter(move |w| timed && w.start_ms >= 0 && w.end_ms > w.start_ms)
+        .map(|w| VocalSpan { start_ms: w.start_ms, end_ms: w.end_ms })
+}
+
+fn estimated_length_ms(line: &LyricLine) -> i64 {
+    let chars = line.text.chars().filter(|c| c.is_alphanumeric()).count() as f64;
+    ((chars * SECS_PER_CHAR).clamp(SPAN_MIN_S, SPAN_MAX_S) * 1000.0).round() as i64
+}
+
+/// Lead phrases in song time. Only timing checked against the voice or set by the listener
+/// can override the audio. Keep rests long enough for a handoff, even within a line.
+pub fn sung_phrases(l: &Lyrics, timing: nori_model::LyricsTiming) -> VocalPhrases {
     use nori_model::LyricsTiming::{Automatic, Yours};
+    let mut spans = Vec::new();
     if !l.synced || !matches!(timing, Automatic { .. } | Yours { .. }) {
-        return None;
+        return VocalPhrases::Timed(spans);
     }
-    let sung = |x: &&nori_model::LyricLine| x.start_ms >= 0 && x.text.chars().any(char::is_alphanumeric);
-    let (first, last) = (l.lines.iter().find(sung)?, l.lines.iter().rev().find(sung)?);
+    let lines = lead_lines(l);
+    let starts_only = !l.word_timed && lines.len() > 1
+        && lines.windows(2).all(|p| p[0].end_ms == p[1].start_ms)
+        && lines.last().is_some_and(|x| x.end_ms.saturating_sub(x.start_ms) == crate::formats::LAST_LINE_MS);
+    for (i, &line) in lines.iter().enumerate() {
+        let before = spans.len();
+        spans.extend(words(line, l.word_timed));
+        if spans.len() == before && line.end_ms > line.start_ms {
+            let end_ms = if starts_only && i + 1 < lines.len() {
+                line.end_ms.min(line.start_ms.saturating_add(estimated_length_ms(line)))
+            } else {
+                line.end_ms
+            };
+            spans.push(VocalSpan { start_ms: line.start_ms, end_ms });
+        }
+    }
     let off = timing.offset_ms();
-    Some((first.start_ms - off, last.end_ms.max(last.start_ms) - off))
+    for span in &mut spans {
+        span.start_ms = span.start_ms.saturating_sub(off);
+        span.end_ms = span.end_ms.saturating_sub(off);
+    }
+    VocalSpan::merge(&mut spans);
+    if starts_only && matches!(timing, Automatic { .. }) { VocalPhrases::LineStarts(spans) } else { VocalPhrases::Timed(spans) }
 }
 
 /// The timing `lyrics` are shown with against the song's `voice`.
@@ -161,8 +198,7 @@ pub fn timing_against(lyrics: &Lyrics, voice: &VocalCurve) -> nori_model::Lyrics
 struct Span {
     start: f64,
     end: f64,
-    /// Whether the line before ran straight into this one.
-    run_on: bool,
+    release: bool,
 }
 
 /// The curve made ready: smoothed, scaled to 0..1 between its quiet and its sung level, with running sums.
@@ -248,52 +284,57 @@ impl Voice {
     }
 }
 
-/// The lyrics' sung stretches, in curve frames, in order: each word of word-timed lyrics, else each line from
-/// its start to its end (or the next line), no longer than its words take to sing.
-fn spans(l: &Lyrics, v: &Voice) -> Vec<Span> {
-    let lines: Vec<&nori_model::LyricLine> = l.lines.iter().filter(|x| x.start_ms >= 0 && !x.text.trim().is_empty() && !x.background).collect();
-    let mut out: Vec<Span> = Vec::new();
-    let mut last_end = f64::NEG_INFINITY;
-    for (i, line) in lines.iter().enumerate() {
-        let start = line.start_ms as f64;
-        let next = lines.get(i + 1).map(|n| n.start_ms as f64).filter(|n| *n > start);
-        let chars = line.text.chars().filter(|c| c.is_alphanumeric()).count() as f64;
-        let singing = (chars * SECS_PER_CHAR).clamp(SPAN_MIN_S, SPAN_MAX_S) * 1000.0;
-        let words: Vec<(f64, f64)> = if l.word_timed { line.words.iter().filter(|w| w.end_ms > w.start_ms).map(|w| (w.start_ms as f64, w.end_ms as f64)).collect() } else { Vec::new() };
-        let end = if let Some(w) = words.last() {
-            w.1
-        } else {
-            let given = (line.end_ms as f64 > start).then_some(line.end_ms as f64);
-            let bound = [given, next].into_iter().flatten().fold(f64::INFINITY, f64::min);
-            bound.min(start + singing)
-        };
-        let run_on = start - last_end <= RUN_ON_S * 1000.0;
-        if words.is_empty() {
-            out.push(Span { start: v.frame(start), end: v.frame(end.max(start + 200.0)), run_on });
-        } else {
-            for (k, (a, b)) in words.iter().enumerate() {
-                out.push(Span { start: v.frame(*a), end: v.frame(b.min(a + WORD_MAX_MS)), run_on: k > 0 || run_on });
-            }
-        }
-        last_end = end;
-    }
-    out
+/// Lines in LRC usually stay on screen until the next starts. Independent release
+/// times give a second anchor for alignment when they leave repeated audible rests.
+fn timed_rests(lines: &[&LyricLine]) -> bool {
+    let rests = lines.windows(2).filter(|p| p[0].end_ms > p[0].start_ms && p[1].start_ms.saturating_sub(p[0].end_ms) >= 250).count();
+    rests >= MIN_LINES && rests * 3 >= lines.len()
 }
 
-/// The line starts, in curve frames, each with whether the line before ran into it.
-fn starts(l: &Lyrics, spans: &[Span], v: &Voice) -> Vec<(f64, bool)> {
-    if !l.word_timed {
-        return spans.iter().map(|s| (s.start, s.run_on)).collect();
-    }
-    // Word-timed: the first word of each line.
+/// Activity intervals and the onsets of lines. Count overlapping parts only once in the
+/// contrast, and retain every line start for the independent drift and onset checks.
+fn spans(lines: &[&LyricLine], word_timed: bool, timed_ends: bool, v: &Voice) -> (Vec<Span>, Vec<(f64, bool)>) {
     let mut out = Vec::new();
+    let mut starts = Vec::with_capacity(lines.len());
     let mut last_end = f64::NEG_INFINITY;
-    for line in l.lines.iter().filter(|x| x.start_ms >= 0 && !x.text.trim().is_empty() && !x.background) {
-        let start = line.words.first().map_or(line.start_ms, |w| w.start_ms) as f64;
-        out.push((v.frame(start), start - last_end <= RUN_ON_S * 1000.0));
-        last_end = line.words.last().map_or(line.end_ms, |w| w.end_ms) as f64;
+    for (i, line) in lines.iter().enumerate() {
+        let before = out.len();
+        let mut word_end = None;
+        for word in words(line, word_timed) {
+            word_end = Some(v.frame(word.end_ms as f64));
+            let start = word.start_ms as f64;
+            out.push(Span { start: v.frame(start), end: v.frame((word.end_ms as f64).min(start + WORD_MAX_MS)), release: false });
+        }
+        if before == out.len() {
+            let start = line.start_ms as f64;
+            let given = (line.end_ms > line.start_ms).then_some(line.end_ms as f64);
+            let next = lines.get(i + 1).map(|n| n.start_ms as f64).filter(|n| *n > start);
+            let guess = start + estimated_length_ms(line) as f64;
+            let end = if timed_ends { given.unwrap_or(guess) } else { [given, next].into_iter().flatten().fold(guess, f64::min) };
+            out.push(Span { start: v.frame(start), end: v.frame(end.max(start + 200.0)), release: timed_ends && given.is_some() && next.is_none_or(|t| t - end >= RISE_S * 1000.0) });
+        }
+        let start = out[before..].iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
+        // Some providers pad a final word into the next line. Keep that next attack.
+        // Sub-frame overlaps are rounding, long ones can be two simultaneous parts.
+        let overlap = last_end - start;
+        let padded = word_timed && (1.0..=RUN_ON_S * v.fps).contains(&overlap);
+        starts.push((start, !padded && start - last_end <= RUN_ON_S * v.fps));
+        last_end = word_end.unwrap_or(out[before].end);
     }
-    out
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.dedup_by(|next, prev| {
+        if next.start < prev.end {
+            if next.end > prev.end {
+                prev.end = next.end;
+                prev.release = next.release;
+            }
+            true
+        } else {
+            false
+        }
+    });
+    (out, starts)
 }
 
 /// How much the voice rises at frame `f`: the activity over the [`RISE_S`] after it less the one before.
@@ -319,7 +360,11 @@ fn cues(v: &Voice, spans: &[Span], starts: &[(f64, bool)], shift: f64) -> (f64, 
     let margin = 2.0 * v.fps;
     let (all, all_n) = v.total(first.start + shift - margin, last.end + shift + margin);
     let (mut inside, mut inside_n) = (0.0, 0.0);
+    let mut falls = 0.0;
     for s in spans {
+        if s.release {
+            falls -= rise(v, s.end + shift);
+        }
         let (a, n) = v.total(s.start + shift, s.end + shift);
         inside += a;
         inside_n += n;
@@ -329,7 +374,8 @@ fn cues(v: &Voice, spans: &[Span], starts: &[(f64, bool)], shift: f64) -> (f64, 
         return (0.0, 0.0);
     }
     let contrast = inside / inside_n - (all - inside) / out_n;
-    let onsets = starts.iter().filter(|(_, run_on)| !run_on).map(|(f, _)| rise(v, f + shift)).sum::<f64>() / starts.len().max(1) as f64;
+    let rises = starts.iter().filter(|(_, run_on)| !run_on).map(|(f, _)| rise(v, f + shift)).sum::<f64>();
+    let onsets = (rises + falls) / starts.len().max(1) as f64;
     (contrast, onsets)
 }
 
@@ -473,21 +519,20 @@ fn score_at(v: &Voice, spans: &[Span], starts: &[(f64, bool)], shift: f64) -> f6
     // Sung stretches laid over instrumental ones.
     let n = v.len() as f64;
     let (mut quiet, mut total) = (0.0, 0.0);
-    let mut covered = vec![false; v.len()];
+    let mut near = vec![false; v.len()];
+    let pad = v.fps as usize;
     for s in spans {
         let (a, b) = ((s.start + shift).max(0.0).min(n) as usize, (s.end + shift).max(0.0).min(n) as usize);
         if b > a {
             total += (b - a) as f64;
             quiet += v.slow[a..b].iter().filter(|x| **x < QUIET).count() as f64;
-            covered[a..b].fill(true);
+            near[a.saturating_sub(pad)..(b + pad).min(v.len())].fill(true);
         }
     }
     let instrumental = if total > 0.0 { quiet / total } else { 1.0 };
     // Singing with no line, over the lyrics' own stretch of the song, in runs long enough to matter.
     let (first, last) = (spans.first().map_or(0.0, |s| s.start + shift), spans.last().map_or(0.0, |s| s.end + shift));
     let (a, b) = (first.max(0.0).min(n) as usize, last.max(0.0).min(n) as usize);
-    let pad = v.fps as usize;
-    let near: Vec<bool> = (0..v.len()).map(|k| covered[k.saturating_sub(pad)..(k + pad + 1).min(v.len())].iter().any(|c| *c)).collect();
     let (mut sung, mut bare, mut run) = (0.0, 0.0, 0usize);
     let long = (UNCOVERED_S * v.fps) as usize;
     for (slow, near) in v.slow[a..b.max(a)].iter().zip(&near[a..b.max(a)]) {
@@ -522,27 +567,38 @@ fn drift(v: &Voice, spans: &[Span], starts: &[(f64, bool)], whole: f64) -> Optio
     if n < 2 * MIN_LINES {
         return None;
     }
-    let reach = (PART_REACH_MS as f64 / 1000.0 * v.fps).round() as i64;
+    let reach = (PART_REACH_MS as f64 / 1000.0 * v.fps).round().max(whole.abs().ceil()) as i64;
     // Every line a cut for up to 40 lines, then 40 cuts spread over them.
     let step = ((n - 2 * MIN_LINES) / 40).max(1);
-    let part = |cut: f64, first: bool| -> Part {
-        let keep = |f: f64| (f < cut) == first;
-        let sp: Vec<Span> = spans.iter().copied().filter(|s| keep(s.start)).collect();
-        let st: Vec<(f64, bool)> = starts.iter().copied().filter(|s| keep(s.0)).collect();
-        let (shift, best, sure) = peak(v, &slide(v, &sp, &st, reach), reach as usize);
+    let part = |sp: &[Span], st: &[(f64, bool)]| -> Part {
+        let (shift, best, sure) = peak(v, &slide(v, sp, st, reach), reach as usize);
         let k = st.len() as f64;
-        (shift, sure, best * k, fit(v, &sp, &st, whole) * k)
+        (shift, sure, best * k, fit(v, sp, st, whole) * k)
     };
     let mut best: Option<(f64, Part, Part)> = None;
     for c in (MIN_LINES..=n - MIN_LINES).step_by(step) {
-        let cut = starts[c].0 - 1e-6;
-        let (a, b) = (part(cut, true), part(cut, false));
+        let split = spans.partition_point(|s| s.start < starts[c].0);
+        let (a, b) = (part(&spans[..split], &starts[..c]), part(&spans[split..], &starts[c..]));
         if best.is_none_or(|x| a.2 + b.2 > x.0) {
             best = Some((a.2 + b.2, a, b));
         }
     }
     let (apart, a, b) = best?;
     Some(Drift { ms: -((b.0 - a.0) / v.fps * 1000.0).round() as i64, sure: a.1.min(b.1), gain: (apart - a.3 - b.3) / n as f64 })
+}
+
+/// A long shift can also be supported by two independent, unambiguous peaks.
+fn halves_agree(v: &Voice, spans: &[Span], starts: &[(f64, bool)], shift: f64) -> bool {
+    if starts.len() < 2 * MIN_LINES {
+        return false;
+    }
+    let mid = starts.len() / 2;
+    let split = spans.partition_point(|s| s.start < starts[mid].0);
+    let reach = (WIDE_REACH_MS as f64 / 1000.0 * v.fps).round() as i64;
+    [(&spans[..split], &starts[..mid]), (&spans[split..], &starts[mid..])].into_iter().all(|(sp, st)| {
+        let (part, _, sure) = peak(v, &slide(v, sp, st, reach), reach as usize);
+        sure >= OFFSET_SURE && (part - shift).abs() <= MISS_CAP_S * v.fps
+    })
 }
 
 /// The best cut's parts: the second's offset less the first's, the less sure part's confidence, and how
@@ -560,50 +616,82 @@ pub fn check(l: &Lyrics, curve: &VocalCurve) -> Option<SyncCheck> {
     if !l.synced {
         return None;
     }
-    let against = |row: &[u8]| Voice::new(curve, row).map_or(UNSURE, |v| check_voice(l, &v));
-    let moved = against(&curve.level);
+    let lines = lead_lines(l);
+    if lines.len() < MIN_LINES {
+        return Some(UNSURE);
+    }
+    let timed_ends = !l.word_timed && timed_rests(&lines);
+    let against = |row: &[u8]| Voice::new(curve, row).map_or((UNSURE, 0.0), |v| check_voice(&lines, l.word_timed, timed_ends, &v));
+    let (moved, given) = against(&curve.level);
+    // A repeating riff can move more than the singer. Check a proposed shift
+    // against the center band's loudness before moving the words.
+    if moved.kind == SyncKind::Shifted {
+        if let Some(v) = Voice::new(curve, &curve.loudness) {
+            let (spans, starts) = spans(&lines, l.word_timed, timed_ends, &v);
+            let reach = (WIDE_REACH_MS as f64 / 1000.0 * v.fps).round() as i64;
+            let (shift, _, sure) = peak(&v, &slide(&v, &spans, &starts, reach), reach as usize);
+            let offset = bias_ms(&v, l.word_timed, timed_ends) - (shift / v.fps * 1000.0).round() as i64;
+            if offset.abs_diff(moved.offset_ms) >= DRIFT_MS as u64 && sure >= OFFSET_SURE
+                && (sure >= moved.confidence || halves_agree(&v, &spans, &starts, shift))
+            {
+                return Some(SyncCheck { kind: SyncKind::Unsure, score: given, confidence: 0.0, ..moved });
+            }
+        }
+        return Some(moved);
+    }
     if moved.kind != SyncKind::Unsure {
         return Some(moved);
     }
-    let loud = against(&curve.loudness);
+    let (loud, _) = against(&curve.loudness);
     Some(if loud.kind == SyncKind::Shifted && loud.score >= LOUD_SCORE { loud } else { moved })
 }
 
 const UNSURE: SyncCheck = SyncCheck { kind: SyncKind::Unsure, score: 0.0, best_score: 0.0, offset_ms: 0, confidence: 0.0, drift_ms: 0 };
 
-/// [`check`] against one of the curve's rows.
-fn check_voice(l: &Lyrics, v: &Voice) -> SyncCheck {
-    let spans = spans(l, v);
-    let starts = starts(l, &spans, v);
-    if starts.len() < MIN_LINES {
-        return UNSURE;
-    }
+/// Joint boundaries mark frame edges. An onset alone follows the first
+/// consonant, and a line without its own end also has a reading lead.
+fn bias_ms(v: &Voice, word_timed: bool, timed_ends: bool) -> i64 {
+    if timed_ends { (500.0 / v.fps).round() as i64 } else if word_timed { LAG_MS } else { LAG_MS + LINE_LEAD_MS }
+}
+
+/// The check against one row and the score at the supplied timing.
+fn check_voice(lines: &[&LyricLine], word_timed: bool, timed_ends: bool, v: &Voice) -> (SyncCheck, f64) {
+    let (spans, starts) = spans(lines, word_timed, timed_ends, v);
     let frames = |ms: i64| (ms as f64 / 1000.0 * v.fps).round() as i64;
     let fits = slide(v, &spans, &starts, frames(WIDE_REACH_MS));
     let (near, _, near_sure) = peak(v, &fits, frames(REACH_MS) as usize);
     let (wide, _, wide_sure) = peak(v, &fits, fits.len() / 2);
     let onsets = onsets(v);
     let rested: Vec<f64> = starts.iter().filter(|(_, run_on)| !run_on).map(|(f, _)| *f).collect();
-    let refine = |coarse| refine(v.fps, &onsets, &rested, coarse);
+    let refine = |coarse| {
+        let (shift, hits) = refine(v.fps, &onsets, &rested, coarse);
+        // Where both edges are timed, keep their joint peak. A nearby drum hit
+        // can attract all the starts even when the releases disagree.
+        (if timed_ends { coarse } else { shift }, hits)
+    };
     // Beyond the reach only when it clearly fits better and the lines start at the voice's onsets there;
     // while it fits better, nothing nearer is sure.
     let (shift, confidence) = if wide.abs() <= frames(REACH_MS) as f64 + 0.5 {
         (refine(near).0, near_sure)
     } else {
         match refine(wide) {
-            (shift, hits) if wide_sure >= OFFSET_SURE && hits >= FAR_HITS => (shift, wide_sure),
+            (shift, hits) if wide_sure >= OFFSET_SURE && (hits >= FAR_HITS || halves_agree(v, &spans, &starts, shift)) => (shift, wide_sure),
             _ => (refine(near).0, 0.0),
         }
     };
     // Neither is sure when a smaller move fits nearly as well.
     let (shift, confidence) = nearer_peak(v, &fits, shift).map_or((shift, confidence), |s| (refine(s).0, 0.0));
-    // Lines in place sit later than the fit by the curve's lag, and line-timed ones also lead the voice.
-    let bias_ms = LAG_MS + if l.word_timed { 0 } else { LINE_LEAD_MS };
+    let bias_ms = bias_ms(v, word_timed, timed_ends);
     let offset_ms = bias_ms - (shift / v.fps * 1000.0).round() as i64;
     let at = bias_ms as f64 / 1000.0 * v.fps;
     let given = score_at(v, &spans, &starts, at);
-    let clear_move = (!l.word_timed || cues(v, &spans, &starts, shift).0 - cues(v, &spans, &starts, at).0 >= SPAN_GAIN) && lift(v, &fits, &spans, &starts, at, shift) >= MIN_LIFT_SD;
     let best_score = score_at(v, &spans, &starts, shift).max(given);
+    // Some services run words through rests. A small positive contrast gain needs
+    // both a large score improvement and independent support in both halves.
+    let contrast_gain = cues(v, &spans, &starts, shift).0 - cues(v, &spans, &starts, at).0;
+    let contrast = !(word_timed || timed_ends) || contrast_gain >= SPAN_GAIN
+        || (contrast_gain > 0.0 && best_score - given >= 0.25 && halves_agree(v, &spans, &starts, shift));
+    let clear_move = contrast && lift(v, &fits, &spans, &starts, at, shift) >= MIN_LIFT_SD;
     // What any timing scores here: the lines slid 7 to 23 s off.
     let far = [-23.0, -19.0, -17.0, -13.0, -11.0, -7.0, 7.0, 11.0, 13.0, 17.0, 19.0, 23.0];
     let null = far.iter().map(|s| score_at(v, &spans, &starts, shift + s * v.fps)).sum::<f64>() / far.len() as f64;
@@ -612,7 +700,7 @@ fn check_voice(l: &Lyrics, v: &Voice) -> SyncCheck {
         SyncKind::Poor
     } else if drift_ms.abs() >= DRIFT_MS {
         SyncKind::Drifts
-    } else if offset_ms.abs() >= OFFSET_MIN_MS && confidence >= OFFSET_SURE && (l.word_timed || best_score > given) && clear_move {
+    } else if offset_ms.abs() >= OFFSET_MIN_MS && confidence >= OFFSET_SURE && (word_timed || best_score > given) && clear_move {
         SyncKind::Shifted
     } else if fit(v, &spans, &starts, at) > noise(v, &fits, at).0 {
         SyncKind::Fits
@@ -620,7 +708,7 @@ fn check_voice(l: &Lyrics, v: &Voice) -> SyncCheck {
         SyncKind::Unsure
     };
     let score = if kind == SyncKind::Shifted { best_score } else { given };
-    SyncCheck { kind, score, best_score, offset_ms, confidence, drift_ms }
+    (SyncCheck { kind, score, best_score, offset_ms, confidence, drift_ms }, given)
 }
 
 #[cfg(test)]
@@ -630,7 +718,76 @@ pub(crate) mod tests {
     //! placeholders.
 
     use super::*;
-    use nori_model::{LyricLine, LyricWord, LyricsTiming};
+    use nori_model::{LyricWord, LyricsTiming};
+
+    fn sung_span(l: &Lyrics, timing: LyricsTiming) -> Option<(i64, i64)> {
+        let phrases = sung_phrases(l, timing);
+        let spans = phrases.spans();
+        Some((spans.first()?.start_ms, spans.last()?.end_ms))
+    }
+
+    #[test]
+    fn word_times_bound_the_lead_inside_a_display_line() {
+        let line = LyricLine {
+            start_ms: 2_000, end_ms: 20_000, text: "two words".into(),
+            words: vec![
+                LyricWord { start_ms: 2_700, end_ms: 3_050, ..Default::default() },
+                LyricWord { start_ms: 6_000, end_ms: 6_250, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let backing = LyricLine { start_ms: 9_000, end_ms: 11_000, background: true, text: "oh".into(), ..Default::default() };
+        let marker = LyricLine { start_ms: 30_000, end_ms: 35_000, text: "[Instrumental]".into(), ..Default::default() };
+        let l = Lyrics { synced: true, word_timed: true, lines: vec![line, backing, marker], ..Default::default() };
+        assert_eq!(sung_phrases(&l, LyricsTiming::Automatic { ms: 500 }).spans(), [
+            VocalSpan { start_ms: 2_200, end_ms: 2_550 }, VocalSpan { start_ms: 5_500, end_ms: 5_750 },
+        ]);
+    }
+
+    #[test]
+    fn line_starts_leave_space_for_an_instrumental_break() {
+        let l = crate::formats::from_lines(true, vec![(2_000, "one".into()), (16_000, "two".into()), (19_000, "three".into())]);
+        let phrases = sung_phrases(&l, LyricsTiming::Automatic { ms: 500 });
+        let phrases = phrases.spans();
+        assert!(phrases.iter().all(|s| s.end_ms <= 6_000 || s.start_ms >= 15_500), "{phrases:?}");
+        assert_eq!(phrases.first().unwrap().start_ms, 1_500);
+        assert!(phrases.last().unwrap().end_ms > 18_500);
+    }
+
+    #[test]
+    fn a_riff_cannot_pull_the_words_off_a_clear_voice() {
+        let mut curve = VocalCurve { fps: 20.0, t0: 0.025, level: vec![10; 2_000], loudness: vec![10; 2_000] };
+        let mut lines = Vec::new();
+        for start in [6, 10, 18, 27, 35, 40, 52, 59, 64, 71, 79, 87] {
+            let frame = start * 20;
+            curve.loudness[frame..frame + 32].fill(200);
+            curve.level[frame + 22..frame + 54].fill(200);
+            let start_ms = start as i64 * 1_000;
+            lines.push(LyricLine { start_ms, end_ms: start_ms + 1_600, text: "a short phrase".into(), ..Default::default() });
+        }
+        let l = Lyrics { synced: true, lines, ..Default::default() };
+        let result = check(&l, &curve).unwrap();
+        assert_eq!(result.applied_ms(), 0, "{result:?}");
+    }
+
+    #[test]
+    fn timed_rests_anchor_both_ends_of_a_phrase() {
+        let mut level = vec![10; 80 * 20];
+        let mut lines = Vec::new();
+        for (i, start) in [5, 9, 15, 23, 26, 34, 39, 43, 53, 58, 61, 69].into_iter().enumerate() {
+            let from = start * 20;
+            let to = from + 24 + i % 4 * 5;
+            level[from..to].fill(200);
+            lines.push(LyricLine {
+                start_ms: from as i64 * 50 + 1_200, end_ms: to as i64 * 50 + 1_200,
+                text: "a phrase with a clear end".into(), ..Default::default()
+            });
+        }
+        let curve = VocalCurve { fps: 20.0, t0: 0.025, level, loudness: vec![] };
+        let l = Lyrics { synced: true, lines, ..Default::default() };
+        let c = check(&l, &curve).unwrap();
+        assert!((c.applied_ms() - 1_200).abs() <= 60, "{c:?}");
+    }
 
     #[test]
     fn words_are_sung_from_the_first_line_to_the_last_where_they_fit() {
@@ -913,6 +1070,16 @@ pub(crate) mod tests {
             (a["service"].as_str().unwrap().to_string(), lyrics, a["truth_ms"].as_i64().unwrap())
         });
         (curve, answers.collect())
+    }
+
+    #[test]
+    fn padded_releases_keep_the_next_attack() {
+        for (song, service) in [("rehab", "Kugou"), ("shake", "BetterLyrics")] {
+            let (curve, answers) = real_song(&format!("sync/{song}"));
+            let (_, lyrics, truth) = answers.iter().find(|(s, _, _)| s == service).unwrap();
+            let c = check(lyrics, &curve).unwrap();
+            assert!(matches!(c.kind, SyncKind::Fits | SyncKind::Shifted) && c.applied_ms().abs_diff(*truth) <= 150, "{song}: {c:?}");
+        }
     }
 
     /// On X Gon' Give It To Ya (testdata/rap/xgon, YouTube Music's Opus stream) the curve's movement follows the

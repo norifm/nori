@@ -19,6 +19,9 @@ pub const WINDOW: usize = 1500;
 pub(crate) const BORDER: usize = 6;
 /// Frames per model run: a window plus a border of silence either side.
 pub const CHUNK: usize = WINDOW + 2 * BORDER;
+/// The most frames read of one end: two runs of the model. A minute's last frame, centered on its cut edge, would be a
+/// third run for that frame alone.
+const READ_FRAMES: usize = 2 * WINDOW;
 const MODEL_RATE: f64 = 22050.0;
 const F_MIN: f64 = 30.0;
 const F_MAX: f64 = 11000.0;
@@ -226,7 +229,7 @@ impl BeatThis {
     }
 
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
-    /// `WINDOW` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
+    /// `READ_FRAMES` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
     pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
         if rate < FPS as u32 || x.is_empty() {
             return Tracked::default();
@@ -234,9 +237,9 @@ impl BeatThis {
         let (y, sr) = decimate(x, rate);
         let mel = LogMel::new(sr).frames(&y);
         let n = mel.len();
-        let from = if intro { 0 } else { n.saturating_sub(WINDOW) };
-        let whole = n <= WINDOW;
-        let mut t = self.track(&mel[from..(from + WINDOW).min(n)], intro || whole, !intro || whole);
+        let from = if intro { 0 } else { n.saturating_sub(READ_FRAMES) };
+        let whole = n <= READ_FRAMES;
+        let mut t = self.track(&mel[from..(from + READ_FRAMES).min(n)], intro || whole, !intro || whole);
         let shift = from as f64 / FPS;
         t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += shift);
         t
@@ -375,6 +378,8 @@ mod tests {
         assert_eq!(chunk_starts(WINDOW, CHUNK), vec![-6]);
         assert_eq!(chunk_starts(1500, 512), vec![-6, 494, 994]);
         assert_eq!(chunk_starts(1500, 1500), vec![-6, 6]);
+        let read = ((crate::automix::beats::READ_MS as f64 / 1000.0 * FPS) as usize + 1).min(READ_FRAMES);
+        assert_eq!(chunk_starts(read, CHUNK).len(), 2, "a whole read is two runs of the model");
         for c in [512, CHUNK] {
             for n in [1, 40, 499, 500, 501, 1234, 1500] {
                 let starts = chunk_starts(n, c);
