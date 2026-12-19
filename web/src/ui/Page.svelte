@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /** The Library sections the profile offered at the last Library page, so the next section's page stands its
+   * places and tabs at once rather than a moment after its ask: switching tabs moves nothing. */
+  let offered = $state<string[]>([]);
+</script>
+
 <script lang="ts">
   // A page: its big title (with a way back where it is not a top page, and its own controls beside),
   // then what it shows. While it reads, its sketch stands in (bare lines for a page of words).
@@ -7,6 +13,7 @@
   import { tick, type Snippet } from "svelte";
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
+  import { library } from "../state/library.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
@@ -19,9 +26,17 @@
 
   let { title = "", back = false, narrow = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
-  let sections = $state<string[]>([]);
+  const sections = $derived(section ? offered : []);
   $effect(() => {
-    if (section) void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
+    void library.opened;
+    if (!section) return;
+    let gone = false;
+    void ask<string>("library_sections").then((s) => {
+      if (!gone) offered = (JSON.parse(s) as string[]).filter((x) => x in sectionPage);
+    });
+    return () => {
+      gone = true;
+    };
   });
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
@@ -60,7 +75,7 @@
   </div>
   {@render body()}
 {:else}
-<div class="page" class:narrow>
+<div class="page" class:narrow class:library={!!section}>
   {#if back && !heading && !ui.wide && hostConfig.navidromeUi}
     <div class="mobile-bar">
       <button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>
@@ -86,7 +101,11 @@
             </div>
           {/if}
           {@render head?.()}
-          {@render findControl()}
+          {#if section}
+            <div class="find-room">{@render findControl()}</div>
+          {:else}
+            {@render findControl()}
+          {/if}
         </div>
       {/if}
       {#if !ui.wide && hostConfig.navidromeUi && !finding}
@@ -203,6 +222,16 @@
     display: flex;
     gap: 8px;
   }
+  /* Hold the room of Find (a field, or a phone's glyph) on every Library tab, so Places stay put on All, which has none. */
+  .find-room {
+    display: flex;
+    align-items: center;
+    width: 226px;
+  }
+  /* A tab still reading: its sketch stands where its rows will, under the room of the list's bar (.list-bar). */
+  .library > :global(.reads > .sketch) {
+    top: 52px;
+  }
   .section-head {
     display: flex;
     align-items: center;
@@ -234,6 +263,9 @@
       margin-inline-start: auto;
       gap: 0;
     }
+    .find-room {
+      width: 48px;
+    }
     h1 {
       font-size: 31px;
       line-height: 40px;
@@ -246,7 +278,8 @@
     .library-head h1 {
       font-size: 28px;
     }
-    .library-head .head-end .glyph {
+    .library-head .head-end .glyph,
+    .find-room {
       width: 40px;
     }
   }
