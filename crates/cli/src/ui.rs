@@ -555,6 +555,10 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
 }
 
+fn section_style(t: &Theme, selected: bool) -> Style {
+    if selected { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() }
+}
+
 /// The library's head, as the phone's: its places on a row, then its sections' chips, the chosen one bold
 /// and underlined (All has none: it is the page with none chosen), a blank line under each row; returns the
 /// area under them.
@@ -592,7 +596,7 @@ fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
             if x + w > area.x + area.width {
                 break;
             }
-            let style = if v == app.view { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
+            let style = section_style(t, v == app.view);
             let r = Rect { x, width: w, ..row_of(area, 0) };
             put(f, Paragraph::new(Span::styled(name, style)), r);
             app.hits.push((r, Hit::Chip(v)));
@@ -1183,22 +1187,30 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Some(SearchShown::Found { .. }) => (String::new(), t.dim()),
         Some(SearchShown::Blank) | None => (tr("Songs, albums and artists, from the library").to_string(), t.dim()),
     };
-    // The kind chips, All first, the one lit as the current tab is ([ and ] step through them), then what
-    // the search is doing.
+    // Keep the search status and the same tabs in reach on a narrow terminal.
     let mut line: Vec<Span> = Vec::new();
     if let Some(v) = view.filter(|v| !v.kinds.is_empty()) {
+        let mut tabs = vec![(crate::text::search_all(), None, String::new())];
+        for &kind in &v.kinds {
+            let name = crate::text::search_title(crate::app::SearchTitle::Kind(kind));
+            let count = v.answer.result().map(|r| format!(" {}", nori_core::search::count_of(r, kind))).unwrap_or_default();
+            tabs.push((name, Some(kind), count));
+        }
+        let width = tabs.iter().map(|(name, _, count)| name.width() + count.len() + 3).sum::<usize>();
+        let show_counts = width + words.width() <= area.width as usize;
         let mut x = area.x;
-        let mut chip = |name: &str, lit: bool, hit: Hit| {
-            let width = name.width() as u16 + 2;
+        for (name, kind, count) in tabs {
+            let width = (name.width() + if show_counts { count.len() } else { 0 }) as u16 + 2;
             let rect = Rect { x, width, ..row_of(area, 1) }.intersection(area);
-            app.hits.push((rect, hit));
-            line.push(Span::styled(format!(" {name} "), if lit { t.current() } else { t.dim() }));
+            app.hits.push((rect, Hit::SearchKind(kind)));
+            let selected = v.kind == kind;
             line.push(Span::raw(" "));
+            line.push(Span::styled(name, section_style(t, selected)));
+            if show_counts && !count.is_empty() {
+                line.push(Span::styled(count, if selected { t.current().add_modifier(Modifier::UNDERLINED) } else { t.dim() }));
+            }
+            line.push(Span::raw("  "));
             x += width + 1;
-        };
-        chip(crate::text::search_all(), v.kind.is_none(), Hit::SearchKind(None));
-        for &k in &v.kinds {
-            chip(crate::text::search_title(crate::app::SearchTitle::Kind(k)), v.kind == Some(k), Hit::SearchKind(Some(k)));
         }
     }
     if !words.is_empty() {
@@ -1613,8 +1625,9 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         let mut line: Vec<Span> = Vec::new();
         let chips = std::iter::once((crate::text::search_all(), active.is_none())).chain(kinds.iter().map(|&k| (crate::text::download_kind(k), active == Some(k))));
         for (name, lit) in chips {
-            line.push(Span::styled(format!(" {name} "), if lit { t.current() } else { t.dim() }));
             line.push(Span::raw(" "));
+            line.push(Span::styled(name, section_style(t, lit)));
+            line.push(Span::raw("  "));
         }
         put(f, Paragraph::new(Line::from(line)), row_of(body, 0));
         body = below(body, 2);

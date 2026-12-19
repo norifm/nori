@@ -280,17 +280,16 @@
 {:else if ui.wide}
   <!-- One block centered in the page, in the top bar's column: the title, the categories as a rail at its
        left on a wide window (the settings' column ending at its right) and as chips under the title
-       otherwise, over the column in its middle. A category's words and the title share one line, its pill
-       drawn round them; the rail's first row stands level with the column's first header. -->
+       otherwise. The rail's first row stands level with the column's first header. -->
   <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
     <div class="framed">
-      {#snippet categories()}
+      {#snippet categories(horizontal = false)}
         {#each tabs as [n, label] (n)}
-          <a class="tab" class:on={n === name} aria-current={n === name ? "page" : undefined} href={href("settings", n)} data-page={n}>{label}</a>
+          <a class="tab" class:chip={horizontal} class:on={n === name} aria-current={n === name ? "page" : undefined} href={href("settings", n)} data-page={n}>{label}</a>
         {/each}
       {/snippet}
       <!-- Whichever shows is the chips [ and ] step (shortcuts.svelte.ts). -->
-      <div class="fold"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories()}</nav></div>
+      <div class="fold"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories(true)}</nav></div>
       <nav class="rail" aria-label={W.settings} data-key-chips>{@render categories()}</nav>
       <div class="column">
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
@@ -424,7 +423,7 @@
         <span class="words">{label(it.name)}</span>
         <div class="choices" role="radiogroup" aria-label={label(it.name)} use:choices={it.options.map((o) => W.choice(it.name, o))}>
           {#each it.options as o (o)}
-            <button class="chip" class:on={o === it.value} role="radio" aria-checked={o === it.value} disabled={!r.enabled} onclick={() => o !== it.value && void set(it.name, o)}>{W.choice(it.name, o)}</button>
+            <button class="chip" class:on={o === it.value} role="radio" aria-checked={o === it.value} disabled={!r.enabled} onclick={() => o !== it.value && void set(it.name, o)}><span>{W.choice(it.name, o)}</span></button>
           {/each}
         </div>
       </div>
@@ -548,7 +547,7 @@
   .tab:hover {
     color: var(--ink);
   }
-  .tab.on {
+  .rail .tab.on {
     color: var(--ink);
     background: var(--surface);
     border-color: var(--hair);

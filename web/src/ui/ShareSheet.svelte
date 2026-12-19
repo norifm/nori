@@ -48,7 +48,7 @@
   <h3 class="group-label label">{W.shareLasts}</h3>
   <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
     {#each LASTS as l (l)}
-      <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}>{W.shareLastsChoice[l]}</button>
+      <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}><span>{W.shareLastsChoice[l]}</span></button>
     {/each}
   </div>
   <div class="group">

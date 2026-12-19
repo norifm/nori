@@ -210,7 +210,8 @@ final class SortBar: UIView {
     /// Keeps the order named; the orders after it, where their ways may have turned.
     private let keep: (String) -> [String: Any]?
     private let look: PageLook?
-    private let order = Chip("", chosen: true)
+    private static let orderInset: CGFloat = 8
+    private let order = Chip("", inset: SortBar.orderInset)
     private var filter: Chip?
     private let filtered: (Bool) -> Void
     private let shuffle: (() -> Void)?
@@ -242,10 +243,7 @@ final class SortBar: UIView {
         self.changed = changed
         self.asking = asking
         super.init(frame: .zero)
-        if let look {
-            order.backgroundColor = look.surface
-            order.layer.borderColor = look.hairline.cgColor
-        }
+        order.accessibilityTraits = [.button, .selected]
         order.addTarget(self, action: #selector(choose), for: .touchUpInside)
         var parts: [UIView] = [order]
         if let on = favorites {
@@ -272,7 +270,7 @@ final class SortBar: UIView {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.gutter),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.gutter - SortBar.orderInset),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.gutter),
             row.topAnchor.constraint(equalTo: topAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -283,21 +281,19 @@ final class SortBar: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The order's words, then which way it runs and the chevron that says it opens.
+    /// Show a direction only for orders that have one.
     private func name() {
         let font = Fonts.font(14, .medium, .subheadline)
-        let (ink, quiet) = (look?.ink ?? Theme.label, look?.quiet ?? Theme.secondary)
+        let ink = look?.ink ?? Theme.label
         let words = NSMutableAttributedString(string: Say.sort(all[now]), attributes: [.font: font, .foregroundColor: ink])
-        let glyph = { (image: UIImage, colour: UIColor, side: CGFloat) in
-            let a = NSTextAttachment()
-            a.image = image.tinted(colour)
-            a.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
-            words.append(NSAttributedString(string: " "))
-            words.append(NSAttributedString(attachment: a))
-        }
         let way = ways[safe: now] ?? 0
-        if way != 0 { glyph(Glyph.draw(way > 0 ? Iconoir.arrowUp : Iconoir.arrowDown, 14), ink, 14) }
-        glyph(Glyph.draw(Iconoir.navArrowDown, 16), quiet, 16)
+        if way != 0 {
+            let arrow = NSTextAttachment()
+            arrow.image = Glyph.draw(way > 0 ? Iconoir.arrowUp : Iconoir.arrowDown, 14).tinted(ink)
+            arrow.bounds = CGRect(x: 0, y: (font.capHeight - 14) / 2, width: 14, height: 14)
+            words.append(NSAttributedString(string: " "))
+            words.append(NSAttributedString(attachment: arrow))
+        }
         order.setAttributedTitle(words, for: .normal)
         order.accessibilityLabel = "\(Say.sortBy) \(Say.sort(all[now]))"
     }

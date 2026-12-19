@@ -117,7 +117,7 @@
     {#if browse?.decades.length}
       <SectionTitle title={W.librarySections.Decades} href={href("decades")} />
       <div class="chips decades">
-        {#each browse.decades as d (d.start)}<a class="chip on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
+        {#each browse.decades as d (d.start)}<a class="chip edged on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
       </div>
     {/if}
   {:else if v?.state === "failed" && !v.kinds.length}
@@ -128,7 +128,7 @@
     {#if v.kinds.length}
       <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
-        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]}&nbsp; {v[k].length}</button>{/each}
+        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small>{v[k].length}</small></button>{/each}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
@@ -239,7 +239,7 @@
     color: var(--ink);
   }
   #search-kinds {
-    margin: 0;
+    margin-inline: -8px;
     padding-inline: 0;
   }
   .results {

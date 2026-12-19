@@ -270,7 +270,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="group" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
+          <button class="chip edged" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
         {/each}
       </div>
     </div>
@@ -281,7 +281,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}>{o}</button>
+          <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}><span>{o}</span></button>
         {/each}
       </div>
     </div>

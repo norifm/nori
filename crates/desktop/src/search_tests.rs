@@ -181,7 +181,7 @@ fn the_page_draws_the_cores_layout_and_a_kind_picked_whole() {
     let ui = &r.ui;
     show(&r, answered("alpha", None));
     r.settle();
-    assert_eq!(ui.get_search_chips().iter().map(|c| c.to_string()).collect::<Vec<_>>(), ["All", "Songs  8", "Albums  2", "Artists  1"], "tabs count the complete answer, including the top result");
+    assert_eq!(ui.get_search_chips().iter().map(|c| (c.label, c.count)).collect::<Vec<_>>(), [("All", ""), ("Songs", "8"), ("Albums", "2"), ("Artists", "1")].map(|(label, count)| (label.into(), count.into())), "tabs count the complete answer, including the top result");
     assert_eq!((ui.get_search_chip(), ui.get_search_picked()), (0, -1));
     assert!(ui.get_search_has_top());
     assert_eq!((ui.get_search_top().title.to_string(), ui.get_search_top_kind().to_string()), ("Alpha Waves".to_string(), "ARTIST".to_string()));

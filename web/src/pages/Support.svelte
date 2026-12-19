@@ -330,9 +330,9 @@
           <span class="words">{W.supportAmount}</span>
           <div class="choices" role="radiogroup" aria-label={W.supportAmount}>
             {#each choice.offered as a, i (i)}
-              <button class="chip" class:on={choice.pick === i} role="radio" aria-checked={choice.pick === i} onclick={() => pick(i)}>{plain(a, choice)}</button>
+              <button class="chip" class:on={choice.pick === i} role="radio" aria-checked={choice.pick === i} onclick={() => pick(i)}><span>{plain(a, choice)}</span></button>
             {/each}
-            <button class="chip" class:on={choice.pick === -1} role="radio" aria-checked={choice.pick === -1} onclick={() => pick(-1)}>{W.supportOther}</button>
+            <button class="chip" class:on={choice.pick === -1} role="radio" aria-checked={choice.pick === -1} onclick={() => pick(-1)}><span>{W.supportOther}</span></button>
           </div>
         </div>
         {#if choice.pick === -1}

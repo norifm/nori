@@ -20,6 +20,7 @@
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
   let { scope, top = "artists", lead }: { scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
@@ -74,15 +75,7 @@
 {#snippet field()}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterArtists} aria-label={W.filterArtists} bind:value={filter} /></label>{/snippet}
 {#snippet sortChip()}
   {#if sort}
-    <button
-      class="chip on sort-chip"
-      aria-label="{W.sortBy} {W.artistSorts[sort.name] ?? sort.name}"
-      onclick={(e) => ui.drop(e, sorts.map((s) => ({ label: W.artistSorts[s] ?? s, chosen: s === sort?.name, run: () => void choose(s) })))}
-    >
-      {W.artistSorts[sort.name] ?? sort.name}
-      {#if sort.way === "up"}<Icon name="arrow-up" />{:else if sort.way === "down"}<Icon name="arrow-down" />{/if}
-      <Icon name="nav-arrow-down" />
-    </button>
+    <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
   {/if}
 {/snippet}
 
@@ -147,13 +140,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-  }
-  .sort-chip {
-    gap: 6px;
-  }
-  .sort-chip :global(svg) {
-    width: 15px;
-    height: 15px;
   }
   .filter {
     width: min(320px, 100%);

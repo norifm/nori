@@ -40,7 +40,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -477,13 +477,13 @@ impl Scope {
 fn show_scope_tabs(ui: &AppWindow, summary: &nori_core::browse::ScopeSummary) {
     use nori_core::browse::{songs_views, SongsView};
     let views = songs_views(summary);
-    let label = |v: &SongsView| -> SharedString {
+    let label = |v: &SongsView| {
         let (name, count) = match v {
             SongsView::Albums => (crate::i18n_gen::tr("Albums"), summary.albums),
             SongsView::Artists => (crate::i18n_gen::tr("Artists"), summary.artists),
             SongsView::Songs => (crate::i18n_gen::tr("Songs"), summary.songs),
         };
-        format!("{name} {count}").into()
+        CountedTab { label: name.into(), count: count.to_string().into() }
     };
     ui.set_scope_views(ModelRc::new(VecModel::from(views.iter().map(label).collect::<Vec<_>>())));
     ui.set_scope_view(views.iter().position(|v| Some(*v) == scope_view_of(ui.get_view())).map_or(-1, |at| at as i32));
@@ -10461,12 +10461,12 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
-    let mut chips: Vec<SharedString> = Vec::new();
+    let mut chips = Vec::new();
     if !v.kinds.is_empty() {
-        chips.push(words::all().into());
+        chips.push(CountedTab { label: words::all().into(), ..Default::default() });
         for &kind in &v.kinds {
             let count = nori_core::search::count_of(&found, kind);
-            chips.push(format!("{}  {count}", words::search_kind(kind)).into());
+            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.to_string().into() });
         }
     }
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
@@ -11022,7 +11022,7 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_settings_tab_chosen(move |i| seen.borrow_mut().push(format!("category {i}")));
         let words = |n: usize| ModelRc::new(VecModel::from((0..n).map(|i| SharedString::from(format!("Chip {i}"))).collect::<Vec<_>>()));
-        ui.set_search_chips(words(4));
+        ui.set_search_chips(ModelRc::new(VecModel::from(vec![CountedTab::default(); 4])));
         ui.set_search_chip(1);
         ui.set_downloads_chips(words(3));
         ui.set_downloads_chip(2);
@@ -18469,8 +18469,8 @@ pub(crate) mod tests {
         assert_eq!(*menued.borrow(), [(7, "f-1".to_string(), "".to_string()), (7, "f-2-a-1".to_string(), "local".to_string())]);
     }
 
-    fn texts(m: ModelRc<SharedString>) -> Vec<String> {
-        m.iter().map(|s| s.to_string()).collect()
+    fn texts(m: ModelRc<CountedTab>) -> Vec<String> {
+        m.iter().map(|t| format!("{} {}", t.label, t.count)).collect()
     }
 
     /// A genre's or a decade's page offers its albums, its artists and its songs where it has albums and

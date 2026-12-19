@@ -66,7 +66,7 @@
       <span class="words">{W.settingNames.theme}</span>
       <div class="choices" role="radiogroup" aria-label={W.settingNames.theme}>
         {#each themes as id (id)}
-          <button class="chip" class:on={look.theme === id} role="radio" aria-checked={look.theme === id} data-theme={id} onclick={() => look.theme !== id && void set("theme", id)}>{W.choice("theme", id)}</button>
+          <button class="chip" class:on={look.theme === id} role="radio" aria-checked={look.theme === id} data-theme={id} onclick={() => look.theme !== id && void set("theme", id)}><span>{W.choice("theme", id)}</span></button>
         {/each}
       </div>
     </div>
@@ -75,7 +75,7 @@
         <span class="words">{W.settingNames.language}</span>
         <div class="choices" role="radiogroup" aria-label={W.settingNames.language}>
           {#each languages as id (id)}
-            <button class="chip" class:on={look.language === id} role="radio" aria-checked={look.language === id} data-language={id} onclick={() => look.language !== id && void set("language", id)}>{W.choice("language", id)}</button>
+            <button class="chip" class:on={look.language === id} role="radio" aria-checked={look.language === id} data-language={id} onclick={() => look.language !== id && void set("language", id)}><span>{W.choice("language", id)}</span></button>
           {/each}
         </div>
       </div>
