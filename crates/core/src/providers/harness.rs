@@ -250,6 +250,8 @@ fn asked_reads() -> Vec<Read> {
         Read::MusicFolders,
         Read::Ping,
         Read::Search { query: "a".into(), songs: 5, albums: 5, artists: 5 },
+        Read::SearchMore { query: "a".into(), kind: crate::search::SearchKind::Songs, offset: 5, count: 5 },
+        Read::SearchMore { query: "a".into(), kind: crate::search::SearchKind::Albums, offset: 5, count: 5 },
         Read::SongPage { offset: 0, count: 10 },
         Read::RandomSongs { size: 5, genre: Some("Rock".into()) },
         Read::SongsByGenre { genre: "Rock".into(), count: 5, offset: 0 },

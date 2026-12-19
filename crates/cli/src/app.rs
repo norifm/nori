@@ -238,6 +238,8 @@ pub enum Cmd {
     SoundPage(SoundPage, bool),
     SearchTyped(String),
     SearchServer(String),
+    /// The server's next page of the search's kind picked.
+    SearchMore(nori_core::search::SearchKind),
     /// The search's query was sent or a result of it used: it becomes a recent search.
     SearchUsed,
     /// A kind chip picked (None: All).
@@ -1492,6 +1494,8 @@ pub enum SearchRow<'a> {
     /// The way to every genre.
     AllGenres,
     Decade(&'a nori_core::browse::Decade),
+    /// The server's next page of the kind picked, on its way.
+    LoadingMore,
 }
 
 /// A section of the search's results (the top result, or a kind's), or of what an empty search offers.
@@ -1558,6 +1562,9 @@ impl Search {
             out.push(SearchRow::Title(SearchTitle::Kind(s.kind), s.items.len()));
             out.extend(s.items.iter().map(|&at| item(s.kind, at)));
         }
+        if v.kind.is_some() && v.loading_more == v.kind {
+            out.push(SearchRow::LoadingMore);
+        }
         out
     }
 
@@ -1571,10 +1578,19 @@ impl Search {
         (to != at as usize).then_some(chips[to])
     }
 
+    /// The kind picked whose next page to ask for: the selection is within a screen of its end, as the
+    /// Library's lists page, and the server has more of it.
+    pub fn more_due(&self) -> Option<nori_core::search::SearchKind> {
+        const AHEAD: usize = 30;
+        let v = self.view.as_ref()?;
+        let kind = v.kind.filter(|k| v.more_to_load.contains(k) && v.loading_more.is_none())?;
+        (self.sel.at + AHEAD >= self.rows().len()).then_some(kind)
+    }
+
     /// Skip headings and grayed results, including a whole section of them at either end.
     pub(crate) fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let selectable = |&i: &usize| rows.get(i).is_some_and(|row| !matches!(row, SearchRow::Title(..)) && !self.dimmed(row));
+        let selectable = |&i: &usize| rows.get(i).is_some_and(|row| !matches!(row, SearchRow::Title(..) | SearchRow::LoadingMore) && !self.dimmed(row));
         let at = self.sel.at.min(rows.len().saturating_sub(1));
         let before = || (0..=at).rev().find(selectable);
         let after = || (at..rows.len()).find(selectable);
@@ -6060,6 +6076,7 @@ impl App {
         let l = &mut self.library;
         match self.view {
             View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders).map(Cmd::Load)),
+            View::Search => self.cmds.extend(self.search.more_due().map(Cmd::SearchMore)),
             View::History => {
                 let len = l.history.ready().map_or(0, Vec::len);
                 if l.history_sel.at + 30 >= len {
@@ -6143,7 +6160,7 @@ impl App {
                 SearchRow::Artist(a) => Some(Item::Artist((*a).clone())),
                 SearchRow::Playlist(p) => Some(Item::Playlist((*p).clone())),
                 SearchRow::Genre(g) => Some(Item::Genre((*g).clone())),
-                SearchRow::Title(..) | SearchRow::Recent(_) | SearchRow::AllGenres | SearchRow::Decade(_) => None,
+                SearchRow::Title(..) | SearchRow::Recent(_) | SearchRow::AllGenres | SearchRow::Decade(_) | SearchRow::LoadingMore => None,
             },
             View::Downloads => {
                 let rows = self.downloads.ready()?.rows();

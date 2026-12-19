@@ -1491,6 +1491,10 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
     }
 }
 
+pub fn loading() -> &'static str {
+    tr("Loading…")
+}
+
 pub fn loading_playlists() -> &'static str {
     tr("Loading playlists…")
 }

@@ -10,11 +10,11 @@
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
-  import { come, go, settle } from "../ui/motion";
+  import { come, go, lift, rise, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
@@ -51,6 +51,16 @@
   const showAll = (view: View, kind: Kind) => view.layout.sections.some((s) => s.kind === kind && s.more) ? () => void pick(kind) : undefined;
   $effect(() => {
     if (!ui.wide) field?.focus();
+  });
+  // The end of a kind's list in sight (or near): its next page. Watched anew as rows come, so a page that
+  // leaves the end in sight asks for the next.
+  let end = $state<HTMLElement>();
+  $effect(() => {
+    if (!end) return;
+    void (v?.kind && v[v.kind].length);
+    const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && more(), { rootMargin: "800px" });
+    seen.observe(end);
+    return () => seen.disconnect();
   });
 
   /** A song found, played alone. */
@@ -128,7 +138,7 @@
     {#if v.kinds.length}
       <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
-        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small>{v[k].length}</small></button>{/each}
+        {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small class="roll">{#key `${v[k].length}${v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}`}<span in:rise out:lift>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</span>{/key}</small></button>{/each}
       </div>
     {/if}
     {#if v.fallback !== null}<p class="note">{W.searchFallback(v.fallback)}</p>{/if}
@@ -194,6 +204,10 @@
           {:else}
             <Cards libraryOnly={v.libraryOnly} playlists={v.playlists} />
           {/if}
+          {#if v.kind && (v.moreToLoad.includes(v.kind) || v.loadingMore === v.kind)}
+            <!-- The kind's next page, asked for as its end comes near: its bar runs while it is on its way. -->
+            <div class="busy more" bind:this={end} class:on={v.loadingMore === v.kind} role="progressbar" aria-hidden={v.loadingMore !== v.kind} aria-label={W.loading}></div>
+          {/if}
         </div>
       {/key}
     </div>
@@ -212,6 +226,9 @@
   }
   .busy.on {
     background: var(--hair);
+  }
+  .busy.more {
+    margin: 16px 0 24px;
   }
   .busy.on::after {
     content: "";

@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -84,6 +85,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                         null -> null
                     }
                 },
+                more = { index -> ui.kinds.getOrNull(index - 1)?.let { it in ui.moreToLoad || it == ui.loadingMore } == true },
             ) { vm.pick(ui.kinds.getOrNull(it - 1)) }
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.
@@ -141,7 +143,7 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     val picked = page.kind
     val opacity = animateFloatAsState(if (page.libraryOnly) 0.38f else 1f, AppMotion.fadeIn(), label = "cloud results")
     val cloud = remember(page.libraryOnly, opacity) { CloudResults(page.libraryOnly, opacity) }
-    if (picked != null && picked != SearchKind.SONGS) return WholeKind(picked, r, vm, cloud)
+    if (picked != null && picked != SearchKind.SONGS) return WholeKind(picked, r, vm, cloud, loadingMore = page.loadingMore == picked)
     val downloads by actions.downloads.collectAsState()
     val menu = LocalSongMenu.current
     val play = { song: Song ->
@@ -162,10 +164,12 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     val list = rememberLazyListState()
     val found = rememberSealed(r.songs, actions)
     LaunchedEffect(page.query) { list.requestScrollToItem(0) }
+    if (picked == SearchKind.SONGS) NearEnd(list, vm::more)
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {
             searchSongs(found)
             if (page.answer is SearchShown.Asking) sketchItem(Reading.SEARCH)
+            if (page.loadingMore == SearchKind.SONGS) sketchMoreRows(dev.nori.music.ffi.library.Art.SQUARE)
             return@LazyColumn
         }
         layout.top?.let { t ->
@@ -206,10 +210,26 @@ private fun <T> SearchShelf(cards: List<T>, key: (T) -> String, card: @Composabl
     ) { items(cards, key = key, itemContent = card) }
 }
 
+/** How close to its last item a picked kind asks the server for its next page: about a screen ahead. */
+private const val NEAR_END = 12
+
+/**
+ * The last item shown while it is within [NEAR_END] items of the end, else null. Each item scrolled to near the
+ * end calls again, so a page that added only a few rows, or failed, is asked for again as the list moves.
+ */
+private fun nearEnd(total: Int, last: Int?): Int? = (last ?: 0).takeIf { total - it <= NEAR_END }
+
+/** [onEnd] as [list] scrolls within [NEAR_END] items of its end; the core asks only when there is more. */
+@Composable
+private fun NearEnd(list: androidx.compose.foundation.lazy.LazyListState, onEnd: () -> Unit) = LaunchedEffect(list) {
+    snapshotFlow { list.layoutInfo.let { nearEnd(it.totalItemsCount, it.visibleItemsInfo.lastOrNull()?.index) } }.collect { if (it != null) onEnd() }
+}
+
 /** A kind picked whole, as a grid under the chips: artists three across, the rest two. */
 @Composable
-private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cloud: CloudResults) {
+private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cloud: CloudResults, loadingMore: Boolean) {
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(grid) { snapshotFlow { grid.layoutInfo.let { nearEnd(it.totalItemsCount, it.visibleItemsInfo.lastOrNull()?.index) } }.collect { if (it != null) vm.more() } }
     val artists = kind == SearchKind.ARTISTS
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
@@ -220,8 +240,11 @@ private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cl
             SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { r.artists[it].rowKey }) { i ->
                 androidx.compose.foundation.layout.BoxWithConstraints { FoundArtist(r.artists[i], vm, cloud, maxWidth) }
             }
-            SearchKind.ALBUMS -> keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
-                FoundAlbum(r.albums[i], vm, cloud, Modifier.fillMaxWidth(), fill = true)
+            SearchKind.ALBUMS -> {
+                keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
+                    FoundAlbum(r.albums[i], vm, cloud, Modifier.fillMaxWidth(), fill = true)
+                }
+                if (loadingMore) sketchMoreCards(dev.nori.music.ffi.library.Art.SQUARE, 4)
             }
             else -> keyedItems(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, cloud, Modifier.fillMaxWidth(), fill = true) }
         }

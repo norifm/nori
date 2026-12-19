@@ -2510,6 +2510,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_home_filter_picked, h, |a, i| a.select_home(i as usize));
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
+    on!(ui.on_search_near_end, h, |a| a.search_near_end());
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
@@ -4928,10 +4929,15 @@ impl App {
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
 
-    /// Search's songs as listed.
+    /// Search's songs as listed: a next page is added below the rows shown, which keep their covers and
+    /// the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_search_songs(), self.rows(&self.search_songs, false), |m| ui.set_search_songs(m));
+        let rows = self.rows(&self.search_songs, false);
+        match ui.get_search_songs().as_any().downcast_ref::<VecModel<SongRow>>() {
+            Some(m) => put_rows(m, rows),
+            None => ui.set_search_songs(ModelRc::new(VecModel::from(rows))),
+        }
     }
 
     /// The Songs tab's or Favorites' songs.
@@ -5642,8 +5648,7 @@ impl App {
         let ui = self.ui();
         let find = nori_core::pages::Find::new(&self.find);
         let rows = self.folders.tree_rows(&find, !self.find.trim().is_empty());
-        // Row by row, so an arrow that went only redraws its row.
-        show_in(ui.get_folder_tree(), rows, |m| ui.set_folder_tree(m));
+        show_tree(&ui, rows);
         ui.set_folder_crumbs(ModelRc::new(VecModel::from(self.folders.crumbs())));
         self.read_ahead();
     }
@@ -5788,6 +5793,20 @@ impl App {
         self.search_edited(text);
     }
 
+    /// The page of the kind picked nears its end: the server's next page of it, if it has one.
+    fn search_near_end(&mut self) {
+        use nori_core::search::SearchKind;
+        let ui = self.ui();
+        let kind = match ui.get_search_picked() {
+            0 => SearchKind::Songs,
+            1 => SearchKind::Albums,
+            _ => return,
+        };
+        if ui.get_search_more() && !ui.get_search_loading_more() {
+            self.on_session(|s| s.search_more(kind));
+        }
+    }
+
     fn forget_searches(&mut self) {
         if let Some(s) = &self.session {
             let _ = s.core.search_forget();
@@ -5802,6 +5821,9 @@ impl App {
             ui.set_recent_searches(ModelRc::new(VecModel::from(recent.into_iter().map(SharedString::from).collect::<Vec<_>>())));
         }
         let page = search_shown(&ui, v);
+        if let Some(t) = &self.top {
+            t.set_search_busy(ui.get_search_busy());
+        }
         self.search_songs = page.songs;
         self.search_found = page.found;
         self.search_layout = page.layout;
@@ -9022,6 +9044,7 @@ impl App {
             t.set_can_back(self.history.can_back(self.shows()));
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
+            t.set_search_busy(ui.get_search_busy());
         }
     }
 
@@ -10895,11 +10918,14 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_query(v.query.trim().into());
     ui.set_search_busy(matches!(v.answer, SearchShown::Asking { .. }));
     ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }));
+    ui.set_search_more(v.kind.is_some_and(|k| v.more_to_load.contains(&k)));
+    ui.set_search_loading_more(v.kind.is_some() && v.loading_more == v.kind);
     let note = match &v.answer {
         SearchShown::Failed { fallback, .. } => words::search_fallback(fallback.reason.as_deref()),
         _ => String::new(),
     };
     ui.set_search_note(note.into());
+    let more: Vec<SearchKind> = nori_core::search::SEARCH_KINDS.into_iter().filter(|&k| v.has_more(k)).collect();
     let found = v.answer.into_result().unwrap_or_default();
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
@@ -10908,11 +10934,15 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     if !v.kinds.is_empty() {
         chips.push(CountedTab { label: words::all().into(), ..Default::default() });
         for &kind in &v.kinds {
-            let count = nori_core::search::count_of(&found, kind);
-            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.to_string().into() });
+            let count = nori_core::search::chip_count(&found, kind, more.contains(&kind));
+            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.into() });
         }
     }
-    ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
+    // In place, so a chip whose count changes rolls it (`RollingCount`) instead of being drawn anew.
+    match ui.get_search_chips().as_any().downcast_ref::<VecModel<CountedTab>>() {
+        Some(m) => put_rows(m, chips),
+        None => ui.set_search_chips(ModelRc::new(VecModel::from(chips))),
+    }
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     ui.set_search_library_only(v.library_only);
     let mut links = vec![0; nori_core::search::SEARCH_KINDS.len()];
@@ -10929,7 +10959,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
         ui.set_search_top_kind(words::top_kind(t.kind).into());
     }
     let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map(|s| s.items.clone()).unwrap_or_default();
-    ui.set_search_albums(cards(items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize]))));
+    // In place, as the songs: a next page of albums adds cards under those shown.
+    put_cards(ui.get_search_albums(), items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize])).collect(), |m| ui.set_search_albums(m));
     ui.set_search_artists(cards(items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize]))));
     ui.set_search_playlists(cards(items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize]))));
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();
@@ -11192,6 +11223,37 @@ fn renew<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
         if m.row_data(i).as_ref() != Some(&r) {
             m.set_row_data(i, r);
         }
+    }
+}
+
+/// Shows the Folders tree's `rows` row by row, so an arrow that turned only redraws its row, and a folder
+/// opened gains its rows without the tree losing its scroll ([`splice`]).
+fn show_tree(ui: &AppWindow, rows: Vec<FolderNode>) {
+    match ui.get_folder_tree().as_any().downcast_ref::<VecModel<FolderNode>>() {
+        Some(m) => splice(m, rows),
+        None => ui.set_folder_tree(ModelRc::new(VecModel::from(rows))),
+    }
+}
+
+/// Updates `m` to `rows` in place, never resetting it: the rows between the ends both share are changed,
+/// removed or inserted. A reset drops every row Slint drew, and a Flickable that checks its bounds before
+/// they are made again finds its content as short as its padding and goes back to the top. The Folders tree
+/// did when a folder opened from its arrow had its folders read after the click.
+fn splice<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
+    let shared = m.row_count().min(rows.len());
+    let head = (0..shared).take_while(|&i| m.row_data(i).as_ref() == Some(&rows[i])).count();
+    let tail = (0..shared - head).take_while(|&i| m.row_data(m.row_count() - 1 - i).as_ref() == Some(&rows[rows.len() - 1 - i])).count();
+    let (gone, came) = (m.row_count() - head - tail, rows.len() - head - tail);
+    let changed = gone.min(came);
+    for (i, r) in rows.into_iter().enumerate().skip(head).take(came) {
+        if i < head + changed {
+            m.set_row_data(i, r);
+        } else {
+            m.insert(i, r);
+        }
+    }
+    for _ in changed..gone {
+        m.remove(head + came);
     }
 }
 
@@ -19174,6 +19236,78 @@ pub(crate) mod tests {
         let (dx, dy) = middle(&ui, "Disc 1").expect("Disc 1 subfolder");
         press(ui.window(), dx, dy, slint::platform::PointerEventButton::Right);
         assert_eq!(*menued.borrow(), [(7, "f-1".to_string(), "".to_string()), (7, "f-2-a-1".to_string(), "local".to_string())]);
+    }
+
+    /// Opening a folder's arrow down a scrolled tree opens it in place: the tree stays where it was scrolled.
+    #[test]
+    fn opening_a_folder_down_the_tree_keeps_the_tree_scrolled() {
+        // The tree with folder `open` opened, its three folders shown once `read`.
+        fn tree(open: Option<usize>, read: bool) -> Vec<FolderNode> {
+            let node = |i: usize| FolderNode { id: format!("f-{i}").into(), name: format!("Folder {i}").into(), has_children: true, expanded: open == Some(i), selected: i == 0, ..Default::default() };
+            let sub = |i: usize, c: usize| FolderNode { id: format!("f-{i}-{c}").into(), name: format!("Sub {i}.{c}").into(), depth: 1, ..Default::default() };
+            (0..60).flat_map(|i| std::iter::once(node(i)).chain((0..3).filter(move |_| read && open == Some(i)).map(move |c| sub(i, c)))).collect()
+        }
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_folder_tree(ModelRc::new(VecModel::from(tree(None, false))));
+        ui.set_folder_chosen("f-0".into());
+        // As the app answers an arrow: it turns at once, and the folder's folders come in once read.
+        let opened = Rc::new(std::cell::Cell::new(None));
+        let (weak, asked) = (ui.as_weak(), opened.clone());
+        ui.on_toggle_folder(move |id, _| {
+            let ui = weak.unwrap();
+            asked.set(id.trim_start_matches("f-").parse().ok());
+            show_tree(&ui, tree(asked.get(), false));
+        });
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        let (x, y) = middle(&ui, "Folder 2").expect("the tree shows");
+        for _ in 0..8 {
+            let at = slint::LogicalPosition::new(x, y);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -120.0 });
+        }
+        settled(&ui);
+        let shown = (0..60).find(|i| middle(&ui, &format!("Folder {i}")).is_some_and(|(_, y)| (400.0..700.0).contains(&y))).expect("a folder down the tree");
+        let name = format!("Folder {shown}");
+        let before = middle(&ui, &name);
+        assert!(shown > 15, "the tree scrolled down to {name}");
+        keep_shot(&settled(&ui), "folder-tree-scrolled");
+        click(&ui, &format!("Open {name}"));
+        assert_eq!(opened.get(), Some(shown));
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was while it is read");
+        // Its folders are read after the click, in a turn of the event loop of their own.
+        show_tree(&ui, tree(Some(shown), true));
+        keep_shot(&settled(&ui), "folder-tree-opened");
+        assert_eq!(middle(&ui, &format!("Sub {shown}.0")).map(|(_, y)| y > before.unwrap().1), Some(true), "{name} opened under it");
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was once read");
+        // Closed again from the event loop too, as the folders a read ahead found go.
+        show_tree(&ui, tree(None, false));
+        settled(&ui);
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was once closed");
+    }
+
+    /// The tree's rows change between the ends they share: rows come and go in the middle, at either end,
+    /// or all at once, and what is left is the new list.
+    #[test]
+    fn splice_changes_only_the_rows_between_the_shared_ends() {
+        let cases: [(&[i32], &[i32]); 9] = [
+            (&[1, 2, 3], &[1, 2, 7, 8, 3]),
+            (&[1, 2, 7, 8, 3], &[1, 2, 3]),
+            (&[1, 2, 3], &[0, 1, 2, 3, 4]),
+            (&[1, 2, 3], &[9, 8]),
+            (&[], &[1, 2]),
+            (&[1, 2], &[]),
+            (&[1, 2, 3], &[1, 5, 3]),
+            (&[1, 1, 1], &[1, 1]),
+            (&[1, 2, 3, 4], &[1, 9, 9, 9, 9, 9, 4]),
+        ];
+        for (from, to) in cases {
+            let m = VecModel::from(from.to_vec());
+            splice(&m, to.to_vec());
+            assert_eq!(m.iter().collect::<Vec<_>>(), to, "{from:?} to {to:?}");
+        }
     }
 
     fn texts(m: ModelRc<CountedTab>) -> Vec<String> {

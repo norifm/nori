@@ -1195,7 +1195,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         let mut tabs = vec![(crate::text::search_all(), None, String::new())];
         for &kind in &v.kinds {
             let name = crate::text::search_title(crate::app::SearchTitle::Kind(kind));
-            let count = v.answer.result().map(|r| format!(" {}", nori_core::search::count_of(r, kind))).unwrap_or_default();
+            let count = v.answer.result().map(|r| format!(" {}", nori_core::search::chip_count(r, kind, v.has_more(kind)))).unwrap_or_default();
             tabs.push((name, Some(kind), count));
         }
         let width = tabs.iter().map(|(name, _, count)| name.width() + count.len() + 3).sum::<usize>();
@@ -1254,6 +1254,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             SearchRow::Genre(g) => entry(Item::Genre((*g).clone())),
             SearchRow::Recent(q) => Line::from(vec![Span::styled("  ↺ ", t.dim()), Span::styled(q.to_string(), Style::default().fg(t.ink))]),
             SearchRow::AllGenres => Line::from(vec![Span::raw("  "), Span::styled(format!("{} →", crate::text::all_genres()), t.dim())]),
+            SearchRow::LoadingMore => Line::from(vec![Span::raw("  "), Span::styled(crate::text::loading().to_string(), t.dim())]),
             SearchRow::Decade(d) => spread(vec![Span::raw("  "), Span::styled(crate::text::decade(d.start), Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(d.song_count as u64, "song", "songs")), t.dim()), w),
         };
         if s.dimmed(&rows[i]) {

@@ -1016,11 +1016,25 @@ private fun DrawScope.selectionLine(color: Color, left: Float, width: Float) {
     drawRoundRect(color, Offset(left, top), Size(width, 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
 }
 
+/** A count rolling to its new value, by [AppMotion]'s rules: with movement made direct, a fade. */
+private fun countRoll(): androidx.compose.animation.ContentTransform {
+    val come = AppMotion.appear()
+    val go = AppMotion.vanish()
+    val size = androidx.compose.animation.SizeTransform(clip = false)
+    return if (AppMotion.reduce) androidx.compose.animation.ContentTransform(come, go, sizeTransform = size) else androidx.compose.animation.ContentTransform(
+        androidx.compose.animation.slideInVertically(AppMotion.move()) { it / 2 } + come,
+        androidx.compose.animation.slideOutVertically(AppMotion.move()) { -it / 2 } + go,
+        sizeTransform = size,
+    )
+}
+
 /** A single underline travels with the selected label, in the same scrolling coordinates as the words. */
 @Composable
 fun SectionStrip(
     labels: List<String>, active: Int, modifier: Modifier = Modifier,
     count: (Int) -> Int? = { null }, tabModifier: (Int) -> Modifier = { Modifier },
+    // Whether a tab's count is only what was read so far ("20+"): a search's server never says how many in all.
+    more: (Int) -> Boolean = { false },
     onClick: (Int) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1063,9 +1077,14 @@ fun SectionStrip(
             ) {
                 Text(label, color = color.value,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
-                count(index)?.let {
-                    Text(it.toString(), Modifier.padding(start = 5.dp), color = if (selectedTab) accent else scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                count(index)?.let { n ->
+                    // A count that changes rolls: the new one comes up from below as the old one rises and fades.
+                    androidx.compose.animation.AnimatedContent(
+                        if (more(index)) "$n+" else n.toString(), Modifier.padding(start = 5.dp),
+                        transitionSpec = { countRoll() }, label = "tab count",
+                    ) { shown ->
+                        Text(shown, color = if (selectedTab) accent else scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
                 }
             }
             if (index < labels.lastIndex) Spacer(Modifier.width(4.dp))

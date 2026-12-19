@@ -1221,7 +1221,9 @@ pub fn radio_can_add(name: String, url: String) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct LibrarySizes {
-    /// A server search, in one page: octo-fiesta repeats provider results on every offset.
+    /// A server search's first page; the Songs and Albums chips read on a page of the same size at a time
+    /// ([`crate::search::PAGED_KINDS`]). YouTube Music lists 20 songs a request, so behind octo-fiesta's
+    /// bridge the first answer is not held up by a second.
     pub search_songs: i32,
     pub search_albums: i32,
     pub search_artists: i32,
@@ -1237,7 +1239,7 @@ pub struct LibrarySizes {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sizes() -> LibrarySizes {
-    LibrarySizes { search_songs: 40, search_albums: 20, search_artists: 10, local_search: 30, smart_songs: 500, random_songs: 100, sync_page: 500 }
+    LibrarySizes { search_songs: 20, search_albums: 20, search_artists: 10, local_search: 30, smart_songs: 500, random_songs: 100, sync_page: 500 }
 }
 
 /// How many of a page's `total` songs show (an artist's, search's): a few until Show all is pressed

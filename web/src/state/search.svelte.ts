@@ -3,7 +3,7 @@
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { failure, type Failure } from "../errors";
-import { ask, searchShowing } from "../rpc";
+import { ask, searchMoreShowing, searchShowing } from "../rpc";
 import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
@@ -21,6 +21,9 @@ export type View = {
   layout: { top: Item | null; sections: { kind: Kind; items: number[]; more: boolean }[] };
   kinds: Kind[];
   kind: Kind | null;
+  /** The kinds the server has another page of, and the one on its way (the core's `more_to_load`). */
+  moreToLoad: Kind[];
+  loadingMore: Kind | null;
   libraryOnly: boolean;
   fallback: string | null;
 };
@@ -94,6 +97,14 @@ export function refreshPlaylistSearch() {
   request = { query };
   clearTimeout(timer);
   void show((part) => searchShowing(query, part));
+}
+
+/** The kind picked nears the end of its list: the server's next page of it, if it has one. */
+export function more() {
+  const v = search.view;
+  const kind = v?.kind;
+  if (!kind || !v.moreToLoad.includes(kind) || v.loadingMore) return;
+  void show((part) => searchMoreShowing(kind, part));
 }
 
 /** Kind chip `kind` picked, null for All. */

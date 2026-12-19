@@ -285,6 +285,8 @@ pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> Stri
         m.insert("layout".into(), json!(view.layout));
         m.insert("kinds".into(), json!(view.kinds));
         m.insert("kind".into(), json!(view.kind));
+        m.insert("moreToLoad".into(), json!(view.more_to_load));
+        m.insert("loadingMore".into(), json!(view.loading_more));
         m.insert("libraryOnly".into(), json!(view.library_only));
         m.insert("libraryOffered".into(), json!(view.library_offered));
         m.insert("fallback".into(), json!(fallback));

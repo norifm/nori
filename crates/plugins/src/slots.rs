@@ -39,6 +39,16 @@ pub enum Items {
 }
 
 impl Items {
+    /// Their ids, each with the source it came from: a group's plugin calls about one go to its member.
+    fn subjects(&self) -> Vec<(String, Option<String>)> {
+        match self {
+            Items::Songs(v) => v.iter().map(|s| (s.id.clone(), s.source.clone())).collect(),
+            Items::Albums(v) => v.iter().map(|a| (a.id.clone(), a.source.clone())).collect(),
+            Items::Artists(v) => v.iter().map(|a| (a.id.clone(), a.source.clone())).collect(),
+            Items::Playlists(v) => v.iter().map(|p| (p.id.clone(), p.source.clone())).collect(),
+        }
+    }
+
     /// Whether any of them is a provider's rather than the account's.
     fn any_from_provider(&self) -> bool {
         match self {
@@ -135,15 +145,21 @@ impl Plugins {
     /// Runs `entry`'s action on `items`.
     pub async fn run_menu(&self, entry: MenuEntry, items: Items) -> Result<(), MenuError> {
         let w = self.worker(&entry.plugin).ok_or(MenuError::Unavailable)?;
+        let subjects = items.subjects();
         let items: Vec<t::Item> = match items {
             Items::Songs(v) => v.iter().map(|s| t::Item::Song(song_out(s))).collect(),
             Items::Albums(v) => v.iter().map(|a| t::Item::Album(album_out(a))).collect(),
             Items::Artists(v) => v.iter().map(|a| t::Item::Artist(artist_out(a))).collect(),
             Items::Playlists(v) => v.iter().map(|p| t::Item::Playlist(playlist_out(p))).collect(),
         };
-        w.call(move |s, p| p.nori_plugin_slots().call_menu(s, &entry.action, &items))
-            .await
-            .ok_or(MenuError::ActionFailed)
+        w.call(move |s, p| {
+            s.data_mut().subjects = subjects;
+            let done = p.nori_plugin_slots().call_menu(&mut *s, &entry.action, &items);
+            s.data_mut().subjects.clear();
+            done
+        })
+        .await
+        .ok_or(MenuError::ActionFailed)
     }
 
     /// The lines plugins add to `song`'s info, each plugin's under its name in `lang`.

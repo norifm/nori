@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -1349,6 +1349,49 @@ print(any(n.get('content-desc') == 'Favorite' for n in node.iter('node')))" "$1"
     check "unstarred, its row's seal goes" wait_until 10 row_sealed "Long Track 12" False
     check "every seal is put back on the server" seals "${seals_before[@]}"
     seals_before=()
+  fi
+fi
+
+if want group-rating; then section "a song rated from a group's song menu reaches its member's account"
+  # A plugin's Subsonic call about a menu item goes to the member the item came from: the core's routing is
+  # plugged.rs a_groups_rating_goes_to_the_songs_member; here the ratings plugin's stars in the player's
+  # song menu, through the plugin host on the device, to the member's account on the server (#399).
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  only against the local server (NORI_E2E_SERVER=local), where it makes a second account"
+  elif [ -z "$(plugin_package ratings)" ]; then
+    echo "  NOTE  no ratings package in nori-plugins' dist: nothing to rate with"
+  else
+    user2="$USER-two"; pass2=nori-e2e; group=nori-e2e-ratings
+    check "the second account exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$user2"
+    x=$(song_id "Long Track 10")
+    # Account $1's (password $2) rating of song $3 on the server; rating_is: it reads $4.
+    rating_of() { local USER="$1" PASS="$2"; api getSong "&id=$3" | python3 -c "import sys,json;print(json.load(sys.stdin)['subsonic-response']['song'].get('userRating',0))"; }
+    rating_is() { [ "$(rating_of "$1" "$2" "$3")" = "$4" ]; }
+    set_rating() { local USER="$1" PASS="$2"; api setRating "&id=$3&rating=$4" >/dev/null; rating_is "$@"; }
+    rated_before=("$(rating_of $USER $PASS "$x")" "$(rating_of $user2 $pass2 "$x")")
+    # Each account's rating of song A set to $1 and $2 on the server.
+    ratings() { set_rating $USER $PASS "$x" "$1" && set_rating $user2 $pass2 "$x" "$2"; }
+    check "song A unrated by either account on the server" ratings 0 0
+    check "the ratings plugin installs from its file and turns on" test -n "$(plugin_from_file ratings)"
+    added_profiles="$group $user2"
+    "$app" login "$APP_URL|$user2|$pass2" >/dev/null
+    check "the second account signs in" wait_for user "$user2" 30
+    "$app" do "group $group|$USER|$user2" >/dev/null
+    check "a group of the two accounts is in use" wait_until 20 group_open
+    "$app" play "song:$x@$USER" >/dev/null
+    check "the first member's song A is current" wait_for title "Long Track 10" 20
+    paused_on
+    "$app" open player >/dev/null
+    tapnode content-desc More
+    check "the song's menu has the ratings plugin's stars" wait_until 10 on_screen 'content-desc="Rating 4"'
+    tapnode content-desc "Rating 4"
+    check "four stars reach the song's member on the server" wait_until 15 rating_is $USER $PASS "$x" 4
+    check "and the other member's account keeps its own" rating_is $user2 $pass2 "$x" 0
+    adb exec-out screencap -p > "$here/../build/e2e/$ANDROID_SERIAL/group-rating.png"
+    adb shell input keyevent 4
+    check "the fixture's profile is in use again, the group and the second account forgotten" forget_added
+    "$app" plugin reset >/dev/null
+    ratings "${rated_before[@]}"
   fi
 fi
 
