@@ -216,6 +216,10 @@ export const W = localized({
   playlistSongSorts: { custom: "Custom order", title: "Title", artist: "Artist", album: "Album", added: "Added", favorite: "Favorites", length: "Length" } as Record<string, string>,
   /** The genres list's orders, by the core's names (`genre_sorts`). */
   genreSorts: { songs: "Songs", name: "Name" } as Record<string, string>,
+  /** The decades list's one order, by the core's name (`decade_sorts`). */
+  decadeSorts: { decade: "Decade" } as Record<string, string>,
+  /** Which way the decades list runs, by the core's `way`. */
+  decadeWays: { down: "Newest first", up: "Oldest first" } as Record<string, string>,
   noLibrarySongs: "Your library has no songs yet",
   nothingPlayed: "Nothing played yet, or listening history is off in Settings, under Library",
   clearHistory: "Clear history",
