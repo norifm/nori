@@ -1558,6 +1558,10 @@ impl ApplicationHandler<Wake> for Contained<'_> {
         contained(|| self.0.resumed(el));
     }
 
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        contained(|| self.0.new_events(el, cause));
+    }
+
     fn exiting(&mut self, el: &ActiveEventLoop) {
         contained(|| self.0.exiting(el));
     }
@@ -1790,6 +1794,13 @@ impl ApplicationHandler<Wake> for Runner {
         if let Some(f) = f {
             f();
         }
+    }
+
+    /// Slint's clock is set to now as the loop wakes, before any event is handled, as Slint's own backend
+    /// does: an animation a wake starts (a search's answer, a click) after the loop slept would otherwise
+    /// start at the time it fell asleep, and its first frame would jump by the whole sleep.
+    fn new_events(&mut self, _: &ActiveEventLoop, _: winit::event::StartCause) {
+        slint::platform::update_timers_and_animations();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: Wake) {

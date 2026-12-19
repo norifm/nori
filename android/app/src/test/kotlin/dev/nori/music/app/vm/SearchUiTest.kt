@@ -14,7 +14,7 @@ class SearchUiTest {
     fun onlyTheCurrentQueryUpdatesThePageAndKeepsTheFieldAsTyped() {
         val typed = SearchUi(query = " aph ")
         val layout = SearchLayout(SearchItem(SearchKind.ARTISTS, 0u), listOf(SearchSection(SearchKind.SONGS, listOf(0u, 1u), more = true)))
-        val answer = SearchView("aph", "aph", SearchShown.Asking(null), libraryOnly = false, libraryOffered = true, listOf(SearchKind.SONGS, SearchKind.ARTISTS), SearchKind.SONGS, layout)
+        val answer = SearchView("aph", "aph", SearchShown.Asking(null), libraryOnly = false, libraryOffered = true, listOf(SearchKind.SONGS, SearchKind.ARTISTS), SearchKind.SONGS, layout, moreToLoad = listOf(SearchKind.SONGS), loadingMore = null)
         val late = answer.copy(text = "ap", query = "ap", answer = SearchShown.NothingFound)
         assertEquals(typed, typed.with(late))
         val ui = typed.with(answer)
@@ -25,6 +25,8 @@ class SearchUiTest {
         assertEquals(SearchKind.SONGS, ui.kind)
         assertEquals(layout, ui.layout)
         assertEquals(false, ui.libraryOnly)
+        assertEquals(listOf(SearchKind.SONGS), ui.moreToLoad)
+        assertEquals(null, ui.loadingMore)
         val on = ui.with(answer.copy(libraryOnly = true))
         assertEquals(true, on.libraryOnly)
         assertEquals(layout, on.layout)

@@ -48,6 +48,20 @@ pub(super) fn request(read: &Read) -> Option<Request> {
             pairs(&[("query", query.clone()), ("songCount", songs.to_string()), ("albumCount", albums.to_string()), ("artistCount", artists.to_string())]),
             Parser::Search,
         ),
+        Read::SearchMore { query, kind, offset, count } => {
+            use crate::search::SearchKind;
+            let (count_key, offset_key) = match kind {
+                SearchKind::Songs => ("songCount", "songOffset"),
+                SearchKind::Albums => ("albumCount", "albumOffset"),
+                SearchKind::Artists => ("artistCount", "artistOffset"),
+                // Subsonic finds no playlists.
+                SearchKind::Playlists => return None,
+            };
+            let mut p = pairs(&[("query", query.clone()), ("songCount", "0".into()), ("albumCount", "0".into()), ("artistCount", "0".into())]);
+            p.retain(|(k, _)| k != count_key);
+            p.extend(pairs(&[(count_key, count.to_string()), (offset_key, offset.to_string())]));
+            ("search3", p, Parser::Search)
+        }
         Read::SongPage { offset, count } => (
             "search3",
             pairs(&[("query", String::new()), ("songCount", count.to_string()), ("songOffset", offset.to_string()), ("albumCount", "0".into()), ("artistCount", "0".into())]),

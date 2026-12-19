@@ -85,6 +85,11 @@ pub(crate) fn failed(token: u64, from: From) {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_read_more(token: u64, kind: i32, arg: *const c_char) {
     nori_core::door::door(|| {
+        if kind == crate::pages::PAGE_SEARCH {
+            let query = c_text(arg);
+            nori_host::spawn("nori-ios-page", move || crate::pages::search_more(token, &query));
+            return;
+        }
         let Some(from) = with(token, Paged::ask).flatten() else { return };
         let arg = c_text(arg);
         let arg = match kind {

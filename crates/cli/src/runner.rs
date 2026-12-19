@@ -1623,6 +1623,7 @@ impl Runner {
             Cmd::SearchServer(q) => {
                 s.search_server(q);
             }
+            Cmd::SearchMore(kind) => s.search_more(kind),
             Cmd::SearchUsed => s.search_used(),
             Cmd::SearchPick(kind) => {
                 app.search.view = Some(s.search_pick(kind));

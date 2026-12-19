@@ -1754,6 +1754,30 @@ impl Handle {
         });
     }
 
+    /// Reads the server's next page of `kind` for the search shown, in the background: the loading row,
+    /// then the page added, each as [`Said::Search`]. Nothing while there is no more to read.
+    pub fn search_more(&self, kind: nori_core::search::SearchKind) {
+        if self.offline {
+            return;
+        }
+        let (search, client, out) = (self.search.clone(), self.client.clone(), self.out.clone());
+        self.run(async move {
+            let shown = out.clone();
+            if let Some(v) = search.more_each(client, kind, |v| shown(Said::Search(v))).await {
+                out(Said::Search(v));
+            }
+        });
+    }
+
+    /// [`Handle::search_more`] on the caller's thread: the view with the page added; None while there is
+    /// no more to read.
+    pub fn search_more_now(&self, kind: nori_core::search::SearchKind) -> Option<SearchView> {
+        if self.offline {
+            return None;
+        }
+        block_on(self.search.more_each(self.client.clone(), kind, |_| {}))
+    }
+
     /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;
     /// None offline or when stale.
     pub fn search_server_showing_now(&self, query: String, error: fn(&NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {

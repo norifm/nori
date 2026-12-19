@@ -93,6 +93,24 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             v.playlists = nori_library::search::matching_playlists(playlists(c)?, &query);
             Page::Found { v }
         }
+        Read::SearchMore { query, kind, offset, count } => {
+            use nori_library::search::SearchKind;
+            let (offset, count) = (offset.max(0) as usize, count.max(0) as usize);
+            let mut v: SearchResult = db::search(c, &query, (offset + count) as u32)?;
+            fn page<T>(list: &mut Vec<T>, shown: bool, offset: usize, count: usize) {
+                if shown {
+                    list.drain(..offset.min(list.len()));
+                    list.truncate(count);
+                } else {
+                    list.clear();
+                }
+            }
+            page(&mut v.songs, kind == SearchKind::Songs, offset, count);
+            page(&mut v.albums, kind == SearchKind::Albums, offset, count);
+            page(&mut v.artists, kind == SearchKind::Artists, offset, count);
+            v.playlists.clear();
+            Page::Found { v }
+        }
         Read::SongPage { offset, count } => Page::Found { v: SearchResult { songs: songs(c, "ORDER BY title_key LIMIT ?1 OFFSET ?2", params![count, offset])?, ..Default::default() } },
         Read::RandomSongs { size, genre: Some(g) } => Page::Songs { v: songs(c, &format!("AND {} ORDER BY random() LIMIT ?1", db::items::has_genre("?2")), params![size, g])? },
         Read::RandomSongs { size, genre: None } => Page::Songs { v: songs(c, "ORDER BY random() LIMIT ?1", [size])? },

@@ -2205,6 +2205,43 @@ fn search_library_keeps_cloud_rows_and_skips_them() {
     dump("search-library", &shown);
 }
 
+#[test]
+fn the_songs_picked_ask_for_their_next_page_near_the_end_and_show_it_coming() {
+    use nori_core::search::{search_ranked, SearchKind, Session};
+    let mut a = app();
+    a.view = View::Search;
+    a.focus = Focus::Main;
+    a.search.text = "one".into();
+    let size = nori_core::search::page_size(SearchKind::Songs) as usize;
+    let songs: Vec<_> = (0..size).map(|i| song(&format!("s{i}"), &format!("One {i}"), 200)).collect();
+    let found = nori_core::SearchResult { songs, ..Default::default() };
+    let mut s = Session { text: "one".into(), ..Default::default() };
+    s.answered(search_ranked(found, "one"), [size, 0]);
+    s.pick(Some(SearchKind::Songs));
+    a.search.view = Some(s.view());
+    a.search.settle(true);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Down);
+    assert!(a.cmds.contains(&Cmd::SearchMore(SearchKind::Songs)), "a full page, moved in near its end: {:?}", a.cmds);
+
+    // While it reads, a sketch line ends the list, nothing more is asked and the line is never selected.
+    assert_eq!(s.more_to_ask(SearchKind::Songs), Some((size as i32, size as i32)));
+    a.search.view = Some(s.view());
+    a.cmds.clear();
+    key(&mut a, KeyCode::End);
+    let shown = draw(&mut a, 120, 40);
+    assert!(shown.contains("Loading…"), "{shown}");
+    assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::SearchMore(_))), "{:?}", a.cmds);
+    assert!(matches!(a.selected(), Some(Item::Song(s, 0)) if s[0].id == format!("s{}", size - 1)), "the last song, not the sketch line");
+
+    // A page that failed is asked again as the selection moves.
+    s.more_failed(SearchKind::Songs, size as i32);
+    a.search.view = Some(s.view());
+    a.cmds.clear();
+    key(&mut a, KeyCode::Up);
+    assert!(a.cmds.contains(&Cmd::SearchMore(SearchKind::Songs)), "{:?}", a.cmds);
+}
+
 /// The search's view of `found` for `query`, as the core gives it, with `kind` picked.
 fn answered(query: &str, found: nori_core::SearchResult, kind: Option<nori_core::search::SearchKind>) -> nori_core::search::SearchView {
     use nori_core::search::{search_ranked, Answer, Session};

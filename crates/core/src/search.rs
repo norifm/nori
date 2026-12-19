@@ -40,6 +40,7 @@ impl SearchSession {
         if !same {
             self.asking.lock().clear();
             s.kind = None;
+            s.unpaged();
         }
         if s.query().is_empty() {
             s.answer = Answer::Blank;
@@ -67,6 +68,7 @@ impl SearchSession {
     /// (a copy of its library) found something did not search it (Navidrome skips one letter): the index's
     /// answer stands as the server's.
     pub fn server(&self, query: String, result: SearchResult) -> Option<SearchView> {
+        let raw = PAGED_KINDS.map(|k| count_of(&result, k));
         let found = search_ranked(result, &query);
         let mut s = self.session.lock();
         if s.query() != query {
@@ -76,7 +78,7 @@ impl SearchSession {
             Answer::Asking(Some(index)) if found_nothing(&found) && !found_nothing(index) => index.clone(),
             _ => found,
         };
-        s.answer = Answer::Server(found);
+        s.answered(found, raw);
         Some(s.view())
     }
 
@@ -90,6 +92,11 @@ impl SearchSession {
     /// Like [`Self::ask`], also showing the first matches if the rest are still on their way.
     pub async fn ask_showing(&self, client: Arc<Client>, query: String, observer: Arc<dyn SearchObserver>) -> NetResult<Option<SearchView>> {
         self.ask_each(client, query, |v| observer.show(v)).await
+    }
+
+    /// Like [`Self::more_each`], showing the loading row through `observer` first.
+    pub async fn more_showing(&self, client: Arc<Client>, kind: SearchKind, observer: Arc<dyn SearchObserver>) -> Option<SearchView> {
+        self.more_each(client, kind, |v| observer.show(v)).await
     }
 
     /// The server failed for `query`: keeps the index answer and reports the fallback. None if stale, or
@@ -125,6 +132,7 @@ impl SearchSession {
         let mut s = self.session.lock();
         if matches!(&s.answer, Answer::Server(r) if !r.playlists.is_empty()) {
             s.answer = Answer::Asking(None);
+            s.unpaged();
         }
     }
 
@@ -178,6 +186,35 @@ impl SearchSession {
         };
         let Some(v) = found else { return Ok(None) };
         Ok(self.server(query, v))
+    }
+
+    /// Reads the server's next page of `kind` for the answer shown ([`Session::more_to_ask`]), showing the
+    /// loading row first; the view with the page added, None when there is no more to ask or the field
+    /// holds another query by the time it comes. A page that fails is asked again next time.
+    pub async fn more_each(&self, client: Arc<Client>, kind: SearchKind, mut show: impl FnMut(SearchView)) -> Option<SearchView> {
+        use futures_util::future::{select, Either};
+        let (query, (offset, count)) = {
+            let mut s = self.session.lock();
+            let asked = s.more_to_ask(kind)?;
+            show(s.view());
+            (s.query().to_string(), asked)
+        };
+        let read = Read::SearchMore { query: query.clone(), kind, offset, count };
+        let others = client.others_for(&read);
+        let fetch = std::pin::pin!(client.read_now_merged(read, others, None::<fn(Page)>));
+        let page = match select(self.typed_over(&query), fetch).await {
+            Either::Left(_) => return None,
+            Either::Right((page, _)) => page,
+        };
+        let mut s = self.session.lock();
+        if s.query() != query {
+            return None;
+        }
+        match page {
+            Ok(Page::Found { v }) => s.more_found(kind, offset, v),
+            _ => s.more_failed(kind, offset),
+        }
+        Some(s.view())
     }
 
     /// The query the field holds.

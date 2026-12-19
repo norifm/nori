@@ -164,10 +164,7 @@ class Library(
 
     // ---- search ----
 
-    /**
-     * Always asks the server, so provider results from octo-fiesta show up. One big
-     * page: the proxy repeats its external results on every offset.
-     */
+    /** Always asks the server, so provider results from octo-fiesta show up. */
     suspend fun search(query: String): SearchResult =
         call(Read.Search(query, sizes.searchSongs, sizes.searchAlbums, sizes.searchArtists)) { (it as Page.Found).v }
 
@@ -177,6 +174,14 @@ class Library(
             override fun show(view: SearchView) { trySend(view) }
         }
         lifted { session.askShowing(client, query, observer) }?.let { send(it) }
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+
+    /** The server's next page of [kind] for the search [session] shows: its loading view, then the page added. */
+    fun searchMoreInto(session: SearchSession, kind: dev.nori.music.ffi.library.SearchKind): Flow<SearchView> = channelFlow {
+        val observer = object : SearchObserver {
+            override fun show(view: SearchView) { trySend(view) }
+        }
+        lifted { session.moreShowing(client, kind, observer) }?.let { send(it) }
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     suspend fun searchHistory(): List<String> = withContext(Dispatchers.IO) { core.searchHistory() }

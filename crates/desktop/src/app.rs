@@ -2457,6 +2457,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_home_filter_picked, h, |a, i| a.select_home(i as usize));
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
+    on!(ui.on_search_near_end, h, |a| a.search_near_end());
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
@@ -4791,10 +4792,15 @@ impl App {
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
 
-    /// Search's songs as listed.
+    /// Search's songs as listed: a next page is added below the rows shown, which keep their covers and
+    /// the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_search_songs(), self.rows(&self.search_songs, false), |m| ui.set_search_songs(m));
+        let rows = self.rows(&self.search_songs, false);
+        match ui.get_search_songs().as_any().downcast_ref::<VecModel<SongRow>>() {
+            Some(m) => put_rows(m, rows),
+            None => ui.set_search_songs(ModelRc::new(VecModel::from(rows))),
+        }
     }
 
     /// The Songs tab's or Favorites' songs.
@@ -5650,6 +5656,20 @@ impl App {
         self.search_edited(text);
     }
 
+    /// The page of the kind picked nears its end: the server's next page of it, if it has one.
+    fn search_near_end(&mut self) {
+        use nori_core::search::SearchKind;
+        let ui = self.ui();
+        let kind = match ui.get_search_picked() {
+            0 => SearchKind::Songs,
+            1 => SearchKind::Albums,
+            _ => return,
+        };
+        if ui.get_search_more() && !ui.get_search_loading_more() {
+            self.on_session(|s| s.search_more(kind));
+        }
+    }
+
     fn forget_searches(&mut self) {
         if let Some(s) = &self.session {
             let _ = s.core.search_forget();
@@ -5664,6 +5684,9 @@ impl App {
             ui.set_recent_searches(ModelRc::new(VecModel::from(recent.into_iter().map(SharedString::from).collect::<Vec<_>>())));
         }
         let page = search_shown(&ui, v);
+        if let Some(t) = &self.top {
+            t.set_search_busy(ui.get_search_busy());
+        }
         self.search_songs = page.songs;
         self.search_found = page.found;
         self.search_layout = page.layout;
@@ -8824,6 +8847,7 @@ impl App {
             t.set_can_back(self.history.can_back(self.shows()));
             t.set_tabs(ui.get_library_tabs());
             t.set_previewing(ui.get_search_preview_shown());
+            t.set_search_busy(ui.get_search_busy());
         }
     }
 
@@ -10451,11 +10475,14 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_query(v.query.trim().into());
     ui.set_search_busy(matches!(v.answer, SearchShown::Asking { .. }));
     ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }));
+    ui.set_search_more(v.kind.is_some_and(|k| v.more_to_load.contains(&k)));
+    ui.set_search_loading_more(v.kind.is_some() && v.loading_more == v.kind);
     let note = match &v.answer {
         SearchShown::Failed { fallback, .. } => words::search_fallback(fallback.reason.as_deref()),
         _ => String::new(),
     };
     ui.set_search_note(note.into());
+    let more: Vec<SearchKind> = nori_core::search::SEARCH_KINDS.into_iter().filter(|&k| v.has_more(k)).collect();
     let found = v.answer.into_result().unwrap_or_default();
     let preview = nori_core::search::search_preview(&v.layout);
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
@@ -10464,11 +10491,15 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     if !v.kinds.is_empty() {
         chips.push(CountedTab { label: words::all().into(), ..Default::default() });
         for &kind in &v.kinds {
-            let count = nori_core::search::count_of(&found, kind);
-            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.to_string().into() });
+            let count = nori_core::search::chip_count(&found, kind, more.contains(&kind));
+            chips.push(CountedTab { label: words::search_kind(kind).into(), count: count.into() });
         }
     }
-    ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
+    // In place, so a chip whose count changes rolls it (`RollingCount`) instead of being drawn anew.
+    match ui.get_search_chips().as_any().downcast_ref::<VecModel<CountedTab>>() {
+        Some(m) => put_rows(m, chips),
+        None => ui.set_search_chips(ModelRc::new(VecModel::from(chips))),
+    }
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     ui.set_search_library_only(v.library_only);
     let mut links = vec![0; nori_core::search::SEARCH_KINDS.len()];
@@ -10485,7 +10516,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
         ui.set_search_top_kind(words::top_kind(t.kind).into());
     }
     let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map(|s| s.items.clone()).unwrap_or_default();
-    ui.set_search_albums(cards(items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize]))));
+    // In place, as the songs: a next page of albums adds cards under those shown.
+    put_cards(ui.get_search_albums(), items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize])).collect(), |m| ui.set_search_albums(m));
     ui.set_search_artists(cards(items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize]))));
     ui.set_search_playlists(cards(items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize]))));
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();

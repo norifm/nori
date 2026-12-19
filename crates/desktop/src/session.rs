@@ -507,6 +507,11 @@ impl Session {
         self.host.search_server(query, net_error);
     }
 
+    /// The server's next page of the search's `kind`, shown as it comes.
+    pub fn search_more(&self, kind: nori_core::search::SearchKind) {
+        self.host.search_more(kind);
+    }
+
     /// Gathers [`Facts`](crate::settings::Facts) on a worker (asks the server for music folders).
     pub fn facts(&self) {
         let (core, client, store, db, send) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.sender());

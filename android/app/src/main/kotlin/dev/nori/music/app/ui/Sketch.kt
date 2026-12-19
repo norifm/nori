@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +88,19 @@ fun LazyListScope.sketchItem(reading: Reading) = item(key = "sketch", contentTyp
     val parts = remember(reading) { dev.nori.music.ffi.library.sketch(reading, true) }
     SketchShown(itemMotion()) { Column { parts.forEach { SketchPart(it) } } }
 }
+
+/** A list's next page on its way: a few rows sketched after its last ones. */
+fun LazyListScope.sketchMoreRows(art: Art) = item(key = "sketch-more", contentType = "sketch") {
+    SketchShown(itemMotion()) { Column { repeat(MORE) { i -> SketchRow(art, i) } } }
+}
+
+/** A grid's next page on its way: [count] cards sketched after its last ones. */
+fun LazyGridScope.sketchMoreCards(art: Art, count: Int) = items(count, key = { "sketch-more-$it" }, contentType = { "sketch" }) { i ->
+    SketchShown(itemMotion()) { Card(art, Modifier.fillMaxWidth(), i) }
+}
+
+/** How many rows stand for a next page: enough to see it coming, not a whole page of plates. */
+private const val MORE = 3
 
 /** [content] once the wait outlasts the core's quick-load time, faded in, its plates shimmering with Motion Full. */
 @Composable

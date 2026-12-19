@@ -129,6 +129,11 @@ impl Rig {
     /// The window now, the top pill over it, saved as `name`.png under `NORI_DESKTOP_SHOTS`.
     pub fn shot(&self, name: &str) {
         self.settle();
+        self.save(name);
+    }
+
+    /// The window as it is this moment, animations included, saved as `shot` does.
+    pub fn save(&self, name: &str) {
         let Some(dir) = std::env::var_os("NORI_DESKTOP_SHOTS") else { return };
         let page = self.ui.window().take_snapshot().unwrap();
         let pill = self.top.window().take_snapshot().unwrap();
@@ -325,4 +330,43 @@ fn the_search_pages_states_drawn() {
             }
         }
     }
+}
+
+/// A chip's count rolls to its next value as a page of songs comes, rather than changing in a frame: a
+/// moment in, the window shows neither count alone.
+#[test]
+fn a_chip_count_rolls_to_its_next_page() {
+    use nori_core::search::{search_ranked, SearchKind, Session};
+    let r = rig(1280.0, 800.0, false);
+    wear_stage(&r.ui);
+    let size = nori_core::search::page_size(SearchKind::Songs) as usize;
+    let songs = |from: usize| nori_core::SearchResult {
+        songs: (from..from + size).map(|i| nori_core::Song { id: format!("s{i}"), title: format!("Alpha {i}"), artist: "Ann".into(), ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    let mut s = Session { text: "alpha".into(), ..Default::default() };
+    s.answered(search_ranked(songs(0), "alpha"), [size, 0]);
+    show(&r, s.view());
+    r.settle();
+    let chips = |r: &Rig| {
+        let frame = r.ui.window().take_snapshot().unwrap();
+        frame.as_bytes()[1280 * 4 * 60..1280 * 4 * 160].to_vec()
+    };
+    let before = chips(&r);
+    assert_eq!(r.ui.get_search_chips().row_data(1).unwrap().count, format!("{size}+"));
+    s.more_to_ask(SearchKind::Songs);
+    s.more_found(SearchKind::Songs, size as i32, songs(size));
+    show(&r, s.view());
+    let mut frames = Vec::new();
+    for i in 0..18 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(if i == 0 { 1 } else { 16 }));
+        slint::platform::update_timers_and_animations();
+        frames.push(chips(&r));
+        r.save(&format!("roll-{i:02}"));
+    }
+    r.settle();
+    let after = chips(&r);
+    assert_eq!(r.ui.get_search_chips().row_data(1).unwrap().count, format!("{}+", 2 * size));
+    assert!(before != after);
+    assert!(frames[5] != before && frames[5] != after, "a moment in, the count is rolling");
 }

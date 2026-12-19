@@ -766,10 +766,24 @@ fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
         "kinds": v.kinds.iter().map(|&k| kind_key(k)).collect::<Vec<_>>(),
         "counts": v.kinds.iter().map(|&k| (kind_key(k), nori_core::search::count_of(&r, k))).collect::<HashMap<_, _>>(),
         "kind": v.kind.map(kind_key),
+        // The kind picked has another page on the server: the list asks for it near its end
+        // (`nori_ios_read_more`), and it comes as the kind's whole list again, from its first row.
+        "more": v.kind.is_some_and(|k| v.more_to_load.contains(&k)),
+        "from": 0,
         "libraryOnly": v.library_only,
         "libraryOffered": v.library_offered,
         "list": list,
     })
+}
+
+/// The search page `token` shows for `query` nears the end of its kind picked: the server's next page of
+/// it, sent as the search's view again ([`found`]); nothing while there is no more to read.
+pub(crate) fn search_more(token: u64, query: &str) {
+    let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
+    let Some(kind) = h.search_typed(query).kind else { return };
+    if let Some(v) = h.search_more_now(kind) {
+        send(token, &found(token, &v, true));
+    }
 }
 
 /// A page of an album grid from `offset`, or with `favorites` the starred albums whole in `sort`'s order:

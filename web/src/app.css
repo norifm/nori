@@ -406,6 +406,17 @@ button.group-row:active:enabled {
   color: var(--accent);
 }
 
+/* A count rolling to its new value: the old and the new one stack in one place while they pass. */
+.roll {
+  display: inline-grid;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+
+.roll > span {
+  grid-area: 1 / 1;
+}
+
 .chip.on {
   color: var(--ink);
 }
