@@ -265,6 +265,20 @@ fn a_device_paired_into_another_group_leaves_its_own_and_says_so() {
 }
 
 #[test]
+fn a_device_alone_in_its_group_leaves_nobody() {
+    let hub = Hub::new(NOW);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    let mut mac = Device::new(&hub, "MacBook", phone(), vec![navidrome("m", "https://mac.example")]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut mac, &mut ipad], NOW);
+    ipad.act(|s, l| s.reset(l));
+    settle(&mut [&mut mac, &mut ipad], NOW + 1);
+    let mut pixel = Device::new(&hub, "Pixel", phone(), vec![youtube("y")]);
+    let confirm = pair(&mut pixel, &mut ipad, NOW + 2);
+    assert_eq!(confirm.leaves, None, "the iPad's group holds only the iPad");
+}
+
+#[test]
 fn either_device_leaving_the_meeting_ends_it_on_the_other() {
     let hub = Hub::new(NOW);
     let (mac, pixel) = (hub.link(), hub.link());

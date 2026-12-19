@@ -565,7 +565,8 @@ impl Admitting {
         Confirmation {
             name: self.code.name.clone(),
             profiles: servers.iter().filter(|s| !s.sync_off && !guest(s)).count() as u32,
-            leaves: self.code.group.as_ref().map(|(others, _)| *others),
+            // A device alone in its group leaves nobody: there is nothing to say.
+            leaves: self.code.group.as_ref().map(|(others, _)| *others).filter(|others| *others > 0),
             words,
             asks_keep_copy: own.is_none(),
         }
