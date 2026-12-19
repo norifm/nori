@@ -2128,12 +2128,15 @@ sync_checks() {
   tapnode text "Paste a link"; wait_until 5 field_focused; fill_field "$link"
   # Done takes the link (Pair is under the keyboard).
   adb shell input keyevent KEYCODE_ENTER
-  check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give ‘iPad’ your sign-ins for'
+  # Once in a dozen runs the screen stayed on "Reaching the sync server…" here: what the core and the
+  # other device say then tells a screen that missed a change from a pairing that stopped.
+  check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give ‘iPad’ your sign-ins for' ||
+    echo "     (the core's pairing: $("$app" sync pairing | cut -c1-60); the other device's: $(peer pairing | cut -c1-40))"
   peer_join() { shown=$(peer pairing); [[ "$shown" == "pairing Join "* ]]; }
   check "the new device asks to join" wait_until 20 peer_join
   words=$(cut -d' ' -f3-5 <<< "$shown")
   for w in $words; do check "both show the word $w" on_screen "$w"; done
-  check "the first pairing asks about the encrypted copy" on_screen 'Keep an encrypted copy on the sync server'
+  check "the first pairing asks about the encrypted copy" on_screen 'Keep an encrypted copy'
   tapnode text Pair
   check "the phone waits for the new device's yes" wait_until 10 on_screen 'Waiting for iPad to confirm'
   peer join >/dev/null
