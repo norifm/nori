@@ -5505,8 +5505,7 @@ impl App {
         let ui = self.ui();
         let find = nori_core::pages::Find::new(&self.find);
         let rows = self.folders.tree_rows(&find, !self.find.trim().is_empty());
-        // Row by row, so an arrow that went only redraws its row.
-        show_in(ui.get_folder_tree(), rows, |m| ui.set_folder_tree(m));
+        show_tree(&ui, rows);
         ui.set_folder_crumbs(ModelRc::new(VecModel::from(self.folders.crumbs())));
         self.read_ahead();
     }
@@ -10749,6 +10748,37 @@ fn renew<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
         if m.row_data(i).as_ref() != Some(&r) {
             m.set_row_data(i, r);
         }
+    }
+}
+
+/// Shows the Folders tree's `rows` row by row, so an arrow that turned only redraws its row, and a folder
+/// opened gains its rows without the tree losing its scroll ([`splice`]).
+fn show_tree(ui: &AppWindow, rows: Vec<FolderNode>) {
+    match ui.get_folder_tree().as_any().downcast_ref::<VecModel<FolderNode>>() {
+        Some(m) => splice(m, rows),
+        None => ui.set_folder_tree(ModelRc::new(VecModel::from(rows))),
+    }
+}
+
+/// Updates `m` to `rows` in place, never resetting it: the rows between the ends both share are changed,
+/// removed or inserted. A reset drops every row Slint drew, and a Flickable that checks its bounds before
+/// they are made again finds its content as short as its padding and goes back to the top. The Folders tree
+/// did when a folder opened from its arrow had its folders read after the click.
+fn splice<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
+    let shared = m.row_count().min(rows.len());
+    let head = (0..shared).take_while(|&i| m.row_data(i).as_ref() == Some(&rows[i])).count();
+    let tail = (0..shared - head).take_while(|&i| m.row_data(m.row_count() - 1 - i).as_ref() == Some(&rows[rows.len() - 1 - i])).count();
+    let (gone, came) = (m.row_count() - head - tail, rows.len() - head - tail);
+    let changed = gone.min(came);
+    for (i, r) in rows.into_iter().enumerate().skip(head).take(came) {
+        if i < head + changed {
+            m.set_row_data(i, r);
+        } else {
+            m.insert(i, r);
+        }
+    }
+    for _ in changed..gone {
+        m.remove(head + came);
     }
 }
 
@@ -18470,6 +18500,78 @@ pub(crate) mod tests {
         let (dx, dy) = middle(&ui, "Disc 1").expect("Disc 1 subfolder");
         press(ui.window(), dx, dy, slint::platform::PointerEventButton::Right);
         assert_eq!(*menued.borrow(), [(7, "f-1".to_string(), "".to_string()), (7, "f-2-a-1".to_string(), "local".to_string())]);
+    }
+
+    /// Opening a folder's arrow down a scrolled tree opens it in place: the tree stays where it was scrolled.
+    #[test]
+    fn opening_a_folder_down_the_tree_keeps_the_tree_scrolled() {
+        // The tree with folder `open` opened, its three folders shown once `read`.
+        fn tree(open: Option<usize>, read: bool) -> Vec<FolderNode> {
+            let node = |i: usize| FolderNode { id: format!("f-{i}").into(), name: format!("Folder {i}").into(), has_children: true, expanded: open == Some(i), selected: i == 0, ..Default::default() };
+            let sub = |i: usize, c: usize| FolderNode { id: format!("f-{i}-{c}").into(), name: format!("Sub {i}.{c}").into(), depth: 1, ..Default::default() };
+            (0..60).flat_map(|i| std::iter::once(node(i)).chain((0..3).filter(move |_| read && open == Some(i)).map(move |c| sub(i, c)))).collect()
+        }
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_folder_tree(ModelRc::new(VecModel::from(tree(None, false))));
+        ui.set_folder_chosen("f-0".into());
+        // As the app answers an arrow: it turns at once, and the folder's folders come in once read.
+        let opened = Rc::new(std::cell::Cell::new(None));
+        let (weak, asked) = (ui.as_weak(), opened.clone());
+        ui.on_toggle_folder(move |id, _| {
+            let ui = weak.unwrap();
+            asked.set(id.trim_start_matches("f-").parse().ok());
+            show_tree(&ui, tree(asked.get(), false));
+        });
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        let (x, y) = middle(&ui, "Folder 2").expect("the tree shows");
+        for _ in 0..8 {
+            let at = slint::LogicalPosition::new(x, y);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -120.0 });
+        }
+        settled(&ui);
+        let shown = (0..60).find(|i| middle(&ui, &format!("Folder {i}")).is_some_and(|(_, y)| (400.0..700.0).contains(&y))).expect("a folder down the tree");
+        let name = format!("Folder {shown}");
+        let before = middle(&ui, &name);
+        assert!(shown > 15, "the tree scrolled down to {name}");
+        keep_shot(&settled(&ui), "folder-tree-scrolled");
+        click(&ui, &format!("Open {name}"));
+        assert_eq!(opened.get(), Some(shown));
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was while it is read");
+        // Its folders are read after the click, in a turn of the event loop of their own.
+        show_tree(&ui, tree(Some(shown), true));
+        keep_shot(&settled(&ui), "folder-tree-opened");
+        assert_eq!(middle(&ui, &format!("Sub {shown}.0")).map(|(_, y)| y > before.unwrap().1), Some(true), "{name} opened under it");
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was once read");
+        // Closed again from the event loop too, as the folders a read ahead found go.
+        show_tree(&ui, tree(None, false));
+        settled(&ui);
+        assert_eq!(middle(&ui, &name), before, "{name} stays where it was once closed");
+    }
+
+    /// The tree's rows change between the ends they share: rows come and go in the middle, at either end,
+    /// or all at once, and what is left is the new list.
+    #[test]
+    fn splice_changes_only_the_rows_between_the_shared_ends() {
+        let cases: [(&[i32], &[i32]); 9] = [
+            (&[1, 2, 3], &[1, 2, 7, 8, 3]),
+            (&[1, 2, 7, 8, 3], &[1, 2, 3]),
+            (&[1, 2, 3], &[0, 1, 2, 3, 4]),
+            (&[1, 2, 3], &[9, 8]),
+            (&[], &[1, 2]),
+            (&[1, 2], &[]),
+            (&[1, 2, 3], &[1, 5, 3]),
+            (&[1, 1, 1], &[1, 1]),
+            (&[1, 2, 3, 4], &[1, 9, 9, 9, 9, 9, 4]),
+        ];
+        for (from, to) in cases {
+            let m = VecModel::from(from.to_vec());
+            splice(&m, to.to_vec());
+            assert_eq!(m.iter().collect::<Vec<_>>(), to, "{from:?} to {to:?}");
+        }
     }
 
     fn texts(m: ModelRc<CountedTab>) -> Vec<String> {
