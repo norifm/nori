@@ -22,10 +22,10 @@ use nori_model::{ItemKey, Keyed, Song};
 use nori_net::transport::HttpMethod;
 
 use super::upnp::{self, About, Renderer};
-use super::{Caster, Cx, Job, ORIGINAL, VOLUME_STEP};
+use super::{Caster, Cx, Job, SoundFormat, ORIGINAL, VOLUME_STEP};
 use crate::lan::{CastKind, SongUrl};
 use crate::runtime::points::hooks::Event;
-use crate::sink::{Encoding, Lead};
+use crate::sink::Lead;
 use crate::{Control, Repeat};
 
 /// How long renderers have to answer a search; they are asked to within a second.
@@ -79,13 +79,13 @@ fn call(cx: &Cx, control: &str, service: &str, action: &str, args: &[(&str, &str
 
 /// How nori's sound goes to `to`: in what it says it plays ([`upnp::sound_format`]), asked each time a
 /// cast starts (one call); WAV when it can't say.
-fn sound_format_of(cx: &Cx, to: &Renderer) -> (Encoding, String) {
+fn sound_format_of(cx: &Cx, to: &Renderer) -> SoundFormat {
     let Some(control) = &to.connection else { return upnp::sound_format("") };
     match call(cx, control, "ConnectionManager", "GetProtocolInfo", &[]) {
         Ok(answer) => {
             let sink = upnp::unescape(upnp::text(&answer, "Sink").unwrap_or_default());
             let chosen = upnp::sound_format(&sink);
-            cx.info(&format!("{}: nori's sound as {} ({:?})", to.name, chosen.1, chosen.0));
+            cx.info(&format!("{}: nori's sound as {} ({:?})", to.name, chosen.mime, chosen.encoding));
             chosen
         }
         Err(e) => {
@@ -232,14 +232,13 @@ struct Casting {
     /// The other way to cast was tried already, or can't be: a refusal ends the cast.
     last_resort: bool,
     /// What nori's sound is sent in, and the type the renderer was told it has.
-    encoding: Encoding,
-    mime: String,
+    format: SoundFormat,
 }
 
 impl Casting {
     fn new(to: Renderer, feed: Feed) -> Self {
         let gapless = matches!(feed, Feed::Files(_));
-        Self { to, feed, lost: 0, volume: None, volume_set: None, gapless, moved: None, began: false, resuming: None, last_resort: false, encoding: Encoding::Wav, mime: "audio/wav".into() }
+        Self { to, feed, lost: 0, volume: None, volume_set: None, gapless, moved: None, began: false, resuming: None, last_resort: false, format: SoundFormat::wav() }
     }
 
     fn transport(&self, cx: &Cx, action: &str, args: &[(&str, &str)]) -> Result<String, String> {
@@ -260,11 +259,8 @@ impl Casting {
         // (only one that asks for ICY metadata reads more, and a Sony BRAVIA doesn't): nori itself.
         let picture = cx.picture_url(false);
         let about = About { title: "nori", cover: picture.as_deref(), ..About::default() };
-        let features = match self.encoding {
-            Encoding::Pcm16 => format!("DLNA.ORG_PN=LPCM;{}", crate::sink::DLNA_FEATURES),
-            _ => crate::sink::DLNA_FEATURES.to_string(),
-        };
-        self.transport(cx, "SetAVTransportURI", &[("CurrentURI", url), ("CurrentURIMetaData", &upnp::didl(url, &self.mime, &features, &about))])?;
+        let features = self.format.encoding.dlna_features();
+        self.transport(cx, "SetAVTransportURI", &[("CurrentURI", url), ("CurrentURIMetaData", &upnp::didl(url, &self.format.mime, &features, &about))])?;
         self.play(cx)
     }
 
@@ -500,13 +496,13 @@ impl Dlna {
 
     fn start_sound(&mut self, cx: &mut Cx, to: Renderer, last_resort: bool) {
         let name = to.name.clone();
-        let (encoding, mime) = sound_format_of(cx, &to);
-        let Ok(url) = cx.serve(encoding, LEAD) else {
+        let format = sound_format_of(cx, &to);
+        let Ok(url) = cx.serve(&format, LEAD) else {
             cx.stop_sound();
             return self.failed(cx, &name, "no LAN address for the stream");
         };
         let mut casting = Casting::new(to, Feed::Sound(url.clone()));
-        (casting.last_resort, casting.encoding, casting.mime) = (last_resort, encoding, mime);
+        (casting.last_resort, casting.format) = (last_resort, format);
         match casting.open(cx, &url) {
             Ok(()) => {
                 cx.start_cast(CastKind::Sink, &name);

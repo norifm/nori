@@ -33,6 +33,20 @@ impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
+
+    /// The features are the fourth field of the DIDL resource's protocolInfo.
+    pub fn dlna_headers(&self, features: &str) -> String {
+        let mut headers = String::new();
+        if let Some(mode) = self.header("transferMode.dlna.org") {
+            if let Some(mode) = ["Streaming", "Background", "Interactive"].into_iter().find(|m| m.eq_ignore_ascii_case(mode)) {
+                headers += &format!("transferMode.dlna.org: {mode}\r\n");
+            }
+        }
+        if self.header("getcontentFeatures.dlna.org") == Some("1") {
+            headers += &format!("contentFeatures.dlna.org: {features}\r\n");
+        }
+        headers
+    }
 }
 
 pub(crate) struct Response {
@@ -273,8 +287,9 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
         true => (206, format!("Content-Range: bytes {from}-{end}/{total}\r\n")),
         false => (200, String::new()),
     };
+    let dlna = request.dlna_headers("*");
     let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{dlna}Content-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
         reason(status),
         if total == 0 { 0 } else { end - from + 1 }
     );

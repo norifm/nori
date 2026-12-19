@@ -4,7 +4,7 @@
 //! UPnP's wire formats, with no I/O: the SSDP search and its answers, a device's description, SOAP
 //! calls and their answers.
 
-use crate::casters::{SOUND_CHANNELS, SOUND_RATE};
+use crate::casters::{SoundFormat, SOUND_CHANNELS, SOUND_RATE};
 use crate::sink::Encoding;
 
 /// Where SSDP searches go.
@@ -111,17 +111,42 @@ pub(crate) fn envelope(service: &str, action: &str, args: &[(&str, &str)]) -> St
 /// `Sink`: protocolInfo entries, comma-separated): the encoding, and the type as the renderer names it,
 /// for the DIDL. WAV first, then L16, then FLAC, as LMS-uPnP picks from the same list; WAV when the
 /// renderer names none of them (or nothing at all).
-pub(crate) fn sound_format(sink: &str) -> (Encoding, String) {
-    let types: Vec<&str> = sink.split(',').filter_map(|entry| entry.trim().split(':').nth(2)).map(str::trim).collect();
-    let named = |kinds: &[&str]| types.iter().find(|t| kinds.iter().any(|k| t.split(';').next().is_some_and(|base| base.trim().eq_ignore_ascii_case(k)))).map(|t| t.to_string());
-    if let Some(t) = named(&["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]) {
-        (Encoding::Wav, t)
-    } else if named(&["audio/L16"]).is_some() {
-        (Encoding::Pcm16, format!("audio/L16;rate={};channels={}", SOUND_RATE, SOUND_CHANNELS))
-    } else if let Some(t) = named(&["audio/flac", "audio/x-flac"]) {
-        (Encoding::Flac, t)
+pub(super) fn sound_format(sink: &str) -> SoundFormat {
+    let mut pcm = None;
+    let mut flac = None;
+    for entry in sink.split(',') {
+        let mut fields = entry.trim().split(':');
+        if !fields.next().is_some_and(|s| s.eq_ignore_ascii_case("http-get")) {
+            continue;
+        }
+        let Some(mime) = fields.nth(1) else { continue };
+        let mut parts = mime.split(';');
+        let kind = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        match kind.as_str() {
+            "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => return SoundFormat { encoding: Encoding::Wav, rate: SOUND_RATE, mime: kind },
+            "audio/l16" => {
+                let (mut rate, mut channels) = (SOUND_RATE, SOUND_CHANNELS);
+                for (key, value) in parts.filter_map(|part| part.split_once('=')) {
+                    if key.trim().eq_ignore_ascii_case("rate") {
+                        rate = value.trim().parse().unwrap_or(0);
+                    } else if key.trim().eq_ignore_ascii_case("channels") {
+                        channels = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                if channels == SOUND_CHANNELS && (rate == SOUND_RATE || (rate == 48_000 && pcm.is_none())) {
+                    pcm = Some(rate);
+                }
+            }
+            "audio/flac" | "audio/x-flac" => flac = Some(kind),
+            _ => {}
+        }
+    }
+    if let Some(rate) = pcm {
+        SoundFormat { encoding: Encoding::Pcm16, rate, mime: Encoding::Pcm16.content_type(rate, SOUND_CHANNELS) }
+    } else if let Some(mime) = flac {
+        SoundFormat { encoding: Encoding::Flac, rate: SOUND_RATE, mime }
     } else {
-        (Encoding::Wav, "audio/wav".into())
+        SoundFormat::wav()
     }
 }
 
@@ -190,12 +215,13 @@ mod tests {
     #[test]
     fn nori_sound_is_sent_in_a_format_the_renderer_plays() {
         let sony = "http-get:*:audio/mpeg:DLNA.ORG_PN=MP3,http-get:*:audio/x-wav:*,http-get:*:audio/L16;rate=44100;channels=2:DLNA.ORG_PN=LPCM,http-get:*:audio/flac:*";
-        assert_eq!(sound_format(sony), (Encoding::Wav, "audio/x-wav".into()));
+        assert_eq!(sound_format(sony), SoundFormat { encoding: Encoding::Wav, rate: SOUND_RATE, mime: "audio/x-wav".into() });
         let l16 = "http-get:*:audio/mpeg:*, http-get:*:audio/L16;rate=48000;channels=2:DLNA.ORG_PN=LPCM";
-        assert_eq!(sound_format(l16), (Encoding::Pcm16, "audio/L16;rate=44100;channels=2".into()), "at the rate nori sends");
-        assert_eq!(sound_format("http-get:*:audio/x-flac:*,http-get:*:audio/mpeg:*"), (Encoding::Flac, "audio/x-flac".into()));
-        assert_eq!(sound_format("http-get:*:audio/mpeg:*"), (Encoding::Wav, "audio/wav".into()));
-        assert_eq!(sound_format(""), (Encoding::Wav, "audio/wav".into()));
+        assert_eq!(sound_format(l16), SoundFormat { encoding: Encoding::Pcm16, rate: 48_000, mime: "audio/L16;rate=48000;channels=2".into() });
+        let flac = "rtsp-rtp-udp:*:audio/wav:*,http-get:*:audio/L16;rate=44100;channels=1:*,http-get:*:audio/x-flac:*";
+        assert_eq!(sound_format(flac), SoundFormat { encoding: Encoding::Flac, rate: SOUND_RATE, mime: "audio/x-flac".into() });
+        assert_eq!(sound_format("http-get:*:audio/mpeg:*"), SoundFormat::wav());
+        assert_eq!(sound_format(""), SoundFormat::wav());
     }
 
     #[test]

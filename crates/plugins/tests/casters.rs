@@ -486,6 +486,7 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     let stream = tag(&uri, "CurrentURI").to_string();
     let dlna = [("transferMode.dlna.org", "Streaming"), ("getcontentFeatures.dlna.org", "1")];
     let (head, _) = fetch_with(&stream, "HEAD", &dlna);
+    assert!(head.contains("Content-Type: audio/x-wav\r\n"), "{head}");
     assert!(head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=00") && head.contains("transferMode.dlna.org: Streaming") && head.contains("Accept-Ranges: bytes"), "{head}");
     let early = open_with(&stream, "GET", &dlna);
     early.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -494,7 +495,7 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     while !head.ends_with("\r\n\r\n") {
         assert_ne!(reader.read_line(&mut head).unwrap(), 0);
     }
-    assert!(head.contains("Transfer-Encoding: chunked"));
+    assert!(head.contains("Content-Type: audio/x-wav\r\n") && head.contains("Transfer-Encoding: chunked"), "{head}");
     let mut first = [0; 8];
     reader.read_exact(&mut first).unwrap();
     assert_eq!(&first, b"2c\r\nRIFF");
@@ -542,7 +543,8 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     let uri = renderer.asked("SetAVTransportURI").unwrap();
     let song = tag(&uri, "CurrentURI").to_string();
     assert!(song.contains("/f/"), "the song comes from nori's door: {song}");
-    let (head, body) = fetch_at(&song, "HEAD", None);
+    let (head, body) = fetch_with(&song, "HEAD", &[("transferMode.dlna.org", "Streaming"), ("getcontentFeatures.dlna.org", "1")]);
+    assert!(head.contains("transferMode.dlna.org: Streaming") && head.contains("contentFeatures.dlna.org: *"), "{head}");
     assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {SONG}")) && head.contains("Content-Type: audio/mpeg"), "{head}");
     assert!(body.is_empty());
     let (head, body) = fetch_at(&song, "GET", Some("bytes=0-"));
@@ -981,11 +983,12 @@ fn a_real_renderer_plays_what_nori_casts() {
             assert!(start.elapsed() < STUCK, "no sink");
             std::thread::sleep(Duration::from_millis(10));
         };
-        sink.open(44_100, 2);
+        let rate = sink.rate.unwrap();
+        sink.open(rate, 2);
         // `NORI_PAUSE=<at>,<for>` (s): nori pauses then, as long, and plays on; the pump stops
         // meanwhile, holding its lead, as the engine's does.
         let mut pause = std::env::var("NORI_PAUSE").ok().and_then(|p| p.split_once(',').map(|(a, b)| (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap())));
-        let (mut frame, block) = (0u64, 441);
+        let (mut frame, block) = (0u64, rate as usize / 100);
         let mut buf = vec![0i16; block * 2];
         let began = Instant::now();
         let mut due = began;
@@ -1013,9 +1016,9 @@ fn a_real_renderer_plays_what_nori_casts() {
             }
             // Left: the tone; right: a step each 10 ms, so what a renderer played shows any gap or repeat.
             for i in 0..block {
-                let v = (3277.0 * (2.0 * std::f64::consts::PI * 440.0 * (frame + i as u64) as f64 / 44_100.0).sin()) as i16;
+                let v = (3277.0 * (2.0 * std::f64::consts::PI * 440.0 * (frame + i as u64) as f64 / f64::from(rate)).sin()) as i16;
                 buf[2 * i] = v;
-                buf[2 * i + 1] = 1000 + (frame / 441 % 20_000) as i16;
+                buf[2 * i + 1] = 1000 + (frame / block as u64 % 20_000) as i16;
             }
             frame += block as u64;
             sink.write(&buf);

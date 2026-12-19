@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value as Json};
 
 use super::castv2::{Link, Message, CONNECTION, HEARTBEAT, MEDIA, PLATFORM, RECEIVER};
-use super::{Caster, Cx, Job, ORIGINAL, VOLUME_STEP};
+use super::{Caster, Cx, Job, SoundFormat, ORIGINAL, VOLUME_STEP};
 use crate::lan::{CastKind, CastLook};
 use crate::runtime::points::hooks::Event;
 use crate::runtime::types::Service;
-use crate::sink::{Encoding, Lead};
+use crate::sink::Lead;
 use crate::Control;
 
 /// What mDNS calls a Cast device.
@@ -278,7 +278,7 @@ impl Chromecast {
         let Some(casting) = &mut self.casting else { return };
         let url = match &casting.feed {
             Feed::Sound(Some(url)) => url.clone(),
-            _ => match cx.serve(Encoding::Wav, LEAD) {
+            _ => match cx.serve(&SoundFormat::wav(), LEAD) {
                 Ok(url) => {
                     casting.feed = Feed::Sound(Some(url.clone()));
                     url

@@ -44,6 +44,20 @@ const DLNA_PLUGIN: &str = "community.dlna";
 pub(crate) const SOUND_RATE: u32 = 44_100;
 pub(crate) const SOUND_CHANNELS: u8 = 2;
 
+/// The encoder, DIDL item and HTTP response must describe the same stream.
+#[derive(Debug, PartialEq)]
+struct SoundFormat {
+    encoding: Encoding,
+    rate: u32,
+    mime: String,
+}
+
+impl SoundFormat {
+    fn wav() -> Self {
+        Self { encoding: Encoding::Wav, rate: SOUND_RATE, mime: "audio/wav".into() }
+    }
+}
+
 /// How long the server has to answer a piece of a song nori relays, ms.
 const RELAY_WAIT_MS: u32 = 20_000;
 
@@ -392,14 +406,15 @@ impl Cx {
         p.lan.reachable_url(self.id, url).ok()
     }
 
-    /// Serves nori's sound at the door as `encoding`, the engine's pump running `lead` ahead
+    /// Serves nori's sound at the door as `format`, the engine's pump running `lead` ahead
     /// ([`Sink::lead`]); its URL.
-    pub(crate) fn serve(&self, encoding: Encoding, lead: Lead) -> Result<String, String> {
+    fn serve(&self, format: &SoundFormat, lead: Lead) -> Result<String, String> {
         let p = self.plugins().ok_or("gone")?;
-        let mut sink = Sink::served(encoding);
-        (sink.rate, sink.channels, sink.lead) = (Some(SOUND_RATE), Some(SOUND_CHANNELS), Some(lead));
+        let mut sink = Sink::served(format.encoding);
+        sink.mime = Some(format.mime.clone());
+        (sink.rate, sink.channels, sink.lead) = (Some(format.rate), Some(SOUND_CHANNELS), Some(lead));
         // The renderer can ask for its header before the engine has opened the output.
-        sink.open(SOUND_RATE, SOUND_CHANNELS);
+        sink.open(format.rate, SOUND_CHANNELS);
         p.lan.serve_sink(self.id, Arc::new(sink)).ok_or_else(|| "not on a LAN".to_string())
     }
 

@@ -46,7 +46,7 @@ const CATCH_UP_LOCKED: u64 = 64 << 10;
 /// DLNA's description of the stream (DLNA guidelines, 7.4.1.3.24), LMS-uPnP's for its continuous one:
 /// streaming and background transfer, stalling allowed (a pause holds the connection), DLNA 1.5, its
 /// end moving, and byte seeks within what is kept, not all of it.
-pub(crate) const DLNA_FEATURES: &str = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=25700000000000000000000000000000";
+const DLNA_FEATURES: &str = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=25700000000000000000000000000000";
 
 /// How far ahead of real time the engine's pump runs for a device that buffers ([`Sink::lead`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,11 @@ impl Encoding {
         }
     }
 
-    fn content_type(self, rate: u32, channels: u8) -> String {
+    pub(crate) fn dlna_features(self) -> String {
+        if self == Encoding::Pcm16 { format!("DLNA.ORG_PN=LPCM;{DLNA_FEATURES}") } else { DLNA_FEATURES.into() }
+    }
+
+    pub(crate) fn content_type(self, rate: u32, channels: u8) -> String {
         match self {
             Encoding::Pcm16 => format!("audio/L16;rate={rate};channels={channels}"),
             Encoding::Wav => "audio/wav".into(),
@@ -197,6 +201,8 @@ pub struct Sink {
     pub channels: Option<u8>,
     /// How far ahead of real time the engine's pump is to run. None: its own short lead.
     pub lead: Option<Lead>,
+    /// Exact media type announced to the receiver, when negotiated.
+    pub(crate) mime: Option<String>,
     latency_ms: AtomicU32,
     playout: Mutex<Playout>,
     /// A new listener may need another burst while the pump is parked.
@@ -209,7 +215,7 @@ pub struct Sink {
 impl Sink {
     fn pumped(encoding: Encoding, rate: Option<u32>, channels: Option<u8>, to: To) -> Sink {
         let out = Out { to, format: None, header: Vec::new(), bytes: Vec::new(), chunk: Vec::new(), pending: Vec::new(), frames: 0 };
-        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Pumped { encoding, out: Mutex::new(out) } }
+        Sink { rate, channels, lead: None, mime: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Pumped { encoding, out: Mutex::new(out) } }
     }
 
     pub(crate) fn to_socket(encoding: Encoding, socket: TcpStream, rate: Option<u32>, channels: Option<u8>) -> Sink {
@@ -219,7 +225,7 @@ impl Sink {
 
     /// A deep sink over `deep`, at `rate` and `channels` if the plugin said them.
     pub fn deep(deep: Arc<Deep>, rate: Option<u32>, channels: Option<u8>) -> Sink {
-        Sink { rate, channels, lead: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Deep(deep) }
+        Sink { rate, channels, lead: None, mime: None, latency_ms: AtomicU32::new(0), playout: Mutex::new(Playout::Paused(Duration::ZERO)), pump: Mutex::new(None), started: AtomicBool::new(false), route: Route::Deep(deep) }
     }
 
     pub(crate) fn served(encoding: Encoding) -> Sink {
@@ -394,7 +400,7 @@ impl Sink {
         } else if asked < head_len {
             (Some(asked as usize), kept.oldest())
         } else {
-            let at = kept.began + (asked - head_len);
+            let at = kept.began.saturating_add(asked - head_len);
             if at <= kept.sent {
                 (None, at.max(kept.oldest()))
             } else {
@@ -410,14 +416,14 @@ impl Sink {
         };
         let end = head_len + kept.sent - kept.began;
 
-        let mut head = format!("Content-Type: {}\r\nAccept-Ranges: bytes\r\nCache-Control: no-cache\r\nConnection: close\r\n", encoding.content_type(rate, channels));
-        if let Some(mode) = request.header("transferMode.dlna.org") {
-            head += &format!("transferMode.dlna.org: {mode}\r\n");
+        let kind = self.mime.clone().unwrap_or_else(|| encoding.content_type(rate, channels));
+        let mut head = format!("Content-Type: {kind}\r\nCache-Control: no-cache\r\nConnection: close\r\n");
+        // A live WAV has only a sliding window. Advertising random access to a generic
+        // demuxer sends it looking for metadata at the fictitious end before it plays.
+        if encoding != Encoding::Wav || request.header("getcontentFeatures.dlna.org").is_some() || request.header("transferMode.dlna.org").is_some() {
+            head += "Accept-Ranges: bytes\r\n";
         }
-        if request.header("getcontentFeatures.dlna.org").is_some() {
-            let profile = if encoding == Encoding::Pcm16 { "DLNA.ORG_PN=LPCM;" } else { "" };
-            head += &format!("contentFeatures.dlna.org: {profile}{DLNA_FEATURES}\r\n");
-        }
+        head += &request.dlna_headers(&encoding.dlna_features());
         if request.header("getAvailableSeekRange.dlna.org").is_some() {
             head += &format!("availableSeekRange.dlna.org: 0 bytes={}-{}\r\n", head_len + kept.oldest() - kept.began, end.saturating_sub(1));
         }
@@ -425,8 +431,7 @@ impl Sink {
         if probe {
             // A WAV's header says how long the stream is: the latest audio stands for its end, and from
             // there on nothing is sent, as LMS-uPnP answers. A demuxer looking for chunks after the audio
-            // (FFmpeg's, in mpd) finds the end there rather than audio to read as one more chunk; asked
-            // with a 206 (no 416, which mpd takes as a failed stream), so it seeks back to the audio.
+            // finds the end there. A range past the end reports the length with a 416.
             let size = (encoding == Encoding::Wav && header.len() >= 8).then(|| u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64 + 8);
             let mut latest = Vec::new();
             kept.copy(from, &mut latest);
@@ -434,10 +439,9 @@ impl Sink {
             let n = (latest.len() as u64).min(size.map_or(u64::MAX, |size| size.saturating_sub(asked)));
             let latest = &latest[latest.len() - n as usize..];
             let total = size.map_or("*".to_string(), |size| size.to_string());
-            let (status, range) = match (n, size) {
-                (0, Some(size)) => ("206 Partial Content", format!("bytes {asked}-{}/{size}", asked.saturating_sub(1))),
-                (0, None) => ("416 Range Not Satisfiable", "bytes */*".to_string()),
-                _ => ("206 Partial Content", format!("bytes {asked}-{}/{total}", asked + n - 1)),
+            let (status, range) = match n {
+                0 => ("416 Range Not Satisfiable", format!("bytes */{}", size.unwrap_or(end))),
+                _ => ("206 Partial Content", format!("bytes {asked}-{}/{total}", asked.saturating_add(n - 1))),
             };
             let _ = write!(conn, "HTTP/1.1 {status}\r\n{head}Content-Range: {range}\r\nContent-Length: {n}\r\n\r\n");
             let _ = conn.write_all(latest);
@@ -767,7 +771,7 @@ mod tests {
         // just before it only what is left.
         let size = u32::from_le_bytes(header(Encoding::Wav, 44_100, 2)[4..8].try_into().unwrap()) as u64 + 8;
         let (head, past) = answer(ask(&sink, &format!("GET /a/wav HTTP/1.1\r\nRange: bytes={size}-")));
-        assert!(head.starts_with("HTTP/1.1 206") && head.contains(&format!("Content-Range: bytes {size}-{}/{size}", size - 1)) && past.is_empty(), "{head}");
+        assert!(head.starts_with("HTTP/1.1 416") && head.contains(&format!("Content-Range: bytes */{size}")) && past.is_empty(), "{head}");
         let (head, end) = answer(ask(&sink, &format!("GET /a/wav HTTP/1.1\r\nRange: bytes={}-", size - 10)));
         assert!(head.contains(&format!("Content-Range: bytes {}-{}/{size}", size - 10, size - 1)) && end == le(&b)[le(&b).len() - 10..], "{head}");
         // Reopened past the header, at the first GET's byte 44 + 4096: exactly what it heard there.
@@ -796,7 +800,7 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains("Transfer-Encoding: chunked"), "{head}");
         assert!(body.starts_with(&header_and(&[&a, &b, &c, &d])), "the first GET: the header, then what was played from then");
         let (head, body) = answer(again);
-        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.starts_with("HTTP/1.1 200 OK") && !head.contains("Accept-Ranges"), "a live WAV must not invite MPD to seek to its declared end: {head}");
         assert!(body.starts_with(&header_and(&[&a, &b, &c, &d])), "from byte 0 again: the same bytes");
         let (head, body) = answer(middle);
         assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 4140-"), "{head}");
