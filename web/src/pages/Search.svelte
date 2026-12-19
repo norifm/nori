@@ -10,7 +10,7 @@
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
@@ -51,6 +51,16 @@
   const showAll = (view: View, kind: Kind) => view.layout.sections.some((s) => s.kind === kind && s.more) ? () => void pick(kind) : undefined;
   $effect(() => {
     if (!ui.wide) field?.focus();
+  });
+  // The end of a kind's list in sight (or near): its next page. Watched anew as rows come, so a page that
+  // leaves the end in sight asks for the next.
+  let end = $state<HTMLElement>();
+  $effect(() => {
+    if (!end) return;
+    void (v?.kind && v[v.kind].length);
+    const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && more(), { rootMargin: "800px" });
+    seen.observe(end);
+    return () => seen.disconnect();
   });
 
   /** A song found, played alone. */
@@ -194,6 +204,10 @@
           {:else}
             <Cards libraryOnly={v.libraryOnly} playlists={v.playlists} />
           {/if}
+          {#if v.kind && (v.moreToLoad.includes(v.kind) || v.loadingMore === v.kind)}
+            <!-- The kind's next page, asked for as its end comes near: its bar runs while it is on its way. -->
+            <div class="busy more" bind:this={end} class:on={v.loadingMore === v.kind} role="progressbar" aria-hidden={v.loadingMore !== v.kind} aria-label={W.loading}></div>
+          {/if}
         </div>
       {/key}
     </div>
@@ -212,6 +226,9 @@
   }
   .busy.on {
     background: var(--hair);
+  }
+  .busy.more {
+    margin: 16px 0 24px;
   }
   .busy.on::after {
     content: "";

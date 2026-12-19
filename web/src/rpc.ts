@@ -190,6 +190,12 @@ export async function searchShowing(query: string, shown: (json: string) => void
   return send<string>("search_showing", [query], [], (part) => shown(part as string));
 }
 
+/** The server's next page of the search's `kind`: its loading view on `shown`, then the page added. */
+export async function searchMoreShowing(kind: string, shown: (json: string) => void): Promise<string> {
+  await callable();
+  return send<string>("search_more_showing", [kind], [], (part) => shown(part as string));
+}
+
 /** The files of each local profile's folder as last handed (`handFolder`), by the profile's id: every
  * worker that takes over is handed them all too, before it opens the profile. */
 const folderFiles = new Map<string, unknown[]>();

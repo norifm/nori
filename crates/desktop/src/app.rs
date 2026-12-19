@@ -2457,6 +2457,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_home_filter_picked, h, |a, i| a.select_home(i as usize));
     on!(ui.on_search_chip_step, h, |a, by| a.search_chip_step(by));
     on!(ui.on_search_chip_picked, h, |a, i| a.search_chip(i as usize));
+    on!(ui.on_search_near_end, h, |a| a.search_near_end());
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
@@ -5648,6 +5649,20 @@ impl App {
             top.set_search_text(text.into());
         }
         self.search_edited(text);
+    }
+
+    /// The page of the kind picked nears its end: the server's next page of it, if it has one.
+    fn search_near_end(&mut self) {
+        use nori_core::search::SearchKind;
+        let ui = self.ui();
+        let kind = match ui.get_search_picked() {
+            0 => SearchKind::Songs,
+            1 => SearchKind::Albums,
+            _ => return,
+        };
+        if ui.get_search_more() && !ui.get_search_loading_more() {
+            self.on_session(|s| s.search_more(kind));
+        }
     }
 
     fn forget_searches(&mut self) {
@@ -10455,6 +10470,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_query(v.query.trim().into());
     ui.set_search_busy(matches!(v.answer, SearchShown::Asking { .. }));
     ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }));
+    ui.set_search_more(v.kind.is_some_and(|k| v.more_to_load.contains(&k)));
+    ui.set_search_loading_more(v.kind.is_some() && v.loading_more == v.kind);
     let note = match &v.answer {
         SearchShown::Failed { fallback, .. } => words::search_fallback(fallback.reason.as_deref()),
         _ => String::new(),

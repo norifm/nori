@@ -577,6 +577,10 @@ impl Session {
         })
     }
 
+    pub fn search_more(&self, kind: nori_core::search::SearchKind) {
+        self.host.search_more(kind);
+    }
+
     pub fn search_server(&self, query: String) {
         self.host.search_server(query, net_error);
     }

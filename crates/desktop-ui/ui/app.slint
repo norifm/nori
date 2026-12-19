@@ -10955,6 +10955,10 @@ export component AppWindow inherits Window {
     in property <bool> search-busy;
     in property <bool> search-pending;
     in property <[SketchPart]> search-sketch;
+    // The kind picked has another page on the server (the core's `more_to_load`), and it is on its way.
+    in property <bool> search-more;
+    in property <bool> search-loading-more;
+    callback search-near-end();
     property <bool> browse-empty: root.recent-searches.length == 0 && root.search-genres.length == 0 && root.decades.length == 0;
     search-wait := Waiting {
         reading: (root.search-pending && (root.view == View.search || root.search-preview-open))
@@ -12696,6 +12700,15 @@ export component AppWindow inherits Window {
                         search-flick := Remembered {
                             vertical-stretch: 1;
                             content-height: found.preferred-height;
+                            // With a kind picked, its next page is asked for as the end comes within a screen,
+                            // or when the results do not fill the page.
+                            function near-end() {
+                                if root.search-more && root.search-picked >= 0 && self.content-height + self.content-y < self.height * 2 {
+                                    root.search-near-end();
+                                }
+                            }
+                            changed content-y => { self.near-end(); }
+                            changed content-height => { self.near-end(); }
                             found := VerticalLayout {
                                 // Beside the top result while there is room for both, else under it.
                                 property <bool> side-by-side: self.width >= 820px;
@@ -13027,6 +13040,11 @@ export component AppWindow inherits Window {
                                             menu => { return root.song-menu(2, i, s.id); }
                                             act(kind, id) => { root.song(2, i, s.id, kind); }
                                         }
+                                        // The next page on its way: the rows it fills, sketched.
+                                        if root.search-loading-more: PageSketch {
+                                            parts: [{ kind: SketchKind.rows, art: SketchArt.square }];
+                                            fill: 3 * 56px;
+                                        }
                                     }
                                     // Albums, artists or playlists picked: all of them, as a grid.
                                     if root.search-picked > 0: HorizontalLayout {
@@ -13067,6 +13085,10 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
+                                    }
+                                    if root.search-picked == 1 && root.search-loading-more: PageSketch {
+                                        parts: [{ kind: SketchKind.grid, art: SketchArt.square }];
+                                        fill: 1px;
                                     }
                                 }
                             }

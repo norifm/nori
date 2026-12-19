@@ -975,6 +975,22 @@ impl Nori {
         })
     }
 
+    /// The server's next page of `kind` (`songs` or `albums`) for the search shown: the view with its
+    /// loading row on `shown`, then with the page added; null while there is no more to read or the box
+    /// holds another query by then.
+    pub async fn search_more_showing(&self, kind: String, shown: js_sys::Function) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let kind = serde_json::from_value(serde_json::Value::String(kind)).map_err(|e| error(e.to_string()))?;
+        let part = |view| {
+            let json = pages::search_view(&client, view);
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&json));
+        };
+        Ok(match self.search.more_each(client.clone(), kind, part).await {
+            Some(view) => pages::search_view(&client, view),
+            None => "null".into(),
+        })
+    }
+
     /// The kind chip `kind` picked (`songs`, `albums`, `artists`, `playlists`; null for All): the view as
     /// `search_typed` gives it.
     pub fn search_pick(&self, kind: Option<String>) -> Result<String, JsValue> {

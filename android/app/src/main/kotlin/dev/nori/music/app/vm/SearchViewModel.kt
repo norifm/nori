@@ -32,11 +32,14 @@ data class SearchUi(
     val kind: SearchKind? = null,
     /** The results page the core laid out over the answer shown. */
     val layout: SearchLayout = SearchLayout(null, emptyList()),
+    /** The kinds the server has another page of, and the one on its way (the core's `more_to_load`). */
+    val moreToLoad: List<SearchKind> = emptyList(),
+    val loadingMore: SearchKind? = null,
     val history: List<String> = emptyList(),
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
     // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout)
+    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout, moreToLoad = v.moreToLoad, loadingMore = v.loadingMore)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */
@@ -141,6 +144,20 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             val view = logged("search selection") { withContext(Dispatchers.Default) { session.pick(kind) } } ?: return@launch
             _ui.update { it.with(view) }
+        }
+    }
+
+    /** The kind picked nears the end of its list: the server's next page of it, if it has one. */
+    fun more() {
+        val kind = _ui.value.kind?.takeIf { it in _ui.value.moreToLoad && _ui.value.loadingMore == null } ?: return
+        viewModelScope.launch {
+            try {
+                nori.library.searchMoreInto(session, kind).collect { v -> _ui.update { it.with(v) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("search next page", e)
+            }
         }
     }
 
