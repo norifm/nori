@@ -1,16 +1,34 @@
 <script lang="ts">
-  // The field narrowing a library list as it is typed.
   import Icon from "./Icon.svelte";
 
-  let { value = $bindable(""), label }: { value?: string; label: string } = $props();
+  let { value = $bindable(""), label, input = $bindable(), close }: {
+    value?: string;
+    label: string;
+    input?: HTMLInputElement;
+    close?: () => void;
+  } = $props();
 </script>
 
-<label class="field search-field find"><Icon name="search" /><input type="search" placeholder={label} aria-label={label} bind:value /></label>
+<label class="field search-field find" class:expanded={!!close}>
+  <Icon name="search" />
+  <input type="search" bind:this={input} placeholder={label} aria-label={label} bind:value
+    onkeydown={(e) => {
+      if (close && e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    }} />
+</label>
 
 <style>
   .find {
     width: 226px;
     max-width: 100%;
     flex: none;
+  }
+  .find.expanded {
+    flex: 1;
+    min-width: 0;
   }
 </style>

@@ -7,7 +7,6 @@
   import type { Album, Artist, Playlist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -29,8 +28,7 @@
   const none = $derived(!artists.rows.length && !albums.rows.length && !playlists.rows.length && !songs.rows.length);
 </script>
 
-<Page title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
-  {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
+<Page bind:find title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
   {#if d}
     {#if artists.rows.length}<h2 class="section">{W.artists}</h2><Cards artists={artists.rows} row />{/if}
     {#if albums.rows.length}<h2 class="section">{W.albums}</h2><Cards albums={albums.rows} />{/if}
