@@ -2885,11 +2885,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         (None, None) => a.setting(&name, &text),
     });
     on!(ui.on_row_placed, h, |a, kind, id, by| a.row_placed(kind, &id, by));
-    on!(ui.on_eq_panel_picked, h, |a, panel| {
-        let ui = a.ui();
-        a.history.moved(a.here(), Spot::of(&ui), &Where::Equalizer(panel));
-        ui.set_eq_panel(panel);
-    });
     on!(ui.on_eq_set, h, |a, name, value| {
         a.setting(&name, &value);
     });
@@ -11656,6 +11651,28 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "keys-search-chosen");
         chord(&ui, &[], Key::Return);
         assert_eq!(*heard.borrow(), ["top", "song 2 1  -1", "song 2 1  6", "open Album 10"], "the second song (the helper gives no ids)");
+    }
+
+    #[test]
+    fn equalizer_search_lands_below_the_curve_and_can_return_to_it() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        ui.set_eq_panel(crate::EqPanel::Output);
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        // Slint excludes controls clipped by the viewport from accessibility lookups.
+        let mode = || ElementHandle::find_by_accessible_label(ui, "Graphic").next();
+        assert!(mode().is_none_or(|m| m.absolute_position().y < 0.0));
+        assert!(ElementHandle::find_by_element_type_name(ui, "ToggleLine").any(|row| (0.0..400.0).contains(&row.absolute_position().y)));
+        ui.set_eq_panel(crate::EqPanel::Bands);
+        rig.settle();
+        let mode = mode().expect("the editor is visible again");
+        assert!((0.0..300.0).contains(&mode.absolute_position().y));
+        let layout = ElementHandle::find_by_accessible_label(ui, "5 bands").next().unwrap();
+        assert!((mode.absolute_position().x - layout.absolute_position().x).abs() < 1.0);
     }
 
     #[test]

@@ -1,10 +1,7 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
-  // The equalizer, as the desktop's: the curve it plays with a point for each band (drag one, or click it
-  // to edit it below: its values typed, or slid; clicking elsewhere adds a parametric band), then presets,
-  // pre-amp, the headphones' AutoEQ curves (the list fetched once, then searched here), the sound profiles
-  // (saved, used, removed) and the output's balance, mono and limiter. What it draws comes from the core
-  // (crates/web/src/eq.rs); every edit answers with the page as it is then.
+  // The editor and its preset share one curve. The core returns the updated curve and selection
+  // together after every edit (crates/web/src/eq.rs).
   import { ask } from "../rpc";
   import { failure } from "../errors";
   import { route } from "../state/route.svelte";
@@ -241,6 +238,7 @@
       <div class="chips-line wrap">
         <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && ((chosen = -1), void set("eqMode", "GRAPHIC"))}>{W.eq.graphic}</button>
         <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
+        <button class="reset" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button>
         {#if eq.graphic}
           <div class="chips-line wrap layouts">
             {#each eq.layouts as n (n)}
@@ -312,7 +310,6 @@
           {@render level(width, band.shape, band.q, eq.ranges.q, 0.01, (v) => place(chosen, band.x, band.gain, v), "q")}
         </div>
       {/if}
-      <div class="chips-line"><button class="chip" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button></div>
     </div>
 
     <div class="group-label">{W.eq.output}</div>
@@ -420,6 +417,7 @@
   }
   .plate .preset {
     padding-inline: var(--chip-inset, 14px);
+    background: transparent;
   }
   .chips-line {
     display: flex;
@@ -430,21 +428,25 @@
   .chips-line.wrap {
     flex-wrap: wrap;
   }
-  .layouts {
+  .reset {
     margin-inline-start: auto;
+    padding: 8px var(--chip-inset, 14px);
+    font-weight: 600;
+  }
+  .layouts {
+    width: 100%;
   }
   @container (max-width: 555px) {
     .layouts {
-      width: 100%;
       justify-content: space-between;
       gap: 2px;
     }
-    .plate .chip, .plate .preset {
+    .plate .chip, .plate .preset, .plate .reset {
       --chip-inset: 5px;
     }
   }
   @container (max-width: 290px) {
-    .plate .chip, .plate .preset {
+    .plate .chip, .plate .preset, .plate .reset {
       --chip-inset: 2px;
       font-size: 13px;
     }

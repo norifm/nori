@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
 import androidx.compose.runtime.produceState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -72,24 +73,18 @@ private fun bandLabel(b: SoundBand): String = say.band(b.freq, dev.nori.music.ff
 /** How far each control goes: the core's, the same ranges it holds every edit in. */
 private val ranges get() = EQ.eqRanges
 
-private enum class EqSection { Editor, Presets, Output, Profiles }
-
 @Composable
 fun EqualizerScreen(vm: SettingsViewModel) {
     val p by vm.prefs.collectAsStateWithLifecycle()
     LifecycleStartEffect(vm) { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, false) } }
     val nav = LocalNav.current
     var importing by remember { mutableStateOf(false) }
-    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(EqSection.Editor) }
 
     NoriDialog(importing, { importing = false }) { ImportDialog(vm) { importing = false } }
 
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = LocalChromeInset.current)) {
         LargeTitle(say.equalizer, Modifier.padding(end = Space.gutter - Space.tight)) {
             NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
-        }
-        SectionStrip(listOf(say.edit, say.presets, say.output, say.profiles), section.ordinal, Modifier.padding(vertical = 3.dp)) {
-            section = EqSection.entries[it]
         }
         // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
         // move, the limiter says it is on, and nothing whatsoever happens to the sound.
@@ -102,91 +97,99 @@ fun EqualizerScreen(vm: SettingsViewModel) {
             Text(bypass, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
         }
 
-        when (section) {
-            EqSection.Editor -> {
-                val graphic = p.eqMode == EqMode.GRAPHIC
-                Row(Modifier.padding(horizontal = Space.gutter, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip(say.eqGraphic, graphic) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
-                    Chip(say.eqParametric, !graphic) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
-                }
-                if (graphic) GraphicBands(vm, p.eqGraphic, p.eqGraphicTarget, p.eqEnabled)
-                else ParametricBands(vm, p.eqBands, p.eqEnabled)
+        val graphic = p.eqMode == EqMode.GRAPHIC
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                Chip(say.eqGraphic, graphic, sidePadding = 10.dp) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
+                Chip(say.eqParametric, !graphic, sidePadding = 10.dp) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
             }
-            EqSection.Presets -> {
-                val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
-                var open by remember { mutableStateOf(false) }
-                Spacer(Modifier.height(10.dp))
-                GroupCard {
-                    val selected = current?.let { vm.presets.getOrNull(it) }
-                    GroupRow(say.presets, { open = true }, value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true,
-                        trailing = {
-                            NoriPopover(open, { open = false }) {
-                                vm.presets.forEachIndexed { index, preset ->
-                                    PopoverItem(say.preset(preset.kind), chosen = current == index) {
-                                        open = false
-                                        vm.applyPreset(preset)
-                                        section = EqSection.Editor
-                                    }
-                                }
+            TextAction(say.reset, { vm.resetBands() })
+        }
+        if (graphic) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {
+                remember { dev.nori.music.ffi.settings.graphicLayouts() }.forEach { layout ->
+                    val count = layout.toInt()
+                    Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp) {
+                        if (count != p.eqGraphic.size) vm.setEqLayout(count)
+                    }
+                }
+            }
+        }
+        val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
+        var open by remember { mutableStateOf(false) }
+        GroupCard {
+            val selected = current?.let { vm.presets.getOrNull(it) }
+            GroupRow(say.presets, { open = true }, value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true, divider = false,
+                trailing = {
+                    NoriPopover(open, { open = false }) {
+                        vm.presets.forEachIndexed { index, preset ->
+                            PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                open = false
+                                vm.applyPreset(preset)
                             }
-                        },
-                    )
-                    // On the graphic equalizer a headphone correction is fitted to its sliders.
-                    GroupRow(say.headphonePresets, nav::autoEq, icon = Iconoir.Headset, chevron = true)
-                    GroupRow(say.pastePreset, { importing = true }, icon = Iconoir.Copy)
-                    GroupRow(say.reset, { vm.resetBands(); section = EqSection.Editor }, icon = Iconoir.Refresh, divider = false)
-                }
-            }
-            EqSection.Output -> {
-                Spacer(Modifier.height(10.dp))
-                GroupCard {
-                    val automatic = p.eqPreampDb == null
-                    GroupRow(
-                        say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb) { say.preamp(p.effectivePreampDb) },
-                        divider = !automatic, trailing = { NoriSwitch(automatic, vm::setAutoPreamp, Modifier.padding(start = 12.dp)) },
-                    )
-                    p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                GroupCard {
-                    GroupRow(say.balance, value = remember(p.balance) { say.balance(p.balance) }, divider = false)
-                    CardSlider(p.balance, ranges.balance.min..ranges.balance.max, { v -> vm.setLevel(EqLevel.BALANCE, v) }, centred = true)
-                    Toggle(say.mono, say.monoDetail, p.mono) { on -> vm.update { it.copy(mono = on) } }
-                    Toggle(say.limiter, say.limiterDetail, p.limiter, divider = p.limiter) { on -> vm.update { it.copy(limiter = on) } }
-                    if (p.limiter) {
-                        GroupRow(remember(p.limiterThresholdDb) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
-                        CardSlider(p.limiterThresholdDb, ranges.limiter.min..ranges.limiter.max, { v -> vm.setLevel(EqLevel.LIMITER, v) }, divider = false)
+                        }
                     }
-                }
-            }
-            EqSection.Profiles -> {
-                DevicesSection(vm)
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (graphic) GraphicBands(vm, p.eqGraphic, p.eqGraphicTarget, p.eqEnabled)
+        else ParametricBands(vm, p.eqBands, p.eqEnabled)
 
-                GroupLabel(say.profiles)
-                val profiles by vm.profiles.collectAsStateWithLifecycle()
-                var naming by remember { mutableStateOf(false) }
-                var newName by remember { mutableStateOf("") }
-                NoriDialog(naming, { naming = false }) {
-                    AlertCard(
-                        title = { Text(say.saveTheseSettings) },
-                        text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
-                        confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
-                        dismissButton = { TextAction(say.cancel, { naming = false }) },
-                    )
-                }
-                val rows by vm.deviceRows.collectAsStateWithLifecycle()
-                GroupCard {
-                    AnimatedRows(profiles, { it.name }) { profile ->
-                        val used = remember(rows, profile) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
-                        GroupRow(
-                            profile.name, { vm.applyProfile(profile) }, subtitle = used,
-                            trailing = { IconButton({ vm.deleteProfile(profile.name) }) { Icon(Iconoir.Trash, remember(profile.name) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                        )
-                    }
-                    GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
-                }
+        GroupLabel(say.output)
+        GroupCard {
+            val automatic = p.eqPreampDb == null
+            GroupRow(
+                say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb) { say.preamp(p.effectivePreampDb) },
+                divider = !automatic, trailing = { NoriSwitch(automatic, vm::setAutoPreamp, Modifier.padding(start = 12.dp)) },
+            )
+            p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        GroupCard {
+            GroupRow(say.balance, value = remember(p.balance) { say.balance(p.balance) }, divider = false)
+            CardSlider(p.balance, ranges.balance.min..ranges.balance.max, { v -> vm.setLevel(EqLevel.BALANCE, v) }, centred = true)
+            Toggle(say.mono, say.monoDetail, p.mono) { on -> vm.update { it.copy(mono = on) } }
+            Toggle(say.limiter, say.limiterDetail, p.limiter, divider = p.limiter) { on -> vm.update { it.copy(limiter = on) } }
+            if (p.limiter) {
+                GroupRow(remember(p.limiterThresholdDb) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
+                CardSlider(p.limiterThresholdDb, ranges.limiter.min..ranges.limiter.max, { v -> vm.setLevel(EqLevel.LIMITER, v) }, divider = false)
             }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        GroupCard {
+            GroupRow(say.headphonePresets, nav::autoEq, icon = Iconoir.Headset, chevron = true)
+            GroupRow(say.pastePreset, { importing = true }, icon = Iconoir.Copy, divider = false)
+        }
+        DevicesSection(vm)
+
+        GroupLabel(say.profiles)
+        val profiles by vm.profiles.collectAsStateWithLifecycle()
+        var naming by remember { mutableStateOf(false) }
+        var newName by remember { mutableStateOf("") }
+        NoriDialog(naming, { naming = false }) {
+            AlertCard(
+                title = { Text(say.saveTheseSettings) },
+                text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
+                confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
+                dismissButton = { TextAction(say.cancel, { naming = false }) },
+            )
+        }
+        val rows by vm.deviceRows.collectAsStateWithLifecycle()
+        GroupCard {
+            AnimatedRows(profiles, { it.name }) { profile ->
+                val used = remember(rows, profile) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
+                GroupRow(
+                    profile.name, { vm.applyProfile(profile) }, subtitle = used,
+                    trailing = { IconButton({ vm.deleteProfile(profile.name) }) { Icon(Iconoir.Trash, remember(profile.name) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                )
+            }
+            GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
         }
     }
 }
@@ -243,9 +246,6 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
                 }
             }
         }
-    }
-    Row(Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        dev.nori.music.ffi.settings.graphicLayouts().forEach { n -> Chip(say.eqBandCount(n.toInt()), n.toInt() == count) { if (n.toInt() != count) vm.setEqLayout(n.toInt()) } }
     }
     // After a headphone correction: how closely the sliders follow it, asked of the core once per change.
     if (target.isNotEmpty()) {
