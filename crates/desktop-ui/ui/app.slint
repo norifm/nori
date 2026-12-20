@@ -16387,14 +16387,24 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: MenuShape.inset;
                     spacing: 2px;
-                    for p in root.profiles: ProfileLine {
-                        title: p.title;
-                        detail: p.detail;
-                        mark: p.mark;
-                        on: p.on;
-                        clicked => {
-                            root.setting-action("server:" + p.name);
-                            profiles-pop.close();
+                    // Keep the footer accessible even with more profiles than fit above the player.
+                    Flickable {
+                        height: min(profile-list.preferred-height, max(48px, Chrome.window-height - Chrome.top-room - Chrome.bottom-room - 142px));
+                        content-width: self.width;
+                        content-height: profile-list.preferred-height;
+                        profile-list := VerticalLayout {
+                            width: parent.width;
+                            spacing: 2px;
+                            for p in root.profiles: ProfileLine {
+                                title: p.title;
+                                detail: p.detail;
+                                mark: p.mark;
+                                on: p.on;
+                                clicked => {
+                                    root.setting-action("server:" + p.name);
+                                    profiles-pop.close();
+                                }
+                            }
                         }
                     }
                     Rectangle {
