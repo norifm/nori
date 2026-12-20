@@ -614,6 +614,28 @@ impl Syncing {
         }
     }
 
+    /// The computer is quitting. Send the last edits before closing the sockets. Leave sync enabled
+    /// and the group intact for the next launch.
+    pub fn shutdown(&self) {
+        self.with(|s, inner, now| {
+            if let Some(running) = inner.running.as_mut().filter(|_| s.sync_on()) {
+                s.flush_profiles(running, now);
+            }
+            s.stop(inner);
+        });
+    }
+
+    /// Take the pending change under the same lock as shutdown, so a timer about to run cannot
+    /// claim the change and find the sockets already closed.
+    fn flush_profiles(&self, running: &mut Running, now: i64) -> Option<Vec<SyncEvent>> {
+        if !self.profiles_changed.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        let paired = running.paired.as_mut()?;
+        let unix_ms = (now + running.unix_offset) / 1000;
+        Some(paired.session.changed(&paired.link, &self.servers(), &self.client.here(), unix_ms))
+    }
+
     /// The session the settings keep, connected if the device holds its connection now.
     fn open_session(&self, inner: &mut Inner, now: i64) {
         let Some(running) = inner.running.as_mut() else { return };
@@ -671,7 +693,6 @@ impl Syncing {
     /// What is due now: connecting again, keep-alives on a timer, letting go, telling the group of
     /// profiles changed here.
     fn tick(&self) {
-        let profiles = self.profiles_changed.swap(false, Ordering::Relaxed);
         let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Some(running) = inner.running.as_mut() else { return };
@@ -694,7 +715,6 @@ impl Syncing {
                     j.resting = true;
                 }
             }
-            let unix_ms = (now + running.unix_offset) / 1000;
             if let (Some(Pair::Admitting { via: Via::Nearby { service, doors, asking, poll_at }, .. }), Some(hook)) = (running.pair.as_mut(), s.nearby_hook()) {
                 if poll_at.is_some_and(|at| at <= now) && !*asking {
                     (*asking, *poll_at) = (true, None);
@@ -706,12 +726,10 @@ impl Syncing {
                     paired.link.leave_all();
                     paired.resting = true;
                 }
-                if profiles {
-                    let servers = s.servers();
-                    let here = s.client.here();
-                    tells.extend(paired.session.changed(&paired.link, &servers, &here, unix_ms).into_iter().map(Tell::Event));
-                    tells.extend(inner.remote.as_ref().map(|a| Tell::Remote(a.room.clone(), ToRemote::Changed)));
-                }
+            }
+            if let Some(events) = s.flush_profiles(running, now) {
+                tells.extend(events.into_iter().map(Tell::Event));
+                tells.extend(inner.remote.as_ref().map(|a| Tell::Remote(a.room.clone(), ToRemote::Changed)));
             }
         });
         self.tell(tells);

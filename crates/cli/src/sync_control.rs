@@ -340,7 +340,7 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
     if let Some(s) = session.take() {
         s.close();
     }
-    syncing.settings_changed();
+    syncing.shutdown();
     settings.writer.flush();
     Ok(())
 }

@@ -434,6 +434,38 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
 }
 
 #[test]
+fn quitting_flushes_the_last_edit_and_leaves_the_group_without_turning_sync_off() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let laptop = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &laptop];
+    pair(&desk, &laptop);
+    desk.syncing.keep_copy(false);
+    settle(&both);
+
+    // Quit before the timer gets a turn to send the last change.
+    laptop.settings.watch_profiles(None);
+    laptop.rename("Studio");
+    laptop.syncing.profiles_changed.store(true, Ordering::Relaxed);
+    laptop.syncing.shutdown();
+    laptop.syncing.shutdown();
+    settle(&both);
+    assert_eq!((laptop.syncing.state(), laptop.net.open_sockets()), (SyncState::Idle, 0));
+    assert!(laptop.tasks.waits().is_empty());
+    assert!(laptop.paired() && laptop.settings.current().unwrap().sync);
+    assert!(!desk.syncing.devices()[0].online);
+    assert_eq!(desk.names(), ["Studio"]);
+
+    desk.rename("Home again");
+    settle(&both);
+    assert_eq!(laptop.names(), ["Studio"]);
+    laptop.syncing.settings_changed();
+    settle(&both);
+    assert!(desk.syncing.devices()[0].online);
+    assert_eq!(laptop.names(), ["Home again"]);
+}
+
+#[test]
 fn a_dropped_connection_comes_back_quietly_and_a_refusal_is_a_state() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

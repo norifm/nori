@@ -2297,6 +2297,7 @@ fn stop(app: &RefCell<App>) {
         settings.keep_app_value(session::own::VOLUME, s.volume().to_string());
         s.close();
     }
+    app.borrow().sync.shutdown();
 }
 
 /// What the note's button answers.

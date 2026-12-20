@@ -302,6 +302,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);
         s.close();
     }
+    r.sync.shutdown();
     crate::term::leave();
     result
 }
