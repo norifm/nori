@@ -546,10 +546,9 @@ pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
         let score = if by_title > 0 { by_title } else if !q.words.is_empty() && q.matches(&s.title, &s.artist) { 1 } else { 0 };
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
-    let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
-    // An octo-fiesta account with no known releases can be an exact name match.
-    // Keep it in Artists, but prefer a playable result unless a returned track credits it.
-    let unconfirmed = |a: &nori_model::Artist| is_provider_id(&a.id) && a.album_count.unwrap_or(0) == 0;
+    // octo-ytmusic uses octo-fiesta's SquidWTF adapter. Its artist results include
+    // user channels, and its release count is absent or local to this search.
+    let unconfirmed = |a: &nori_model::Artist| a.id.starts_with("ext-squidwtf-artist-") && a.album_count.unwrap_or(0) == 0;
     let mut credits = HashSet::new();
     if r.artists.iter().any(unconfirmed) {
         for s in &r.songs {
@@ -559,15 +558,15 @@ pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
         }
         credits.extend(r.albums.iter().filter_map(|album| Some((&album.source, album.artist_id.as_ref()?))));
     }
-    let mut artists = r.artists.iter().map(|a| {
-        if unconfirmed(a) && (!r.songs.is_empty() || !r.albums.is_empty()) && !credits.contains(&(&a.source, &a.id)) {
-            ""
-        } else {
-            a.name.as_str()
-        }
-    });
+    let artist = r.artists.iter().enumerate().map(|(i, a)| {
+        let score = q.answering(&a.name);
+        // Keep a name match when nothing else answers, below matching music.
+        let backed = !unconfirmed(a) || credits.contains(&(&a.source, &a.id));
+        (if backed { score } else { score.min(1) }, i)
+    }).max_by_key(|&(score, i)| (score, Reverse(i)));
+    let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
     let others = [
-        (SearchKind::Artists, best(&mut artists)),
+        (SearchKind::Artists, artist),
         (SearchKind::Albums, best(&mut r.albums.iter().map(|a| a.name.as_str()))),
         (SearchKind::Playlists, best(&mut r.playlists.iter().map(|p| p.name.as_str()))),
     ];
@@ -737,10 +736,16 @@ mod tests {
     #[test]
     fn unconfirmed_provider_accounts_stay_in_artists_without_displacing_music() {
         let mut r = answer(&[("Test Drive", "Singer")], &["Test"], &[], &[]);
-        r.artists[0].id = "ext-ytmusic-account".into();
+        r.artists[0].id = "ext-squidwtf-artist-127".into();
         let layout = search_layout(&r, "test");
         assert_eq!(layout.top.unwrap().kind, SearchKind::Songs);
         assert!(layout.sections.iter().any(|s| s.kind == SearchKind::Artists));
+        r.artists[0].album_count = Some(3);
+        assert_eq!(search_layout(&r, "test").top.unwrap().kind, SearchKind::Artists);
+        r.artists[0].album_count = None;
+        r.artists[0].id = "ext-deezer-artist-127".into();
+        assert_eq!(search_layout(&r, "test").top.unwrap().kind, SearchKind::Artists);
+        r.artists[0].id = "ext-squidwtf-artist-127".into();
         r.songs[0].artist_id = Some(r.artists[0].id.clone());
         r.songs[0].source = Some("other".into());
         assert_eq!(search_layout(&r, "test").top.unwrap().kind, SearchKind::Songs);
