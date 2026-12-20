@@ -583,9 +583,11 @@ to avoid hiding or repeating a song. Closing the profile drops the in-memory ver
 A like or playlist edit goes to the owner in one request. On confirmation, a known song enters
 or leaves the displayed favorites without another read of the list. A playlist's own favorite
 mark stays on the device that set it. An owner that recognizes repeated writes advertises
-the largest request its LAN door accepts. In a group, each door names only the local sources
-it serves, so even without the relay the reader can choose the right computer before sending
-an edit. The reader sends larger batches through the group.
+the largest packed request its LAN door accepts. These devices exchange named MessagePack
+directly. They compress messages of at least 512 bytes only when it saves space. The reader
+checks the size of the sealed POST body before falling back to the group for a large batch.
+Earlier doors still receive the original JSON requests. In a group, each door names only the
+local sources it serves, so the reader can choose the right computer even without the relay.
 
 Moving or removing a song sends its position and a short version of the displayed order.
 In the same transaction the owner checks the order and edits the matching entry, preserving

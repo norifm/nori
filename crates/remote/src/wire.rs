@@ -477,10 +477,10 @@ pub struct DeviceState {
     /// Native local library readers, reachable directly by paired devices on this network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library: Vec<String>,
-    /// A library that checks row edits and recognizes repeated writes. The value is its
-    /// maximum POST body when reachable directly. Earlier doors accept 16 KiB.
+    /// Maximum POST body at a door accepting packed requests, checking row edits and
+    /// recognizing repeated writes. Earlier doors accept 16 KiB in the original format.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub library_max: Option<u32>,
+    pub packed_library_max: Option<u32>,
     /// Group sources served at this LAN door. The group room carries these separately in Here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library_sources: Vec<String>,

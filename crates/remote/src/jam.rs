@@ -267,7 +267,7 @@ pub fn for_guest(state: &mut DeviceState) {
     state.outputs.clear();
     state.sources.clear();
     state.library.clear();
-    state.library_max = None;
+    state.packed_library_max = None;
     state.library_sources.clear();
     state.handed_to = None;
     let pending = state.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));

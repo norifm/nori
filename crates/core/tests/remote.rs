@@ -56,6 +56,7 @@ struct Relay {
     /// Drop the reply after a library has taken the next request.
     lose_library_reply: std::sync::atomic::AtomicBool,
     retry_library_post: std::sync::atomic::AtomicBool,
+    library_posts: Mutex<Vec<usize>>,
     /// The server is a Navidrome that shares playlists.
     navidrome: std::sync::atomic::AtomicBool,
     /// Time until Navidrome replies to createShare, then to reads of the public playlist.
@@ -91,7 +92,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -137,6 +138,9 @@ impl Transport for Relay {
                 return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("refused".into()) });
             }
             let late = self.door_late.load(Ordering::Relaxed) && request.url.contains("noriRemote.poll");
+            if request.url.contains("noriRemote.library") {
+                self.library_posts.lock().push(request.json.as_ref().map_or(0, String::len));
+            }
             let lose = request.url.contains("noriRemote.library") && self.lose_library_reply.swap(false, Ordering::Relaxed);
             let relay = self.me.upgrade().unwrap();
             let answer = off_thread(Some(self.sim.busy()), move || {
@@ -1087,6 +1091,48 @@ fn a_paired_library_checks_the_shown_pages_again_when_its_owner_returns() {
     desk.remote.clone().serve(true);
     phone.until("owner back", |_| (!phone.core.waiting_for_files()).then_some(()));
     assert_eq!(count(PageRead::StarredItems), 1, "the current screen gets the restored favorite");
+    relay.close();
+}
+
+#[test]
+fn a_paired_library_keeps_large_local_edits_off_the_relay() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::client::Write as Change;
+    let (relay, desk, phone, _dir) = paired_lists();
+    let songs = (10..5010).map(|i| Song {
+        id: format!("local-{i}"), title: format!("Song {i}"), ..Default::default()
+    }).collect::<Vec<_>>();
+    nori_core::db::index(&mut desk.core.session.db.get().unwrap().lock(), &[], &[], &songs).unwrap();
+    *relay.doors_refuse.lock() = None;
+    phone.until("the owner's door", |r| r.devices().into_iter().find(|d| d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    let billed = phone.billed() + desk.billed();
+    let measure = |action| {
+        let posts = std::mem::take(&mut *relay.library_posts.lock());
+        let frames = phone.billed() + desk.billed() - billed;
+        println!("LAN {action}: {posts:?} bytes, {frames} relay frames so far");
+        posts
+    };
+    relay.library_posts.lock().clear();
+    let ids = |n| songs.iter().take(n).map(|s| s.id.clone()).collect::<Vec<_>>();
+    phone.sim.run("start a list", phone.client.write(Change::CreatePlaylist { name: "Set".to_string(), song_ids: ids(1) })).unwrap();
+    let one = measure("create with one song");
+    let Page::Playlists { v } = desk.sim.run("set list", desk.client.read_now(PageRead::PlaylistList)).unwrap() else { panic!("no playlists") };
+    let id = v[0].id.clone();
+    let append = |n| phone.sim.run("append", phone.client.write(Change::AddToPlaylist { id: id.clone(), song_ids: ids(n) }));
+    append(50).unwrap();
+    let fifty = measure("append 50 songs");
+    append(1000).unwrap();
+    let thousand = measure("append 1000 songs");
+    relay.retry_library_post.store(true, Ordering::Relaxed);
+    append(5000).unwrap();
+    let five = measure("append 5000 songs");
+    let Page::PlaylistPage { v } = desk.sim.run("check order", desk.client.read_now(PageRead::PlaylistById { id })).unwrap() else { panic!("no playlist") };
+    assert!(v.songs.iter().map(|s| &s.id).eq(ids(1).iter().chain(ids(50).iter()).chain(ids(1000).iter()).chain(ids(5000).iter())));
+    assert_eq!(phone.billed() + desk.billed(), billed, "all four writes belong on the local network");
+    assert!(matches!(one.as_slice(), [n] if *n < 175));
+    assert!(matches!(fifty.as_slice(), [n] if *n < 500));
+    assert!(matches!(thousand.as_slice(), [n] if *n < 6000));
+    assert!(matches!(five.as_slice(), [n] if *n < 30000));
     relay.close();
 }
 

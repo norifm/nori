@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::{select, Either};
 use nori_remote::wire::{CatalogSelection, GroupSaid, HostPage, HostRead, HostWrite};
+use nori_sync::LibraryFormat;
 use nori_time::Duration;
 use serde::{Deserialize, Serialize};
 
@@ -19,15 +20,31 @@ use crate::transport::{Exchange, block_on};
 
 const BLOCK: u64 = 256 * 1024;
 const MAX_PAGE: usize = 4 << 20;
+// Requests and selected pages can be split or rerouted. An old single page can reach 4 MiB.
+const MAX_PACKED: usize = 1 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct Request {
     #[serde(default)]
     reader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     member: Option<String>,
     ask: Ask,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     select: Option<CatalogSelection>,
+}
+
+struct LibraryDoor {
+    device: String,
+    address: std::net::SocketAddr,
+    /// Earlier owners read only uncompressed requests up to 16 KiB.
+    packed_max: Option<u32>,
+}
+
+impl LibraryDoor {
+    fn accepts(&self, len: usize) -> bool {
+        len <= lan::LIBRARY_REQUEST_MAX.min(self.packed_max.unwrap_or(16 * 1024) as usize)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -333,16 +350,16 @@ impl Remote {
             let key = host.group.as_ref()?.library_key(&host.profile)?;
             let request = STANDARD.decode(body).ok()?;
             let reply = key.answer(&request, |id, plain| {
-                let request: Request = serde_json::from_slice(plain).ok()?;
+                let (format, request) = LibraryFormat::read::<Request>(plain, MAX_PACKED)?;
                 let response = if matches!(request.ask, Ask::Write(_)) {
                     let mut writes = writes.lock();
                     if let Some((_, answer)) = writes.iter().find(|(seen, _)| *seen == id) { return Some(answer.clone()) }
-                    let answer = host.read_files(&request)?;
+                    let answer = host.read_files(&request, format)?;
                     if writes.len() == 256 { writes.pop_front(); }
                     writes.push_back((id, answer.clone()));
                     answer
                 } else {
-                    host.read_files(&request)?
+                    host.read_files(&request, format)?
                 };
                 host.note_file_route(&request.reader, request.member);
                 Some(response)
@@ -352,18 +369,17 @@ impl Remote {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_files(&self, request: &Request) -> Option<Vec<u8>> {
+    fn read_files(&self, request: &Request, format: LibraryFormat) -> Option<Vec<u8>> {
         let owner = self.file_owner(request.member.as_deref())?;
         match &request.ask {
             Ask::Write(write) => {
                 let taken = block_on(self.take_write(&owner, write.clone()));
-                serde_json::to_vec(&taken).ok()
+                format.encode(&taken, MAX_PACKED)
             }
             Ask::Page(read) => block_on(catalog_reply(&owner, read.clone(), request.select.clone(), |page| {
-                // A selection also opts into packed answers. Earlier readers need the original page.
-                if request.select.is_some() { return nori_sync::pack_state(&page) }
-                let bytes = serde_json::to_vec(&page).ok()?;
-                (bytes.len() <= MAX_PAGE).then_some(bytes)
+                // Earlier readers that requested a selection already understand zlib pages.
+                if format == LibraryFormat::Original && request.select.is_some() { return nori_sync::pack_state(&page) }
+                format.encode(&page, if request.select.is_some() { MAX_PACKED } else { MAX_PAGE })
             })),
             Ask::Audio { id, from } => {
                 // A library id is never interpreted as a path or a stream address.
@@ -408,7 +424,7 @@ impl Remote {
         }
     }
 
-    fn libraries(&self, member: &Option<String>, size: usize, once: bool) -> Vec<String> {
+    fn libraries(&self, member: &Option<String>, once: bool) -> Vec<LibraryDoor> {
         let i = self.inner.lock();
         if i.stopped { return Vec::new() }
         let owner = i.catalogs.owner(member);
@@ -422,26 +438,34 @@ impl Remote {
                     return sources.contains(member);
                 }
                 match (member, m.state.as_ref()) {
-                    (Some(id), Some(s)) if s.library_max.is_some() => s.library_sources.contains(id),
+                    (Some(id), Some(s)) if s.packed_library_max.is_some() => s.library_sources.contains(id),
                     _ => true,
                 }
             })
-            .filter_map(|m| m.state.as_ref())
-            // Only doors with a published limit recognize a repeated POST after a lost reply.
-            .filter(|s| s.library_max.map_or(!once && size <= 16 * 1024, |max| size <= max as usize))
-            .flat_map(|s| s.library.iter().take(8)).take(16).cloned().collect()
+            .filter_map(|m| Some((&m.id, m.state.as_ref()?)))
+            // Only a door advertising its packed limit can recognize a retried POST.
+            .filter(|(_, s)| !once || s.packed_library_max.is_some())
+            .flat_map(|(id, s)| s.library.iter().take(8).filter_map(move |a| Some(LibraryDoor {
+                device: id.clone(), address: a.parse().ok()?, packed_max: s.packed_library_max,
+            }))).take(16).collect()
     }
 
-    /// A disconnected device can stay listed through a brief outage. Its old door
-    /// counts for both the screen and the request only on a network we still use.
-    fn library_addresses(&self, member: &Option<String>, size: usize, once: bool) -> Vec<std::net::SocketAddr> {
-        let doors = self.libraries(member, size, once);
-        if doors.is_empty() { return Vec::new() }
+    /// Keep the owner and its request format with the address. A stale door
+    /// counts for neither availability nor delivery outside its network.
+    fn library_addresses(&self, member: &Option<String>, once: bool) -> Vec<LibraryDoor> {
+        let doors = self.libraries(member, once);
+        if doors.is_empty() { return doors }
         let nets = (self.client.nets)();
-        let endpoints = doors.into_iter().filter_map(|s| s.parse::<std::net::SocketAddr>().ok())
-            .filter(|a| !a.ip().is_loopback() && !a.ip().is_unspecified() && !a.ip().is_multicast()
-                && nets.iter().any(|net| net.prefix > 0 && net.holds(a.ip())));
-        lan::door_order(endpoints, &nets)
+        let mut routes = Vec::<LibraryDoor>::new();
+        for door in doors {
+            let ip = door.address.ip();
+            if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()
+                && nets.iter().any(|net| net.prefix > 0 && net.holds(ip))
+                && !routes.iter().any(|d| d.address == door.address) {
+                routes.push(door);
+            }
+        }
+        routes
     }
 
     async fn read_library(&self, member: Option<String>, ask: Ask) -> Option<Vec<u8>> {
@@ -452,26 +476,37 @@ impl Remote {
     async fn ask_library(&self, member: Option<String>, ask: Ask, select: Option<CatalogSelection>) -> NetResult<Option<Vec<u8>>> {
         use crate::transport::NetError;
         let Some(group) = self.group.as_ref() else { return Ok(None) };
+        let once = matches!(&ask, Ask::Write(w) if !w.repeatable());
+        let doors = self.library_addresses(&member, once);
+        if doors.is_empty() { return Ok(None) }
         let Some(key) = group.library_key(&self.profile) else { return Ok(None) };
         let Some(secret) = group.lan_secret(&self.profile) else { return Ok(None) };
-        let once = matches!(&ask, Ask::Write(w) if !w.repeatable());
-        let request = key.request(&serde_json::to_vec(&Request { reader: self.id.clone(), member: member.clone(), ask, select }).map_err(|_| nowhere("paired library request"))?);
-        let body = STANDARD.encode(&request);
-        if body.len() > lan::LIBRARY_REQUEST_MAX { return Ok(None) }
-        for address in self.library_addresses(&member, body.len(), once) {
+        let message = Request { reader: self.id.clone(), member: member.clone(), ask, select };
+        // Build each representation at most once, and only for a reachable door.
+        // A transport retry of an edit must use the same sealed request.
+        let encode = |format: LibraryFormat| {
+            let plain = format.encode(&message, MAX_PACKED)?;
+            let request = key.request(&plain);
+            let body = STANDARD.encode(&request);
+            Some((request, body))
+        };
+        let (mut current, mut legacy) = (None, None);
+        for door in doors {
+            let (kept, format) = if door.packed_max.is_some() {
+                (&mut current, LibraryFormat::Packed)
+            } else {
+                (&mut legacy, LibraryFormat::Original)
+            };
+            let Some((request, body)) = kept.get_or_insert_with(|| encode(format)).as_ref() else { continue };
+            if !door.accepts(body.len()) { continue }
+            let address = door.address;
             let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", body.as_bytes(), self.tasks.unix_ms());
             let exchange = Exchange { url: format!("http://{address}{target}"), json: Some(body.clone()), timeout_ms: 5000, ..Default::default() };
             let sent = self.client.transport.send(exchange).await;
             if let Ok(r) = &sent {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
-                    if let Some(reply) = key.reply(&request, &r.body) {
-                        let endpoint = address.to_string();
-                        let owner = {
-                            let i = self.inner.lock();
-                            i.peers.iter().map(|p| &p.member).chain(&i.group)
-                                .find(|m| m.state.as_ref().is_some_and(|s| s.library.contains(&endpoint))).map(|m| m.id.clone())
-                        };
-                        if let Some(id) = owner { self.note_file_route(&id, member); }
+                    if let Some(reply) = key.reply(request, &r.body) {
+                        self.note_file_route(&door.device, member);
                         return Ok(Some(reply));
                     }
                 }
@@ -487,7 +522,7 @@ impl Remote {
 
     pub(crate) fn library_available(&self, member: &Option<String>) -> bool {
         if self.inner.lock().catalogs.owner(member).is_some() { return true }
-        !self.library_addresses(member, 0, false).is_empty()
+        !self.library_addresses(member, false).is_empty()
     }
 
     pub(crate) async fn paired_page(&self, client: &Client, read: HostRead, selection: Option<CatalogSelection>) -> NetResult<HostPage> {
@@ -501,10 +536,8 @@ impl Remote {
         let direct = self.ask_library(member.clone(), Ask::Page(read.clone()), selection.clone());
         let wait = if self.inner.lock().catalogs.owner(&member).is_some() { 900 } else { 5000 };
         if let Either::Left((Ok(Some(bytes)), _)) = select(Box::pin(direct), self.tasks.sleep(Duration::from_millis(wait))).await {
-            if selection.is_some() && bytes.first() != Some(&b'{') {
-                return nori_sync::unpack_state(&bytes).ok_or_else(|| nowhere("paired library page"));
-            }
-            return serde_json::from_slice(&bytes).map_err(|_| nowhere("paired library page"));
+            let limit = if selection.is_some() && bytes.first() != Some(&b'{') { MAX_PACKED } else { MAX_PAGE };
+            return LibraryFormat::read(&bytes, limit).map(|(_, page)| page).ok_or_else(|| nowhere("paired library page"));
         }
         self.relay_page(member, read, selection).await.ok_or_else(|| nowhere("connected device sharing this library"))
     }
@@ -515,7 +548,7 @@ impl Remote {
         let member = self.file_member(client);
         let i = self.inner.lock();
         let Some(owner) = i.catalogs.owner(&member) else { return true };
-        i.group.iter().any(|m| i.routes.get(&m.id) == Some(owner) && m.state.as_ref().is_some_and(|s| s.library_max.is_some()))
+        i.group.iter().any(|m| i.routes.get(&m.id) == Some(owner) && m.state.as_ref().is_some_and(|s| s.packed_library_max.is_some()))
     }
 
     /// Sends `write` to the device that holds the library `client` reads: through its door when it has
@@ -524,7 +557,10 @@ impl Remote {
         let member = self.file_member(client);
         let star = matches!(write, HostWrite::Star { .. });
         let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), None).await? {
-            Some(bytes) => serde_json::from_slice::<Option<HostPage>>(&bytes).map_err(|_| nowhere("paired library answer"))?,
+            Some(bytes) => {
+                let (_, acknowledgment) = LibraryFormat::read(&bytes, MAX_PACKED).ok_or_else(|| nowhere("paired library answer"))?;
+                acknowledgment
+            }
             None => {
                 let again = write.repeatable();
                 self.relay_ask(member, again, |id, member| GroupSaid::CatalogWrite { id, member, write: write.clone() }).await
@@ -625,12 +661,29 @@ mod tests {
     use nori_remote::wire::{DeviceState, Member};
 
     #[test]
+    fn old_library_requests_and_replies_still_work() {
+        use super::{Ask, HostPage, LibraryFormat, Request, MAX_PAGE, MAX_PACKED};
+        let old = br#"{"reader":"desk","member":null,"ask":{"Audio":{"id":"local-1","from":0}}}"#;
+        let (format, request) = LibraryFormat::read::<Request>(old, MAX_PACKED).unwrap();
+        assert_eq!(format, LibraryFormat::Original);
+        assert!(request.member.is_none() && request.select.is_none());
+        assert!(matches!(&request.ask, Ask::Audio { id, from: 0 } if id == "local-1"));
+        let legacy = format.encode(&request, MAX_PACKED).unwrap();
+        assert_eq!(serde_json::from_slice::<Request>(&legacy).unwrap().reader, "desk");
+        let answer = format.encode(&Some(HostPage::Written), MAX_PAGE).unwrap();
+        assert_eq!(answer, br#""written""#);
+        assert_eq!(LibraryFormat::read(&answer, MAX_PAGE), Some((format, Some(HostPage::Written))));
+    }
+
+    #[test]
     fn playlist_edits_only_use_a_door_that_can_take_them_once() {
         let remote = super::super::tests::guest();
         let source = Some("files".to_string());
-        let door = |id: &str, library_max| Member {
+        let door = |id: &str, packed_library_max| Member {
             id: id.into(),
-            state: Some(DeviceState { library: vec![id.into()], library_max, ..Default::default() }),
+            state: Some(DeviceState {
+                library: vec![if id == "desk" { "10.0.0.1:8080" } else { "10.0.0.2:8080" }.into()], packed_library_max, ..Default::default()
+            }),
             ..Default::default()
         };
         {
@@ -640,10 +693,10 @@ mod tests {
             i.routes.insert("desk".into(), "holder".into());
             i.catalogs.announce("holder", vec![source.clone()]);
         }
-        let edit = |bytes| remote.libraries(&source, bytes, true);
+        let edit = |bytes| remote.libraries(&source, true).into_iter().filter(|d| d.accepts(bytes)).map(|d| d.device).collect::<Vec<_>>();
         assert!(edit(20_000).is_empty(), "a different door must not intercept a large edit for the relay");
         assert!(edit(500).is_empty(), "an old door could apply a retried POST twice");
-        assert!(remote.libraries(&source, 500, false).iter().any(|id| id == "desk"), "the old door can still serve reads");
+        assert!(remote.libraries(&source, false).iter().any(|d| d.device == "desk" && d.accepts(500) && !d.accepts(20_000)), "the old door can still serve reads");
         remote.inner.lock().group[1] = door("desk", Some(65536));
         assert_eq!(edit(20_000), ["desk"]);
         // Only LAN discovery remains. The other library's door was discovered first.
