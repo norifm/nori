@@ -182,9 +182,9 @@ pub fn toggled(name: &str, on: bool) -> (&str, String) {
 }
 
 /// A link or button on the settings page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Act {
-    Equalizer,
+    Equalizer(crate::EqPanel),
     /// Home's rows' page: which it shows, in what order.
     HomeRows,
     /// About's facts copied, for a bug report.
@@ -249,7 +249,11 @@ impl Act {
             return Some(Act::BackupPassword { restore: what == RESTORE_PASSWORD, path: path.to_string() });
         }
         match name {
-            EQUALIZER => Some(Act::Equalizer),
+            EQUALIZER => Some(Act::Equalizer(crate::EqPanel::Bands)),
+            "eq-presets" => Some(Act::Equalizer(crate::EqPanel::Presets)),
+            "eq-headphones" => Some(Act::Equalizer(crate::EqPanel::Headphones)),
+            "eq-profiles" => Some(Act::Equalizer(crate::EqPanel::Profiles)),
+            "eq-output" => Some(Act::Equalizer(crate::EqPanel::Output)),
             HOME_ROWS => Some(Act::HomeRows),
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
@@ -924,6 +928,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
         let device = [
+            Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() },
             Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
             note(tr("A new device is used from the next start of nori.")),
         ];
@@ -1032,6 +1037,22 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
     for tab in tabs(&f.rules.settings) {
         let Tab::Page(page) = tab else { continue };
         let category = tab_name(tab);
+        if page == SettingsPage::Sound {
+            // The curve editor has its own pages outside the declarative settings rows.
+            let shortcuts = [
+                (EQUALIZER, tr("Bands"), vec![tr("Frequency"), tr("Gain"), tr("Graphic"), tr("Parametric"), tr("Filter"), tr("Channel")]),
+                ("eq-presets", tr("Presets"), Vec::new()),
+                ("eq-headphones", tr("Headphones"), vec!["AutoEQ"]),
+                ("eq-profiles", tr("Profiles"), vec![tr("Save")]),
+                ("eq-output", tr("Output"), vec![tr("Auto pre-amp"), tr("Ceiling")]),
+            ];
+            let links: Vec<Row> = shortcuts.into_iter().filter(|(_, title, terms)| find.keeps(&[title]) || find.keeps(terms)).map(|(key, title, _)| {
+                Row { kind: LINK, name: key.into(), title: title.into(), enabled: true, ..Default::default() }
+            }).collect();
+            if !links.is_empty() {
+                matched.push((format!("{category} · {}", tr("Equalizer")), links));
+            }
+        }
         for (section, rows) in groups(p, f, kinds, plugged, page, today) {
             let direct = rows.iter().any(|r| find.keeps(&[&r.title]));
             if direct || find.keeps(&[category, &section]) || rows.iter().any(|r| {
@@ -2308,6 +2329,7 @@ mod tests {
         let found = search("crossfade");
         assert!(found.iter().any(|r| r.name == "crossfadeSec"));
         assert!(found.iter().any(|r| r.name == "autoMix"));
+        assert!(search("pre-amp").iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Output))));
         let autoplay = search("autoplay");
         assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
         assert!(autoplay.iter().any(|r| r.name == "autoFill" && !r.nested));
@@ -2625,7 +2647,7 @@ mod tests {
         for c in CHORES {
             assert_eq!(Act::of(chore_name(c)), Some(Act::Chore(c)));
         }
-        assert_eq!(Act::of(EQUALIZER), Some(Act::Equalizer));
+        assert_eq!(Act::of(EQUALIZER), Some(Act::Equalizer(crate::EqPanel::Bands)));
         assert_eq!(Act::of(ADD_SERVER), Some(Act::AddServer));
         assert_eq!(Act::of("server:7"), Some(Act::Server("7".into())));
         assert_eq!(Act::of("edit:7"), Some(Act::Edit("7".into())));

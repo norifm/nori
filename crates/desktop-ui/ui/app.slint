@@ -1938,6 +1938,7 @@ component MixMark inherits Rectangle {
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
 // let go, `moved` where it is while held.
 component Bar inherits Rectangle {
+    in property <bool> interactive: true;
     in property <bool> wheel-enabled;
     callback wheel(int);
     in property <float> value;
@@ -2013,6 +2014,7 @@ component Bar inherits Rectangle {
         border-color: Theme.outline;
     }
     touch := WheelArea {
+        enabled: root.interactive;
         wheel-enabled: root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
         pointer-event(e) => {
@@ -8829,23 +8831,34 @@ component TypedField inherits Rectangle {
     in property <string> shown;
     in property <bool> enabled: true;
     callback typed(string);
-    height: 28px;
+    in property <string> unit;
+    in property <string> label;
+    height: 34px;
     border-radius: 8px;
-    background: Theme.ground;
+    background: input.has-focus ? Theme.ground : Theme.chosen;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.hairline;
     property <bool> focused: input.has-focus;
+    property <bool> dirty;
+    in property <int> band;
+    // A draft belongs to the band it was typed for, even when two bands have identical values.
+    changed band => {
+        self.dirty = false;
+        input.text = root.shown;
+        input.clear-focus();
+    }
     // Taken back from the core: typed words it could not read show the value again.
     changed shown => {
-        if !input.has-focus {
+        if !self.dirty {
             input.text = root.shown;
         }
     }
     changed focused => {
         if self.focused {
             input.select-all();
-        } else if input.text != root.shown {
-            root.typed(input.text);
+        } else if self.dirty {
+            self.dirty = false;
+            if input.text != root.shown { root.typed(input.text); }
             input.text = root.shown;
         }
     }
@@ -8853,9 +8866,12 @@ component TypedField inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
+        spacing: 4px;
         FocusScope {
+            horizontal-stretch: 1;
             key-pressed(e) => {
                 if e.text == Key.Escape {
+                    root.dirty = false;
                     input.text = root.shown;
                     input.clear-focus();
                     return accept;
@@ -8863,6 +8879,8 @@ component TypedField inherits Rectangle {
                 reject
             }
             input := TextInput {
+                accessible-label: root.label;
+                width: parent.width;
                 enabled: root.enabled;
                 color: root.enabled ? Theme.text : Theme.dim;
                 font-size: 13px;
@@ -8870,13 +8888,21 @@ component TypedField inherits Rectangle {
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 selection-background-color: Theme.accent.with-alpha(0.4);
+                edited => { root.dirty = true; }
                 accepted => { self.clear-focus(); }
             }
+        }
+        if root.unit != "": Text {
+            text: root.unit;
+            color: Theme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
         }
     }
 }
 
 component LevelRow inherits HorizontalLayout {
+    in property <int> band;
     in property <string> label;
     in property <string> shown;
     in property <float> value;
@@ -8885,12 +8911,15 @@ component LevelRow inherits HorizontalLayout {
     in property <bool> enabled: true;
     // A band's value: the number at the end is typed in (`typed`), not only shown.
     in property <bool> typed-in;
+    in property <string> unit;
     callback moved(float, bool);
     callback typed(string);
     spacing: 12px;
-    height: 32px;
+    height: 38px;
     if root.label != "": Text {
-        width: 80px;
+        width: min(94px, root.width * 0.26);
+        font-size: 13px;
+        overflow: elide;
         text: root.label;
         color: Theme.text;
         vertical-alignment: center;
@@ -8900,7 +8929,10 @@ component LevelRow inherits HorizontalLayout {
         horizontal-stretch: 1;
         thin: 4px;
         thick: 6px;
-        fill: Theme.text;
+        fill: Theme.accent;
+        knob: true;
+        interactive: root.enabled;
+        height: 28px;
         opacity: root.enabled ? 1 : 0.45;
         value: (root.value - root.lo) / max(0.0001, root.hi - root.lo);
         moved(v) => { root.moved(root.lo + v * (root.hi - root.lo), false); }
@@ -8916,19 +8948,14 @@ component LevelRow inherits HorizontalLayout {
     }
     if root.typed-in: TypedField {
         y: (parent.height - self.height) / 2;
-        width: 72px;
+        width: 94px;
+        unit: root.unit;
+        band: root.band;
+        label: root.label;
         shown: root.shown;
         enabled: root.enabled;
         typed(t) => { root.typed(t); }
     }
-}
-
-component EqSection inherits Text {
-    color: Theme.text;
-    font-size: 15px;
-    font-weight: 700;
-    height: 40px;
-    vertical-alignment: bottom;
 }
 
 // A switch with its title and a line under it.
@@ -8969,14 +8996,18 @@ component ToggleLine inherits HorizontalLayout {
 // A group of the equalizer's on a plate, as settings' groups are.
 component EqPlate inherits Rectangle {
     background: Theme.panel;
-    border-radius: 10px;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.hairline;
     height: plate.preferred-height;
     plate := VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+        padding: 16px;
+        spacing: 12px;
         @children
     }
 }
+
+export enum EqPanel { bands, presets, headphones, profiles, output }
 
 component EqualizerPage inherits Flickable {
     content-width: self.width;
@@ -9043,13 +9074,30 @@ component EqualizerPage inherits Flickable {
     property <string> autoeq-query;
     property <string> profile-name;
     content-height: page.preferred-height;
-    // The equalizer shares the settings column.
+    in-out property <EqPanel> panel: EqPanel.bands;
+    changed panel => { self.content-y = 0; }
+    property <length> column: min(760px, Frame.column-w(self.width));
     page := VerticalLayout {
         width: parent.width;
-        padding-left: Frame.column-x(root.width);
-        padding-right: root.width - Frame.column-x(root.width) - Frame.column-w(root.width);
+        padding-left: (root.width - root.column) / 2;
+        padding-right: self.padding-left;
         padding-bottom: 110px;
         spacing: 12px;
+        FlexboxLayout {
+            alignment: start;
+            spacing: 4px;
+            for tab in [
+                { kind: EqPanel.bands, title: L10n.t("Bands") },
+                { kind: EqPanel.presets, title: L10n.t("Presets") },
+                { kind: EqPanel.headphones, title: L10n.t("Headphones") },
+                { kind: EqPanel.profiles, title: L10n.t("Profiles") },
+                { kind: EqPanel.output, title: L10n.t("Output") },
+            ]: SectionTab {
+                text: tab.title;
+                lit: root.panel == tab.kind;
+                clicked => { root.panel = tab.kind; }
+            }
+        }
         if root.bypass != "": Rectangle {
             border-radius: 10px;
             background: Theme.danger.with-alpha(0.2);
@@ -9062,389 +9110,344 @@ component EqualizerPage inherits Flickable {
                 wrap: word-wrap;
             }
         }
-        EqPlate {
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            SectionTab {
-                text: L10n.t("Graphic");
-                lit: root.graphic;
-                clicked => { root.set("eqMode", "GRAPHIC"); }
+        if root.panel == EqPanel.bands || root.panel == EqPanel.presets: EqPlate {
+            if root.panel == EqPanel.bands: HorizontalLayout {
+                spacing: 6px;
+                for mode[i] in [L10n.t("Graphic"), L10n.t("Parametric")]: Chip {
+                    text: mode;
+                    edged: true;
+                    lit: root.graphic == (i == 0);
+                    clicked => { root.set("eqMode", i == 0 ? "GRAPHIC" : "PARAMETRIC"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                TextButton {
+                    text: L10n.t("Reset");
+                    clicked => { root.tool("reset", 0); root.chosen = -1; }
+                }
             }
-            SectionTab {
-                text: L10n.t("Parametric");
-                lit: !root.graphic;
-                clicked => { root.set("eqMode", "PARAMETRIC"); }
-            }
-            Rectangle {
-                width: 16px;
-            }
-            if root.graphic: HorizontalLayout {
-                spacing: 8px;
+            if root.graphic && root.panel == EqPanel.bands: FlexboxLayout {
+                alignment: start;
+                spacing: 4px;
                 for n in root.layouts: Chip {
                     text: L10n.f("{value} bands", n);
                     lit: root.count == n;
                     clicked => { root.set("eqLayout", n); }
                 }
             }
-        }
-        // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
-        // Clicking elsewhere adds a parametric band there.
-        curve-box := Rectangle {
-            property <length> inset: 14px;
-            property <length> across: self.width - 2 * self.inset;
-            property <length> half: self.height / 2 - 3px;
-            height: 240px;
-            border-radius: 10px;
-            background: Theme.hover;
-            clip: true;
-            changed width => { root.sized(self.width - 2 * self.inset, self.height); }
-            init => { root.sized(self.width - 2 * self.inset, self.height); }
-            for d in [-12, -6, 0, 6, 12]: Rectangle {
-                x: curve-box.inset;
-                width: curve-box.across;
-                y: curve-box.height / 2 - d / 15 * curve-box.half;
-                height: 1px;
-                background: d == 0 ? Theme.hairline : Theme.hairline.with-alpha(0.45);
-            }
-            for d in [12, -12]: Text {
-                x: curve-box.inset + 2px;
-                y: curve-box.height / 2 - d / 15 * curve-box.half + (d > 0 ? 2px : -self.height - 2px);
-                text: d > 0 ? "+" + d : "−" + abs(d);
-                color: Theme.dim;
-                font-size: 10px;
-            }
-            // 100 Hz, 1 kHz and 10 kHz on the scale `band_position` keeps.
-            for f in [{ at: 0.233, name: "100" }, { at: 0.566, name: "1k" }, { at: 0.9, name: "10k" }]: Rectangle {
-                x: curve-box.inset + f.at * curve-box.across;
-                width: 1px;
-                background: Theme.hairline.with-alpha(0.45);
-                Text {
-                    x: 4px;
-                    y: curve-box.height - self.height - 4px;
-                    text: f.name;
+            // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
+            // Clicking elsewhere adds a parametric band there.
+            curve-box := Rectangle {
+                property <length> inset: 14px;
+                property <length> across: self.width - 2 * self.inset;
+                property <length> half: self.height / 2 - 3px;
+                height: clamp(root.column * 0.40, 168px, 250px);
+                border-radius: 10px;
+                background: Theme.hover;
+                clip: true;
+                changed height => { root.sized(self.width - 2 * self.inset, self.height); }
+                changed width => { root.sized(self.width - 2 * self.inset, self.height); }
+                init => { root.sized(self.width - 2 * self.inset, self.height); }
+                for d in [-12, -6, 0, 6, 12]: Rectangle {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    y: curve-box.height / 2 - d / 15 * curve-box.half;
+                    height: 1px;
+                    background: d == 0 ? Theme.hairline : Theme.hairline.with-alpha(0.45);
+                }
+                for d in [12, -12]: Text {
+                    x: curve-box.inset + 2px;
+                    y: curve-box.height / 2 - d / 15 * curve-box.half + (d > 0 ? 2px : -self.height - 2px);
+                    text: d > 0 ? "+" + d : "−" + abs(d);
                     color: Theme.dim;
                     font-size: 10px;
                 }
-            }
-            back-touch := TouchArea {
-                enabled: root.on && !root.graphic;
-                mouse-cursor: root.on && !root.graphic ? MouseCursor.crosshair : MouseCursor.default;
-                clicked => {
-                    root.chosen = root.bands.length;
-                    root.add(max(0, min(1, (self.mouse-x - curve-box.inset) / curve-box.across)),
-                        max(root.gain-lo, min(root.gain-hi, round((curve-box.height / 2 - self.mouse-y) / curve-box.half * 15 * 2) / 2)));
-                }
-            }
-            for a[i] in root.shape-areas: Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: a;
-                fill: i == root.chosen && root.on ? Theme.accent.with-alpha(0.22) : Theme.text.with-alpha(0.04);
-                stroke: i == root.chosen && root.on ? Theme.accent.with-alpha(0.6) : Theme.text.with-alpha(0.12);
-                stroke-width: 1px;
-            }
-            Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: root.area;
-                fill: (root.on ? Theme.accent : Theme.dim).with-alpha(0.1);
-                stroke: transparent;
-            }
-            Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: root.curve;
-                stroke: root.on ? Theme.accent : Theme.dim;
-                stroke-width: 2px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                fill: transparent;
-            }
-            if root.held >= 0 && root.held < root.bands.length: Rectangle {
-                x: curve-box.inset + root.bands[root.held].x * curve-box.across;
-                width: 1px;
-                background: Theme.accent.with-alpha(0.5);
-            }
-            for b[i] in root.bands: Rectangle {
-                property <length> cx: curve-box.inset + b.x * curve-box.across;
-                property <length> cy: curve-box.height / 2 - max(-15, min(15, b.db)) / 15 * curve-box.half;
-                property <bool> lit: root.on && (i == root.chosen || i == root.held);
-                x: self.cx - self.width / 2;
-                y: self.cy - self.height / 2;
-                width: 28px;
-                height: 28px;
-                Rectangle {
-                    width: parent.lit ? 16px : point-touch.has-hover ? 14px : 12px;
-                    height: self.width;
-                    border-radius: self.width / 2;
-                    background: parent.lit ? Theme.accent : root.on ? Theme.text : Theme.dim;
-                    border-width: 2px;
-                    border-color: Theme.hover;
-                }
-                point-touch := TouchArea {
-                    enabled: root.on;
-                    mouse-cursor: root.graphic ? MouseCursor.ns-resize : MouseCursor.move;
-                    pointer-event(e) => {
-                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                            root.chosen = i;
-                            root.held = i;
-                        }
-                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.held == i {
-                            root.held = -1;
-                            if self.moved-once {
-                                root.set-band(i, b.x, b.gain, b.q, b.kind, b.channel, true);
-                            }
-                            self.moved-once = false;
-                        }
-                    }
-                    property <bool> moved-once;
-                    moved => {
-                        if self.pressed && root.held == i {
-                            self.moved-once = true;
-                            root.set-band(i,
-                                root.graphic ? b.x : max(0, min(1, (parent.x + self.mouse-x - curve-box.inset) / curve-box.across)),
-                                (curve-box.height / 2 - (parent.y + self.mouse-y)) / curve-box.half * 15,
-                                b.q, b.kind, b.channel, false);
-                        }
+                // 100 Hz, 1 kHz and 10 kHz on the scale `band_position` keeps.
+                for f in [{ at: 0.233, name: "100" }, { at: 0.566, name: "1k" }, { at: 0.9, name: "10k" }]: Rectangle {
+                    x: curve-box.inset + f.at * curve-box.across;
+                    width: 1px;
+                    background: Theme.hairline.with-alpha(0.45);
+                    Text {
+                        x: 4px;
+                        y: curve-box.height - self.height - 4px;
+                        text: f.name;
+                        color: Theme.dim;
+                        font-size: 10px;
                     }
                 }
-            }
-            // What the held point says: its frequency and level.
-            if root.held >= 0 && root.held < root.bands.length: Rectangle {
-                property <EqBandRow> h: root.bands[root.held];
-                property <length> cx: curve-box.inset + self.h.x * curve-box.across;
-                x: max(4px, min(curve-box.width - self.width - 4px, self.cx - self.width / 2));
-                y: 6px;
-                height: 24px;
-                width: bubble.preferred-width + 16px;
-                border-radius: 12px;
-                background: Theme.panel;
-                border-width: 1px;
-                border-color: Theme.hairline;
-                bubble := Text {
-                    text: (root.graphic ? parent.h.label : parent.h.freq) + "  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
-                    color: Theme.text;
-                    font-size: 11px;
-                }
-            }
-        }
-        Text {
-            text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
-            visible: self.text != "";
-            height: self.text != "" ? self.preferred-height : 0;
-            color: Theme.dim;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-        // The chosen graphic band: step to its neighbours, slide it, or nudge it half a decibel.
-        if root.on && root.graphic && root.chosen >= 0 && root.chosen < root.bands.length: VerticalLayout {
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 8px;
-                IconButton {
-                    accessible-label: L10n.t("Previous");
-                    glyph: Icons.nav-arrow-left;
-                    quiet: true;
-                    size: 28px;
-                    icon: 14px;
-                    enabled: root.chosen > 0;
-                    clicked => { root.chosen -= 1; }
-                }
-                Text {
-                    text: root.pick.label;
-                    color: Theme.text;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Next");
-                    glyph: Icons.nav-arrow-right;
-                    quiet: true;
-                    size: 28px;
-                    icon: 14px;
-                    enabled: root.chosen < root.bands.length - 1;
-                    clicked => { root.chosen += 1; }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Gain") + " −";
-                    glyph: Icons.minus-circle;
-                    quiet: true;
-                    size: 28px;
-                    icon: 16px;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain - 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
-                }
-                IconButton {
-                    accessible-label: L10n.t("Gain") + " +";
-                    glyph: Icons.plus-circle;
-                    quiet: true;
-                    size: 28px;
-                    icon: 16px;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain + 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
-                }
-            }
-            LevelRow {
-                label: L10n.t("Gain");
-                shown: root.pick.value;
-                typed-in: true;
-                value: root.pick.gain;
-                lo: root.gain-lo;
-                hi: root.gain-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
-                typed(t) => { root.typed(root.chosen, 1, t); }
-            }
-        }
-        // The chosen parametric band: its kind, side, frequency, gain and width.
-        if root.on && !root.graphic && root.chosen >= 0 && root.chosen < root.bands.length: VerticalLayout {
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 6px;
-                Chip {
-                    edged: true;
-                    text: (root.pick.kind < root.kinds.length ? root.kinds[root.pick.kind] : "") + "  ▾";
-                    lit: true;
-                    clicked => { kind-list.show(); }
-                    kind-list := PopupWindow {
-                        x: 0;
-                        y: parent.height + 4px;
-                        width: MenuShape.fit(kind-rows.preferred-width);
-                        close-policy: close-on-click-outside;
-                        Rectangle {
-                            border-radius: MenuShape.radius;
-                            background: Theme.panel;
-                            border-width: 1px;
-                            border-color: Theme.hairline;
-                            kind-rows := VerticalLayout {
-                                padding: MenuShape.inset;
-                                for k[ki] in root.kinds: Rectangle {
-                                    height: MenuShape.row;
-                                    border-radius: MenuShape.inner;
-                                    background: Theme.wash(ka.has-hover, ka.pressed, transparent);
-                                    Text {
-                                        x: 10px;
-                                        text: k;
-                                        color: ki == root.pick.kind ? Theme.accent : Theme.text;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
-                                    ka := TouchArea {
-                                        clicked => {
-                                            root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, ki, root.pick.channel, true);
-                                            kind-list.close();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    width: 10px;
-                }
-                for c[ci] in [L10n.t("Both sides"), L10n.t("Left"), L10n.t("Right")]: Chip {
-                    text: c;
-                    lit: root.pick.channel == ci;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, ci, true); }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Delete");
-                    glyph: Icons.trash;
-                    quiet: true;
-                    size: 30px;
-                    icon: 16px;
+                back-touch := TouchArea {
+                    enabled: root.on && root.panel == EqPanel.bands && !root.graphic;
+                    mouse-cursor: root.on && !root.graphic ? MouseCursor.crosshair : MouseCursor.default;
                     clicked => {
-                        root.tool("remove-band", root.chosen);
-                        root.chosen = -1;
+                        root.chosen = root.bands.length;
+                        root.add(max(0, min(1, (self.mouse-x - curve-box.inset) / curve-box.across)),
+                            max(root.gain-lo, min(root.gain-hi, round((curve-box.height / 2 - self.mouse-y) / curve-box.half * 15 * 2) / 2)));
+                    }
+                }
+                for a[i] in root.shape-areas: Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: a;
+                    fill: i == root.chosen && root.on ? Theme.accent.with-alpha(0.22) : Theme.text.with-alpha(0.04);
+                    stroke: i == root.chosen && root.on ? Theme.accent.with-alpha(0.6) : Theme.text.with-alpha(0.12);
+                    stroke-width: 1px;
+                }
+                Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: root.area;
+                    fill: (root.on ? Theme.accent : Theme.dim).with-alpha(0.1);
+                    stroke: transparent;
+                }
+                Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: root.curve;
+                    stroke: root.on ? Theme.accent : Theme.dim;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fill: transparent;
+                }
+                if root.held >= 0 && root.held < root.bands.length: Rectangle {
+                    x: curve-box.inset + root.bands[root.held].x * curve-box.across;
+                    width: 1px;
+                    background: Theme.accent.with-alpha(0.5);
+                }
+                for b[i] in root.bands: Rectangle {
+                    property <length> cx: curve-box.inset + b.x * curve-box.across;
+                    property <length> cy: curve-box.height / 2 - max(-15, min(15, b.db)) / 15 * curve-box.half;
+                    property <bool> lit: root.on && (i == root.chosen || i == root.held);
+                    x: self.cx - self.width / 2;
+                    y: self.cy - self.height / 2;
+                    width: 28px;
+                    height: 28px;
+                    Rectangle {
+                        width: parent.lit ? 16px : point-touch.has-hover ? 14px : 12px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: parent.lit ? Theme.accent : root.on ? Theme.text : Theme.dim;
+                        border-width: 2px;
+                        border-color: Theme.hover;
+                    }
+                    point-touch := TouchArea {
+                        enabled: root.on && root.panel == EqPanel.bands;
+                        mouse-cursor: root.graphic ? MouseCursor.ns-resize : MouseCursor.move;
+                        pointer-event(e) => {
+                            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                root.chosen = i;
+                                root.held = i;
+                            }
+                            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.held == i {
+                                root.held = -1;
+                                if self.moved-once {
+                                    root.set-band(i, b.x, b.gain, b.q, b.kind, b.channel, true);
+                                }
+                                self.moved-once = false;
+                            }
+                        }
+                        property <bool> moved-once;
+                        moved => {
+                            if self.pressed && root.held == i {
+                                self.moved-once = true;
+                                root.set-band(i,
+                                    root.graphic ? b.x : max(0, min(1, (parent.x + self.mouse-x - curve-box.inset) / curve-box.across)),
+                                    (curve-box.height / 2 - (parent.y + self.mouse-y)) / curve-box.half * 15,
+                                    b.q, b.kind, b.channel, false);
+                            }
+                        }
+                    }
+                }
+                // What the held point says: its frequency and level.
+                if root.held >= 0 && root.held < root.bands.length: Rectangle {
+                    property <EqBandRow> h: root.bands[root.held];
+                    property <length> cx: curve-box.inset + self.h.x * curve-box.across;
+                    x: max(4px, min(curve-box.width - self.width - 4px, self.cx - self.width / 2));
+                    y: 6px;
+                    height: 24px;
+                    width: bubble.preferred-width + 16px;
+                    border-radius: 12px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    bubble := Text {
+                        text: (root.graphic ? parent.h.label : parent.h.freq) + "  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
+                        color: Theme.text;
+                        font-size: 11px;
                     }
                 }
             }
-            LevelRow {
-                label: L10n.t("Frequency");
-                shown: root.pick.freq;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 0, t); }
-                value: root.pick.x;
-                lo: 0;
-                hi: 1;
-                moved(v, last) => { root.set-band(root.chosen, v, root.pick.gain, root.pick.q, root.pick.kind, root.pick.channel, last); }
-            }
-            if root.pick.uses-gain: LevelRow {
-                label: L10n.t("Gain");
-                shown: root.pick.value;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 1, t); }
-                value: root.pick.gain;
-                lo: root.gain-lo;
-                hi: root.gain-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
-            }
-            LevelRow {
-                label: root.pick.kind == 8 || root.pick.kind == 9 ? L10n.t("Slope") : "Q";
-                shown: root.pick.shape;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 2, t); }
-                value: root.pick.q;
-                lo: root.q-lo;
-                hi: root.q-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, round(v * 100) / 100, root.pick.kind, root.pick.channel, last); }
+            if root.panel == EqPanel.bands: Text {
+                text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
+                visible: self.text != "";
+                height: self.text != "" ? self.preferred-height : 0;
+                color: Theme.dim;
+                font-size: 12px;
+                wrap: word-wrap;
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Chip {
-                text: L10n.t("Reset");
-                clicked => { root.tool("reset", 0); }
+        // Both editors use the same band navigator and the same units as the curve.
+        if root.panel == EqPanel.bands && root.on && root.chosen >= 0 && root.chosen < root.bands.length: EqPlate {
+            // Step between bands, or nudge a graphic band half a decibel.
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    IconButton {
+                        accessible-label: L10n.t("Previous");
+                        glyph: Icons.nav-arrow-left;
+                        quiet: true;
+                        size: 28px;
+                        icon: 14px;
+                        enabled: root.chosen > 0;
+                        clicked => { root.chosen -= 1; }
+                    }
+                    Text {
+                        text: L10n.t("Band") + " " + (root.chosen + 1) + "  ·  " + (root.graphic ? root.pick.label : root.pick.freq) + " Hz";
+                        overflow: elide;
+                        color: Theme.text;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        accessible-label: L10n.t("Next");
+                        glyph: Icons.nav-arrow-right;
+                        quiet: true;
+                        size: 28px;
+                        icon: 14px;
+                        enabled: root.chosen < root.bands.length - 1;
+                        clicked => { root.chosen += 1; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if root.graphic: IconButton {
+                        accessible-label: L10n.t("Gain") + " −";
+                        glyph: Icons.minus-circle;
+                        quiet: true;
+                        size: 28px;
+                        icon: 16px;
+                        clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain - 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
+                    }
+                    if root.graphic: IconButton {
+                        accessible-label: L10n.t("Gain") + " +";
+                        glyph: Icons.plus-circle;
+                        quiet: true;
+                        size: 28px;
+                        icon: 16px;
+                        clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain + 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
+                    }
+                    if !root.graphic: IconButton {
+                        accessible-label: L10n.t("Delete");
+                        glyph: Icons.trash;
+                        quiet: true;
+                        size: 32px;
+                        icon: 17px;
+                        clicked => {
+                            root.tool("remove-band", root.chosen);
+                            root.chosen = -1;
+                        }
+                    }
+                }
+                if root.graphic: LevelRow {
+                    label: L10n.t("Gain");
+                    shown: root.pick.value;
+                    unit: "dB";
+                    band: root.chosen;
+                    typed-in: true;
+                    value: root.pick.gain;
+                    lo: root.gain-lo;
+                    hi: root.gain-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                    typed(t) => { root.typed(root.chosen, 1, t); }
+                }
+            }
+            // The chosen parametric band: its kind, side, frequency, gain and width.
+            if !root.graphic: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        text: L10n.t("Filter");
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Chooser {
+                        options: root.kinds;
+                        chosen: root.pick.kind;
+                        picked(k) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, k, root.pick.channel, true); }
+                    }
+                }
+                HorizontalLayout {
+                    Text {
+                        text: L10n.t("Channel");
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Chooser {
+                        options: [L10n.t("Both sides"), L10n.t("Left"), L10n.t("Right")];
+                        chosen: root.pick.channel;
+                        picked(c) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, c, true); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+                LevelRow {
+                    label: L10n.t("Frequency");
+                    shown: root.pick.freq;
+                    unit: "Hz";
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 0, t); }
+                    value: root.pick.x;
+                    lo: 0;
+                    hi: 1;
+                    moved(v, last) => { root.set-band(root.chosen, v, root.pick.gain, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                }
+                if root.pick.uses-gain: LevelRow {
+                    label: L10n.t("Gain");
+                    shown: root.pick.value;
+                    unit: "dB";
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 1, t); }
+                    value: root.pick.gain;
+                    lo: root.gain-lo;
+                    hi: root.gain-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                }
+                LevelRow {
+                    label: root.pick.kind == 8 || root.pick.kind == 9 ? L10n.t("Slope") : "Q";
+                    shown: root.pick.shape;
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 2, t); }
+                    value: root.pick.q;
+                    lo: root.q-lo;
+                    hi: root.q-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, round(v * 100) / 100, root.pick.kind, root.pick.channel, last); }
+                }
             }
         }
-        }
-        EqSection {
-            text: L10n.t("Presets");
-        }
-        EqPlate {
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            for pr[i] in root.presets: Chip {
-                text: pr;
-                clicked => { root.tool("preset", i); }
+        if root.panel == EqPanel.presets: EqPlate {
+            FlexboxLayout {
+                alignment: start;
+                spacing: 6px;
+                for pr[i] in root.presets: Chip {
+                    text: pr;
+                    edged: true;
+                    clicked => { root.tool("preset", i); root.chosen = -1; }
+                }
             }
-        }
-        ToggleLine {
-            padding-top: 12px;
-            title: L10n.t("Auto pre-amp");
-            value: root.preamp-label;
-            on: root.auto-preamp;
-            toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
-        }
-        if !root.auto-preamp: LevelRow {
-            value: root.preamp;
-            lo: root.ranges.length > 3 ? root.ranges[2] : -20;
-            hi: root.ranges.length > 3 ? root.ranges[3] : 6;
-            enabled: root.on;
-            moved(v, last) => { root.level("eqPreamp", v, last); }
-        }
-        }
-        EqSection {
-            text: L10n.t("Headphones");
         }
         // AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve.
-        EqPlate {
+        if root.panel == EqPanel.headphones: EqPlate {
             if root.autoeq-count == 0: Text {
                 text: L10n.t("AutoEQ measures headphones and publishes a correction curve for each. The list is one download of about 850 kB; after that, searching happens on this computer.");
                 color: Theme.dim;
@@ -9506,11 +9509,8 @@ component EqualizerPage inherits Flickable {
                 wrap: word-wrap;
             }
         }
-        EqSection {
-            text: L10n.t("Profiles");
-        }
         // The sound saved under a name, to use again or give a device (Remember sound per device).
-        EqPlate {
+        if root.panel == EqPanel.profiles: EqPlate {
             for p[i] in root.profiles: HorizontalLayout {
                 spacing: 8px;
                 Rectangle {
@@ -9569,38 +9569,48 @@ component EqualizerPage inherits Flickable {
                 }
             }
         }
-        EqSection {
-            text: L10n.t("Output");
-        }
-        EqPlate {
-        LevelRow {
-            label: L10n.t("Balance");
-            shown: root.balance-label;
-            value: root.balance;
-            lo: -1;
-            hi: 1;
-            moved(v, last) => { root.level("balance", v, last); }
-        }
-        ToggleLine {
-            title: L10n.t("Mono");
-            detail: L10n.t("Both channels summed, for one-earbud listening");
-            on: root.mono;
-            toggled(v) => { root.set("mono", v ? "true" : "false"); }
-        }
-        ToggleLine {
-            title: L10n.t("Limiter");
-            detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
-            on: root.limiter;
-            toggled(v) => { root.set("limiter", v ? "true" : "false"); }
-        }
-        if root.limiter: LevelRow {
-            label: L10n.t("Ceiling");
-            shown: root.ceiling-label;
-            value: root.ceiling;
-            lo: root.ranges.length > 7 ? root.ranges[6] : -12;
-            hi: root.ranges.length > 7 ? root.ranges[7] : 0;
-            moved(v, last) => { root.level("limiter", v, last); }
-        }
+        if root.panel == EqPanel.output: EqPlate {
+            ToggleLine {
+                title: L10n.t("Auto pre-amp");
+                value: root.preamp-label;
+                on: root.auto-preamp;
+                toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
+            }
+            if !root.auto-preamp: LevelRow {
+                value: root.preamp;
+                lo: root.ranges.length > 3 ? root.ranges[2] : -20;
+                hi: root.ranges.length > 3 ? root.ranges[3] : 6;
+                enabled: root.on;
+                moved(v, last) => { root.level("eqPreamp", v, last); }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
+            LevelRow {
+                label: L10n.t("Balance");
+                shown: root.balance-label;
+                value: root.balance;
+                lo: -1;
+                hi: 1;
+                moved(v, last) => { root.level("balance", v, last); }
+            }
+            ToggleLine {
+                title: L10n.t("Mono");
+                on: root.mono;
+                toggled(v) => { root.set("mono", v ? "true" : "false"); }
+            }
+            ToggleLine {
+                title: L10n.t("Limiter");
+                detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
+                on: root.limiter;
+                toggled(v) => { root.set("limiter", v ? "true" : "false"); }
+            }
+            if root.limiter: LevelRow {
+                label: L10n.t("Ceiling");
+                shown: root.ceiling-label;
+                value: root.ceiling;
+                lo: root.ranges.length > 7 ? root.ranges[6] : -12;
+                hi: root.ranges.length > 7 ? root.ranges[7] : 0;
+                moved(v, last) => { root.level("limiter", v, last); }
+            }
         }
     }
 }
@@ -11419,6 +11429,7 @@ export component AppWindow inherits Window {
     callback support-stop();
     callback support-keep();
     callback support-open-again();
+    in-out property <EqPanel> eq-panel;
     in property <bool> eq-on;
     in property <bool> eq-graphic;
     in property <int> eq-count;
@@ -15562,8 +15573,8 @@ export component AppWindow inherits Window {
                 if root.view == View.equalizer: Fade {
                     eq-head := HorizontalLayout {
                         y: Frame.title-y;
-                        x: Frame.column-x(parent.width);
-                        width: Frame.column-w(parent.width);
+                        x: (parent.width - self.width) / 2;
+                        width: min(760px, Frame.column-w(parent.width));
                         height: self.preferred-height;
                         spacing: 12px;
                         PageTitle {
@@ -15578,6 +15589,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     EqualizerPage {
+                        panel <=> root.eq-panel;
                         y: eq-head.y + eq-head.height + 22px;
                         height: parent.height - self.y;
                         on: root.eq-on;

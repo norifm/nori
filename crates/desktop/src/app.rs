@@ -114,7 +114,8 @@ enum Where {
     Search(String, Option<nori_core::search::SearchKind>),
     Downloads(Option<nori_core::library::DownloadKind>),
     Scope(PageAsk, nori_core::browse::SongsView),
-    Settings(i32),
+    Settings(i32, String),
+    Equalizer(crate::EqPanel),
     Shelf(i32),
 }
 
@@ -128,7 +129,8 @@ impl Where {
             Where::Folder(_) => View::Folders,
             Where::Artist { .. } => View::Artists,
             Where::Search(..) => View::Search,
-            Where::Settings(_) => View::Settings,
+            Where::Settings(..) => View::Settings,
+            Where::Equalizer(_) => View::Equalizer,
             Where::Shelf(_) => View::Shelf,
         }
     }
@@ -2763,7 +2765,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_accounts, h, |a| {
         let accounts = crate::settings::tabs(&a.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers));
         let tab = accounts.unwrap_or(0) as i32;
-        a.moved(Where::Settings(tab));
+        a.moved(Where::Settings(tab, String::new()));
+        a.ui().set_settings_query("".into());
         a.ui().set_settings_tab(tab);
         a.show_view(View::Settings, Spot::default());
     });
@@ -2806,13 +2809,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.settings_results(&prefs, &query, crate::look::Today::now());
     });
     on!(ui.on_settings_tab_chosen, h, |a, t| {
-        a.ui().set_settings_query("".into());
         let tab = crate::settings::tabs(&a.facts.rules.settings).get(t.max(0) as usize).copied();
         if tab == Some(crate::settings::Tab::Support) {
             return a.go(View::Support);
         }
         if a.ui().get_view() == View::Settings {
-            a.moved(Where::Settings(t));
+            a.moved(Where::Settings(t, String::new()));
+            a.ui().set_settings_query("".into());
         }
         a.ui().set_settings_tab(t);
         a.plugins_read();
@@ -3372,7 +3375,8 @@ impl App {
             },
             View::Downloads => Where::Downloads(self.downloads_kind),
             View::Search => Where::Search(ui.get_search_query().into(), self.search_kind()),
-            View::Settings => Where::Settings(ui.get_settings_tab()),
+            View::Settings => Where::Settings(ui.get_settings_tab(), ui.get_settings_query().into()),
+            View::Equalizer => Where::Equalizer(ui.get_eq_panel()),
             View::Shelf => Where::Shelf(ui.get_shown_shelf()),
             View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
             View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
@@ -3459,7 +3463,12 @@ impl App {
                     }
                 }
             }
-            Where::Settings(tab) => {
+            Where::Equalizer(panel) => {
+                ui.set_eq_panel(panel);
+                self.show_view(View::Equalizer, at);
+            }
+            Where::Settings(tab, query) => {
+                ui.set_settings_query(query.into());
                 ui.set_settings_tab(tab);
                 self.show_view(View::Settings, at);
             }
@@ -10101,7 +10110,10 @@ impl App {
 
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
-            Some(Act::Equalizer) => self.go(View::Equalizer),
+            Some(Act::Equalizer(panel)) => {
+                self.ui().set_eq_panel(panel);
+                self.go(View::Equalizer);
+            }
             Some(Act::CopyReport) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report());
                 self.copy(crate::settings::about_report(source), words::report_copied())
@@ -12310,7 +12322,8 @@ pub(crate) mod tests {
         let artist = |id: &str| Where::Artist { id: id.into(), source: None };
         for (one, two) in [
             (artist("a"), artist("b")),
-            (Where::Settings(1), Where::Settings(2)),
+            (Where::Settings(1, String::new()), Where::Settings(2, String::new())),
+            (Where::Settings(1, "gain".into()), Where::Equalizer(crate::EqPanel::Bands)),
             (Where::Downloads(None), Where::Downloads(Some(nori_core::library::DownloadKind::Albums))),
             (Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Albums), Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Songs)),
             (Where::Shelf(0), Where::Shelf(1)),
