@@ -6832,9 +6832,9 @@ component QueueView inherits Rectangle {
             // On the rows' edges: the words where a row's cover starts (7px in), the + glyph's ring where its
             // buttons end (4px in).
             padding-left: 7px;
-            padding-right: 0;
+            padding-right: 4px;
             padding-bottom: 4px;
-            spacing: 0px;
+            spacing: 5px;
             if root.repeat != 0: Icon {
                 y: (parent.height - self.height) / 2;
                 width: 16px;
@@ -15775,8 +15775,9 @@ export component AppWindow inherits Window {
                 init => { OverPage.work = self.pane; }
                 changed pane => { OverPage.work = self.pane; }
                 property <bool> compact: work-beside < 240px;
-                x: self.compact ? Chrome.player-x : 12px;
-                y: work-beside >= 240px ? parent.height - 12px - self.height : parent.height - Chrome.bottom-room - self.height - 4px;
+                property <bool> beside: work-beside >= 48px;
+                x: self.beside ? 12px : Chrome.player-x;
+                y: self.beside ? parent.height - 12px - (self.height + 64px) / 2 : parent.height - Chrome.bottom-room - self.height - 4px;
                 width: self.compact ? 48px : min(340px, work-beside);
                 height: self.compact ? 48px : 64px;
                 radius: self.compact ? 24px : 18px;

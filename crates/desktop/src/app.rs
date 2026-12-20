@@ -10938,6 +10938,16 @@ fn settle(m: &VecModel<SongRow>, mut rows: Vec<SongRow>) {
     }
     let order: Vec<i32> = rows.iter().map(|r| r.index).filter(|i| had.contains(i)).collect();
     if order != m.iter().map(|r| r.index).collect::<Vec<_>>() {
+        // Keep visible delegates alive for a shuffle. A model reset recreates them at their
+        // destination, and animating at creation would replay the shuffle as the list scrolls.
+        if rows.len() == m.row_count() && rows.iter().any(|r| r.shift != 0) {
+            for (at, row) in rows.into_iter().enumerate() {
+                if m.row_data(at).as_ref() != Some(&row) {
+                    m.set_row_data(at, row);
+                }
+            }
+            return;
+        }
         m.set_vec(rows);
         return;
     }
@@ -13120,6 +13130,13 @@ pub(crate) mod tests {
         ui.set_details_open(false);
         assert_eq!(over_page(&ui), [], "a closed dialog leaves nothing sharp");
         ui.set_working(true);
+        ui.global::<crate::Chrome>().set_player_x(16.);
+        ui.window().take_snapshot().unwrap();
+        assert!(matches!(over_page(&ui)[..], [Raised { rect: [16., _, 48., 48.], radius: 24. }]));
+        ui.global::<crate::Chrome>().set_player_x(120.);
+        ui.window().take_snapshot().unwrap();
+        assert!(matches!(over_page(&ui)[..], [Raised { rect: [12., _, 48., 48.], radius: 24. }]));
+        ui.global::<crate::Chrome>().set_player_x(340.);
         ui.window().take_snapshot().unwrap();
         let raised = over_page(&ui);
         assert!(matches!(raised[..], [Raised { rect: [12.0, y, w, 64.0], radius: 18.0 }] if y > 0.0 && w > 0.0), "the downloads' card stays clear: {raised:?}");
@@ -18924,7 +18941,7 @@ pub(crate) mod tests {
         let lead = ui.global::<crate::Frame>().get_lead();
         assert!(lead > 0.0);
         assert_eq!(filter_y(ui), library + lead, "the list under the page's head");
-        assert_eq!(shuffles(ui), 0, "Shuffle is the head's");
+        assert_eq!(shuffles(ui), 1, "only the page header offers Shuffle");
         click(ui, "Artists 8");
         click(ui, "Songs 42");
         click(ui, "Play");
