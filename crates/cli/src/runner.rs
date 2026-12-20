@@ -1403,10 +1403,7 @@ impl Runner {
                 return;
             }
             Cmd::Keep(pref) => {
-                let settings = &self.root.app.settings;
-                let mut prefs = settings.current().unwrap_or_default();
-                prefs.list_prefs.insert(pref.key, pref.value);
-                settings.put(prefs);
+                self.root.app.settings.update(|p| p.list_prefs.insert(pref.key, pref.value));
                 return prefs_changed(app);
             }
             Cmd::RenameProfile(id, name) => {

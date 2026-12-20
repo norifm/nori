@@ -213,21 +213,16 @@ pub fn jam_join(transport: Arc<dyn nori_core::transport::Transport>, settings: &
 /// profile before it. The account's profile active until now is opened again by [`jam_left`].
 pub fn jam_joined(settings: &Settings, pass: JamPass, name: &str) -> SavedServer {
     nori_core::remote::jam_joining(settings);
-    let prefs = settings.current().unwrap_or_default();
-    let guest = nori_core::remote::jam_profile(pass, prefs.active_server().cloned(), nori_core::settings::new_server_id(), name.into());
-    settings.put(nori_core::providers::profile_activated(prefs, guest.clone()));
+    let joining = settings.prefs(|p| p.active_server().cloned());
+    let guest = nori_core::remote::jam_profile(pass, joining, nori_core::settings::new_server_id(), name.into());
+    settings.change(|prefs| nori_core::providers::profile_activated(prefs.clone(), guest.clone()));
     guest
 }
 
 /// Drops the jam's guest profile; the profile to open now: the one open before the jam, else the first
 /// one saved, else none (the login).
 pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
-    let mut prefs = settings.current().unwrap_or_default();
-    let list = nori_core::remote::jam_return(settings, nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: prefs.active_server_id.clone() });
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    let back = prefs.active_server().cloned();
-    settings.put(prefs);
-    back
+    nori_core::remote::leave_guest_profile(settings)
 }
 
 /// A server named on the command line (`--url`, `--user`, `--password`).

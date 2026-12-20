@@ -755,6 +755,18 @@ impl Settings {
         })
     }
 
+    /// Makes a local edit to the current settings and returns its result, or None before
+    /// opening them. Sync can change profiles between `current` and `put`. Keep the edit
+    /// in memory here and do any I/O or callbacks after it returns.
+    pub fn update<R>(&self, edit: impl FnOnce(&mut StoredPrefs) -> R) -> Option<R> {
+        self.with_store(|store| {
+            let mut next = store.prefs.clone();
+            let result = edit(&mut next);
+            store.edit(|_| next);
+            Some(result)
+        })
+    }
+
     /// The settings as a backup keeps them: each stored value as the settings table holds it.
     pub fn backed_up(&self) -> serde_json::Map<String, Value> {
         self.backed_up_profiles().0

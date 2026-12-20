@@ -425,14 +425,16 @@ struct Reopening {
 
 /// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
 fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str, db: &str) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(|s| s.id != open && nori_remote::is_guest_key(&s.api_key));
-    if left.is_empty() {
+    let gone = |s: &nori_core::settings::SavedServer| s.id != open && nori_remote::is_guest_key(&s.api_key);
+    if !settings.prefs(|p| p.servers.iter().any(gone)) {
         return;
     }
-    prefs.servers = kept;
-    settings.put(prefs);
-    for guest in left {
+    let left = settings.update(|prefs| {
+        let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(gone);
+        prefs.servers = kept;
+        left
+    });
+    for guest in left.unwrap_or_default() {
         forget_guest_rows(db.to_owned(), &guest.id);
     }
 }
@@ -1648,9 +1650,8 @@ impl Handle {
     /// device arrive again.
     pub fn device_effect(&self, output: &str, effect: DeviceEffect) {
         let settings = &self.core.session.settings;
-        if let Some(prefs) = effect.apply.and_then(|s| Some(settings.current()?.with_sound(s))) {
-            let bits = settings.put(prefs.clone());
-            self.apply(bits, &prefs);
+        if let Some(change) = effect.apply.and_then(|s| settings.change(|p| p.clone().with_sound(s))) {
+            self.apply(change.effect, &change.prefs);
         }
         if effect.arrive {
             self.device_effect(output, self.core.device_arrive(output.to_string()));

@@ -982,28 +982,28 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
     let profile = kinds.check_profile(transport, draft).await?;
-    let mut prefs = settings.current().unwrap_or_default();
-    let profile = crate::settings::checked_profile_looks(prefs.servers.clone(), profile);
-    if how == crate::settings::SignIn::Added {
-        prefs = profile_activated(prefs, profile.clone());
-    } else {
-        let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let list = crate::settings::servers_signed_in(list, profile.clone(), how);
-        (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    }
-    let kept = prefs.servers.iter().find(|s| s.id == profile.id).cloned().unwrap_or(profile);
-    settings.put(prefs);
-    Ok(kept)
+    let kept = settings.update(|prefs| {
+        let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
+        save_login(prefs, checked.clone(), how);
+        checked
+    });
+    Ok(kept.unwrap_or(profile))
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
 /// ([`crate::settings::servers_activated`]). A jam's guest profile lasts only while it is the one open.
 pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: SavedServer) -> crate::settings::StoredPrefs {
-    prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
-    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = crate::settings::servers_activated(list, profile);
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
+    save_login(&mut prefs, profile, crate::settings::SignIn::Added);
     prefs
+}
+
+fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, how: crate::settings::SignIn) {
+    if how == crate::settings::SignIn::Added {
+        prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
+    }
+    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
+    let list = crate::settings::servers_signed_in(list, profile, how);
+    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
 }
 
 /// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.

@@ -625,8 +625,23 @@ pub fn jam_joining(settings: &crate::settings_store::Settings) {
 /// else the first one saved, else none (the login).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn jam_return(settings: &crate::settings_store::Settings, list: crate::settings::ServerList) -> crate::settings::ServerList {
-    let servers: Vec<_> = list.servers.into_iter().filter(|s| !nori_remote::is_guest_key(&s.api_key)).collect();
-    let before = settings.app_value(BEFORE_JAM).filter(|id| servers.iter().any(|s| &s.id == id));
+    after_jam(list.servers, settings.app_value(BEFORE_JAM))
+}
+
+/// Drop the guest and switch back in one edit. Read the stored ID first so the
+/// database lookup never holds the settings write lock.
+pub fn leave_guest_profile(settings: &crate::settings_store::Settings) -> Option<crate::settings::SavedServer> {
+    let before = settings.app_value(BEFORE_JAM);
+    settings.update(|prefs| {
+        let back = after_jam(std::mem::take(&mut prefs.servers), before);
+        (prefs.servers, prefs.active_server_id) = (back.servers, back.active_server_id);
+        prefs.active_server().cloned()
+    }).flatten()
+}
+
+fn after_jam(servers: Vec<crate::settings::SavedServer>, before: Option<String>) -> crate::settings::ServerList {
+    let servers: Vec<_> = servers.into_iter().filter(|s| !nori_remote::is_guest_key(&s.api_key)).collect();
+    let before = before.filter(|id| servers.iter().any(|s| &s.id == id));
     let active_server_id = before.or_else(|| servers.first().map(|s| s.id.clone())).unwrap_or_default();
     crate::settings::ServerList { servers, active_server_id }
 }

@@ -4917,10 +4917,7 @@ impl App {
             return;
         }
         let kept = nori_core::browse::songs_view_kept(view);
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        prefs.list_prefs.insert(kept.key, kept.value);
-        settings.put(prefs);
+        self.root.app.settings.update(|p| p.list_prefs.insert(kept.key, kept.value));
         self.show_scope_view(view, true);
     }
 
@@ -5194,12 +5191,11 @@ impl App {
     }
 
     fn keep_sort(&self, order: nori_core::browse::ListPref, list: SortedList, reversed: bool) {
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        for kept in [order, nori_core::browse::sort_reversed_kept(list, reversed)] {
-            prefs.list_prefs.insert(kept.key, kept.value);
-        }
-        settings.put(prefs);
+        self.root.app.settings.update(|p| {
+            for kept in [order, nori_core::browse::sort_reversed_kept(list, reversed)] {
+                p.list_prefs.insert(kept.key, kept.value);
+            }
+        });
     }
 
     fn show_artist_sorts(&self) {
@@ -6814,10 +6810,7 @@ impl App {
         let ordered = playlist_songs_in_order(&own, o.order);
         (o.places, o.sorts) = (ordered.places, ordered.sorts);
         let songs = in_places(own, &o.places);
-        let settings = &self.root.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        prefs.list_prefs.insert(kept.key, kept.value);
-        settings.put(prefs);
+        self.root.app.settings.update(|p| p.list_prefs.insert(kept.key, kept.value));
         let moves = self.newer_songs(songs);
         self.show_page_sorts();
         self.show_page_rows(&moves);

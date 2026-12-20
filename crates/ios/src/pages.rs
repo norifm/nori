@@ -2542,11 +2542,8 @@ pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
     nori_core::door::door(|| {
         let name = c_text(name);
         with_session(|s| {
-            let settings = &s.core.session.settings;
-            let Some(mut prefs) = settings.current() else { return };
-            if keep_order(&mut prefs.list_prefs, kind, name, s.rules().indexed).is_some() {
-                settings.put(prefs);
-            }
+            let indexed = s.rules().indexed;
+            s.core.session.settings.update(|p| keep_order(&mut p.list_prefs, kind, name, indexed));
         });
     })
 }
@@ -2583,13 +2580,7 @@ pub unsafe extern "C" fn nori_ios_playlist_sort(list: u64, name: *const c_char) 
     nori_core::door::door(|| {
         let Some(sort) = PlaylistSongSort::of_name(&c_text(name)) else { return std::ptr::null_mut() };
         let Some(playlist) = lock(&LISTS).iter().find(|l| l.id == list).and_then(|l| Some(l.order.as_ref()?.playlist.clone())) else { return std::ptr::null_mut() };
-        let order = with_session(|s| {
-            let settings = &s.core.session.settings;
-            let mut prefs = settings.current()?;
-            let order = keep_playlist_order(&mut prefs.list_prefs, playlist, sort);
-            settings.put(prefs);
-            Some(order)
-        });
+        let order = with_session(|s| s.core.session.settings.update(|p| keep_playlist_order(&mut p.list_prefs, playlist, sort)));
         let Some(order) = order.flatten() else { return std::ptr::null_mut() };
         // The orders offered follow the songs (Favorite where they were starred), in any order.
         let lists = lock(&LISTS);
@@ -2648,11 +2639,7 @@ pub extern "C" fn nori_ios_home_rows() -> *mut c_char {
 /// The kept Home rows changed by `change`.
 fn change_home_rows(change: impl FnOnce(Vec<HomeRow>) -> Vec<HomeRow>) {
     with_session(|s| {
-        let settings = &s.core.session.settings;
-        if let Some(mut prefs) = settings.current() {
-            prefs.home_rows = change(prefs.home_rows);
-            settings.put(prefs);
-        }
+        s.core.session.settings.update(|p| p.home_rows = change(std::mem::take(&mut p.home_rows)));
     });
 }
 

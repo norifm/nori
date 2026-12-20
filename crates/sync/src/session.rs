@@ -274,18 +274,15 @@ impl Profiles<'_> {
                 out.servers = next;
                 Some(value)
             }
-            Self::Stored(settings) => {
-                let mut result = None;
-                settings.change(|prefs| {
-                    let (value, next) = change(&prefs.servers);
-                    result = Some(value);
-                    let Some(next) = next else { return prefs.clone() };
+            Self::Stored(settings) => settings.update(|prefs| {
+                let (value, next) = change(&prefs.servers);
+                if let Some(next) = next {
                     let (after, synced) = crate::syncing::synced(prefs, next);
+                    *prefs = after;
                     out.applied.push(synced);
-                    after
-                });
-                result
-            }
+                }
+                value
+            }),
         }
     }
 }
