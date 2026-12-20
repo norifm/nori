@@ -6888,15 +6888,7 @@ component QueueView inherits Rectangle {
             vertical-stretch: 0;
             padding-left: root.artwork-inset;
             padding-right: 0px;
-            padding-bottom: 4px;
-            spacing: 5px;
-            if root.repeat != 0: Icon {
-                y: (parent.height - self.height) / 2;
-                width: 16px;
-                height: 16px;
-                glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
-                colour: Theme.accent;
-            }
+            spacing: 6px;
             Text {
                 horizontal-stretch: 1;
                 text: root.from != "" ? L10n.f("From %1$s", root.from) : root.next;
@@ -6938,7 +6930,7 @@ component QueueView inherits Rectangle {
         if !Jam.guest || root.settings.length > 0: pills := HorizontalLayout {
             vertical-stretch: 0;
             spacing: 6px;
-            padding-top: 2px;
+            padding-top: 6px;
             padding-bottom: 8px;
             for q in root.settings-left: QueueModePill {
                 horizontal-stretch: 1;
