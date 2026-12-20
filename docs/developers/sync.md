@@ -631,8 +631,10 @@ Remote control sends playback updates only when something changes.
 - The device that serves says `Here`, with its state, when more than time changed: a song, play or
   pause, a seek, the queue, the volume. That is one message a song while music plays on.
 - A device that watches says nothing. It runs the playhead on by the sync server's clock. Each device
-  learns that clock with three time requests when it enters the room (`Syncing::server_clock`), and its
-  states carry it (`DeviceState::sync_us`).
+  asks for the server clock when it enters the room. If the first round trip exceeds 20 ms, it asks
+  twice more and uses the fastest reply (`Syncing::server_clock`). Waiting for that first reply keeps
+  a single delayed packet from holding up all three samples. States carry the offset in
+  `DeviceState::sync_us`. Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
 
 A controller can reconnect halfway through a song and get a position from the start of the song.

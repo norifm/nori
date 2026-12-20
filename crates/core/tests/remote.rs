@@ -4622,7 +4622,39 @@ fn reconnecting_a_controller_does_not_start_a_timer_on_the_relay() {
     assert!(listed(&phone, &desk) && listed(&desk, &phone));
     let both = billed() - before;
     println!("reconnect with both devices serving: {both}");
-    assert!(reconnect <= 12 && both <= 13);
+    assert!(reconnect <= 10 && both <= 11);
+    relay.close();
+}
+
+#[test]
+fn the_controller_checks_a_slow_clock_reply_but_accepts_a_fast_one() {
+    use std::sync::atomic::AtomicUsize;
+
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    let (sync, net) = phone.group.as_ref().unwrap();
+    phone.until("desk", |r| r.devices().into_iter().find(|d| d.id == desk.remote.id()).and_then(|d| d.state));
+    for (first_ms, later_ms, expected) in [(100, 0, 3), (0, 100, 1), (100, 100, 3)] {
+        let times = Arc::new(AtomicUsize::new(0));
+        let sent = times.clone();
+        net.lag(move |_, time| {
+            if !time { return Duration::ZERO }
+            Duration::from_millis(if sent.fetch_add(1, Ordering::Relaxed) == 0 { first_ms } else { later_ms })
+        });
+        let opened = net.opened.load(Ordering::Relaxed);
+        net.drop_all();
+        relay.sim.pass(Duration::from_secs(30));
+        assert_eq!(net.opened.load(Ordering::Relaxed), opened + 1);
+        assert_eq!(times.load(Ordering::Relaxed), expected, "first trip {first_ms} ms");
+        let offset = sync.server_clock().unwrap();
+        if first_ms == 0 || later_ms == 0 {
+            let exact = relay.sim.unix_ms() * 1000 - relay.sim.now_us();
+            assert!(offset.abs_diff(exact) <= 1_000, "a fast reply corrects a delayed first request: {offset} vs {exact}");
+        }
+    }
     relay.close();
 }
 

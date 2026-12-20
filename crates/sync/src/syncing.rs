@@ -92,9 +92,9 @@ pub enum InRoom {
     Dropped,
 }
 
-/// The time requests a device sends when it enters its group room for remote control: the shortest
-/// answer gives the server's clock (each request is a billed message).
-const TIME_ASKS: usize = 3;
+/// A 20 ms round trip puts the controller's playhead within about 10 ms even if the whole
+/// delay is one way. Listening along in a jam uses a separate clock.
+const FAST_CLOCK_US: i64 = 20_000;
 
 /// The remote attached, the profile it is for, and what it was last told.
 struct Attached {
@@ -825,7 +825,7 @@ impl Syncing {
         };
         if let Some(now) = now {
             if let (Some(p), InRoom::Entered, None) = (open, now, inner.clock) {
-                (0..TIME_ASKS).for_each(|_| p.link.ask_time(&p.session.room()));
+                p.link.ask_time(&p.session.room());
             }
             tells.push(Tell::Remote(a.room.clone(), ToRemote::InRoom(now)));
             a.left_as = if matches!(now, InRoom::Left | InRoom::Dropped) { a.in_room.take().map(|(id, _)| id) } else { None };
@@ -880,8 +880,15 @@ impl Syncing {
                     any = true;
                     if let Heard::Time { room, ms, rtt_us } = &h {
                         if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
+                            let slow_start = clock.is_none() && *rtt_us > FAST_CLOCK_US;
                             *clock = Some((*rtt_us, ms * 1000 - now));
                             if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
+                                // A burst sent together can put all three requests behind the same
+                                // slow packet. After a slow first trip, sample again and keep the best.
+                                if slow_start {
+                                    paired.link.ask_time(room);
+                                    paired.link.ask_time(room);
+                                }
                                 tells.push(Tell::Remote(a.room.clone(), ToRemote::Clock));
                             }
                         }
