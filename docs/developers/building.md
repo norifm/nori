@@ -468,6 +468,8 @@ Merge a web change into `master`. After the **Web image** workflow publishes the
 that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
 run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
 `web-production` GitHub environment and restrict deployments to the `master` branch.
+To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
+Download the `web-player` artifact within a day. That run skips both publication steps.
 
 The Cloudflare build hook stages the static client and the Android app associations.
 Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
