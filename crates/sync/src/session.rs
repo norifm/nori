@@ -3,7 +3,7 @@
 //! it says is sealed with the group key; the server passes it on unread.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use nori_settings::settings::SavedServer;
@@ -87,7 +87,14 @@ enum Said {
     /// LAN profile exchange and legacy version notices. `answer` to another's hello, `new` when it was just paired.
     Hello { card: Card, answer: bool, new: bool },
     /// Profiles and markers, and the kept copy's choice: `whole` when it is everything the device holds.
-    Profiles { changes: Changes, keep: KeepCopy, whole: bool },
+    Profiles {
+        changes: Changes,
+        keep: KeepCopy,
+        whole: bool,
+        /// The sender is saving this edit to the kept copy.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        saving: bool,
+    },
     /// The device leaves the group.
     Bye,
     /// Remote control's, for the devices with synced profile `profile` open; sync passes it on unread.
@@ -179,14 +186,29 @@ pub enum SyncEvent {
 }
 
 /// The kept copy on the server, as this device last knew it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum OnServer {
     /// Not read since this session started: read before a save.
     Unknown,
+    /// A read is in flight. Its reply merges all edits made in the meantime.
+    Reading,
+    /// Peers saving changes we received live. Read before our next write
+    /// or if any of them leaves. Several can be editing at the same time.
+    Writers(BTreeSet<Member>),
     /// What a save is to replace.
     Known(Replaces),
     /// An unreadable or newer copy must survive subsequent local changes.
     Unreadable,
+}
+
+impl OnServer {
+    fn saving(&mut self, from: Member) {
+        match self {
+            Self::Unreadable | Self::Reading => {}
+            Self::Writers(writers) => { writers.insert(from); }
+            Self::Known(_) | Self::Unknown => *self = Self::Writers(BTreeSet::from([from])),
+        }
+    }
 }
 
 /// What remote control hears in the group room.
@@ -341,7 +363,16 @@ impl Session {
             self.kept.group.pin(device, public);
         }
         self.kept.group.saw(device, name, now_ms);
+        self.copy_after_new_contact();
         self.save();
+    }
+
+    fn copy_after_new_contact(&mut self) {
+        // The new device saves its contact on joining. A later write needs
+        // the updated copy, even if the profiles still match.
+        if matches!(self.on_server, OnServer::Known(_)) {
+            self.on_server = OnServer::Unknown;
+        }
     }
 
     pub(crate) fn key(&self) -> &GroupKey {
@@ -596,13 +627,18 @@ impl Session {
         (out, direct.answer())
     }
 
+    fn read_copy(&mut self, relay: &dyn Relay) {
+        self.on_server = OnServer::Reading;
+        relay.get_copy(&self.room());
+    }
+
     /// Saves the kept copy in place of the one this device last knew; unread, it is read first, and the
     /// answer's merge saves. Too large, it is not saved, and the event says so once.
     fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
         let replaces = match self.on_server {
-            OnServer::Unreadable => return None,
-            OnServer::Unknown => {
-                relay.get_copy(&self.room());
+            OnServer::Unreadable | OnServer::Reading => return None,
+            OnServer::Unknown | OnServer::Writers(_) => {
+                self.read_copy(relay);
                 return None;
             }
             OnServer::Known(replaces) => replaces,
@@ -628,7 +664,8 @@ impl Session {
             relay.probe(&self.room());
         }
         if !self.peers.is_empty() {
-            self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false });
+            let saving = self.keeps_copy() && self.on_server != OnServer::Unreadable;
+            self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false, saving });
         }
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
@@ -669,8 +706,7 @@ impl Session {
             // A peer may have enabled the copy without seeing our relay's later opt-out.
             // Read back its save before reporting the copy as enabled.
             if keep.on && !self.keeps_copy() {
-                self.on_server = OnServer::Unknown;
-                relay.get_copy(&self.room());
+                self.read_copy(relay);
             }
             self.kept.prior_off.clear();
             self.kept.group.keep = keep;
@@ -684,7 +720,6 @@ impl Session {
         let room = self.room();
         match heard {
             Heard::Joined { room: r, members, .. } if r == room => {
-                self.on_server = OnServer::Unknown;
                 self.removing = None;
                 self.connection = random();
                 self.peers.clear();
@@ -694,7 +729,7 @@ impl Session {
                     self.challenge(relay, member);
                 }
                 // Read with the copy off too: a copy still there was turned off where the server never heard.
-                relay.get_copy(&room);
+                self.read_copy(relay);
                 Outcome::default()
             }
             Heard::Arrived { room: r, member } if r == room => {
@@ -704,6 +739,15 @@ impl Session {
             Heard::Left { room: r, member } if r == room => {
                 self.peers.remove(&member);
                 self.parts.remove(&member);
+                if matches!(&self.on_server, OnServer::Writers(writers) if writers.contains(&member)) {
+                    // The live change can arrive just before the writer loses
+                    // its connection. copy() fills in anything it didn't save.
+                    if self.keeps_copy() {
+                        self.read_copy(relay);
+                    } else {
+                        self.on_server = OnServer::Unknown;
+                    }
+                }
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 self.save();
@@ -745,11 +789,13 @@ impl Session {
             }
             Heard::CopyChanged { room: r } | Heard::CopyOff { room: r } if r == room => {
                 // Another device saved first: read its copy, and the merge saves over it.
-                self.on_server = OnServer::Unknown;
-                relay.get_copy(&room);
+                self.read_copy(relay);
                 Outcome::default()
             }
-            Heard::Refused { room: r, reason, .. } if r == room => {
+            Heard::Refused { room: r, asked, reason } if r == room => {
+                if asked == crate::room::Asked::GetCopy && self.on_server == OnServer::Reading {
+                    self.on_server = OnServer::Unknown;
+                }
                 self.removing = None;
                 Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() }
             }
@@ -845,6 +891,7 @@ impl Session {
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
                 self.kept.group.saw(&card.device, &card.name, now_ms);
                 if news {
+                    self.copy_after_new_contact();
                     out.events.push(SyncEvent::NewDevice { name: card.name.clone() });
                 }
                 out.events.extend(self.learn(std::mem::take(&mut card.contacts), now_ms));
@@ -861,20 +908,25 @@ impl Session {
                 let same = card.held.as_ref().is_some_and(|held| *held == self.held());
                 self.members.insert(from, card);
                 if !same {
-                    self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true });
+                    self.say(relay, To::Member(from), &Said::Profiles { changes: self.kept.book.state(), keep: self.group().keep.clone(), whole: true, saving: false });
                 }
                 self.save();
             }
-            Said::Profiles { changes, keep, whole } => {
+            Said::Profiles { changes, keep, whole, saving } => {
+                let writer = saving && !whole && keep.on && from != DIRECT;
                 let (said, their_keep) = (changes.clone(), keep.stamp.clone());
                 out = self.take(changes, keep, servers, here, now_ms, relay);
                 // What this device holds newer than the sender, or what a whole state lacked, goes back.
                 let back = self.kept.book.answer(&said, whole);
                 if self.members.contains_key(&from) && (!back.is_empty() || self.group().keep.stamp > their_keep) {
-                    self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false });
+                    self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false, saving: false });
                 }
                 if out.servers.is_some() && self.keeps_copy() {
-                    out.events.extend(self.put_copy(relay));
+                    if writer && their_keep == self.group().keep.stamp {
+                        self.on_server.saving(from);
+                    } else {
+                        out.events.extend(self.put_copy(relay));
+                    }
                 }
             }
             Said::Bye => {
@@ -966,7 +1018,7 @@ impl Session {
         }
         self.kept.observed_off = None;
         self.kept.group.keep = KeepCopy { on, stamp, replaces };
-        self.say(relay, To::Everyone, &Said::Profiles { changes: Changes::default(), keep: self.group().keep.clone(), whole: false });
+        self.say(relay, To::Everyone, &Said::Profiles { changes: Changes::default(), keep: self.group().keep.clone(), whole: false, saving: false });
         let mut events = Vec::new();
         if let Some(marker) = replaces {
             (self.on_server, self.too_large) = (OnServer::Known(Replaces::Off(marker)), false);

@@ -354,6 +354,20 @@ fn a_group_sends_only_what_the_copy_and_connected_peers_need() {
     phone.syncing.foreground(true);
     pair(&desk, &phone);
     let paired = (count(|net| &net.opened), frames());
+    for (writer, reader, name, expected) in [(&desk, &phone, "Main", 2), (&desk, &phone, "Desk", 2), (&phone, &desk, "Kitchen", 3)] {
+        let before = frames();
+        writer.rename(name);
+        settle(&both);
+        assert_eq!(reader.names(), [name]);
+        assert_eq!(frames() - before, expected, "one live change and one save, with a read when the writer changes");
+    }
+    let before = frames();
+    desk.rename("First");
+    desk.tasks.settle();
+    desk.rename("Second");
+    settle(&both);
+    assert_eq!(phone.names(), ["Second"]);
+    assert_eq!(frames() - before, 4, "two live changes share one read and one save while the reply is pending");
     phone.set_sync(false);
     settle(&both);
     let before = frames();

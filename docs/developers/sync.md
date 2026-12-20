@@ -115,7 +115,9 @@ handle over the database keeps its own copy and writes it back over sync's chang
 
 So nothing of sync's ticks while music plays with the screen off. The engine calls `woke` at each of its
 wakes, which the audio already causes. It sends a ping only when one is due. A phone that let go
-(`SyncState::Resting`) connects again when nori is opened or plays.
+(`SyncState::Resting`) connects again when nori is opened or plays. If Android freezes a paused
+app, the 15-minute timer can run late. A frozen app sends no keep-alives and can close the socket
+only when the OS lets it run again.
 
 ## The keys
 
@@ -451,6 +453,12 @@ reads it when it joins the room, before it saves one. Each save names the copy i
 made over a copy another device replaced meanwhile is refused; the device then reads the copy, merges
 it, and saves again. A copy older than what the device holds changes nothing, and the device writes
 back what is newer.
+
+A device editing a profile tells its peers when it is saving that edit. They apply the live change
+without each uploading another copy. They read the copy before writing next, or if any of the writers
+leaves first. The reader fills in missing edits if a writer disconnected mid-save. Edits made while
+that read is in flight share its reply. Direct exchanges, replies during catch-up and older senders
+make no such promise.
 
 If the copy fails authentication, cannot be decoded or requires a newer reader, local edits leave
 it intact. The device retries the read on reconnect. Explicitly switching off the kept copy still

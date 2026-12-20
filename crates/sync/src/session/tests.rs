@@ -187,6 +187,70 @@ fn the_kept_copy_lets_a_device_catch_up_alone() {
 }
 
 #[test]
+fn a_reader_finishes_a_profile_save_if_its_writer_disconnects() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    let before = hub.copy(&room).unwrap();
+    // The change went out live. The sender still needed to read the old
+    // copy before it could replace it and dropped before the reply.
+    pixel.act(|s, _| s.on_server = OnServer::Unknown);
+    pixel.edit(NOW + 1, |s| s[0].name = "Studio".into());
+    pixel.link.drop_connection();
+    assert_eq!(hub.copy(&room), Some(before));
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(mac.names(), ["Studio"]);
+    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
+    assert!(String::from_utf8(copy).unwrap().contains("Studio"));
+}
+
+#[test]
+fn a_reader_recovers_the_first_of_two_overlapping_profile_saves() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let room = pixel.session().room();
+    let before = hub.copy(&room).unwrap();
+    // Both changes arrive before either writer has read the copy. Only
+    // the first writer drops out. The other hasn't heard its edit yet.
+    pixel.act(|s, _| s.on_server = OnServer::Unknown);
+    ipad.act(|s, _| s.on_server = OnServer::Unknown);
+    pixel.edit(NOW + 1, |s| s[0].name = "Studio".into());
+    ipad.edit(NOW + 1, |s| s.push(youtube("y")));
+    pixel.link.drop_connection();
+    assert_eq!(hub.copy(&room), Some(before));
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(mac.names(), ["Studio", "YT"]);
+    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
+    let text = String::from_utf8(copy).unwrap();
+    assert!(text.contains("Studio") && text.contains("\"YT\""), "both edits reached the copy");
+    settle(&mut [&mut mac, &mut ipad], NOW + 3);
+    assert_eq!(ipad.names(), mac.names());
+}
+
+#[test]
+fn a_refused_read_on_a_change_of_writer_does_not_block_the_next_save() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let room = pixel.session().room();
+    pixel.edit(NOW + 1, |s| s[0].name = "Studio".into());
+    settle(&mut [&mut pixel, &mut mac], NOW + 1);
+    let studio = hub.copy(&room).unwrap();
+    hub.wall(true);
+    mac.edit(NOW + 2, |s| s[0].name = "Kitchen".into());
+    settle(&mut [&mut mac], NOW + 2);
+    assert_eq!(hub.copy(&room), Some(studio));
+    hub.wall(false);
+    mac.edit(NOW + 3, |s| s[0].name = "Office".into());
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert_eq!(pixel.names(), ["Office"]);
+    let copy = mac.session().key().open(Sealed::Copy, &hub.copy(&room).unwrap()).unwrap();
+    assert!(String::from_utf8(copy).unwrap().contains("Office"));
+}
+
+#[test]
 fn an_older_copy_never_overwrites_newer_state() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
@@ -741,7 +805,7 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
     let s = phone.session();
     let mut changes = s.kept.book.state();
     changes.profiles[0].newer.insert("future".into(), serde_json::json!({"values": [null, true, u64::MAX, "音楽"]}));
-    let profile = Said::Profiles { changes, keep: s.group().keep.clone(), whole: true };
+    let profile = Said::Profiles { changes, keep: s.group().keep.clone(), whole: true, saving: false };
     let command = Said::Remote { profile: "a".repeat(22), message: serde_json::json!({
         "t":"event", "from":"phone", "to":"desktop", "body":{"t":"command", "id":42, "op":{"t":"pause"}}
     }) };
