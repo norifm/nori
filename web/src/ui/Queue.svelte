@@ -265,6 +265,11 @@
      the quiet ink, as the desktop's. */
   /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
    * Center Repeat under +. Their hit areas reach 3px past the edge so the ring sits 4px in. */
+  /* Showing the shortcut during a drag must leave the list edge in place. */
+  .follow {
+    width: 32px;
+    height: 32px;
+  }
   .follow :global(.icon) {
     width: 16px;
     height: 16px;
@@ -593,6 +598,10 @@
     .mode :global(.icon) {
       width: 17px;
       height: 17px;
+    }
+    .follow {
+      width: 28px;
+      height: 28px;
     }
     .clear {
       min-height: 28px;

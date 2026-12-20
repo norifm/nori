@@ -20,7 +20,7 @@ type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; 
 
 export function sortable(list: HTMLElement, options: Options) {
   let opts = options;
-  let held: { row: HTMLElement; rows: HTMLElement[]; rects: DOMRect[]; at: number; to: number; y: number; pointer: number; start: number; top: number } | null = null;
+  let held: { row: HTMLElement; rows: HTMLElement[]; rects: DOMRect[]; at: number; to: number; y: number; pointer: number; start: number; origin: number } | null = null;
   /** A row pressed, not taken yet. */
   let pressed: { row: HTMLElement; id: number; x: number; y: number; touch: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
   /** A drag just ended: the click it ends in is not a click on the row. */
@@ -47,7 +47,7 @@ export function sortable(list: HTMLElement, options: Options) {
     const rows = [...list.querySelectorAll<HTMLElement>("[data-row]")];
     const at = rows.indexOf(row);
     if (at < 0) return;
-    held = { row, rows, rects: rows.map((r) => r.getBoundingClientRect()), at, to: at, y, pointer, start: y, top: list.scrollTop };
+    held = { row, rows, rects: rows.map((r) => r.getBoundingClientRect()), at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? list.scrollTop - list.getBoundingClientRect().top : 0 };
     row.setPointerCapture(pointer);
     row.classList.add("held");
     dragged = true;
@@ -102,15 +102,15 @@ export function sortable(list: HTMLElement, options: Options) {
 
   function position() {
     if (!held) return;
-    const { row, rows, rects, at, y, start, top } = held;
-    // The row rectangles are from pickup. Add only the distance the list actually scrolled.
+    const { row, rows, rects, at, y, start, origin } = held;
     const tall = rects[at].height;
     let dy = y - start;
     if (opts.edgeScroll) {
       // Keep the lifted row visible when the pointer leaves the list.
       const bounds = list.getBoundingClientRect();
       const rowTop = Math.max(bounds.top, Math.min(rects[at].top + dy, bounds.bottom - tall));
-      dy = rowTop - rects[at].top + list.scrollTop - top;
+      // During a drag both the scroll offset and the header above the queue can change.
+      dy = rowTop - rects[at].top + (list.scrollTop - bounds.top - origin);
     }
     const mid = rects[at].top + tall / 2 + dy;
     const center = (i: number) => rects[i].top + rects[i].height / 2;
@@ -135,7 +135,7 @@ export function sortable(list: HTMLElement, options: Options) {
     const band = Math.min(row, height / 4);
     if (!band) return 0;
     const y = held.y;
-    const scrolled = list.scrollTop - held.top;
+    const scrolled = list.scrollTop - top - held.origin;
     // The queue may have history above the first movable song and padding below the last.
     if (y < top + band && held.rects[0].top - scrolled < top - 0.5 && list.scrollTop > 0)
       return -10 * row * Math.min(1, (top + band - y) / band);
