@@ -163,7 +163,7 @@ export function sortable(list: HTMLElement, options: Options) {
     if (e && e.pointerId !== (held?.pointer ?? pressed?.id)) return;
     if (e?.type === "lostpointercapture" && e.target !== held?.row) return;
     letGo();
-    cancelAnimationFrame(frame);
+    if (frame) cancelAnimationFrame(frame);
     frame = 0;
     if (held) reset(held.rows);
     held = null;
@@ -173,7 +173,7 @@ export function sortable(list: HTMLElement, options: Options) {
     if (e.pointerId !== (held?.pointer ?? pressed?.id)) return;
     letGo();
     if (!held) return;
-    cancelAnimationFrame(frame);
+    if (frame) cancelAnimationFrame(frame);
     frame = 0;
     const { row, rows, rects, at, to } = held;
     held = null;
