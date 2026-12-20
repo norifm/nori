@@ -6716,6 +6716,57 @@ component ChoiceMenu inherits PopupWindow {
     }
 }
 
+// Keep the current category visible and offer the full list without scrolling.
+component SettingsTabs inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> active;
+    callback chosen(int);
+    height: 34px;
+    strip := Flickable {
+        x: 0;
+        width: parent.width - more.width - 4px;
+        height: parent.height;
+        content-height: self.height;
+        content-width: max(self.width, line.preferred-width);
+        interactive: self.content-width > self.width;
+        function reveal(left: length, span: length) {
+            self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
+        }
+        TouchArea {
+            width: strip.content-width;
+            scroll-event(e) => {
+                if !strip.interactive || e.delta-y == 0 { return reject; }
+                strip.content-x = clamp(strip.content-x + e.delta-y, strip.width - strip.content-width, 0px);
+                accept
+            }
+        }
+        line := HorizontalLayout {
+            alignment: start;
+            spacing: 2px;
+            for t[i] in root.tabs: LibraryTab {
+                text: t;
+                compact: true;
+                lit: i == root.active;
+                reveal(left, span) => { strip.reveal(left, span); }
+                clicked => { root.chosen(i); }
+            }
+        }
+    }
+    more := IconButton {
+        x: parent.width - self.width;
+        glyph: Icons.nav-arrow-down;
+        accessible-label: L10n.t("More");
+        clicked => { menu.show(); }
+        menu := ChoiceMenu {
+            x: more.width - self.width;
+            y: more.height;
+            chosen: root.active;
+            options: root.tabs;
+            picked(i) => { root.chosen(i); }
+        }
+    }
+}
+
 // Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
     Tooltip { Hint { label: root.accessible-label; } }
@@ -15378,22 +15429,13 @@ export component AppWindow inherits Window {
                         y: Frame.under-title;
                         property <bool> compact: settings-page.column-w < 600px;
                         height: settings-page.whole || settings-page.finding ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
-                        if self.compact: Rectangle {
-                            x: settings-page.column-x;
-                            width: settings-page.column-w;
-                            height: 34px;
-                            background: Theme.panel;
-                            border-radius: 12px;
-                            border-color: Theme.hairline;
-                            border-width: 1px;
-                        }
-                        if self.compact: Chooser {
-                            x: settings-page.column-x;
+                        if self.compact: SettingsTabs {
+                            x: settings-page.words-x - 8px;
+                            width: settings-page.column-w - 12px;
                             y: 0px;
-                            width: settings-page.column-w;
-                            options: root.settings-tabs;
-                            chosen: root.settings-tab;
-                            picked(i) => { root.settings-tab-chosen(i); }
+                            tabs: root.settings-tabs;
+                            active: root.settings-tab;
+                            chosen(i) => { root.settings-tab-chosen(i); }
                         }
                         visible: self.height > 0px;
                         opacity: max(0, 1 - settings-page.rail * 2);
