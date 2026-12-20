@@ -294,10 +294,12 @@ A proof advertises whether the device reads the compact encoding in
 [`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
 `0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
 the target token. The body uses MessagePack with named fields so an older reader can retain
-unknown profile fields. Catalog replies and changes can use zlib, one independent stream per message,
-and so can a playback state outside a jam and a page of the queue, for peers whose proof also says they
-inflate those (`deflate`). The receiver checks the connection and sequence before inflating and caps
-decoded bytes. Profile credentials, keys and a jam's share addresses never enter the compressor.
+unknown profile fields. Catalog replies omit fields that the reader restores by default.
+An explicit zero album count survives because the default is unknown. Catalog replies and
+edits can use zlib, one independent stream per message. Playback states outside jams and
+queue pages can also use it if the peer advertises `deflate`. The receiver checks the connection
+and sequence before inflating and caps decoded bytes. Profile credentials, keys and a jam's
+share addresses never enter the compressor.
 
 The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
 copy retain the JSON format. A transport only handles opaque frames and connection events.

@@ -1,7 +1,7 @@
-//! The JSON remote control and jams speak: through a group's room on the sync server ([`GroupSaid`]), a
-//! jam's room there ([`JamSaid`]), and a device's LAN door. A poll of a door answers with the rooms the
-//! caller is in (their members, each with the state it last published) and the events addressed to it;
-//! a send publishes the sender's state or posts an event.
+//! Remote control and jam messages travel through a group room ([`GroupSaid`]), a jam room
+//! ([`JamSaid`]) or a device's LAN door. Polling a door returns the members of the caller's
+//! rooms, their last published states and events addressed to the caller. A send publishes
+//! the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use nori_model::Song;
@@ -144,6 +144,47 @@ pub enum GroupSaid {
     Gone { id: String, instance: Option<u64> },
     /// An event from device `from` for device `to`.
     Event { from: String, to: String, body: Body },
+}
+
+impl GroupSaid {
+    /// Prepare the value that sync packs and seals. Omit only fields equal to
+    /// the defaults the library models supply on read. For example, an explicit
+    /// zero album count must survive because its default is unknown.
+    pub fn message(&self) -> Result<serde_json::Value, serde_json::Error> {
+        use serde_json::Value;
+        fn records<T: Serialize + Default>(value: &mut Value) -> Result<(), serde_json::Error> {
+            if value.as_array().is_some_and(Vec::is_empty) { return Ok(()) }
+            let defaults = serde_json::to_value(T::default())?;
+            let rows = match value {
+                Value::Array(rows) => rows.as_mut_slice(),
+                other => core::slice::from_mut(other),
+            };
+            for row in rows {
+                if let Value::Object(fields) = row {
+                    fields.retain(|name, field| defaults.get(name) != Some(field));
+                }
+            }
+            Ok(())
+        }
+
+        let mut message = serde_json::to_value(self)?;
+        if let Self::CatalogPage { page: Some(_), .. } = self {
+            let page = message.get_mut("page").and_then(Value::as_object_mut).and_then(|v| v.values_mut().next());
+            if let Some(Value::Object(fields)) = page {
+                for (name, value) in fields {
+                    match name.as_str() {
+                        "songs" | "top_songs" | "song" => records::<Song>(value)?,
+                        "albums" | "album" => records::<nori_model::Album>(value)?,
+                        "artists" | "artist" => records::<nori_model::Artist>(value)?,
+                        "playlists" | "playlist" => records::<nori_model::Playlist>(value)?,
+                        "genres" => records::<nori_model::Genre>(value)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(message)
+    }
 }
 
 /// An event's content.
@@ -1051,6 +1092,40 @@ pub struct SourceParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_messages_omit_only_fields_the_reader_reconstructs() {
+        let song = Song {
+            id: "local-5".into(), title: "Five".into(), starred: true, starred_at: Some(0),
+            cover_art: Some("picture-2-local-5".into()), ..Default::default()
+        };
+        let empty = nori_model::Artist { name: "None".into(), album_count: Some(0), ..Default::default() };
+        let page = HostPage::Favorites {
+            songs: vec![song], albums: vec![], artists: vec![empty, nori_model::Artist::default()],
+            more: Some(false), version: Some(0), edit: None,
+        };
+        let old = GroupSaid::CatalogPage { id: 8, page: Some(Box::new(page)) };
+        let sent = old.message().unwrap();
+        let body = &sent["page"]["favorites"];
+        assert_eq!(body["songs"][0].as_object().unwrap().len(), 5);
+        assert_eq!(body["artists"][0]["albumCount"], 0);
+        assert!(body["artists"][1].get("albumCount").is_none());
+        assert_eq!(body["version"], 0);
+        assert_eq!(body["more"], false);
+        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), old);
+
+        let list = nori_model::Playlist {
+            id: "local-pl-4".into(), name: "Tour".into(), song_count: Some(0), read_only: Some(false),
+            starred: Some(false), ..Default::default()
+        };
+        let empty = HostPage::Playlist { playlist: list, songs: vec![], next: None };
+        let page = GroupSaid::CatalogPage { id: 9, page: Some(Box::new(empty)) };
+        let sent = page.message().unwrap();
+        let fields = &sent["page"]["playlist"]["playlist"];
+        assert_eq!(fields["readonly"], false);
+        assert!(fields.get("owner").is_none());
+        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), page);
+    }
 
     #[test]
     fn selections_are_optional_for_older_paired_devices() {

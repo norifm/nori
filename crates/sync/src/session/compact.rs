@@ -64,7 +64,9 @@ pub(super) fn encode(said: &Said, live: &Live, states: bool) -> Option<Vec<u8>> 
     let mut body = rmp_serde::to_vec_named(said).ok()?;
     let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
     // Never mix profile credentials, keys or tokens into the compression context.
-    if (catalog(said) || (states && playback(said))) && (512..=MAX_INFLATED).contains(&body.len()) {
+    // A shelf of a dozen short titles fits below 512 bytes once empty tags are gone.
+    let worth_trying = (body.len() >= 256 && catalog(said)) || (body.len() >= 512 && states && playback(said));
+    if worth_trying && body.len() <= MAX_INFLATED {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
         if compressed.len() < body.len() {
             flags |= DEFLATED;

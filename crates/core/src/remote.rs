@@ -3238,7 +3238,7 @@ impl Outward {
     /// false when it cannot go.
     fn say(&self, to: Option<String>, said: &GroupSaid) -> bool {
         let Some(group) = &self.group else { return false };
-        group.remote_say(&self.profile, to, serde_json::to_value(said).expect("what is said serializes"))
+        group.remote_say(&self.profile, to, said.message().expect("what is said serializes"))
     }
 
     /// `outgoing`'s event, said in the group's room to device `device`.
@@ -3259,7 +3259,7 @@ impl Outward {
             #[cfg(not(target_arch = "wasm32"))]
             Out::Catalog { to, id, page } => {
                 if let Some(group) = &self.group {
-                    let answer = |page| serde_json::to_value(GroupSaid::CatalogPage { id, page: Some(page) }).expect("a catalog page serializes");
+                    let answer = |page| GroupSaid::CatalogPage { id, page: Some(page) }.message().expect("a catalog page serializes");
                     group.remote_page(&self.profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
                 }
                 return;
