@@ -7799,8 +7799,10 @@ component RankPlate inherits Rectangle {
             RankDrag.onto = "";
         }
     }
-    property <bool> passed-down: root.dragging && !root.held && RankDrag.from < root.item.chosen && RankDrag.mid + RankDrag.dy > root.mid + root.reach;
-    property <bool> passed-up: root.dragging && !root.held && RankDrag.from > root.item.chosen && RankDrag.mid + RankDrag.dy < root.mid - root.reach;
+    // A plugin lands in the nearest slot. Profile folders keep the center of the row for grouping.
+    property <length> threshold: root.item.kind == 17 ? -RankDrag.tall / 2 : root.reach;
+    property <bool> passed-down: root.dragging && !root.held && RankDrag.from < root.item.chosen && RankDrag.mid + RankDrag.dy > root.mid + root.threshold;
+    property <bool> passed-up: root.dragging && !root.held && RankDrag.from > root.item.chosen && RankDrag.mid + RankDrag.dy < root.mid - root.threshold;
     changed passed-down => { RankDrag.by += root.passed-down ? 1 : -1; }
     changed passed-up => { RankDrag.by += root.passed-up ? -1 : 1; }
     min-height: line.preferred-height;
