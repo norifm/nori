@@ -14829,7 +14829,8 @@ pub(crate) mod tests {
             let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &title).next().unwrap();
             row.absolute_position().y + row.size().height / 2.
         };
-        let (start, end) = (service(0), service(2));
+        // A row steps aside once the drag crosses its midpoint.
+        let (start, end) = (service(0), service(2) + 2.);
         let at = |y: f32| slint::LogicalPosition::new(500.0, y);
         ui.window().dispatch_event(PointerMoved { position: at(start) });
         ui.window().dispatch_event(PointerPressed { position: at(start), button: Left });
