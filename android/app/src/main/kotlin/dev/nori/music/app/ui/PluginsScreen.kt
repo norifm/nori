@@ -7,6 +7,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -203,10 +210,41 @@ fun PluginsScreen(vm: PluginsViewModel, sound: SettingsViewModel, pages: PluginP
                 }
             }
             GroupLabel(say.pluginsInstalled)
+            val ids = cards.map { it.id }
+            val drag = remember(ids) { QueueDrag().apply { size = ids.size } }
+            val move = { from: Int, to: Int -> vm.move(ids[from], to - from) }
             GroupCard(Modifier.alpha(strength)) {
                 cards.forEachIndexed { i, c ->
                     val line = c.stopped?.let(say::pluginStopped) ?: listOfNotNull(c.kinds().takeIf { it.isNotEmpty() }, c.version).joinToString(" · ")
-                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, null, line, i < cards.lastIndex, Modifier.testTag("plugin-${c.id}"), { pages.open(c.id) }) {
+                    val held = drag.from == i
+                    val shift by animateFloatAsState(drag.step(i), AppMotion.settle(), label = "plugin position")
+                    val row = Modifier.testTag("plugin-${c.id}").onSizeChanged { if (i == 0) drag.rowHeight = it.height.toFloat() }
+                        .zIndex(if (held) 1f else 0f)
+                        .graphicsLayer { translationY = if (held) drag.offset.floatValue else if (drag.from == null) 0f else shift }
+                    val surface = if (held) row.background(MaterialTheme.colorScheme.surfaceContainerHigh) else row
+                    PluginLine(vm, c.id, remember(offers, c) { vm.offerOf(c.id, c) }, c.name, null, line, i < cards.lastIndex, surface, { pages.open(c.id) }) {
+                        if (cards.size > 1) ReorderHandle(i, cards.size, move, Modifier.pointerInput(drag, i) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                if (drag.from != null) return@awaitEachGesture
+                                down.consume()
+                                drag.from = i
+                                try {
+                                    while (true) {
+                                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                        if (change.id != down.id || change.isConsumed) break
+                                        drag.moveBy(change.positionChange().y)
+                                        change.consume()
+                                        if (!change.pressed) {
+                                            drag.target()?.takeIf { it != i }?.let { move(i, it) }
+                                            break
+                                        }
+                                    }
+                                } finally {
+                                    drag.clear()
+                                }
+                            }
+                        })
                         if (c.stopped != null) TextAction(say.pluginRestart, { vm.turn(c.id, true) }, Modifier.testTag("plugin-restart-${c.id}"), enabled = !off)
                         else NoriSwitch(c.enabled, { on -> vm.turn(c.id, on) }, Modifier.testTag("plugin-on-${c.id}"), enabled = !off)
                     }
@@ -490,8 +528,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
     val busy by vm.busy.collectAsStateWithLifecycle()
     var removing by remember { mutableStateOf<PluginCard?>(null) }
     LaunchedEffect(Unit) { vm.loadOffers() }
-    val at = cards.indexOfFirst { it.id == id }
-    val card = cards.getOrNull(at)
+    val card = cards.firstOrNull { it.id == id }
     val offer = remember(offers, card) { vm.offerOf(id, card) }
     val readme by produceState(emptyList<ReadmeBlock>(), id, offer?.readme) { value = vm.readme(id, offer) }
     val newest = offer?.versions?.firstOrNull()
@@ -507,11 +544,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
             }
             if (card?.stopped != null) TextAction(say.pluginRestart, { vm.turn(id, true) }, Modifier.testTag("plugin-restart"))
             else if (card != null) NoriSwitch(card.enabled, { on -> vm.turn(id, on) }, Modifier.testTag("plugin-on").semantics { contentDescription = say.pluginOn })
-            if (card != null) MoreButton(listOfNotNull(
-                (say.pluginMoveUp to { vm.move(id, -1) }).takeIf { at > 0 },
-                (say.pluginMoveDown to { vm.move(id, 1) }).takeIf { at < cards.lastIndex },
-                say.remove to { removing = card },
-            ))
+            if (card != null) MoreButton(listOf(say.remove to { removing = card }))
         }
         Column(Modifier.padding(horizontal = Space.gutter, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             (card?.about ?: offer?.about)?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }

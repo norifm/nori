@@ -7690,10 +7690,6 @@ impl App {
                     _ => host.act(id, row),
                 }
             }
-            PluginAct::Move(id, by) => {
-                let Some(at) = self.plugged.cards.iter().position(|c| c.id == id) else { return };
-                host.place(id, (at as i32 + by).max(0) as u32);
-            }
             PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), words::remove_plugin_note(), words::remove(), PluginAct::Remove(id)),
             PluginAct::AllowPipes(id) => {
                 let Some(c) = self.plugged.cards.iter().find(|c| c.id == id) else { return };
@@ -10028,9 +10024,19 @@ impl App {
         self.settings_shown();
     }
 
-    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile, a Home row) dragged `by` rows (down +); a
+    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile, a plugin, a Home row) dragged `by` rows (down +); a
     /// profile goes where the core lets it go there, in a folder or the list (`profile_slot`).
     fn row_placed(&mut self, kind: i32, id: &str, by: i32) {
+        if kind == crate::settings::PLUGIN {
+            let Some(crate::settings::PluginAct::Page(id)) = crate::settings::PluginAct::of(id) else { return };
+            let cards = &self.plugged.cards;
+            let Some(at) = cards.iter().position(|c| c.id == id) else { return };
+            let to = (at as i32 + by).clamp(0, cards.len() as i32 - 1);
+            if to != at as i32 {
+                self.plugin_host().place(id, to as u32);
+            }
+            return;
+        }
         let Some(p) = self.root.app.settings.current() else { return };
         if kind == crate::settings::SERVER {
             let Some(slot) = nori_core::providers::profile_moved_by(&p.servers, &self.facts.folded, id, by) else { return };
@@ -15097,6 +15103,45 @@ pub(crate) mod tests {
         let landed = pass(32);
         assert!(landed.as_slice() == pass(300).as_slice(), "lyrics rows still moving after the drop");
         assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
+    }
+
+    #[test]
+    fn drag_an_installed_plugin_across_two_rows() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        let ui = testing_window();
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        crate::look::plain(&Default::default(), &Default::default(), false, today).paint(&ui);
+        ui.global::<crate::Chrome>().set_top_x(120.);
+        ui.global::<crate::Chrome>().set_top_w(1040.);
+        ui.set_view(View::Settings);
+        ui.set_plugins_tab(true);
+        let cards = ["Orbit", "Playback", "Covers"].into_iter().map(|name| nori_plugins::PluginCard {
+            id: name.to_lowercase(), name: name.into(), points: Vec::new(), ..paged_headphones().card
+        }).collect();
+        let p = crate::settings::Plugged { cards, ..Default::default() };
+        ui.set_plugin_top(crate::settings::plugin_top(&p, false));
+        ui.set_settings(crate::settings::plugin_rows(&p, &Default::default(), &Default::default(), today));
+        let placed = Rc::new(RefCell::new(Vec::new()));
+        let seen = placed.clone();
+        ui.on_row_placed(move |kind, name, by| seen.borrow_mut().push((kind, name.to_string(), by)));
+        ui.show().unwrap();
+        settled(&ui);
+        let (x, y) = middle(&ui, "Covers").unwrap();
+        let (_, top) = middle(&ui, "Orbit").unwrap();
+        let at = |y| slint::LogicalPosition::new(x, y);
+        let send = |event| ui.window().dispatch_event(event);
+        send(PointerMoved { position: at(y) });
+        send(PointerPressed { position: at(y), button: Left });
+        for i in 1..=24 {
+            send(PointerMoved { position: at(y + (top - y) * i as f32 / 24.) });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(32));
+            slint::platform::update_timers_and_animations();
+            shot(&ui, &format!("plugin-{i:02}"));
+        }
+        settled(&ui);
+        assert!(placed.borrow().is_empty());
+        send(PointerReleased { position: at(top), button: Left });
+        assert_eq!(*placed.borrow(), [(crate::settings::PLUGIN, "plugin-page:covers".to_string(), -2)]);
     }
 
     /// A profile dragged above the one before it moves one place up, once let go; a jam guest's profiles
