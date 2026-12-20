@@ -72,25 +72,14 @@
   });
 </script>
 
-{#snippet field()}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterArtists} aria-label={W.filterArtists} bind:value={filter} /></label>{/snippet}
-{#snippet sortChip()}
-  {#if sort}
-    <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
-  {/if}
-{/snippet}
-
 <Page bind:find={filter} findLabel={W.filterArtists} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
-  {#snippet head()}
-    {#if scope}
-      <div class="head-bar">
-        {@render sortChip()}
-        {#if !ui.wide}{@render field()}{/if}
-      </div>
-    {/if}
-  {/snippet}
-  {#if !scope && sort}<div class="bar list-bar">{@render sortChip()}</div>{/if}
+  {#if sort}
+    <div class="bar list-bar">
+      <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
+    </div>
+  {/if}
   {#if !shown.length && !ui.wide}
-    <p class="empty"><Icon name="user" />{W.empty}</p>
+    <p class="empty"><Icon name="user" />{filter.trim() ? W.nothingMatches(filter.trim()) : W.empty}</p>
   {:else if ui.wide}
     <div class="panes">
       <!-- The keys (shortcuts.svelte.ts): Enter on an artist shows it beside and leads them to its albums; on
@@ -112,7 +101,6 @@
             <button class="plate" data-key-play aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
             <button class="plate" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
           {/if}
-          {#if scope}{@render field()}{/if}
         </div>
         {#if chosen}
           <div class="caption">{caption}</div>
@@ -140,15 +128,6 @@
 </Page>
 
 <style>
-  .head-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .filter {
-    width: min(320px, 100%);
-  }
   ul {
     list-style: none;
     margin: 0;
@@ -242,10 +221,6 @@
     border-radius: 50%;
     background: color-mix(in srgb, var(--ink) 14%, var(--page));
     color: var(--ink);
-    flex: none;
-  }
-  .title .filter {
-    width: 226px;
     flex: none;
   }
   .plate :global(.icon) {

@@ -1259,6 +1259,14 @@ if (!only || only.includes("albumfind")) {
   await page.waitForSelector(".page-head .find input");
   expect(await page.$eval(".page-head .find input", (input) => !input.value), "closing Find clears the filter across widths");
 
+  // Resizing an already open tab must not strand the active label beyond the right edge.
+  await page.setViewport({ width: 320, height: 720 });
+  await page.waitForFunction(() => {
+    const end = document.querySelector('.library-chips [aria-selected="true"]')?.getBoundingClientRect().right;
+    return end && end <= innerWidth;
+  });
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
   const centers = await page.$$eval(".page-head h1, .page-head .places, .page-head .find", (items) =>
     items.map((item) => { const r = item.getBoundingClientRect(); return r.top + r.height / 2; }));
   expect(Math.max(...centers) - Math.min(...centers) <= 1, "the wide Library title, shortcuts and Find share one line");
