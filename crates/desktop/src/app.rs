@@ -15646,6 +15646,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn disabled_back_keeps_double_clicks_and_drags_off_the_title_strip() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = TopBar::new().unwrap();
+        bar.window().set_size(slint::PhysicalSize::new(500, 48));
+        bar.set_room(500.);
+        bar.set_can_back(false);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (back, drag, zoom) = (events.clone(), events.clone(), events.clone());
+        bar.on_back(move || back.borrow_mut().push("back"));
+        bar.on_drag_window(move || drag.borrow_mut().push("drag"));
+        bar.on_zoom_window(move || zoom.borrow_mut().push("zoom"));
+        bar.show().unwrap();
+        bar.window().take_snapshot().unwrap();
+
+        // Start on Back, then move well outside the button while holding the mouse.
+        let window = bar.window();
+        press(window, 26., 24., Left);
+        press(window, 26., 24., Left);
+        let at = |x| slint::LogicalPosition::new(x, 24.);
+        window.dispatch_event(PointerPressed { position: at(26.), button: Left });
+        window.dispatch_event(PointerMoved { position: at(68.) });
+        window.dispatch_event(PointerReleased { position: at(68.), button: Left });
+        assert!(events.borrow().is_empty(), "disabled Back sent {:?}", events.borrow());
+
+        bar.set_can_back(true);
+        press(window, 26., 24., Left);
+        assert_eq!(&*events.borrow(), &["back"]);
+    }
+
+    #[test]
     fn the_top_pills_search_is_typed_in_where_it_is() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -18234,6 +18267,26 @@ pub(crate) mod tests {
             assert_eq!(session.core.session.origin().map(|o| o.kind), Some(kind));
         }
         session.close();
+    }
+
+    #[test]
+    fn empty_genres_and_decades_keep_the_sort_row() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = shown_window(502.0, 720.0);
+        ui.set_library_tabs(LibraryTabs { genres: true, decades: true, ..Default::default() });
+        ui.set_genre_sorts(strings(&["Name"]));
+        ui.set_genre_sort_ways(ModelRc::new(VecModel::from(vec![1])));
+        ui.show().unwrap();
+        for (view, empty) in [(View::Decades, "No songs with a release year"), (View::Genres, "No genres")] {
+            ui.set_view(view);
+            keep_shot(&settled(&ui), &format!("empty-{view:?}"));
+            assert!(ElementHandle::find_by_element_type_name(&ui, "ListBar").next().is_some(), "{view:?}");
+            assert!(middle(&ui, empty).is_some(), "{view:?} says {empty}");
+            ui.set_find_text("missing".into());
+            settled(&ui);
+            assert!(middle(&ui, "Nothing matches").is_some());
+            ui.set_find_text("".into());
+        }
     }
 
     /// Genres, History and Downloads each say they are empty, then show what they hold; a genre opens its

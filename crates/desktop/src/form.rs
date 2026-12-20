@@ -442,6 +442,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_address_menu_can_cut_and_paste_the_selection() {
+        let data = nori_testdir::TempDir::new("form");
+        let s = Shown::new(subsonic(), SavedServer::default(), true, data.path());
+        let field = ElementHandle::find_by_element_type_name(&s.ui, "Field").next().unwrap();
+        let address = s.input(&field);
+        let choose = |x: f32| {
+            let at = address.absolute_position();
+            press(s.ui.window(), at.x + address.size().width / 2., at.y + address.size().height / 2., slint::platform::PointerEventButton::Right);
+            s.settle();
+            let inner = i_slint_core::window::WindowInner::from_pub(s.ui.window());
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(menu) = inner.active_popups()[0].location else { panic!("embedded menu") };
+            press(s.ui.window(), menu.x + x, menu.y + 17., slint::platform::PointerEventButton::Left);
+            s.settle();
+        };
+        let original = s.ui.get_login_url();
+        assert!(!original.is_empty());
+        choose(175.); // Select all
+        choose(20.); // Cut
+        assert!(s.ui.get_login_url().is_empty());
+        choose(115.); // Paste
+        assert_eq!(s.ui.get_login_url(), original);
+    }
+
     /// A server's form folds every option a computer honors under Advanced settings, in the core's order
     /// (Wi-Fi only is not one); a kind that lists none has only the proxy there.
     #[test]

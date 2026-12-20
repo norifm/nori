@@ -255,11 +255,9 @@
 </script>
 
 <Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
-  {#if page.data?.length}
-    <div class="bar list-bar">
-      <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />
-    </div>
-  {/if}
+  <div class="bar list-bar">
+    <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />
+  </div>
   {#if page.data && !roots.length}
     <p class="empty"><Icon name="folder" />{W.noFolders}</p>
   {:else if ui.wide}
