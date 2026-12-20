@@ -16764,24 +16764,15 @@ pub(crate) mod tests {
             }
             shot(&ui, name);
         };
-        // The element of `kind` on the panel's side of the window (`panel`) or the page's, clicked.
-        let click = |kind: &str, panel: bool| {
-            let found = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, kind)
-                .find(|e| (e.absolute_position().x > 900.0) == panel && e.size().width > 0.0)
-                .unwrap_or_else(|| panic!("no {kind} on the {} side", if panel { "panel" } else { "page" }));
-            let (at, size) = (found.absolute_position(), found.size());
-            let position = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
-        };
+        let turn_off = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton")
+            .find(|e| e.size().width > 0.0);
         let row = |names: &[&str]| Shelf {
             title: "Recently added".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(names.iter().map(|name| Card { title: (*name).into(), ..Default::default() })),
         };
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
         drawn("desktop-online");
-        assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton").all(|e| e.absolute_position().x > 900.0 || e.size().width == 0.0), "no Turn off while it is off");
+        assert!(turn_off().is_none(), "no Turn off while it is off");
         ui.invoke_show_profiles();
         drawn("profiles-offline");
         let (x, y) = {
@@ -16798,7 +16789,9 @@ pub(crate) mod tests {
         press(ui.window(), 18., 320., slint::platform::PointerEventButton::Left);
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001"]));
         drawn("desktop-offline");
-        click("TextButton", false);
+        let button = turn_off().expect("Home offers Turn off across the full page width");
+        let (at, size) = (button.absolute_position(), button.size());
+        press(ui.window(), at.x + size.width / 2., at.y + size.height / 2., slint::platform::PointerEventButton::Left);
         assert!(!ui.get_offline_mode(), "Home's Turn off turns it off");
     }
 
