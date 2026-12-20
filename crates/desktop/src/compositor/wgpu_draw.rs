@@ -869,7 +869,7 @@ mod tests {
                 let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
                 let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
                     window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
-                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true),
+                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true), ime: Cell::new(None),
                     shared: Weak::new(),
                 });
                 *self.layer.borrow_mut() = Some(layer.clone());
@@ -924,7 +924,7 @@ mod tests {
                 let renderer = SkiaWGPU30Renderer::retained(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
                 let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
                     window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
-                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true),
+                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true), ime: Cell::new(None),
                     shared: Weak::new(),
                 });
                 self.layers.borrow_mut().push(layer.clone());
@@ -1002,7 +1002,7 @@ mod tests {
                 renderer.set_resource_cache_limit(16 * 1024 * 1024);
                 let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
                     window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
-                    size: Cell::new(PhysicalSize::new(256, 256)), dirty: Cell::new(true),
+                    size: Cell::new(PhysicalSize::new(256, 256)), dirty: Cell::new(true), ime: Cell::new(None),
                     shared: Weak::new(),
                 });
                 self.layers.borrow_mut().push(layer.clone());
@@ -1125,7 +1125,7 @@ mod tests {
         let renderer = SkiaWGPU30Renderer::new(instance, adapter, device, queue).unwrap();
         let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
             window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
-            size: Cell::new(PhysicalSize::new(1, 1)), dirty: Cell::new(true),
+            size: Cell::new(PhysicalSize::new(1, 1)), dirty: Cell::new(true), ime: Cell::new(None),
             shared: Weak::new(),
         });
         slint::platform::set_platform(Box::new(TestPlatform(layer.clone()))).unwrap();
@@ -1430,7 +1430,7 @@ mod tests {
         let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone()).unwrap();
         let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
             window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
-            size: Cell::new(PhysicalSize::new(64, 64)), dirty: Cell::new(true),
+            size: Cell::new(PhysicalSize::new(64, 64)), dirty: Cell::new(true), ime: Cell::new(None),
             shared: Weak::new(),
         });
         slint::platform::set_platform(Box::new(TestPlatform(layer.clone()))).unwrap();

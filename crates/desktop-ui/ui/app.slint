@@ -1324,20 +1324,21 @@ component IconButton inherits Rectangle {
     in property <length> icon: 20px;
     in property <color> ink: Theme.text;
     in property <color> base: transparent;
-    out property <bool> hovered: touch.has-hover;
+    out property <bool> hovered: root.enabled && touch.has-hover;
     in property <bool> wheel-enabled;
     callback wheel(int);
     callback clicked;
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: Theme.wash(touch.has-hover, touch.pressed, root.base);
+    background: Theme.wash(root.hovered, root.enabled && touch.pressed, root.base);
     Icon {
         glyph: root.glyph;
         colour: root.lit ? Theme.accent : (root.quiet ? Theme.idle-icon : root.ink);
         width: root.icon;
         height: root.icon;
     }
+    // A disabled icon still owns its hit area above the draggable title strip.
     touch := WheelArea {
         wheel-enabled: root.enabled && root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
@@ -5376,6 +5377,77 @@ component EmptyNote inherits VerticalLayout {
     }
 }
 
+// A single row fits even in the search pill, which has its own short window.
+component EditInput inherits TouchArea {
+    forward-focus: field;
+    mouse-cursor: MouseCursor.text;
+    in-out property <string> text <=> field.text;
+    in property <brush> color <=> field.color;
+    in property <length> font-size <=> field.font-size;
+    in property <TextHorizontalAlignment> horizontal-alignment <=> field.horizontal-alignment;
+    in property <bool> single-line <=> field.single-line;
+    in property <TextWrap> wrap <=> field.wrap;
+    in property <InputType> input-type <=> field.input-type;
+    out property <bool> focused: field.has-focus;
+    preferred-height: field.preferred-height;
+    callback edited <=> field.edited;
+    callback accepted <=> field.accepted;
+    public function select-all() { field.select-all(); }
+    field := TextInput {
+        vertical-alignment: center;
+        selection-background-color: Theme.accent.with-alpha(0.4);
+        enabled: root.enabled;
+        width: 100%;
+        height: 100%;
+    }
+    pointer-event(e) => {
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+            field.focus();
+            edit-menu.show();
+        }
+    }
+    function edit(index: int) {
+        edit-menu.close();
+        field.focus();
+        if index == 0 { field.cut(); }
+        if index == 1 { field.copy(); }
+        if index == 2 { field.paste(); }
+        if index == 3 { field.select-all(); }
+    }
+    edit-menu := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: root.mouse-x - self.width / 2;
+        y: root.height;
+        height: 34px;
+        Popover {
+            HorizontalLayout {
+                padding: 3px;
+                for label[index] in [L10n.t("Cut"), L10n.t("Copy"), L10n.t("Paste"), L10n.t("Select all")]: Rectangle {
+                    border-radius: MenuShape.inner;
+                    background: Theme.wash(action.has-hover, action.pressed, transparent);
+                    width: caption.preferred-width + 16px;
+                    caption := Text {
+                        text: label;
+                        font-size: 13px;
+                        color: action.enabled ? Theme.text : Theme.faint;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    action := TouchArea {
+                        enabled: index >= 2 || (field.has-selection && field.input-type != InputType.password);
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: label;
+                        accessible-action-default => { if self.enabled { root.edit(index); } }
+                        clicked => { root.edit(index); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 component Field inherits Rectangle {
     in property <string> placeholder;
     in property <Glyph> icon;
@@ -5392,7 +5464,7 @@ component Field inherits Rectangle {
     border-radius: 9px;
     background: Theme.panel;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.hairline;
+    border-color: input.focused ? Theme.accent : Theme.hairline;
     public function take-focus() {
         input.focus();
     }
@@ -5430,16 +5502,14 @@ component Field inherits Rectangle {
                     }
                     reject
                 }
-                input := TextInput {
+                input := EditInput {
                     width: 100%;
                     height: 100%;
                     text <=> root.text;
                     color: Theme.text;
                     font-size: 13px;
-                    vertical-alignment: center;
                     single-line: true;
                     input-type: root.secret ? InputType.password : InputType.text;
-                    selection-background-color: Theme.accent.with-alpha(0.4);
                     edited => { root.edited(self.text); }
                     accepted => { root.accepted(); }
                 }
@@ -6078,17 +6148,15 @@ component OptionInput inherits Rectangle {
     min-width: 40px;
     preferred-height: max(20px, input.preferred-height + 4px);
     clip: true;
-    input := TextInput {
+    input := EditInput {
         y: 0;
         height: parent.height - 3px;
         text <=> root.text;
         color: Theme.text;
         font-size: 13px;
         horizontal-alignment: root.end ? right : left;
-        vertical-alignment: center;
         single-line: !root.lines;
         wrap: root.lines ? word-wrap : no-wrap;
-        selection-background-color: Theme.accent.with-alpha(0.4);
         edited => { root.typed(self.text); }
     }
     if root.text == "": Text {
@@ -6104,7 +6172,7 @@ component OptionInput inherits Rectangle {
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
-        background: input.has-focus ? Theme.accent : transparent;
+        background: input.focused ? Theme.accent : transparent;
     }
 }
 
@@ -8940,10 +9008,10 @@ component TypedField inherits Rectangle {
     in property <string> label;
     height: 34px;
     border-radius: 8px;
-    background: input.has-focus ? Theme.ground : Theme.chosen;
+    background: input.focused ? Theme.ground : Theme.chosen;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.hairline;
-    property <bool> focused: input.has-focus;
+    border-color: input.focused ? Theme.accent : Theme.hairline;
+    property <bool> focused: input.focused;
     property <bool> dirty;
     in property <int> band;
     // A draft belongs to the band it was typed for, even when two bands have identical values.
@@ -8983,7 +9051,7 @@ component TypedField inherits Rectangle {
                 }
                 reject
             }
-            input := TextInput {
+            input := EditInput {
                 accessible-label: root.label;
                 width: parent.width;
                 enabled: root.enabled;
@@ -8991,8 +9059,6 @@ component TypedField inherits Rectangle {
                 font-size: 13px;
                 single-line: true;
                 horizontal-alignment: right;
-                vertical-alignment: center;
-                selection-background-color: Theme.accent.with-alpha(0.4);
                 edited => { root.dirty = true; }
                 accepted => { self.clear-focus(); }
             }
@@ -10853,7 +10919,7 @@ component TopContent inherits Rectangle {
     property <bool> named: root.room >= 820px;
     property <bool> tight: root.room < 560px;
     // In a narrow window only Close needs to stay beside an active search.
-    property <bool> writing: root.room < 464px && (input.has-focus || root.previewing);
+    property <bool> writing: root.room < 464px && (input.focused || root.previewing);
     property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.downloads || root.tabs.history;
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // A narrow field can use the full pill width for its preview.
@@ -10944,7 +11010,7 @@ component TopContent inherits Rectangle {
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
         // under it.
         field := Rectangle {
-            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.has-focus ? (root.named ? 280px : 220px) : 180px;
+            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.focused ? (root.named ? 280px : 220px) : 180px;
             animate wanted { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
             y: (parent.height - self.height) / 2;
             min-width: 36px;
@@ -10955,18 +11021,26 @@ component TopContent inherits Rectangle {
             border-radius: 18px;
             clip: true;
             // As Android's search field: a capsule raised on the surface, outlined in the accent while active.
-            background: touch-search.has-hover && !input.has-focus ? Theme.raised : Theme.panel;
+            background: touch-search.has-hover && !input.focused ? Theme.raised : Theme.panel;
             border-width: 1px;
             // While the server is asked, the outline quiets so the light running along it reads (`sweep`).
-            border-color: input.has-focus || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
+            border-color: input.focused || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
             // Try the longer prompt, then the short name, then a centered search icon.
-            property <bool> icon-only: !input.has-focus && root.search-text == "" && self.width < 47px + short-prompt.preferred-width;
+            property <bool> icon-only: !input.focused && root.search-text == "" && self.width < 47px + short-prompt.preferred-width;
             Tooltip { Hint { label: field.icon-only ? L10n.t("Search") : ""; } }
+            // Clicks on the icon or padding also focus search. The field handles its own presses.
+            touch-search := TouchArea {
+                enabled: !input.focused;
+                mouse-cursor: text;
+                // A click gives it the keys where the page is: what is typed shows in the preview under it, and
+                // Enter opens the search page (with nothing typed, what to browse). Text already typed shows again.
+                clicked => { input.focus(); }
+            }
             Icon {
                 x: field.icon-only ? (parent.width - self.width) / 2 : 10px;
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.search;
-                colour: input.has-focus || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
+                colour: input.focused || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
                 width: 18px;
                 height: 18px;
             }
@@ -10994,23 +11068,24 @@ component TopContent inherits Rectangle {
                         }
                         reject
                     }
-                    input := TextInput {
+                    input := EditInput {
                         accessible-label: L10n.t("Search");
                         width: 100%;
                         height: 100%;
                         text <=> root.search-text;
                         color: Theme.text;
-                        vertical-alignment: center;
                         single-line: true;
-                        selection-background-color: Theme.accent.with-alpha(0.4);
                         edited => { root.search-edited(self.text); }
                         accepted => { root.search-accepted(); }
-                        changed has-focus => { root.typing(self.has-focus); }
+                        changed focused => {
+                            root.typing(self.focused);
+                            if self.focused && root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
+                        }
                     }
                 }
                 examples := Text {
                     x: 0;
-                    visible: root.search-text == "" && input.has-focus && self.preferred-width <= parent.width;
+                    visible: root.search-text == "" && input.focused && self.preferred-width <= parent.width;
                     text: L10n.t("Artists, albums and songs");
                     color: Theme.faint;
                     vertical-alignment: center;
@@ -11019,7 +11094,7 @@ component TopContent inherits Rectangle {
                     x: 0;
                     visible: root.search-text == "" && !field.icon-only && !examples.visible;
                     text: L10n.t("Search");
-                    color: input.has-focus ? Theme.faint : Theme.dim;
+                    color: input.focused ? Theme.faint : Theme.dim;
                     vertical-alignment: center;
                 }
             }
@@ -11048,17 +11123,6 @@ component TopContent inherits Rectangle {
                         border-width: 1.5px;
                         border-color: @linear-gradient(90deg, Theme.accent.with-alpha(0) self.at * 100% - 20%, Theme.accent.with-alpha(self.glow) self.at * 100%, Theme.accent.with-alpha(0) self.at * 100% + 20%);
                     }
-                }
-            }
-            // Until it has the keys, a click anywhere on the capsule gives them to it.
-            touch-search := TouchArea {
-                enabled: !input.has-focus;
-                mouse-cursor: text;
-                // A click gives it the keys where the page is: what is typed shows in the preview under it, and
-                // Enter opens the search page (with nothing typed, what to browse). Text already typed shows again.
-                clicked => {
-                    input.focus();
-                    if root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
                 }
             }
         }
@@ -14389,7 +14453,7 @@ export component AppWindow inherits Window {
                     }
                     lines-list := LineList {
                         pad: root.page-gutter;
-                        if root.view == View.decades || (root.genre-sorts.length > 0 && root.genres.length > 0): HorizontalLayout {
+                        if root.view == View.decades || root.genre-sorts.length > 0: HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
                             height: Frame.library-under-bar - Frame.library-bar-y;
@@ -15928,9 +15992,9 @@ export component AppWindow inherits Window {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
-                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
-                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
-                    line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
+                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.decades ? Icons.calendar : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
+                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
+                    line: root.find-text != "" ? root.find-note : root.view == View.decades ? L10n.t("No songs with a release year") : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
                 if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;

@@ -595,6 +595,8 @@
     <string name="decade_name">%1$d 年代</string>
     <string name="folder_order">資料夾順序</string>
     <string name="folder_untitled">資料夾</string>
+    <string name="no_dated_songs">沒有標註發行年份的歌曲</string>
+    <string name="no_genres">沒有曲風</string>
     <string name="no_folders">沒有資料夾</string>
     <string name="caption_explicit">露骨</string>
     <string name="disc_heading">光碟 %1$d</string>

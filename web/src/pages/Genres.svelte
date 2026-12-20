@@ -19,7 +19,8 @@
 </script>
 
 <Page bind:find section="Genres" sketch="Genres" ready={!!page.data} error={page.error}>
-  {#if page.data?.length}<CollectionOrder {page} labels={W.genreSorts} />{/if}
-  {#if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
+  <CollectionOrder {page} labels={W.genreSorts} />
+  {#if !page.data?.length}<p class="empty"><Icon name="view-grid" />{W.noGenres}</p>
+  {:else if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
   <Lines lines={kept.rows.map((g) => ({ key: g.name, href: href("genre", g.name), name: g.name, count: g.songCount }))} />
 </Page>

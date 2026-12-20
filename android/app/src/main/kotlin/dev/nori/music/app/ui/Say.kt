@@ -937,6 +937,8 @@ class Say(private val r: Resources) {
 
     /** A folder's title: its name, or "Folder" for one the server did not name. */
     fun folderTitle(name: String): String = name.ifBlank { r.getString(R.string.folder_untitled) }
+    val noDatedSongs: String = r.getString(R.string.no_dated_songs)
+    val noGenres: String = r.getString(R.string.no_genres)
     val noFolders: String = r.getString(R.string.no_folders)
     val folderOrder: String = r.getString(R.string.folder_order)
 

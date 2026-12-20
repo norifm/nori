@@ -622,6 +622,8 @@
     <string name="decade_name">%1$ds</string>
     <string name="folder_order">Folder order</string>
     <string name="folder_untitled">Folder</string>
+    <string name="no_dated_songs">No songs with a release year</string>
+    <string name="no_genres">No genres</string>
     <string name="no_folders">No folders</string>
     <string name="caption_explicit">explicit</string>
     <string name="disc_heading">Disc %1$d</string>

@@ -772,11 +772,12 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
         // The names go over to nori-core's `TextIndex` once per list, each keystroke sends the filter.
         val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map { listOf(it.name) }) }
         val artists = remember(index, filter) { index.view(filter).rows.map { all[it.toInt()] } }
-        if (all.isEmpty()) return@LoadBox EmptyNote(Note.NO_ARTISTS)
         val scroll = rememberLazyListState()
         Column {
             header()
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (all.isEmpty()) item { EmptyNote(Note.NO_ARTISTS) }
+                else if (artists.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
                 items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
                     val cardMenu = LocalCardMenu.current
                     Column {
@@ -855,9 +856,9 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
         val decades = found(all, find) { listOf(say.decade(it.start.toInt())) }
         val scroll = rememberLazyListState()
         Column {
-            if (all.isNotEmpty()) DirectionBar(say.filterYear, !oldestFirst, { oldestFirst = !oldestFirst }, find) { find = it }
+            DirectionBar(say.filterYear, !oldestFirst, { oldestFirst = !oldestFirst }, find) { find = it }
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
+                if (all.isEmpty()) item { EmptyNote(say.noDatedSongs, icon = Iconoir.Calendar) }
                 else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
                 items(if (oldestFirst) decades.asReversed() else decades, key = { it.start.toInt() }) { d ->
                     val year = d.start.toInt()
@@ -888,7 +889,7 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
         val scroll = rememberLazyListState()
         val folders = found(roots, find) { listOf(it.name) }
         Column {
-            if (roots.isNotEmpty()) DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
+            DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
                 else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
@@ -1114,7 +1115,7 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
         val genres = found(all, find) { listOf(it.name) }
         val scroll = key(sort, reversed) { rememberLazyListState() }
         Column {
-            if (all.isNotEmpty()) ListBar(
+            ListBar(
                 sortNames, sorts.indexOf(sort).coerceAtLeast(0),
                 dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
                 { vm.pick(sorts[it]) },
@@ -1122,7 +1123,8 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
                 find = find, onFind = { find = it },
             )
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isNotEmpty() && genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+                if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
+                else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
                 items(genres, key = { it.name }) { g ->
                     NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
                 }
