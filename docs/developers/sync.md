@@ -72,8 +72,10 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   A connection that held for 30 seconds gets one earlier try first, after 100 to 600 ms: it was lost
   to its route or to a server restart. A server that welcomes and drops every time never gets it.
   A group with 16 or more connected devices uses the usual 1 to 5 seconds even after a healthy
-  connection. Every pair introduces itself again, so spreading the attempts limits the burst
-  in that room. A user command can still reconnect immediately. Jams keep the fast retry.
+  connection. Each device introduces itself to every other device. To spread the same burst
+  when several apps start together, a device that saw at least 15 others in the last day waits
+  between 100 ms and 5 seconds to reopen the group. It shows Connecting during that wait.
+  A user command can still connect immediately. Pairing and jams skip this startup delay.
 - A refusal waits with the time to try again, and a client shows it as `SyncState::Refused`. The daily
   wall waits until midnight UTC plus up to 30 minutes, too many rooms a minute, the rest the growing
   wait. Cloudflare's own page for a Worker past its daily requests (error 1027) counts as the daily wall

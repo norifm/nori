@@ -648,15 +648,19 @@ impl Syncing {
             self.settings.with_prefs(|p| kept.book.notice(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
-        running.paired = Some(self.paired(session, running, &inner.presence, now));
+        running.paired = Some(self.paired(session, running, &inner.presence, now, true));
     }
 
-    fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64) -> Paired {
+    fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64, restoring: bool) -> Paired {
         let link = Link::new(session.server().to_string(), self.sockets.clone(), self.sockets_made.clone(), now, now + running.unix_offset);
         // A pairing nearby runs with sync off: the group it makes connects once sync is on.
         let resting = !presence.wants(now) || !self.sync_on();
         if !resting {
-            session.connect(&link);
+            if restoring {
+                link.restore_group(&session.room(), &session.group().seen);
+            } else {
+                session.connect(&link);
+            }
         }
         Paired { session, link, resting }
     }
@@ -1054,7 +1058,7 @@ impl Syncing {
                 if let Some(servers) = changed {
                     self.keep(servers, tells);
                 }
-                running.paired = Some(self.paired(session, running, presence, now));
+                running.paired = Some(self.paired(session, running, presence, now, false));
                 *view = PairingView::Paired;
             }
             JoinStep::Refused(reason) => {
@@ -1105,7 +1109,7 @@ impl Syncing {
                     if let Some(servers) = changed {
                         self.keep(servers, tells);
                     }
-                    running.paired = Some(self.paired(session, running, presence, now));
+                    running.paired = Some(self.paired(session, running, presence, now, false));
                     Some(AdmitStep::Sent)
                 }
                 Err(reason) => Some(AdmitStep::Refused(reason)),
@@ -1169,7 +1173,7 @@ impl Syncing {
                 }
             }
             Some(RoomState::Stopped(refused)) => SyncState::Stopped { refused },
-            Some(RoomState::Opening) | None => SyncState::Connecting,
+            Some(RoomState::Scheduled { .. } | RoomState::Opening) | None => SyncState::Connecting,
         }
     }
 

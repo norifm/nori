@@ -437,6 +437,50 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
 }
 
 #[test]
+fn starting_a_busy_group_staggers_opens_but_a_press_connects_now() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let laptop = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &laptop];
+    pair(&desk, &laptop);
+    let start = |others: usize, age_ms: i64| {
+        laptop.syncing.shutdown();
+        settle(&both);
+        let mut kept = crate::group::Kept::load(&laptop.settings).unwrap();
+        kept.group.seen.truncate(1);
+        for n in 1..others {
+            kept.group.saw(&format!("peer{n}"), "Player", nori_time::unix_ms() - age_ms);
+        }
+        kept.save(&laptop.settings);
+        laptop.syncing.settings_changed();
+        settle(&both);
+    };
+    start(14, 0);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected);
+    start(19, 2 * 86_400_000);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected, "old devices do not slow startup");
+    start(15, 0);
+    assert_eq!(laptop.syncing.state(), SyncState::Connecting);
+    assert_eq!(laptop.net.open_sockets(), 0);
+    laptop.syncing.acted(Some(1));
+    settle(&both);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected);
+    start(19, 0);
+    assert_eq!(laptop.net.open_sockets(), 0);
+    desk.rename("Music");
+    settle(&both);
+    laptop.tasks.pass(5 * S);
+    settle(&both);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected);
+    assert_eq!(laptop.names(), ["Music"]);
+    start(19, 0);
+    laptop.syncing.shutdown();
+    laptop.tasks.pass(6 * S);
+    settle(&both);
+    assert_eq!(laptop.net.open_sockets(), 0);
+}
+
+#[test]
 fn quitting_flushes_the_last_edit_and_leaves_the_group_without_turning_sync_off() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

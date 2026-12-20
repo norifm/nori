@@ -49,6 +49,8 @@ pub enum Ended {
 /// Where a room's connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoomState {
+    /// A busy group is spreading its first connections. No socket exists yet.
+    Scheduled { until: i64 },
     /// Opening, before the welcome.
     Opening,
     Open,
@@ -126,6 +128,12 @@ struct Room {
 }
 
 impl Room {
+    fn close(&self, todo: &mut Vec<Do>) {
+        if !matches!(self.state, RoomState::Scheduled { .. }) {
+            todo.push(Do::Close(self.socket));
+        }
+    }
+
     fn send(&mut self, frame: Queued, now: i64, unix_us: i64) -> Do {
         let bytes = match frame {
             Queued::Frame(f) => f,
@@ -285,7 +293,7 @@ impl Link {
                             room.probe_now(now, todo);
                         }
                     }
-                    RoomState::Waiting { refused: None, .. } => retry.push(name.clone()),
+                    RoomState::Scheduled { .. } | RoomState::Waiting { refused: None, .. } => retry.push(name.clone()),
                     _ => {}
                 }
             }
@@ -300,7 +308,7 @@ impl Link {
         let s = self.state.lock().expect("not poisoned");
         s.rooms.values().filter_map(|r| match r.state {
             RoomState::Opening => Some(r.active_us + OPEN_TIMEOUT_US),
-            RoomState::Waiting { until, .. } => Some(until),
+            RoomState::Scheduled { until } | RoomState::Waiting { until, .. } => Some(until),
             _ => None,
         }).min()
     }
@@ -315,7 +323,7 @@ impl Link {
                     room.wait(now + room.retry_delay(), None);
                 }
             }
-            let due: Vec<RoomName> = s.rooms.iter().filter(|(_, r)| matches!(r.state, RoomState::Waiting { until, .. } if until <= now)).map(|(n, _)| n.clone()).collect();
+            let due: Vec<RoomName> = s.rooms.iter().filter(|(_, r)| matches!(r.state, RoomState::Scheduled { until } | RoomState::Waiting { until, .. } if until <= now)).map(|(n, _)| n.clone()).collect();
             for name in due {
                 s.connect(&server, &name, now, todo);
             }
@@ -402,7 +410,7 @@ impl Link {
     pub fn leave_all(&self) {
         self.run(|s, _, todo| {
             for (name, r) in std::mem::take(&mut s.rooms) {
-                todo.push(Do::Close(r.socket));
+                r.close(todo);
                 s.lost(&name, r.members, None);
             }
         });
@@ -633,24 +641,44 @@ impl From<Asked> for room::Asked {
     }
 }
 
-impl Relay for Link {
-    fn join(&self, room: &RoomName, kind: RoomKind) {
-        let server = self.server.clone();
+impl Link {
+    /// A whole group can start together after a power or network outage. Only
+    /// count devices seen in the last day, so old installations add no delay.
+    pub(crate) fn restore_group(&self, room: &RoomName, seen: &[crate::Seen]) {
+        let now_ms = (self.now() + self.unix_offset_us) / 1000;
+        let active = seen.iter().filter(|d| d.last_ms.abs_diff(now_ms) <= (DAY_US / 1000) as u64).count();
+        self.open_room(room, RoomKind::Group, active + 1 >= SPREAD_GROUP_AT);
+    }
+
+    fn open_room(&self, room: &RoomName, kind: RoomKind, spread: bool) {
         self.run(|s, now, todo| {
+            let state = if spread {
+                RoomState::Scheduled { until: now + between(QUICK_RETRY_US.0, RETRY_US.1) }
+            } else {
+                RoomState::Opening
+            };
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
             {
-                todo.push(Do::Close(old.socket));
+                old.close(todo);
             }
-            s.connect(&server, room, now, todo);
+            if !spread {
+                s.connect(&self.server, room, now, todo);
+            }
         });
+    }
+}
+
+impl Relay for Link {
+    fn join(&self, room: &RoomName, kind: RoomKind) {
+        self.open_room(room, kind, false);
     }
 
     fn leave(&self, room: &RoomName) {
         self.run(|s, _, todo| {
             if let Some(r) = s.rooms.remove(room) {
-                todo.push(Do::Close(r.socket));
+                r.close(todo);
             }
         });
     }
