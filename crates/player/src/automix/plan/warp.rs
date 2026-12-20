@@ -133,7 +133,7 @@ fn under_loop(p: &TransitionPlan, a: &[Beat], b: &[Beat]) -> Option<usize> {
 /// one the beat intervals around its pair ask for, corrected by half of what still parts it from its beat, changing at
 /// most [`SPEED_STEP`] a beat; after the last, an ease back to the song's own tempo at [`moves::EASE_PCT_PER_BEAT`].
 /// `first` is the speed the window was laid out at; `beat_ms` the song's own beat.
-fn rates(pairs: &[Pair], first: f64, beat_ms: f64) -> Vec<Rate> {
+fn rates(pairs: &[Pair], first: f64, beat_ms: f64, limit: f64) -> Vec<Rate> {
     let mut knots = vec![Rate { at_ms: 0.0, speed: first }];
     let (mut t, mut played, mut speed) = (0.0, 0.0, first);
     // Before the first pair the song plays at the first speed, from its start.
@@ -155,7 +155,11 @@ fn rates(pairs: &[Pair], first: f64, beat_ms: f64) -> Vec<Rate> {
             (None, false) => speed,
         };
         let exact = 2.0 * (x.song - played) / dt - speed;
-        let next = (wanted + 0.5 * (exact - wanted)).clamp(speed * (1.0 - SPEED_STEP), speed * (1.0 + SPEED_STEP));
+        // Account for the limit before integrating. The lock check below
+        // rejects a window if the bounded speeds leave the beats apart.
+        let next = (wanted + 0.5 * (exact - wanted))
+            .clamp(speed * (1.0 - SPEED_STEP), speed * (1.0 + SPEED_STEP))
+            .clamp(1.0 - limit, 1.0 + limit);
         played += dt * (speed + next) / 2.0;
         (t, speed) = (x.at, next);
         knots.push(Rate { at_ms: t, speed });
@@ -237,8 +241,8 @@ pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<(), S
     }
 }
 
-pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beats: &Kept, swap: f64) -> Result<Locked, String> {
-    let (a_beats, b_beats) = (&beats.out[..], &beats.inc[..]);
+pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k: &Lock, swap: f64) -> Result<Locked, String> {
+    let (a_beats, b_beats) = (&k.beats.out[..], &k.beats.inc[..]);
     // An outgoing loop repeats bars picked as steady; a bend or glide moves the outgoing beats themselves.
     if a_beats.is_empty() || b_beats.is_empty() || p.out_loop.is_some() || p.bend.is_some() || p.out_glide.is_some() {
         return Ok(Locked::Unchecked);
@@ -271,7 +275,8 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
     let moving = Curve::of(&heard).is_some_and(|c| c.tempo_change(bar_beats(a) as usize) > SHARED_CHANGE);
     let attempt = |pairs: &[Pair]| {
         let at: Vec<f64> = pairs.iter().map(|x| x.at).collect();
-        if moving { follow(p, a, b, pairs, &shared_clock(p, pairs), &all).or_else(|| follow(p, a, b, pairs, &at, &all)) } else { follow(p, a, b, pairs, &at, &all) }
+        let try_clock = |clock: &[f64]| follow(p, a, b, pairs, clock, &all, k.limit);
+        if moving { try_clock(&shared_clock(p, pairs)).or_else(|| try_clock(&at)) } else { try_clock(&at) }
     };
     let steer = steering(&all);
     let warped = attempt(&steer).or_else(|| (steer.len() < all.len()).then(|| attempt(&all)).flatten());
@@ -296,12 +301,12 @@ fn shared_clock(p: &TransitionPlan, pairs: &[Pair]) -> Vec<f64> {
 /// `p` with each pair's beats landing on `clock` (a time for each pair): the outgoing song warped onto it where it is
 /// not its own beats, the incoming one always; None when any of `all` (every pair heard together) misses the lock, a song strays past [`SHARED_STRAIN`] from
 /// its own speed, or more of a song is wanted than it has.
-fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pair], clock: &[f64], all: &[Pair]) -> Option<TransitionPlan> {
+fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pair], clock: &[f64], all: &[Pair], limit: f64) -> Option<TransitionPlan> {
     let mut warped = p.clone();
     let own = pairs.iter().zip(clock).all(|(x, t)| (x.at - t).abs() < 1e-6);
     if !own {
         let on_clock: Vec<Pair> = pairs.iter().zip(clock).map(|(x, &t)| Pair { at: t, song: x.at, sure: true }).collect();
-        warped.out_rates = rates(&on_clock, 1.0, (clock[clock.len() - 1] - clock[0]) / (clock.len() - 1).max(1) as f64);
+        warped.out_rates = rates(&on_clock, 1.0, (clock[clock.len() - 1] - clock[0]) / (clock.len() - 1).max(1) as f64, limit);
         let strays = warped.out_rates.iter().any(|r| (r.speed - 1.0).abs() > SHARED_STRAIN);
         if strays || p.out_start_ms as f64 + warped.out_song_ms(p.duration_ms as f64) > a.duration_ms as f64 {
             return None;
@@ -321,7 +326,7 @@ fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pai
     let shift = warped.in_start_ms as f64 - p.in_start_ms as f64;
     let shifted: Vec<Pair> = pairs.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
     let on_clock: Vec<Pair> = shifted.iter().zip(clock).map(|(x, &t)| Pair { at: t, ..*x }).collect();
-    warped.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0));
+    warped.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), limit);
     (warped.tempo_ramp_beats, warped.tempo_ramp_ms) = (0, 0);
     let strays = !own && warped.in_rates.iter().filter(|r| r.at_ms <= p.duration_ms as f64).any(|r| (r.speed / p.tempo_ratio - 1.0).abs() > SHARED_STRAIN);
     // Every pair heard together held, not only those steered by.
