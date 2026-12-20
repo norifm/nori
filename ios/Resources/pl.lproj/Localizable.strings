@@ -270,6 +270,7 @@
 "Keep going" = "Kontynuuj";
 "Language" = "Język";
 "Last played" = "Ostatnio grane";
+"Layout" = "Układ";
 "Leave" = "Opuść";
 "Leave as is" = "Zostaw bez zmian";
 "Leave out" = "Pomiń";
@@ -571,6 +572,7 @@
 "The server's certificate was not accepted." = "Certyfikat serwera nie został przyjęty.";
 "The sound curve has no usable filters." = "Krzywa dźwięku nie ma użytecznych filtrów.";
 "The support service didn't answer" = "Usługa wsparcia nie odpowiedziała";
+"Theme" = "Motyw";
 "Theme and layout" = "Motyw i układ";
 "They take about %@, more than the %@ free on this iPod." = "Zajmą około %@, więcej niż %@ wolnego na tym iPodzie.";
 "They take about %@." = "Zajmą około %@.";

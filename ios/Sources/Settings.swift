@@ -267,9 +267,10 @@ final class SettingsGroupPage: CardsPage {
     }
 }
 
-/// Appearance: the four modes, then the season tiles, each its season's paper with its kanji in its accent
-/// and its name under it, the one worn ringed in that accent; following the calendar under them. The core
-/// owns the settings and the colors; a change builds the interface again in them.
+/// Appearance, as Android's: the season tiles, each its season's paper with its kanji in its accent and its
+/// name under it, the one worn ringed in that accent, and following the calendar under them; then Theme with
+/// the four modes and the language; then Layout with Home's rows. The core owns the settings and the colors;
+/// a change builds the interface again in them.
 final class AppearancePage: CardsPage {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -291,17 +292,31 @@ final class AppearancePage: CardsPage {
         let rows = GroupCard([GroupRow(Say.homeRows, chevron: true) { [weak self] in
             self?.navigationController?.pushViewController(HomeRowsPage(), animated: true)
         }])
-        let between = UIView()
-        between.heightAnchor.constraint(equalToConstant: 10).isActive = true
-        set(AppearancePage.controls { [weak self] in self?.change(mode: $0, season: $1) } + [GroupLabel(Say.language), AppearancePage.modeRow(langChips), between, rows])
+        let picked: (String, String) -> Void = { [weak self] mode, season in self?.change(mode: mode, season: season) }
+        let theme = GroupCard([
+            AppearancePage.chipRow(Say.appearance, AppearancePage.modeChips(picked)),
+            AppearancePage.chipRow(Say.language, langChips, divider: false),
+        ])
+        set([GroupLabel(Say.season)] + AppearancePage.seasons(picked)
+            + [GroupLabel(Say.themeSection), theme, GroupLabel(Say.layoutSection), rows])
     }
 
     /// The `theme` setting's chips, then the season's tiles (the one worn ringed) and following the calendar
-    /// under them: here and on the first run's last question. `picked` takes the settings' new values.
+    /// under them: the first run's last question. `picked` takes the settings' new values.
     static func controls(_ picked: @escaping (_ mode: String, _ season: String) -> Void) -> [UIView] {
+        [GroupLabel(Say.appearance), modeRow(modeChips(picked)), GroupLabel(Say.season)] + seasons(picked)
+    }
+
+    /// The `theme` setting's chips, the mode worn chosen.
+    private static func modeChips(_ picked: @escaping (_ mode: String, _ season: String) -> Void) -> ChipStrip {
         let modes = ChipStrip(spacing: 2, fit: true)
         modes.set(Theme.modes.map(Say.mode), chosen: Theme.modes.firstIndex(of: Theme.mode) ?? 0)
         modes.picked = { i in picked(Theme.modes[i], Theme.season) }
+        return modes
+    }
+
+    /// The season's tiles (the one worn ringed) and following the calendar on a card under them.
+    private static func seasons(_ picked: @escaping (_ mode: String, _ season: String) -> Void) -> [UIView] {
         let following = Theme.season == "FOLLOW"
         let now = Theme.calendar()
         let worn = following ? Int(now.season) : Theme.seasons.firstIndex(of: Theme.season) ?? 0
@@ -320,7 +335,7 @@ final class AppearancePage: CardsPage {
         let followCard = GroupCard([GroupRow(Say.followSeasons, trailing: follow)])
         let gap = UIView()
         gap.heightAnchor.constraint(equalToConstant: 10).isActive = true
-        return [GroupLabel(Say.appearance), modeRow(modes), GroupLabel(Say.season), tiles, gap, followCard]
+        return [tiles, gap, followCard]
     }
 
     /// The `theme` and `season` settings set; true when the colors moved and the interface wants building again.
@@ -328,6 +343,34 @@ final class AppearancePage: CardsPage {
         _ = "theme".withCString { n in mode.withCString { v in nori_ios_set(n, v) } }
         _ = "season".withCString { n in season.withCString { v in nori_ios_set(n, v) } }
         return Theme.keep(mode: mode, season: season)
+    }
+
+    /// A choice on a card's row, as Android's chip rows: its name, then its chips under it, with a divider
+    /// under the row where another follows.
+    private static func chipRow(_ name: String, _ chips: ChipStrip, divider under: Bool = true) -> UIView {
+        let title = label(Fonts.font(16), Theme.label)
+        title.text = name
+        title.numberOfLines = 2
+        let row = UIView()
+        let divider = hairlineView()
+        divider.isHidden = !under
+        for v in [title, chips, divider] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: Space.groupInset),
+            title.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -Space.groupInset),
+            title.topAnchor.constraint(equalTo: row.topAnchor, constant: 14),
+            chips.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
+            chips.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -8),
+            chips.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8),
+            chips.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -12),
+            divider.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -Space.groupInset),
+            divider.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+        ])
+        return row
     }
 
     /// The modes' chips on a card, the same room above and below them.

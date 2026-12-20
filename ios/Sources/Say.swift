@@ -385,6 +385,9 @@ enum Say {
         name == "similarListenBrainz" ? L("Shares artist and song names") : nil
     }
 
+    static var themeSection: String { L("Theme") }
+    static var layoutSection: String { L("Layout") }
+
     // Screens. Android's strings.xml where it has the phrase; the rest are this client's own (servers,
     // the offline index, the downloads line).
     static var home: String { L("Home") }

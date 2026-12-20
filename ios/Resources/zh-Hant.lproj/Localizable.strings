@@ -270,6 +270,7 @@
 "Keep going" = "繼續支持";
 "Language" = "語言";
 "Last played" = "上次播放";
+"Layout" = "版面";
 "Leave" = "離開";
 "Leave as is" = "保持不變";
 "Leave out" = "略過";
@@ -571,6 +572,7 @@
 "The server's certificate was not accepted." = "伺服器憑證未被接受。";
 "The sound curve has no usable filters." = "音效曲線沒有可用的濾波器。";
 "The support service didn't answer" = "支持服務未回應";
+"Theme" = "主題";
 "Theme and layout" = "主題與版面";
 "They take about %@, more than the %@ free on this iPod." = "約佔用 %@，超過此 iPod 剩餘的 %@。";
 "They take about %@." = "約佔用 %@。";
