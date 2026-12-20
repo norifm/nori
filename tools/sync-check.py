@@ -141,8 +141,8 @@ class Device:
             print(f"     ({self.name} last said: {last[0]})", file=sys.stderr)
         return found
 
-    def heard(self, song):
-        """Check the local output against both the queue ID and the size of the file it opened."""
+    def heard(self, song, *, after_ms=0):
+        """Check that the expected file advances on this player, even if its display mirrors another."""
         title = song["title"]
         playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true shown=\d+ fading=false bytes={song['size']}$"
         first = self.until(title, 20, "output", playing)
@@ -151,7 +151,7 @@ class Device:
 
         def advanced():
             sample = re.match(playing, self.ask("output"))
-            return sample and int(sample[1]) >= int(first[1]) + 250
+            return sample and int(sample[1]) >= max(after_ms, int(first[1])) + 250
 
         return wait_until(f"{self.name} playing {title}", 10, advanced)
 
@@ -293,10 +293,12 @@ def main():
         check("and one on the first reaches the new one", mac.until("the new profile", 20, "profiles", r"^profiles Music,Work$"))
         server.stop()
         check("a dropped connection waits quietly", pixel.until("waiting", 20, "state", r"Offline") and mac.until("waiting", 20, "state", r"Offline"))
+        pixel.ask("rename Work Office")
         server.start()
         check("and comes back by itself", pixel.until("back", 60, "state", "Connected") and mac.until("back", 60, "state", "Connected"))
+        check("the other device catches up on the offline edit", mac.until("the offline rename", 20, "profiles", r"^profiles Music,Office$"))
         check("no drop was told as an event", not any("Refused" in t for t in pixel.told + mac.told))
-        mac.ask("remove Work")
+        mac.ask("remove Office")
         check("after it, sync goes on", pixel.until("the removal", 20, "profiles", r"^profiles Music$"))
         ipad = Device(cli, work / "ipad", "iPad")
         devices.append(ipad)
@@ -378,7 +380,6 @@ def check_short(cli, server_binary, work, devices):
         check("a wrong short code is refused", types.until("the refusal", 20, "pairing", r"Refused \{ reason: WrongCode"))
         again = shows.until("a new short code", 20, "pairing", r"^pairing Code \S+ (?!" + re.escape(first) + r"$)(\S+)$")
         check("and the showing terminal shows a new one", again)
-        check("the old short code is not shown again", again and again.group(1) != first)
         shows.ask("cancel")
         if again:
             types.ask(f"take {typed(again.group(1))}")
@@ -492,8 +493,17 @@ def check_remote(desk, laptop, server, address):
     check("two terminals pair for remote control", pair(desk, laptop))
     check("the profile synced", laptop.until("the profile", 20, "profiles", r"^profiles Home$"))
     for d in (desk, laptop):
+        d.ask("set autoFill OFF")
         check(f"{d.name} opens its profile", d.ask("open").startswith("open Home"))
-    check("the desk plays", desk.ask("play Long Track").startswith("play ") and wait_until("the desk playing", 30, playing(desk, "here", "playing")))
+    # Hand off from the middle of a queue, far enough in to detect a restart.
+    current, following = fixture_song("Long Track 05"), fixture_song("Long Track 06")
+    desk.ask("play Long Track 04")
+    desk.ask("enqueue Long Track 05")
+    desk.ask("enqueue Long Track 06")
+    desk.ask("next")
+    check("the desk plays the second song", desk.heard(current))
+    desk.ask("seek 30000")
+    check("the desk reaches the seek position", desk.heard(current, after_ms=30000))
     laptop.ask("remote watch on")
     check("the laptop sees the desk playing", laptop.until("the desk", 30, "remote devices", r"devices [^|]*:playing Long Track"))
     laptop.ask("remote send * pause")
@@ -504,8 +514,11 @@ def check_remote(desk, laptop, server, address):
     laptop.ask("remote send * play")
     check("plays it again", wait_until("the desk playing again", 20, playing(desk, "here", "playing")))
     laptop.ask("remote pick here")
-    check("and moves the music to itself", wait_until("the laptop playing", 30, playing(laptop, "here", "playing")))
+    check("the laptop continues the same song past the seek", laptop.heard(current, after_ms=30000))
+    check("the desk stops its own output", desk.until("the old player to pause", 10, "output", r"^output Paused \d+ \S+ heard=false "))
     check("the desk hands over and follows the laptop", wait_until("the desk following", 20, lambda: re.match(r"now (?!here)\S.* playing", desk.ask("now"))))
+    laptop.ask("next")
+    check("the next queued song came with it", laptop.heard(following))
     check("on one network the devices find each other directly", desk.until("nearby", 60, "remote devices", r"\(nearby\)"))
     server.stop()
     check("both lose the server", desk.until("offline", 20, "state", r"Offline") and laptop.until("offline", 20, "state", r"Offline"))
@@ -572,10 +585,13 @@ def check_jam(cli, address, work, devices, remote):
         check("its request reaches the host", host.until("the request", 20, "jam view", r"pending=Far Song Two from Gus "))
         host.ask("jam accept")
         check("accepted, the guest sees it in the queue, by it", gus.until("accepted", 20, "jam view", r"Far Song Two by Gus"))
-        dee.ask(f"jam join {link.group(1)}")
-        dee.until("the queue", 20, "jam view", r"queue=Long")
+        check("the second guest joins and sees the queue", dee.ask(f"jam join {link.group(1)}") == "jam joined"
+              and dee.until("the queue", 20, "jam view", r"queue=Long"))
+        # Both requests use the same connection. Silence alone could mean the guest disconnected.
         dee.ask("jam ask ext-e2e-refused Refused provider request")
-        check("a provider's song is refused while remote songs are off", not host.until("no provider request", 5, "jam view", r"Refused provider request"))
+        dee.ask(f"jam ask {fixture_song('Far Song One')['id']} Far Song One")
+        seen = host.until("the next request", 20, "jam view", r"Far Song One from Dee")
+        check("only the library request gets through while remote songs are off", seen and "Refused provider request" not in seen.string)
         host.ask("jam admins on")
         check("the host makes its guests admins", gus.until("admin", 20, "jam view", r"Gus:Admin"))
         gus.ask("jam end")
