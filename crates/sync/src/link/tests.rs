@@ -266,7 +266,7 @@ fn starting_a_busy_group_uses_the_recent_device_order_even_without_member_number
             device: id.clone(), name: "Player".into(), last_ms: UNIX / 1000, online: false,
         }).collect();
         others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), last_ms: 0, online: false });
-        link.restore_group(&room, me, &others);
+        link.restore_group(&room, me, &others, false);
         assert!(sockets.take().is_empty());
         let width = (RETRY_US.1 - QUICK_RETRY_US.0) / ids.len() as i64;
         let start = QUICK_RETRY_US.0 + width * i as i64;

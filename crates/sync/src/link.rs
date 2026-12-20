@@ -656,11 +656,18 @@ impl From<Asked> for room::Asked {
 impl Link {
     /// A whole group can start together after a power or network outage. Only
     /// count devices seen in the last day, so old installations add no delay.
-    pub(crate) fn restore_group(&self, room: &RoomName, me: &str, seen: &[crate::Seen]) {
+    pub(crate) fn restore_group(&self, room: &RoomName, me: &str, seen: &[crate::Seen], before_player: bool) {
         let now_ms = (self.now() + self.unix_offset_us) / 1000;
         let recent = seen.iter().filter(|d| d.device != me && d.last_ms.abs_diff(now_ms) <= (DAY_US / 1000) as u64);
         let total = recent.clone().count() + 1;
-        let delay = (total >= SPREAD_GROUP_AT).then(|| group_delay(QUICK_RETRY_US.0, recent.filter(|d| d.device.as_str() < me).count(), total));
+        // The browser replaces the startup worker as soon as the player is ready. Let the
+        // player join once. If it never loads, the startup worker still syncs the profiles.
+        let hold = before_player.then_some(750_000);
+        let delay = if total >= SPREAD_GROUP_AT {
+            Some(group_delay(hold.unwrap_or(QUICK_RETRY_US.0), recent.filter(|d| d.device.as_str() < me).count(), total))
+        } else {
+            hold
+        };
         self.open_room(room, RoomKind::Group, delay);
     }
 

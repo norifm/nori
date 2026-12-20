@@ -475,6 +475,60 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
 }
 
 #[test]
+fn the_startup_worker_leaves_one_connection_for_the_player() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mut tab = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &tab);
+    let restart = |tab: &mut Device, startup: bool| {
+        tab.syncing.shutdown();
+        settle(&[&desk, tab]);
+        tab.net = Net::new(&hub, None);
+        let tasks = tab.tasks.clone();
+        let jobs = Box::new(move || tasks.clone() as Arc<dyn Tasks>);
+        tab.syncing = if startup {
+            Syncing::before_player(tab.settings.clone(), tab.net.clone(), tab.told.clone(), jobs)
+        } else {
+            Syncing::new(tab.settings.clone(), tab.net.clone(), tab.told.clone(), Reach::Computer, jobs)
+        };
+        settle(&[&desk, tab]);
+    };
+
+    // A cached player takes over while the first worker is reading the page.
+    restart(&mut tab, true);
+    tab.tasks.pass(Duration::from_millis(500));
+    settle(&[&desk, &tab]);
+    assert_eq!(tab.net.opened.load(Ordering::Relaxed), 0, "the startup worker opened a throwaway connection");
+    assert_eq!(tab.syncing.state(), SyncState::Connecting);
+    assert_eq!(tab.syncing.devices().len(), 1);
+    restart(&mut tab, false);
+    assert_eq!(tab.syncing.state(), SyncState::Connected);
+    tab.tasks.pass(2 * S);
+    settle(&[&desk, &tab]);
+    assert_eq!(tab.net.opened.load(Ordering::Relaxed), 1);
+
+    // Data Saver, a slow download or a worker that never starts must still get profile changes.
+    restart(&mut tab, true);
+    desk.rename("Music");
+    settle(&[&desk, &tab]);
+    tab.tasks.pass(S);
+    settle(&[&desk, &tab]);
+    assert_eq!(tab.syncing.state(), SyncState::Connected);
+    assert_eq!(tab.names(), ["Music"]);
+    assert_eq!(tab.net.opened.load(Ordering::Relaxed), 1);
+
+    restart(&mut tab, true);
+    tab.syncing.acted(None);
+    settle(&[&desk, &tab]);
+    assert_eq!(tab.syncing.state(), SyncState::Connected);
+    restart(&mut tab, true);
+    tab.set_sync(false);
+    tab.tasks.pass(2 * S);
+    settle(&[&desk, &tab]);
+    assert_eq!((tab.net.opened.load(Ordering::Relaxed), tab.syncing.state()), (0, SyncState::Idle));
+}
+
+#[test]
 fn switching_sync_back_on_sees_the_pairing_before_the_writer_catches_up() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);

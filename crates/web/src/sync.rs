@@ -155,7 +155,14 @@ impl SyncClient for Told {
 /// The worker's sync over `settings`, telling the page through `tell`.
 pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Syncing> {
     let sockets = BrowserSockets::new();
-    let syncing = Syncing::new(settings, Arc::new(sockets.clone()), Arc::new(Told { tell: OneThread(tell) }), Reach::Computer, Box::new(|| Arc::new(Local) as Arc<dyn Tasks>));
+    let net = Arc::new(sockets.clone());
+    let client = Arc::new(Told { tell: OneThread(tell) });
+    let tasks = Box::new(|| Arc::new(Local) as Arc<dyn Tasks>);
+    let syncing = if cfg!(feature = "engine") {
+        Syncing::new(settings, net, client, Reach::Computer, tasks)
+    } else {
+        Syncing::before_player(settings, net, client, tasks)
+    };
     *sockets.0.0.sync.borrow_mut() = Arc::downgrade(&syncing);
     // A browser says when it has a network again. A socket that still looks open is checked then, not
     // at its next keep-alive. The listener lives as long as the worker, as its one sync does.

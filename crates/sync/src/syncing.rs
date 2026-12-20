@@ -229,6 +229,12 @@ pub fn pair_side(view: PairingView, paired: bool, profiles: u32) -> PairSide {
     }
 }
 
+enum GroupStart {
+    JustPaired,
+    Resume,
+    BeforePlayer,
+}
+
 /// The paired device's session and its connection.
 struct Paired {
     session: Session,
@@ -506,6 +512,10 @@ impl Syncing {
     /// on, otherwise when that changes ([`Syncing::settings_changed`]) or pairing starts. `executor`
     /// makes the executor it then runs on.
     pub fn new(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, reach: Reach, executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>) -> Arc<Syncing> {
+        Self::create(settings, sockets, client, reach, executor, GroupStart::Resume)
+    }
+
+    fn create(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, reach: Reach, executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>, first: GroupStart) -> Arc<Syncing> {
         let syncing = Arc::new_cyclic(|me| Syncing {
             settings,
             sockets,
@@ -523,9 +533,14 @@ impl Syncing {
         });
         // The client is told nothing yet: it has no sync to read until this returns.
         if syncing.sync_on() && paired(&syncing.settings) {
-            syncing.start(&mut syncing.inner());
+            syncing.start(&mut syncing.inner(), first);
         }
         syncing
+    }
+
+    /// The browser's small startup worker. A player worker normally takes its place right away.
+    pub fn before_player(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, executor: Box<dyn Fn() -> Arc<dyn Tasks> + Send + Sync>) -> Arc<Syncing> {
+        Self::create(settings, sockets, client, Reach::Computer, executor, GroupStart::BeforePlayer)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -586,7 +601,7 @@ impl Syncing {
     }
 
     /// Starts sync on an executor of its own, whose clock it reads from then on.
-    fn start(&self, inner: &mut Inner) {
+    fn start(&self, inner: &mut Inner, first: GroupStart) {
         let tasks = (self.executor)();
         let now = tasks.now_us();
         let running = Running { unix_offset: nori_time::unix_ms() * 1000 - tasks.now_us(), tasks: tasks.clone(), paired: None, pair: None, jam: None, stop: Arc::default() };
@@ -600,7 +615,7 @@ impl Syncing {
             }
         })));
         inner.running = Some(running);
-        self.open_session(inner, now);
+        self.open_session(inner, now, first);
     }
 
     /// Closes every connection; the executor ends with its task. A pairing under way ends as refused.
@@ -639,7 +654,7 @@ impl Syncing {
     }
 
     /// The session the settings keep, connected if the device holds its connection now.
-    fn open_session(&self, inner: &mut Inner, now: i64) {
+    fn open_session(&self, inner: &mut Inner, now: i64, first: GroupStart) {
         let Some(running) = inner.running.as_mut() else { return };
         // No watcher ran while sync was off. Reconcile before advertising our version to peers,
         // even when there is no kept copy to bring the two sides together.
@@ -648,18 +663,17 @@ impl Syncing {
             self.settings.with_prefs(|p| kept.book.notice(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
-        running.paired = Some(self.paired(session, running, &inner.presence, now, true));
+        running.paired = Some(self.paired(session, running, &inner.presence, now, first));
     }
 
-    fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64, restoring: bool) -> Paired {
+    fn paired(&self, session: Session, running: &Running, presence: &Presence, now: i64, start: GroupStart) -> Paired {
         let link = Link::new(session.server().to_string(), self.sockets.clone(), self.sockets_made.clone(), now, now + running.unix_offset);
         // A pairing nearby runs with sync off: the group it makes connects once sync is on.
         let resting = !presence.wants(now) || !self.sync_on();
         if !resting {
-            if restoring {
-                link.restore_group(&session.room(), &session.group().device, &session.group().seen);
-            } else {
-                session.connect(&link);
+            match start {
+                GroupStart::JustPaired => session.connect(&link),
+                _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
         Paired { session, link, resting }
@@ -1050,7 +1064,7 @@ impl Syncing {
                     return;
                 };
                 self.outcome(out, tells);
-                running.paired = Some(self.paired(session, running, presence, now, false));
+                running.paired = Some(self.paired(session, running, presence, now, GroupStart::JustPaired));
                 *view = PairingView::Paired;
             }
             JoinStep::Refused(reason) => {
@@ -1099,7 +1113,7 @@ impl Syncing {
             None => match admitting.start_group(relay, *keep_copy, self.settings.clone(), Profiles::Stored(&self.settings), &self.client.here(), unix_ms) {
                 Ok((session, out)) => {
                     self.outcome(out, tells);
-                    running.paired = Some(self.paired(session, running, presence, now, false));
+                    running.paired = Some(self.paired(session, running, presence, now, GroupStart::JustPaired));
                     Some(AdmitStep::Sent)
                 }
                 Err(reason) => Some(AdmitStep::Refused(reason)),
@@ -1203,8 +1217,8 @@ impl Syncing {
             let wanted = s.sync_on() && (inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()) || paired(&s.settings));
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
-                (true, false) => s.start(inner),
-                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => s.open_session(inner, now),
+                (true, false) => s.start(inner, GroupStart::Resume),
+                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => s.open_session(inner, now, GroupStart::Resume),
                 (false, true) if !jam => s.stop(inner),
                 (false, true) => {
                     // The jam stays; only sync stops.
@@ -1919,7 +1933,7 @@ impl Syncing {
     pub fn jam_open(&self, server: String, room: RoomName, hosting: bool, jam: Arc<dyn JamRoom>) {
         self.with(|s, inner, _| {
             if inner.running.is_none() {
-                s.start(inner);
+                s.start(inner, GroupStart::Resume);
             }
             let now = Syncing::now(inner);
             let resting = !inner.presence.wants(now);
@@ -1978,7 +1992,7 @@ impl Syncing {
                 return;
             }
             if inner.running.is_none() {
-                s.start(inner);
+                s.start(inner, GroupStart::Resume);
             }
             let now = Syncing::now(inner);
             let running = inner.running.as_mut().expect("started");

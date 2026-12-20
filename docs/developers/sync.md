@@ -979,7 +979,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | A socket heard a frame, or ended | `frame`, `ended` |
 | The `sync` or `syncServer` setting changed | `settings_changed` |
 | nori came on screen or left it, started or stopped playing | `foreground`, `playing` |
-| The audio woke the device (Android, iPod) | `woke` |
+| The playback engine wakes on any client | `woke` for background keep-alives and jam share renewal |
 | A screen shows where sync stands | `state` (`SyncState`) |
 | Pairing on the new device | `pair_show`, then `pairing` shows the code |
 | A link opened from outside the app | `is_pairing_code`, then the pairing screen takes it. `nori_core::share::is_share_link`, then [the item opens](#links-to-a-song-album-or-playlist) |
@@ -1027,6 +1027,10 @@ pings only on a timer of its own, and a browser cannot send them. So Android and
 `nori-http`'s sockets go through the proxy the environment names (`HTTPS_PROXY`, `ALL_PROXY`, and
 `NO_PROXY`), by CONNECT, with ureq's TLS and Mozilla's roots. A profile's proxy, certificate and
 self-signed switch do not apply: the sync server is no profile's server.
+
+On a browser reload, the startup worker reads the saved group immediately and gives the
+player 750 ms to take over its connection. If the tab stays on the startup worker, it joins
+the group itself. The player, new pairings and user commands skip that wait.
 
 A client tells sync whether nori is on screen and playing. Android does it from `MainActivity` and the
 playback service. The iPod does it from its foreground and background calls and its engine's state.
