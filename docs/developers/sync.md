@@ -87,8 +87,10 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
   overrides a server refusal.
 - A profile edit probes the connection only when a peer is present or the group keeps a copy.
-  A kept-copy change, unpair request or a press for another device (`Syncing::acted`) probes
-  immediately. A press also ends a transport backoff.
+  A kept-copy change or unpair request probes immediately. A press for another device
+  (`Syncing::acted`) ends a transport backoff at once. The command goes first on an open connection.
+  A matching reply within 100 ms saves a separate probe. Otherwise the probe uses the remaining
+  time in the original deadline. Neither unrelated traffic nor another press extends that deadline.
   The probe's deadline has a timer of its own, also on a phone whose keep-alives ride on the audio.
   Edits share a single probe. Its timeout starts at twice the connection setup time, then
   tracks four round trips, bounded between 750 ms and 6 seconds. If the probe expires,

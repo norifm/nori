@@ -1712,14 +1712,21 @@ impl Syncing {
 
 /// Remote control's side of the group room, for the core.
 impl Syncing {
-    /// The user acted on another device of the group and waits for it. The connection is checked now
-    /// rather than at its next keep-alive, and one waiting to connect again does so at once, so a press
-    /// never waits out a connection that died silently. It costs one keep-alive, and none while a check
-    /// is under way.
-    pub fn acted(&self) {
+    /// The user acted on another device of the group. A press ends a transport backoff at once.
+    /// On a live socket, a quick reply to the command also serves as the connection check.
+    pub fn acted(&self, command: Option<u64>) {
         self.with(|_, inner, _| {
             if let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting) {
-                p.link.network_back();
+                p.link.check_route(command);
+            }
+        });
+    }
+
+    /// An answer from the device that was sent the command, over this group's connection.
+    pub fn answered(&self, command: u64) {
+        self.with(|_, inner, _| {
+            if let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) {
+                p.link.answered(command);
             }
         });
     }

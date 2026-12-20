@@ -3561,6 +3561,42 @@ fn a_short_drop_keeps_the_picked_device_and_delivers_a_press_made_meanwhile() {
     }
 }
 
+#[test]
+fn the_answer_to_a_remote_command_saves_a_probe() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    let desk_id = desk.remote.id();
+    phone.remote.clone().watch(true);
+    phone.until("desk", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+    phone.remote.clone().pick(Some(desk_id.clone()));
+    assert!(phone.until("playing", |r| r.active()).playing);
+    relay.sim.settle();
+    let (_, net) = phone.group.as_ref().unwrap();
+    let (_, player) = desk.group.as_ref().unwrap();
+    let pings = || net.pings.load(Ordering::Relaxed);
+    let before = pings();
+    for _ in 0..5 {
+        for op in [Op::Pause, Op::Play] {
+            phone.remote.clone().send(desk_id.clone(), op.clone());
+            assert_eq!(desk.told(), op);
+            relay.sim.pass(Duration::from_millis(300));
+        }
+    }
+    assert_eq!(pings(), before, "the player's replies already checked the connection");
+    let opened = net.opened.load(Ordering::Relaxed);
+    player.lag(|_, _| Duration::from_millis(400));
+    phone.remote.clone().send(desk_id, Op::Pause);
+    assert_eq!(desk.told(), Op::Pause);
+    relay.sim.pass(Duration::from_secs(2));
+    assert_eq!(pings(), before + 1, "a slow player still triggers one probe");
+    assert_eq!(net.opened.load(Ordering::Relaxed), opened);
+    assert!(desk.ops.try_recv().is_err(), "a late answer did not repeat the command");
+    relay.close();
+}
+
 /// A connection that died without a word (a phone leaving Wi-Fi, a laptop waking up) still looks open.
 /// A press finds that out at once instead of at the next keep-alive, and arrives over the new
 /// connection, once; what it was foreseen to do shows the whole time.
@@ -3584,9 +3620,11 @@ fn a_press_on_a_silently_dead_connection_arrives_once_it_is_found_out() {
     let pressed = relay.sim.now_us();
     phone.remote.clone().send(desk_id.clone(), Op::Pause);
     relay.sim.settle();
-    assert_eq!(net.pings.load(Ordering::Relaxed), pings + 1, "the press checks the connection");
+    assert_eq!(net.pings.load(Ordering::Relaxed), pings, "the command goes first");
+    relay.sim.pass(Duration::from_millis(100));
+    assert_eq!(net.pings.load(Ordering::Relaxed), pings + 1, "no answer, check the connection");
     assert!(desk.ops.try_recv().is_err(), "nothing arrives over the dead connection");
-    relay.sim.pass(Duration::from_millis(750));
+    relay.sim.pass(Duration::from_millis(650));
     assert_ne!(sync.state(), SyncState::Connected, "found out");
     assert!(!phone.remote.active().expect("the desk stays the one controlled").playing, "and shown paused, as pressed");
     net.blackhole(false);

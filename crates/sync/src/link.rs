@@ -65,6 +65,8 @@ pub(crate) const PING_AFTER_US: i64 = 50 * 1_000_000;
 const PONG_WAIT_US: i64 = 12_000_000;
 /// An edit can tolerate some packet loss. Give a slow route more time.
 const PROBE_MIN_US: i64 = 750_000;
+/// A command already asks for an answer. Give it part of the probe budget before sending a ping.
+const ANSWER_WAIT_US: i64 = 100_000;
 const PROBE_MAX_US: i64 = 6_000_000;
 /// Includes the WebSocket handshake and the relay's first frame.
 const OPEN_TIMEOUT_US: i64 = 15_000_000;
@@ -92,6 +94,11 @@ struct Probe {
     urgent: bool,
 }
 
+struct Awaiting {
+    command: u64,
+    since_us: i64,
+}
+
 struct Room {
     can_retire: bool,
     budget: Option<budget::Budget>,
@@ -110,6 +117,8 @@ struct Room {
     active_us: i64,
     heard_us: i64,
     probe: Option<Probe>,
+    /// A fast answer to this command can save a probe. Never postpones an outstanding ping.
+    awaiting: Option<Awaiting>,
     probe_wait_us: i64,
 }
 
@@ -129,7 +138,9 @@ impl Room {
     }
 
     fn probe_now(&mut self, now: i64, todo: &mut Vec<Do>) {
-        let deadline = now + self.probe_wait_us;
+        // A late timer (for example after sleep) still gives the ping time to come back.
+        let waited = self.awaiting.take().map_or(0, |a| (now - a.since_us).clamp(0, ANSWER_WAIT_US));
+        let deadline = now + self.probe_wait_us - waited;
         if let Some(probe) = &mut self.probe {
             probe.due_us = probe.due_us.min(deadline);
             probe.urgent = true;
@@ -254,12 +265,23 @@ impl Link {
     /// waiting out a transport backoff connects at once. Server refusals, including the daily limit,
     /// keep their original deadlines.
     pub(crate) fn network_back(&self) {
+        self.check_route(None);
+    }
+
+    /// A command can check an open socket itself. A second press shares the first deadline.
+    pub(crate) fn check_route(&self, command: Option<u64>) {
         self.run(|s, now, todo| {
             let mut retry = Vec::new();
             for (name, room) in &mut s.rooms {
                 match room.state {
                     // After a Wi-Fi handover the old socket can still look open.
-                    RoomState::Open => room.probe_now(now, todo),
+                    RoomState::Open => {
+                        if let Some(id) = command.filter(|_| room.probe.is_none()) {
+                            room.awaiting.get_or_insert(Awaiting { command: id, since_us: now }).command = id;
+                        } else {
+                            room.probe_now(now, todo);
+                        }
+                    }
                     RoomState::Waiting { refused: None, .. } => retry.push(name.clone()),
                     _ => {}
                 }
@@ -297,20 +319,34 @@ impl Link {
         });
     }
 
+    /// Only a response to the pending command proves that its outgoing path worked.
+    pub(crate) fn answered(&self, command: u64) {
+        for r in self.state.lock().expect("not poisoned").rooms.values_mut() {
+            r.awaiting.take_if(|a| a.command == command);
+        }
+    }
+
     /// When a check the user waits for ([`Link::network_back`], [`Relay::probe`]) runs out. It is
     /// timed wherever the device stands, also where keep-alives ride on the audio's wakes or rest.
     pub fn urgent_at(&self) -> Option<i64> {
         let s = self.state.lock().expect("not poisoned");
-        s.rooms.values().filter(|r| r.state == RoomState::Open).filter_map(|r| r.probe.as_ref().filter(|p| p.urgent).map(|p| p.due_us)).min()
+        s.rooms.values().filter(|r| r.state == RoomState::Open).filter_map(|r| {
+            r.awaiting.as_ref().map(|a| a.since_us + ANSWER_WAIT_US)
+                .or_else(|| r.probe.as_ref().filter(|p| p.urgent).map(|p| p.due_us))
+        }).min()
     }
 
     /// Ends the connections whose urgent check ran out unanswered: they connect again at once.
     pub fn check_urgent(&self) {
         let mut expired = Vec::new();
         self.run(|s, now, todo| {
-            for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us)) {
-                expired.push(r.socket);
-                todo.push(Do::Close(r.socket));
+            for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open) {
+                if r.awaiting.as_ref().is_some_and(|a| now >= a.since_us + ANSWER_WAIT_US) {
+                    r.probe_now(now, todo);
+                } else if r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us) {
+                    expired.push(r.socket);
+                    todo.push(Do::Close(r.socket));
+                }
             }
         });
         for id in expired {
@@ -330,7 +366,9 @@ impl Link {
         let mut expired = Vec::new();
         self.run(|s, now, todo| {
             for r in s.rooms.values_mut().filter(|r| r.state == RoomState::Open && now >= r.ping_at()) {
-                if r.probe.is_some() {
+                if r.awaiting.is_some() {
+                    r.probe_now(now, todo);
+                } else if r.probe.is_some() {
                     expired.push(r.socket);
                     todo.push(Do::Close(r.socket));
                 } else {
@@ -523,6 +561,7 @@ impl State {
         let r = self.rooms.get_mut(name).expect("joined");
         r.socket = id;
         r.probe = None;
+        r.awaiting = None;
         match room_url(server, name, r.kind) {
             Some(url) => {
                 r.state = RoomState::Opening;
@@ -582,7 +621,7 @@ impl Relay for Link {
         self.run(|s, now, todo| {
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
             {
                 todo.push(Do::Close(old.socket));
             }

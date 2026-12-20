@@ -4688,7 +4688,7 @@ impl Remote {
             self.end_foresight();
         }
         let (link, far) = link;
-        self.acted(far);
+        self.acted(far, link.is_some().then_some(id));
         if let Some(link) = link {
             self.out(Out::send(link, Outgoing { to: Some(device), body: Some(Body::Command { id, op: Box::new(sent) }), ..Default::default() }));
         }
@@ -4780,7 +4780,7 @@ impl Remote {
             i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
             (link, far)
         };
-        self.acted(far);
+        self.acted(far, link.is_some().then_some(id));
         if let Some(link) = link {
             self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(op) }), ..Default::default() }));
         }
@@ -5152,9 +5152,9 @@ impl Remote {
 
     /// The user pressed something for a device reached through the group's room (`far`) and waits: a
     /// connection that died unseen is found out now, not at its next keep-alive.
-    fn acted(&self, far: bool) {
+    fn acted(&self, far: bool, command: Option<u64>) {
         if let Some(group) = self.group.as_ref().filter(|_| far) {
-            group.acted();
+            group.acted(command);
         }
     }
 
@@ -5213,6 +5213,7 @@ impl Remote {
         }
         let mut commands = Vec::new();
         let mut answer = false;
+        let mut answered = None;
         let mut switched = None;
         let mut again = Vec::new();
         let mut returned = Vec::new();
@@ -5274,10 +5275,18 @@ impl Remote {
                     if to != self.id {
                         return;
                     }
+                    if let Body::Ack { id, .. } | Body::Page { id, .. } = &body {
+                        if i.routes.get(&from) == Some(&device) && i.unanswered.iter().any(|u| u.id == *id && u.to == from) {
+                            answered = Some(*id);
+                        }
+                    }
                     i.routes.insert(from.clone(), device.clone());
                     commands.extend(heard(&mut i, &from, body, received).map(|c| (from, c)));
                 }
             }
+        }
+        if let (Some(group), Some(id)) = (&self.group, answered) {
+            group.answered(id);
         }
         self.catalogs_returned(&returned);
         self.library_ready.notify();

@@ -1404,8 +1404,8 @@ fn acting_on_another_device_checks_a_silent_connection_wherever_the_phone_stands
     phone.syncing.foreground(false);
     let opened = phone.net.opened.load(Ordering::Relaxed);
     phone.net.blackhole(true);
-    phone.syncing.acted();
-    phone.syncing.acted();
+    phone.syncing.acted(None);
+    phone.syncing.acted(None);
     assert_eq!(phone.net.pings.load(Ordering::Relaxed), 1);
     phone.tasks.pass(Duration::from_millis(750));
     settle(&[&desk, &phone]);
@@ -1419,7 +1419,7 @@ fn acting_on_another_device_checks_a_silent_connection_wherever_the_phone_stands
     phone.net.drop_all();
     settle(&[&desk, &phone]);
     assert!(matches!(phone.syncing.state(), SyncState::Offline { .. }));
-    phone.syncing.acted();
+    phone.syncing.acted(None);
     settle(&[&desk, &phone]);
     assert_eq!(phone.syncing.state(), SyncState::Connected);
 }

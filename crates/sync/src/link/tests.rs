@@ -393,6 +393,46 @@ fn outgoing_traffic_cannot_hide_a_dead_route_and_a_late_pong_cannot_revive_it() 
 }
 
 #[test]
+fn only_the_matching_answer_can_replace_a_command_probe() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![2]));
+    sockets.take();
+    link.check_route(Some(1));
+    link.at(20_000);
+    link.answered(1);
+    assert_eq!(link.urgent_at(), None);
+    assert!(sockets.take().is_empty(), "a round trip needs no other probe");
+
+    link.check_route(Some(2));
+    link.at(60_000);
+    link.check_route(Some(3));
+    link.answered(2);
+    link.frame(0, &Down::Joined(3).encode());
+    link.at(120_000);
+    link.check_urgent();
+    assert_eq!(sockets.take(), [Asked::Ping(0)], "neither an older answer nor incoming traffic checks the last press");
+    assert_eq!(link.urgent_at(), Some(20_000 + PROBE_MIN_US), "the first deadline holds");
+    link.answered(3);
+    assert!(link.urgent_at().is_some(), "a late answer leaves the outstanding ping alone");
+    link.pong(0);
+    assert_eq!(link.urgent_at(), None);
+
+    link.check_route(Some(4));
+    link.network_back();
+    link.answered(4);
+    assert_eq!(sockets.take(), [Asked::Ping(0)], "a change of network always checks the socket now");
+    link.pong(0);
+    link.check_route(Some(5));
+    link.at(10 * S);
+    link.check_urgent();
+    assert_eq!(sockets.take(), [Asked::Ping(0)], "after a suspended timer, send a ping before closing anything");
+    link.pong(0);
+    assert_eq!(link.urgent_at(), None);
+}
+
+#[test]
 fn bursts_of_edits_share_one_probe_and_cannot_extend_its_deadline() {
     let (link, sockets) = link();
     let room = room();
