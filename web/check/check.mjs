@@ -319,7 +319,8 @@ if (!only || only.includes("lists")) {
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
-  await hash("#/library", "all");
+  // The Library shortcut restores the last section, which earlier phases may have changed.
+  await hash("#/all", "all");
   const libraryOrders = await pickOrder("Played", "all");
   expect(libraryOrders.join() === "Favorites,Played,Most played,Name,Random", "All offers Favorites, Played, Most played, Name and Random");
   await pickOrder("Name", "all");
@@ -336,7 +337,8 @@ if (!only || only.includes("lists")) {
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
   await hash("#/playlists", "playlists");
-  // Library itself reopens the section visited last (Playlists): All by its own address.
+  await hash("#/home", "home");
+  await hash("#/library", "playlists");
   await hash("#/all", "all");
   expect(await showsByName(true), "All remembers Name in reverse after leaving the page");
   // A shelf's title opens its section in that section's own order.
@@ -1226,6 +1228,20 @@ if (!only || only.includes("albumfind")) {
     const end = document.querySelector('.library-chips [aria-selected="true"]')?.getBoundingClientRect().right;
     return end && end <= innerWidth;
   });
+  // A normal mouse can travel in both directions without changing the selected section.
+  const tabsBox = await page.$eval(".library-chips", (strip) => {
+    const rect = strip.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(tabsBox.x, tabsBox.y);
+  await page.mouse.wheel({ deltaY: -1200 });
+  await page.waitForFunction(() => document.querySelector(".library-chips")?.scrollLeft === 0);
+  await page.mouse.wheel({ deltaY: 1200 });
+  await page.waitForFunction(() => {
+    const strip = document.querySelector(".library-chips");
+    return strip && strip.scrollLeft > 0 && strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  });
+  expect(await page.$('.library-chips [data-section="Folders"][aria-selected="true"]'), "wheeling across the tabs keeps Folders selected");
   await page.setViewport(originalViewport);
   await page.waitForSelector(".page-head .find input");
   const centers = await page.$$eval(".page-head h1, .page-head .places, .page-head .find", (items) =>

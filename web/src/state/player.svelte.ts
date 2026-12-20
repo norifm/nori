@@ -6,7 +6,7 @@ import * as rpc from "../rpc";
 import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
-import { bound, library, seals } from "./library.svelte";
+import { bound, library } from "./library.svelte";
 import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
@@ -217,7 +217,7 @@ class Player {
    * opened, it is no one's, and the next read draws. */
   async refresh() {
     if (!rpc.player) return;
-    const got = await this.reads.read(library.rev + seals.rev, (request, held) => bound(() => ask<string>("now", request, held)));
+    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held)));
     if (!got) return;
     const { now: n, key } = got;
     const t = performance.now();

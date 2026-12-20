@@ -552,6 +552,16 @@ button.group-row:active:enabled {
   padding-inline: calc(var(--gutter) - 8px);
 }
 
+[role="tablist"][data-fade-start] {
+  --fade-start: 10px;
+}
+[role="tablist"][data-fade-end] {
+  --fade-end: 10px;
+}
+[role="tablist"]:is([data-fade-start], [data-fade-end]) {
+  mask-image: linear-gradient(to right, transparent, black var(--fade-start, 0px), black calc(100% - var(--fade-end, 0px)), transparent);
+}
+
 .chips::-webkit-scrollbar {
   display: none;
 }

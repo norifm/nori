@@ -11522,6 +11522,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn library_keeps_its_selected_tab_in_view_across_resizes_and_allows_wheeling_away() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        let rig = super::search_tests::rig(720.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        ui.set_library_tabs(LibraryTabs {
+            all: true, albums: true, artists: true, songs: true, playlists: true,
+            genres: true, decades: true, folders: true, ..Default::default()
+        });
+        let tab = |label| ElementHandle::find_by_accessible_label(ui, label).find(|e| e.accessible_role() == Some(AccessibleRole::Tab)).unwrap();
+        ui.set_view(View::Folders);
+        rig.settle();
+        for width in [442.0, 720.0, 500.0] {
+            ui.window().set_size(slint::LogicalSize::new(width, 620.0));
+            rig.settle();
+            let folders = tab("Folders");
+            let left = folders.absolute_position().x;
+            assert!(left > 0.0 && left + folders.size().width <= width, "Folders at {left} on a {width}px page");
+            if width == 720.0 {
+                assert!(tab("All").absolute_position().x > 0.0, "widening reveals the start of the row");
+            }
+        }
+        let position = tab("Folders").absolute_position();
+        let position = slint::LogicalPosition::new(position.x + 12.0, position.y + 12.0);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 800.0 });
+        rig.settle();
+        assert!(tab("All").absolute_position().x > 0.0);
+        assert!(tab("Folders").accessible_checked().unwrap());
+        ui.set_view(View::Decades);
+        rig.settle();
+        let decades = tab("Decades");
+        assert!(decades.absolute_position().x + decades.size().width <= 500.0);
+    }
+
+    #[test]
     fn library_find_opens_from_the_button_and_escape_clears_the_filter() {
         use slint::platform::Key;
         let rig = super::search_tests::rig(502.0, 900.0, true);
