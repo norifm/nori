@@ -440,7 +440,7 @@
     <string name="settings_hint_covers">Clear the covers. They are fetched again when needed</string>
     <string name="settings_hint_lyrics_cache">Clear the lyrics cache. Lyrics found online are looked up again</string>
     <string name="settings_hint_licences">Open source libraries, fonts and data, and their terms</string>
-    <!-- Remote control and jams (Settings > Library > Other devices). -->
+    <!-- Remote control and jams (Settings > Other devices). -->
     <string name="settings_section_devices">Other devices</string>
     <string name="settings_remote_control">Remote control and jams</string>
     <string name="settings_cast_devices">Cast to speakers and TVs</string>
