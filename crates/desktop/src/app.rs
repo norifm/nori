@@ -15178,7 +15178,8 @@ pub(crate) mod tests {
         let tabs = ElementHandle::find_by_element_type_name(&ui, "PanelTabs").find(|e| e.absolute_position().x > 500.0).unwrap();
         let icon = tabs.query_descendants().match_inherits("Icon").find_first().unwrap();
         let first = ElementHandle::find_by_element_type_name(&ui, "QueueModePill").next().unwrap();
-        assert!((first.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
+        let mode_icon = first.query_descendants().match_inherits("Icon").find_first().unwrap();
+        assert!((mode_icon.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
         assert!(first.size().width <= 128.0);
         let back = ElementHandle::find_by_accessible_label(&ui, "Back").next().unwrap();
         assert_eq!(back.absolute_position().x, 16.0);
