@@ -2775,6 +2775,9 @@
     "Cast to speakers and TVs": "投放到喇叭和電視",
     "DLNA and Chromecast devices on your network": "你網路中的 DLNA 和 Chromecast 裝置",
     "Cast the original file": "投放原始檔案",
-    "No equalizer or AutoMix. The device must reach your server": "不使用等化器和 AutoMix。裝置必須能連到你的伺服器"
+    "No equalizer or AutoMix. The device must reach your server": "不使用等化器和 AutoMix。裝置必須能連到你的伺服器",
+    "Offline mode": "離線模式",
+    "Offline mode: downloads only": "離線模式：僅限已下載",
+    "Turn off": "關閉"
   }
 }

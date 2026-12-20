@@ -1658,7 +1658,8 @@ fn queue_sections(songs: &[Song], rows: &QueueRows, repeat: u8, shuffle: bool, s
 
 /// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPod's, the
 /// device's it mirrors (`device` its name), or for a jam guest the jam's (`jam`). `remote`: the
-/// controls reach another device, or remote control is on here. `system`: the lock screen shows it
+/// controls reach another device, or remote control is on here. `offline`: the devices sheet offers offline
+/// mode's switch (`Client::offline_mode_offered`). `system`: the lock screen shows it
 /// (`Playback::shown_to_system`).
 fn now_json(s: &nori_host::session::Session) -> Value {
     let n = s.now();
@@ -1675,6 +1676,7 @@ fn now_json(s: &nori_host::session::Session) -> Value {
         "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
         "eq": here && s.core.session.settings.in_effect(|p| p.eq_enabled), "remote": !n.jam && (!here || s.remote().is_some()),
         "buffering": n.buffering, "volume": n.volume.map(|v| (v * 100.0).round() as i64), "jam": n.jam,
+        "offline": !n.jam && s.client.offline_mode_offered(),
         "system": s.playback().shown_to_system(),
     });
     if let Some(device) = &n.device {

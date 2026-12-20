@@ -1045,6 +1045,8 @@
     <string name="jam_invite_ended">Ten Jam się zakończył</string>
     <string name="jam_starting">Rozpoczynanie Jamu…</string>
     <string name="search_is_the_way_in">Nic tu nie jest zapisane: wyszukaj utwory, albumy i wykonawców, by grać.</string>
+    <string name="home_offline">Tryb offline: tylko pobrane</string>
+    <string name="home_offline_off">Wyłącz</string>
     <string name="home_closed_to_guests">Serwer gospodarza jeszcze nie udostępnia gościom biblioteki. Wyszukiwanie działa.</string>
     <string name="jam_leave">Opuść</string>
     <string name="jam_ended_by">%1$s zakończył(a) Jam</string>

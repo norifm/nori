@@ -1544,6 +1544,9 @@ class Say(private val r: Resources) {
 
     fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
+    val homeOffline: String get() = r.getString(R.string.home_offline)
+    val homeOfflineOff: String get() = r.getString(R.string.home_offline_off)
+    val offlineMode: String get() = r.getString(R.string.settings_offline_mode)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)
     /** What repairing the app's damaged data did, said once. */
     fun repaired(repair: dev.nori.music.ffi.db.Repair): String {

@@ -982,6 +982,8 @@
     <string name="jam_invite_ended">此 Jam 已结束</string>
     <string name="jam_starting">正在开始 Jam…</string>
     <string name="search_is_the_way_in">这里不保存内容：搜索歌曲、专辑和艺人来播放。</string>
+    <string name="home_offline">离线模式：仅限已下载</string>
+    <string name="home_offline_off">关闭</string>
     <string name="home_closed_to_guests">主持人的服务器尚未向访客共享音乐库。搜索仍可使用。</string>
     <string name="jam_leave">离开</string>
     <string name="jam_ended_by">%1$s 结束了 Jam</string>

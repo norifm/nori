@@ -53,6 +53,7 @@
     <string name="settings_auto_fill_basis_era">同一年代</string>
     <string name="settings_auto_fill_remote">包括远程歌曲</string>
     <string name="settings_similar_listenbrainz">来自 ListenBrainz 的相似音乐</string>
+    <string name="settings_offline_mode">离线模式</string>
     <string name="settings_bridge_offline">离线时播放已下载</string>
     <string name="settings_play_on_bluetooth">连接蓝牙时播放</string>
     <string name="settings_section_equalizer">均衡器</string>

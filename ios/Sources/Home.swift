@@ -10,9 +10,44 @@ final class HomePage: PageController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(modeChanged), name: SettingsPage.offlineChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(showMode), name: .noriOpened, object: nil)
+        showMode()
         NotificationCenter.default.addObserver(self, selector: #selector(lookForOffer), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(stands), name: .noriNow, object: nil)
     }
+
+    @objc private func modeChanged() {
+        showMode()
+        clearAnswer()
+        reload()
+        lookForOffer()
+    }
+
+    /// Offline mode on, under the title: what Home holds, and Turn off where it is seen (Android's strip).
+    @objc private func showMode() {
+        card = nil
+        guard Core.shared.isOpen, SettingsPage.offline else { underName = nil; return }
+        let words = UILabel()
+        words.text = Say.homeOffline
+        words.font = .systemFont(ofSize: 15)
+        words.textColor = Theme.secondary
+        words.lineBreakMode = .byTruncatingTail
+        let off = UIButton(type: .system)
+        off.setTitle(Say.turnOff, for: .normal)
+        off.setTitleColor(Theme.label, for: .normal)
+        off.titleLabel?.font = .boldSystemFont(ofSize: 15)
+        off.setContentHuggingPriority(.required, for: .horizontal)
+        off.addTarget(self, action: #selector(turnOff), for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [words, off])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        underName = row
+    }
+
+    @objc private func turnOff() { SettingsPage.offline = false }
 
     /// Each time the page comes into sight; a jam guest's Home is the host's, and the core offers nothing.
     override func viewDidAppear(_ animated: Bool) {
@@ -33,6 +68,7 @@ final class HomePage: PageController {
 
     /// The card for `offer`: shown, replaced when another queue is offered, gone when none is.
     private func offered(_ offer: [String: Any]?) {
+        guard !SettingsPage.offline else { return }
         guard let offer else {
             if card != nil { card = nil; underName = nil }
             return

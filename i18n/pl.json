@@ -2913,6 +2913,9 @@
     "Cast to speakers and TVs": "Przesyłaj na głośniki i telewizory",
     "DLNA and Chromecast devices on your network": "Urządzenia DLNA i Chromecast w Twojej sieci",
     "Cast the original file": "Przesyłaj oryginalny plik",
-    "No equalizer or AutoMix. The device must reach your server": "Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera"
+    "No equalizer or AutoMix. The device must reach your server": "Bez korektora i AutoMix. Urządzenie musi mieć dostęp do Twojego serwera",
+    "Offline mode": "Tryb offline",
+    "Offline mode: downloads only": "Tryb offline: tylko pobrane",
+    "Turn off": "Wyłącz"
   }
 }

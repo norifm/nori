@@ -360,6 +360,8 @@
 "Off" = "Desactivado";
 "Offers a matching AutoEQ curve when one is known" = "Ofrece una curva de AutoEQ que encaje cuando se conoce";
 "Offline index: %@" = "Índice sin conexión: %@";
+"Offline mode" = "Modo sin conexión";
+"Offline mode: downloads only" = "Sin conexión: solo descargas";
 "On" = "Activado";
 "One per line, as Name: value." = "Una por línea, como Nombre: valor.";
 "Online extras" = "Extras en línea";
@@ -599,6 +601,7 @@
 "Try Again" = "Reintentar";
 "Tuesdays" = "los martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
+"Turn off" = "Desactivar";
 "US Dollar" = "Dólar estadounidense";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar favorito";

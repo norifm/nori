@@ -360,6 +360,8 @@
 "Off" = "关闭";
 "Offers a matching AutoEQ curve when one is known" = "已知匹配的 AutoEQ 曲线时提示使用";
 "Offline index: %@" = "离线索引：%@";
+"Offline mode" = "离线模式";
+"Offline mode: downloads only" = "离线模式：仅限已下载";
 "On" = "开启";
 "One per line, as Name: value." = "每行一个，格式为“名称: 值”。";
 "Online extras" = "在线附加功能";
@@ -599,6 +601,7 @@
 "Try Again" = "重试";
 "Tuesdays" = "周二";
 "Tune the sound for these headphones?" = "为这款耳机调校音效？";
+"Turn off" = "关闭";
 "US Dollar" = "美元";
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";

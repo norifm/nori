@@ -465,12 +465,12 @@ final class PlayerCard: UIViewController {
         })
     }
 
-    /// The output button: nori's devices with this iPod's outputs among them, or just the outputs with
-    /// remote control off; the jam's queue where a jam is.
+    /// The output button: nori's devices with this iPod's outputs among them, where remote control is on
+    /// or offline mode is offered, else just the outputs; the jam's queue where a jam is.
     @objc private func devicesTapped() {
         if Core.shared.now.jam {
             queueTapped()
-        } else if Core.shared.now.remote {
+        } else if Core.shared.now.remote || Core.shared.now.offline {
             stopTicking()
             present(DevicesSheet(), animated: false)
         } else {

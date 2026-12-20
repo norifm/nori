@@ -450,7 +450,7 @@ impl Core {
     }
 
     /// Kept playlists and device mixed playlists that have finished downloads, newest download first.
-    fn downloaded_playlists(&self, finished: &[crate::Song]) -> crate::Result<Vec<crate::Playlist>> {
+    pub(crate) fn downloaded_playlists(&self, finished: &[crate::Song]) -> crate::Result<Vec<crate::Playlist>> {
         if finished.is_empty() {
             return Ok(Vec::new());
         }

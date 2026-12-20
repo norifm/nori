@@ -243,6 +243,12 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
                     hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
                 }
+                // This phone's Home from its downloads alone: offered once something is downloaded, and while it is on.
+                val prefs by sound.prefs.collectAsStateWithLifecycle()
+                val downloads by sound.hasDownloads.collectAsStateWithLifecycle()
+                if (downloads || prefs.offlineMode) GroupCard {
+                    Toggle(say.offlineMode, "", prefs.offlineMode, divider = false) { on -> sound.update { it.copy(offlineMode = on) } }
+                }
                 // Plugins' rows for this phone's devices, after nori's own.
                 PluginDeviceSections(viewModel(), sound)
             }
@@ -404,8 +410,9 @@ fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
     val controlled by viewModel<dev.nori.music.app.vm.PluginsViewModel>().controlled.collectAsStateWithLifecycle()
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
+    val downloads by settings.hasDownloads.collectAsStateWithLifecycle()
     val remote = prefs.remoteControl && LocalRules.current.remote
-    if (remote || pluginDevices.isNotEmpty() || controlled.isNotEmpty() || cast != null || finds) DevicesSheet(open, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
+    if (remote || pluginDevices.isNotEmpty() || controlled.isNotEmpty() || cast != null || finds || downloads || prefs.offlineMode) DevicesSheet(open, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
 }
 
 /** The jam this phone hosts, as the devices list it: a tap opens its queue, End ends it. */

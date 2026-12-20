@@ -899,6 +899,10 @@ pub struct StoredPrefs {
     pub similar_listenbrainz: bool,
     #[setting("bridgeOffline", FLAG, default = false, show = K::Switch)]
     pub bridge_offline: bool,
+    /// Home shows only what this device downloaded and asks the server nothing (nori-core home.rs). A
+    /// device's own choice, for a phone on little data or none.
+    #[setting("offlineMode", FLAG, default = false, show = K::Switch)]
+    pub offline_mode: bool,
     /// A Bluetooth audio device connecting plays the queue left here (Android's receiver, the desktop's
     /// Bluetooth watch; off, neither listens).
     #[setting("playOnBluetooth", FLAG, default = false, show = K::Switch)]
