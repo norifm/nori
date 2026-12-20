@@ -51,6 +51,7 @@ object Failures {
         is NetException.Api -> api(e.code, e.reason)
         is NetException.PlaylistReadOnly -> str(R.string.error_playlist_read_only)
         is NetException.PlaylistChanged -> str(R.string.error_playlist_changed)
+        is NetException.LibraryUnconfirmed -> str(R.string.error_library_unconfirmed)
         is NetException.Parse, is CoreException.Parse -> str(R.string.error_not_subsonic)
         is NetException.Db, is CoreException.Db, is SoundException.Db -> str(R.string.error_storage)
         is CoreException.Repairing -> str(R.string.error_repairing)

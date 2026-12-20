@@ -2119,6 +2119,7 @@
     "The cover of what’s playing, with play and pause.": "La portada de lo que suena, con reproducir y pausa.",
     "The definition contains an unrecognized key.": "La definición contiene una clave desconocida.",
     "The device is opened at start; --device overrides it for one run.": "El dispositivo se abre al arrancar; --device lo cambia para una ejecución.",
+    "The device with the files didn’t confirm the change.": "El dispositivo con los archivos no confirmó el cambio.",
     "The download came to %1$s, not %2$s": "La descarga ocupa %1$s, no %2$s",
     "The download stopped: %1$s": "La descarga se detuvo: %1$s",
     "The download timed out.": "La descarga tardó demasiado.",

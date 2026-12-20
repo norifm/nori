@@ -81,6 +81,7 @@
     <string name="error_smart_playlist">无法读取此智能歌单的规则。</string>
     <string name="error_playlist_read_only">此歌单对你的账户只读。</string>
     <string name="error_playlist_changed">歌单已更改。请重新打开歌单后再试。</string>
+    <string name="error_library_unconfirmed">存有文件的设备未确认此更改。</string>
     <string name="error_no_filters">该预设中没有滤波器</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">最近播放</string>

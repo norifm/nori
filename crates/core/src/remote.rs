@@ -710,6 +710,8 @@ pub enum Sight {
 }
 
 struct Peer {
+    /// The profile's LAN tag when this door was discovered.
+    tag: String,
     library_marks: bool,
     service: String,
     /// Where its door was seen (mDNS tells each of the device's addresses), the one answering first.
@@ -2476,8 +2478,8 @@ impl Remote {
     pub fn lan_found(self: Arc<Self>, service: String, hosts: Vec<String>, port: u16, txt: Vec<Param>) {
         let get = |k: &str| txt.iter().find(|p| p.key == k).map(|p| p.value.clone()).unwrap_or_default();
         let id = get("id");
-        let known = self.door_tag().is_some_and(|tag| get("tag") == tag);
-        if !known || id.is_empty() || id == self.id {
+        let tag = get("tag");
+        if id.is_empty() || id == self.id || self.door_tag().as_ref() != Some(&tag) {
             return;
         }
         let kind = serde_json::from_value(serde_json::Value::String(get("kind"))).unwrap_or_default();
@@ -2488,8 +2490,12 @@ impl Remote {
         }
         {
             let mut i = self.inner.lock();
+            // The profile can change while the network addresses are being resolved.
+            if self.door_tag().as_ref() != Some(&tag) {
+                return;
+            }
             // Seen again, maybe at other addresses: its poller goes on, and tries those too.
-            if let Some(p) = i.peers.iter_mut().find(|p| p.service == service && p.member.id == id) {
+            if let Some(p) = i.peers.iter_mut().find(|p| p.tag == tag && p.service == service && p.member.id == id) {
                 p.library_marks = get("marks") == "1";
                 p.lost = false;
                 for base in bases {
@@ -2501,7 +2507,7 @@ impl Remote {
             }
             i.retain_peers(|p| p.service != service && p.member.id != id);
             let member = Member { id, name: get("name"), kind, state: None };
-            i.peers.push(Peer { library_marks: get("marks") == "1", service, bases, failed: 0, member, received: self.now(), clock: ClockSync::default(), since: None, poller: None, lost: false });
+            i.peers.push(Peer { tag, library_marks: get("marks") == "1", service, bases, failed: 0, member, received: self.now(), clock: ClockSync::default(), since: None, poller: None, lost: false });
         }
         self.keep_polling();
     }
@@ -5061,8 +5067,17 @@ impl Remote {
     fn group_keyed(self: &Arc<Self>) {
         #[cfg(not(target_arch = "wasm32"))]
         self.reopen_access();
-        let announce = {
+        let (announce, lost) = {
             let mut i = self.inner.lock();
+            // The profile can be unpaired while a LAN poll is asleep. Retire the
+            // old doors now, keeping any already discovered under the new tag.
+            let tag = self.door_tag();
+            let before = i.peers.len();
+            i.peers.retain(|p| Some(&p.tag) == tag.as_ref());
+            let lost = i.peers.len() != before;
+            if lost {
+                i.file_routes.clear();
+            }
             let serving = i.serving;
             let announce = self.reopen_door(&mut i, serving);
             #[cfg(not(target_arch = "wasm32"))]
@@ -5070,10 +5085,15 @@ impl Remote {
                 let state = DeviceState { library: i.library.clone(), ..state.clone() };
                 door.publish(i.catalogs.at_door(self.published_state(&i, state)));
             }
-            announce
+            (announce, lost)
         };
         if let Some(d) = &self.discovery {
             d.announce(announce);
+        }
+        if lost {
+            self.library_ready.notify();
+            self.follow_active();
+            self.shown.changed();
         }
     }
 
@@ -5967,7 +5987,7 @@ mod tests {
         let sends = Arc::new(Sends::default());
         *laptop.out.lock() = Some(Outbox(sends.clone()));
         let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
-        laptop.inner.lock().peers.push(Peer { clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        laptop.inner.lock().peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
         laptop.publish();
         // The relay clock changed since the last state. Liking a song outside
         // the queue must not send the whole window just to update that clock.
@@ -6104,7 +6124,7 @@ mod tests {
     fn a_door_is_sent_to_once_it_answered_a_poll() {
         let mut i = Inner::default();
         let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
-        i.peers.push(Peer { clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        i.peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
         assert!(i.link_to("phone").is_none(), "nothing reaches it yet");
         i.routes.insert("phone".into(), "its-group-id".into());
         assert!(matches!(i.link_to("phone"), Some(Link::Group(device)) if device == "its-group-id"), "the room, until its door answered");
@@ -6124,7 +6144,7 @@ mod tests {
         {
             let mut i = remote.inner.lock();
             let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: Some(playing.clone()) };
-            i.peers.push(Peer { clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: Some(1), poller: None, lost: false });
+            i.peers.push(Peer { tag: String::new(), clock: ClockSync::default(), library_marks: false, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: Some(1), poller: None, lost: false });
             let mut phone = Mirrored::new("phone".into(), 0);
             phone.shown = Some(playing);
             i.active.set_mirror(Some(phone));

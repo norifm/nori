@@ -36,6 +36,7 @@ pub const LOGIN_IO: i32 = 18;
 pub const LOGIN_KEPT: i32 = 21;
 pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
 pub const ERROR_PLAYLIST_CHANGED: i32 = 22;
+pub const ERROR_LIBRARY_UNCONFIRMED: i32 = 23;
 
 fn owned(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
@@ -303,6 +304,7 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
         NetError::Api { code: 50, .. } => (LOGIN_FORBIDDEN, None),
         NetError::PlaylistReadOnly => (ERROR_PLAYLIST_READ_ONLY, None),
         NetError::PlaylistChanged => (ERROR_PLAYLIST_CHANGED, None),
+        NetError::LibraryUnconfirmed => (ERROR_LIBRARY_UNCONFIRMED, None),
         NetError::Api { reason, .. } => (LOGIN_OTHER, Some(reason)),
         NetError::Parse { .. } => (LOGIN_NOT_SUBSONIC, None),
         NetError::Db { reason } => (LOGIN_DATABASE, Some(reason)),

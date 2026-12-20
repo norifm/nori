@@ -581,6 +581,7 @@
 "The audio output could not play." = "Wyjście audio nie mogło grać.";
 "The client certificate could not be saved." = "Nie udało się zapisać certyfikatu klienta.";
 "The code works for five minutes." = "Kod działa przez pięć minut.";
+"The device with the files didn’t confirm the change." = "Urządzenie z plikami nie potwierdziło zmiany.";
 "The download timed out." = "Przekroczono czas pobierania.";
 "The equalizer off on this device" = "Korektor wyłączony na tym urządzeniu";
 "The file can’t be read." = "Nie można odczytać pliku.";

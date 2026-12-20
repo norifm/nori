@@ -1026,6 +1026,32 @@ fn paired_lists() -> (Arc<Relay>, Device, Device, nori_testdir::TempDir) {
 }
 
 #[test]
+fn unpairing_retires_a_library_already_found_on_the_lan() {
+    let (relay, mut desk, phone, _dir) = paired_lists();
+    let owner = Arc::new(Announced::default());
+    *relay.doors_refuse.lock() = None;
+    desk.reopen_with(&relay, DeviceKind::Desktop, "Desk", nori_core::settings::ServerKind::Local, Some(owner.clone()));
+    let door = owner.0.lock().clone().unwrap();
+    phone.remote.clone().watch(true);
+    phone.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    phone.until("library on the LAN", |r| r.devices().into_iter().find(|d| d.nearby && d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
+    assert!(!phone.core.waiting_for_files());
+    // No mDNS goodbye or further poll is needed to stop using this route.
+    phone.remote.clone().watch(false);
+    let desk_group = &desk.group.as_ref().unwrap().0;
+    let phone_group = &phone.group.as_ref().unwrap().0;
+    let target = desk_group.devices().into_iter().find(|d| d.name == "Phone").unwrap();
+    assert!(desk_group.remove_device(target.device));
+    phone.until("unpaired", |_| phone_group.unpaired_by());
+    phone.until("the device sharing the library is no longer available", |_| phone.core.waiting_for_files().then_some(()));
+    assert!(phone.remote.devices().is_empty(), "the old computer is no longer a playback target");
+    let press = phone.sim.run("late favorite", phone.client.star(Starrable::Song, "local-1".into(), true, Arc::new(NoMarks)));
+    assert!(matches!(press, Err(nori_core::transport::NetError::LibraryUnconfirmed)));
+    assert!(!phone.core.starred(Starrable::Song, "local-1", false));
+    relay.close();
+}
+
+#[test]
 fn paired_files_keep_profile_and_device_settings_and_follow_the_owner() {
     use nori_core::settings_pages::SettingsPart;
     let (relay, desk, phone, _dir) = paired_lists();

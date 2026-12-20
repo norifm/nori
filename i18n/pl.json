@@ -2223,6 +2223,7 @@
     "The cover of what’s playing, with play and pause.": "Okładka tego, co gra, z odtwarzaniem i pauzą.",
     "The definition contains an unrecognized key.": "Definicja zawiera nieznany klucz.",
     "The device is opened at start; --device overrides it for one run.": "Urządzenie otwiera się przy starcie; --device nadpisuje je na jedno uruchomienie.",
+    "The device with the files didn’t confirm the change.": "Urządzenie z plikami nie potwierdziło zmiany.",
     "The download came to %1$s, not %2$s": "Pobrano %1$s zamiast %2$s",
     "The download stopped: %1$s": "Pobieranie przerwane: %1$s",
     "The download timed out.": "Przekroczono czas pobierania.",

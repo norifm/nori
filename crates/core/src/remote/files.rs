@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{Inner, Out, Remote, lan};
 use crate::client::{Client, NetResult};
 use crate::providers::{local::{Files, FoundFile, MediaSource, MusicPlace, SongFile}, nowhere};
-use crate::transport::{Exchange, block_on};
+use crate::transport::{Exchange, NetError, block_on};
 
 const BLOCK: u64 = 256 * 1024;
 const MAX_PAGE: usize = 4 << 20;
@@ -238,7 +238,7 @@ impl Remote {
                 }
                 Some(HostPage::Written)
             }
-            Err(crate::transport::NetError::PlaylistChanged) => Some(HostPage::PlaylistChanged),
+            Err(NetError::PlaylistChanged) => Some(HostPage::PlaylistChanged),
             Err(e) => {
                 crate::alog::info(&format!("remote: a paired device's change was refused: {e}"));
                 None
@@ -474,7 +474,6 @@ impl Remote {
 
     /// None means another route may be tried. An error stops both the LAN search and relay fallback.
     async fn ask_library(&self, member: Option<String>, ask: Ask, select: Option<CatalogSelection>) -> NetResult<Option<Vec<u8>>> {
-        use crate::transport::NetError;
         let Some(group) = self.group.as_ref() else { return Ok(None) };
         let once = matches!(&ask, Ask::Write(w) if !w.repeatable());
         let doors = self.library_addresses(&member, once);
@@ -514,7 +513,7 @@ impl Remote {
             // After a lost or unreadable answer an edit may have committed. Removing the same index
             // again would remove the next song. Only a failure before sending is safe to repeat.
             if once && !sent.is_err_and(|e| NetError::from(e).nothing_sent()) {
-                return Err(nowhere("confirmation from the device sharing this library"));
+                return Err(NetError::LibraryUnconfirmed);
             }
         }
         Ok(None)
@@ -555,10 +554,9 @@ impl Remote {
     /// one, else through the group room. A change taking it twice would alter (adding songs) goes once.
     pub(crate) async fn paired_write(&self, client: &Client, write: HostWrite) -> NetResult<()> {
         let member = self.file_member(client);
-        let star = matches!(write, HostWrite::Star { .. });
         let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), None).await? {
             Some(bytes) => {
-                let (_, acknowledgment) = LibraryFormat::read(&bytes, MAX_PACKED).ok_or_else(|| nowhere("paired library answer"))?;
+                let (_, acknowledgment) = LibraryFormat::read(&bytes, MAX_PACKED).ok_or(NetError::LibraryUnconfirmed)?;
                 acknowledgment
             }
             None => {
@@ -568,9 +566,10 @@ impl Remote {
         };
         match answer {
             Some(HostPage::Written) => Ok(()),
-            Some(HostPage::PlaylistChanged) => Err(crate::transport::NetError::PlaylistChanged),
-            _ if star => Err(nowhere("a favorite the library's device took")),
-            _ => Err(crate::transport::NetError::PlaylistReadOnly),
+            Some(HostPage::PlaylistChanged) => Err(NetError::PlaylistChanged),
+            // A missing reply can be an interrupted link, even after the edit
+            // reached the owner. It tells us nothing about write permissions.
+            _ => Err(NetError::LibraryUnconfirmed),
         }
     }
 
@@ -709,7 +708,7 @@ mod tests {
                 let catalogs = super::Catalogs { offered: vec![served], ..Default::default() };
                 member.state = Some(catalogs.at_door(member.state.unwrap()));
                 i.peers.push(super::super::Peer {
-                    service: member.id.clone(), member, bases: Vec::new(), failed: 0, since: Some(1),
+                    tag: String::new(), service: member.id.clone(), member, bases: Vec::new(), failed: 0, since: Some(1),
                     received: 0, lost: false, poller: None, library_marks: true, clock: Default::default(),
                 });
             }

@@ -46,6 +46,7 @@ fn net_failure(e: &NetError) -> Value {
         NetError::Api { code, reason } => json!({ "kind": "api", "apiCode": code, "detail": reason }),
         NetError::PlaylistReadOnly => json!({ "kind": "playlistReadOnly" }),
         NetError::PlaylistChanged => json!({ "kind": "playlistChanged" }),
+        NetError::LibraryUnconfirmed => json!({ "kind": "libraryUnconfirmed" }),
         NetError::Parse { reason } => json!({ "kind": "parse", "detail": reason }),
         NetError::Db { reason } => json!({ "kind": "storage", "detail": reason }),
         NetError::LocalScan { reason } => json!({ "kind": "localScan", "detail": reason }),

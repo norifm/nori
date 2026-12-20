@@ -581,6 +581,7 @@
 "The audio output could not play." = "音訊輸出無法播放。";
 "The client certificate could not be saved." = "無法儲存用戶端憑證。";
 "The code works for five minutes." = "配對碼 5 分鐘內有效。";
+"The device with the files didn’t confirm the change." = "存有檔案的裝置未確認這項變更。";
 "The download timed out." = "下載逾時。";
 "The equalizer off on this device" = "此裝置關閉等化器";
 "The file can’t be read." = "無法讀取檔案。";

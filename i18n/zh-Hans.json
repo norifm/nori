@@ -2166,6 +2166,7 @@
     "The cover of what’s playing, with play and pause.": "正在播放内容的封面，带播放和暂停。",
     "The definition contains an unrecognized key.": "定义中有无法识别的键。",
     "The device is opened at start; --device overrides it for one run.": "设备在启动时打开；--device 可在单次运行时覆盖。",
+    "The device with the files didn’t confirm the change.": "存有文件的设备未确认此更改。",
     "The download came to %1$s, not %2$s": "下载大小为 %1$s，而非 %2$s",
     "The download stopped: %1$s": "下载中断：%1$s",
     "The download timed out.": "下载超时。",

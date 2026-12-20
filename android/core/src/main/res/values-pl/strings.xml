@@ -102,6 +102,7 @@
     <string name="error_smart_playlist">Nie da się odczytać reguł tej inteligentnej playlisty.</string>
     <string name="error_playlist_read_only">Ta playlista jest dla twojego konta tylko do odczytu.</string>
     <string name="error_playlist_changed">Playlista się zmieniła. Otwórz ją ponownie i spróbuj jeszcze raz.</string>
+    <string name="error_library_unconfirmed">Urządzenie z plikami nie potwierdziło zmiany.</string>
     <string name="error_no_filters">ten preset nie miał filtrów</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">Ostatnio grane</string>

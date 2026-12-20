@@ -122,7 +122,7 @@ impl Provider for HostedProvider {
             Write::DeletePlaylist { id } => HostWrite::Delete { id },
             _ => return Err(nowhere("place for this change")),
         };
-        let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("paired library"))?;
+        let remote = client.core.remote.lock().upgrade().ok_or(NetError::LibraryUnconfirmed)?;
         let _press = if matches!(write, HostWrite::Star { .. }) {
             let mut n = self.likes.lock().await;
             *n += 1;

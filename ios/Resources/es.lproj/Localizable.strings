@@ -581,6 +581,7 @@
 "The audio output could not play." = "La salida de audio no pudo reproducir.";
 "The client certificate could not be saved." = "No se pudo guardar el certificado de cliente.";
 "The code works for five minutes." = "El código vale durante cinco minutos.";
+"The device with the files didn’t confirm the change." = "El dispositivo con los archivos no confirmó el cambio.";
 "The download timed out." = "La descarga tardó demasiado.";
 "The equalizer off on this device" = "Ecualizador desactivado en este dispositivo";
 "The file can’t be read." = "No se puede leer el archivo.";

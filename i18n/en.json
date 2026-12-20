@@ -2159,6 +2159,7 @@
     "The cover of what’s playing, with play and pause.": "The cover of what’s playing, with play and pause.",
     "The definition contains an unrecognized key.": "The definition contains an unrecognized key.",
     "The device is opened at start; --device overrides it for one run.": "The device is opened at start; --device overrides it for one run.",
+    "The device with the files didn’t confirm the change.": "The device with the files didn’t confirm the change.",
     "The download came to %1$s, not %2$s": "The download came to %1$s, not %2$s",
     "The download stopped: %1$s": "The download stopped: %1$s",
     "The download timed out.": "The download timed out.",

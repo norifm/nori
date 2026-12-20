@@ -399,6 +399,7 @@ enum Say {
         case NORI_LOGIN_FORBIDDEN: return L("This user is not allowed to do that.")
         case NORI_ERROR_PLAYLIST_READ_ONLY: return L("This playlist is read-only for your account.")
         case NORI_ERROR_PLAYLIST_CHANGED: return L("This playlist changed. Reopen it and try again.")
+        case NORI_ERROR_LIBRARY_UNCONFIRMED: return L("The device with the files didn’t confirm the change.")
         case NORI_LOGIN_NOT_SUBSONIC: return L("That address answered, but not like a Subsonic server. Check the URL.")
         case NORI_LOGIN_DATABASE:
             guard let detail, !detail.isEmpty else { return L("Could not access the database.") }

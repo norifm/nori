@@ -105,6 +105,7 @@
     <string name="error_smart_playlist">This smart playlist\'s rules can\'t be read.</string>
     <string name="error_playlist_read_only">This playlist is read-only for your account.</string>
     <string name="error_playlist_changed">This playlist changed. Reopen it and try again.</string>
+    <string name="error_library_unconfirmed">The device with the files didn’t confirm the change.</string>
     <string name="error_no_filters">that preset had no filters in it</string>
 
     <!-- The car's browse tree (Android Auto). -->
