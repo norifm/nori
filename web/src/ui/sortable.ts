@@ -36,7 +36,7 @@ export function sortable(list: HTMLElement, options: Options) {
   const viewport = () => {
     const rect = scroller().getBoundingClientRect();
     if (opts.edgeScroll !== "page") return rect;
-    const top = Math.max(rect.top, document.querySelector("#nav")?.getBoundingClientRect().bottom ?? 0);
+    const top = Math.max(rect.top, document.querySelector("header#nav")?.getBoundingClientRect().bottom ?? 0);
     const bottom = Math.min(rect.bottom, document.querySelector("#bar, .dock")?.getBoundingClientRect().top ?? rect.bottom);
     return { top, bottom, height: bottom - top };
   };
