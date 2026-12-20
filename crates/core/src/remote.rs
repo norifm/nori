@@ -2180,6 +2180,24 @@ impl Remote {
             self.shown.changed();
         }
     }
+
+    fn set_serving(self: &Arc<Self>, on: bool) -> bool {
+        let (announce, browse) = {
+            let mut i = self.inner.lock();
+            if i.serving == on {
+                return false;
+            }
+            let before = i.browsing();
+            i.serving = on;
+            i.unsaid = true;
+            (self.reopen_door(&mut i, on), (before != i.browsing()).then_some(i.browsing()))
+        };
+        if let Some(d) = &self.discovery {
+            d.announce(announce);
+            if let Some(on) = browse { d.browse(on); }
+        }
+        true
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -2217,24 +2235,6 @@ impl Remote {
             self.say_here(None, false);
         }
         self.keep_polling();
-    }
-
-    fn set_serving(self: &Arc<Self>, on: bool) -> bool {
-        let (announce, browse) = {
-            let mut i = self.inner.lock();
-            if i.serving == on {
-                return false;
-            }
-            let before = i.browsing();
-            i.serving = on;
-            i.unsaid = true;
-            (self.reopen_door(&mut i, on), (before != i.browsing()).then_some(i.browsing()))
-        };
-        if let Some(d) = &self.discovery {
-            d.announce(announce);
-            if let Some(on) = browse { d.browse(on); }
-        }
-        true
     }
 
     /// A device picker or jam screen is open: other devices' states, and nearby jams, are followed while
