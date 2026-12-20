@@ -27,9 +27,11 @@ function fixture(t, reduced = false) {
   const moves = [];
   const action = sortable(list, { whole: true, moved: (a, b) => moves.push([a, b]) });
   t.after(() => action.destroy());
-  const down = (row, pointerType = "mouse") => handlers.pointerdown({ target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
-  const move = (clientY) => handlers.pointermove({ clientX: 0, clientY });
-  return { rows, moves, down, move, up: handlers.pointerup, changed: () => changed() };
+  const down = (row, pointerType = "mouse") => handlers.pointerdown({ pointerId: 1, target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
+  const move = (clientY) => handlers.pointermove({ pointerId: 1, clientX: 0, clientY });
+  const up = (pointerId = 1) => handlers.pointerup({ pointerId });
+  const cancel = (pointerId = 1) => handlers.pointercancel({ pointerId });
+  return { rows, moves, down, move, up, cancel, changed: () => changed() };
 }
 
 test("a completed drop cannot reset the next drag", (t) => {
@@ -89,4 +91,18 @@ test("reduced motion moves immediately and a rejected drop releases both rows", 
   down(rows[1]);
   move(-60);
   assert.equal(rows[1].style.transform, "translateY(-60px)");
+});
+
+test("only the pointer holding a song can drop or cancel it", (t) => {
+  const { rows, moves, down, move, up, cancel } = fixture(t);
+  down(rows[0]);
+  move(60);
+  up(2);
+  cancel(2);
+  assert.equal(rows[0].style.transform, "translateY(60px)");
+  cancel();
+  up();
+  t.mock.timers.tick(1500);
+  assert.ok(rows.every((row) => row.style.transform === ""));
+  assert.deepEqual(moves, []);
 });

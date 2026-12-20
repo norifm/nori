@@ -14938,6 +14938,53 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["card 0 al1 true", "plugin 0 0 al1 al1", "song 4 2 6"]);
     }
 
+    #[test]
+    fn a_held_queue_song_scrolls_past_its_original_viewport() {
+        let ui = testing_window();
+        ui.set_picks_loaded(true);
+        ui.set_has_song(true);
+        ui.set_inspector(Panel::Queue);
+        let queue = (0..100).map(|i| SongRow {
+            title: format!("Song {i:02}").into(), index: 99 - i, playing: i == 0, ..Default::default()
+        }).collect::<Vec<_>>();
+        ui.set_queue(ModelRc::new(VecModel::from(queue)));
+        ui.set_queue_playing(0);
+        ui.set_queue_clearable(true);
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let seen = moves.clone();
+        ui.on_move_queued(move |from, to| seen.borrow_mut().push((from, to)));
+        ui.show().unwrap();
+        let frame = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+        };
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        let at = |y| slint::LogicalPosition::new(1100., y);
+        let send = |event| ui.window().dispatch_event(event);
+        frame(1000);
+        frame(200);
+        send(PointerMoved { position: at(251.) });
+        send(PointerPressed { position: at(251.), button: Left });
+        for i in 1..=16 {
+            send(PointerMoved { position: at(251. + (811. - 251.) * i as f32 / 16.) });
+            frame(16);
+        }
+        for i in 0..130 {
+            frame(16);
+            if i % 2 == 0 { shot(&ui, &format!("edge-{i:03}")); }
+        }
+        assert!(moves.borrow().is_empty());
+        send(PointerMoved { position: at(460.) });
+        frame(16);
+        send(PointerReleased { position: at(460.), button: Left });
+        frame(150);
+        assert_eq!(moves.borrow().len(), 1);
+        let (from, to) = moves.borrow()[0];
+        assert_eq!(from, 98);
+        assert!(to < 85, "the song should pass the initial viewport, got {to}");
+    }
+
     /// A queue song dragged two rows down glides into its slot, then is moved once; on the frame the list
     /// takes its new order, the rows are already where they end, with nothing sliding back.
     #[test]

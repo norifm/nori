@@ -191,7 +191,7 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
   {#key shuffled}{#key whole}
@@ -265,6 +265,11 @@
      the quiet ink, as the desktop's. */
   /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
    * Center Repeat under +. Their hit areas reach 3px past the edge so the ring sits 4px in. */
+  /* Showing the shortcut during a drag must leave the list edge in place. */
+  .follow {
+    width: 32px;
+    height: 32px;
+  }
   .follow :global(.icon) {
     width: 16px;
     height: 16px;
@@ -399,6 +404,10 @@
     flex: 1;
     min-height: 0;
     mask-image: linear-gradient(transparent, #000 var(--fade-top), #000 calc(100% - 64px), transparent);
+  }
+  /* Keep the song under the pointer legible while the list moves past it. */
+  .queue:has(:global(.held)) {
+    mask-image: none;
   }
   /* Room after the last song, so any song, the last too, can be the list's first row. */
   .queue::after {
@@ -589,6 +598,10 @@
     .mode :global(.icon) {
       width: 17px;
       height: 17px;
+    }
+    .follow {
+      width: 28px;
+      height: 28px;
     }
     .clear {
       min-height: 28px;

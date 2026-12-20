@@ -8,6 +8,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueEditsTest {
+    @Test fun `dragging near either edge speeds up and scrolling keeps the held row under the finger`() {
+        assertEquals(0f, queueScrollSpeed(50f, 100f, 56f), 0f)
+        assertEquals(-5f, queueScrollSpeed(28f, 480f, 56f), 0f)
+        assertEquals(5f, queueScrollSpeed(452f, 480f, 56f), 0f)
+        assertEquals(10f, queueScrollSpeed(500f, 480f, 56f), 0f)
+        val drag = QueueDrag().apply { from = 2; size = 100; rowHeight = 56f; startTop = 112f; placedTop = 112f }
+        drag.moveBy(300f)
+        drag.scrolled = 1120f
+        drag.moveBy(drag.scrolled)
+        drag.placedTop = -56f
+        assertEquals(412f, drag.placedTop + drag.translation, 0f)
+        assertEquals(27, drag.target())
+        drag.clear()
+        assertEquals(0f, drag.scrolled, 0f)
+    }
+
     @Test fun `a row keeps its key when a song before it goes`() {
         val before = queueKeys(listOf("a", "b", "c", "b"))
         assertEquals(listOf("a#1", "b#1", "c#1", "b#2"), before)
