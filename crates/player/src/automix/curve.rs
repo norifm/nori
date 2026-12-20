@@ -200,8 +200,16 @@ fn periods(t: &[f64]) -> Vec<f64> {
     let gaps: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).collect();
     (0..t.len())
         .map(|j| {
-            let mut near: Vec<f64> = gaps[j.saturating_sub(PERIOD_SPAN)..(j + PERIOD_SPAN).min(gaps.len())].iter().copied().filter(|g| *g > 0.0).collect();
-            near.sort_by(f64::total_cmp);
+            let mut near = [0.0; 2 * PERIOD_SPAN];
+            let mut n = 0;
+            for &gap in &gaps[j.saturating_sub(PERIOD_SPAN)..(j + PERIOD_SPAN).min(gaps.len())] {
+                if gap > 0.0 {
+                    near[n] = gap;
+                    n += 1;
+                }
+            }
+            let near = &mut near[..n];
+            near.sort_unstable_by(f64::total_cmp);
             near.get(near.len() / 2).copied().unwrap_or(0.0)
         })
         .collect()
@@ -286,30 +294,34 @@ fn smooth(points: &mut [Point]) {
         .map(|(p, o)| (if p.filled { FILLED_WEIGHT } else if p.sure { SURE_WEIGHT } else { UNSURE_WEIGHT }) * (1.0 - (o / reach).powi(2)).max(0.0).powi(2))
         .collect();
     let n = t.len() as f64;
-    let mut best: Option<(f64, Vec<f64>)> = None;
+    // Every trial fits the same beats. Keep the best fit on the
+    // points and reuse the matrix bands across all stiffnesses.
+    let mut work = std::array::from_fn(|_| vec![0.0; t.len()]);
+    let mut best = None;
     for q in LAMBDA_POWERS.0..=LAMBDA_POWERS.1 {
-        let (y, trace) = whittaker(&t, &w, 10f64.powf(q as f64 / 4.0));
-        let rss: f64 = t.iter().zip(&y).zip(&w).map(|((a, b), w)| w * (a - b).powi(2)).sum();
+        let (y, trace) = whittaker(&t, &w, 10f64.powf(q as f64 / 4.0), &mut work);
+        let rss: f64 = t.iter().zip(y).zip(&w).map(|((a, b), w)| w * (a - b).powi(2)).sum();
         let gcv = n * rss / (n - trace).max(1e-9).powi(2);
-        if best.as_ref().is_none_or(|b| gcv < b.0) {
-            best = Some((gcv, y));
+        if best.is_none_or(|b| gcv < b) {
+            best = Some(gcv);
+            for (p, &at) in points.iter_mut().zip(y) {
+                p.smooth_ms = at;
+            }
         }
     }
-    let Some((_, y)) = best else { return };
-    for ((p, y), w) in points.iter_mut().zip(y).zip(w) {
-        p.smooth_ms = y;
+    for (p, w) in points.iter_mut().zip(w) {
         p.outlier = w == 0.0 && !p.filled;
     }
 }
 
 /// Solves `(W + lambda D'D) y = W t`, D the second difference: the fit, and the trace of its hat matrix
 /// (`sum w_k (A^-1)_kk`, from the band of the inverse, Takahashi's recursion).
-fn whittaker(t: &[f64], w: &[f64], lambda: f64) -> (Vec<f64>, f64) {
+fn whittaker<'a>(t: &[f64], w: &[f64], lambda: f64, work: &'a mut [Vec<f64>; 10]) -> (&'a [f64], f64) {
     let n = t.len();
+    let [a0, a1, a2, d, l1, l2, y, s0, s1, s2] = work;
     // The pentadiagonal A by bands: a0 the diagonal, a1 and a2 the first and second off it.
-    let mut a0 = vec![0.0; n];
-    let mut a1 = vec![0.0; n];
-    let mut a2 = vec![0.0; n];
+    a0.fill(0.0);
+    a1.fill(0.0);
     for k in 0..n.saturating_sub(2) {
         // Row k of D is (1, -2, 1) at k, k + 1, k + 2.
         let d = [1.0, -2.0, 1.0];
@@ -319,13 +331,12 @@ fn whittaker(t: &[f64], w: &[f64], lambda: f64) -> (Vec<f64>, f64) {
                 a1[k + i] += lambda * d[i] * d[i + 1];
             }
         }
-        a2[k] += lambda * d[0] * d[2];
+        a2[k] = lambda * d[0] * d[2];
     }
     for k in 0..n {
         a0[k] += w[k];
     }
     // LDL': L unit lower with bands l1, l2.
-    let (mut d, mut l1, mut l2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     for k in 0..n {
         if k >= 2 {
             l2[k - 2] = a2[k - 2] / d[k - 2];
@@ -344,8 +355,8 @@ fn whittaker(t: &[f64], w: &[f64], lambda: f64) -> (Vec<f64>, f64) {
         d[k] = dk.max(1e-12);
     }
     // L z = W t, then D L' y = z.
-    let mut y: Vec<f64> = t.iter().zip(w).map(|(t, w)| t * w).collect();
     for k in 0..n {
+        y[k] = t[k] * w[k];
         if k >= 1 {
             y[k] -= l1[k - 1] * y[k - 1];
         }
@@ -363,7 +374,6 @@ fn whittaker(t: &[f64], w: &[f64], lambda: f64) -> (Vec<f64>, f64) {
         }
     }
     // The inverse's band from the bottom: s0 its diagonal, s1 and s2 the entries one and two off it.
-    let (mut s0, mut s1, mut s2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     for k in (0..n).rev() {
         let (l1k, l2k) = (if k + 1 < n { l1[k] } else { 0.0 }, if k + 2 < n { l2[k] } else { 0.0 });
         let (s11, s12, s22) = (
@@ -439,7 +449,8 @@ mod tests {
                 }
             }
         }
-        let (y, trace) = whittaker(&t, &w, lambda);
+        let mut work = std::array::from_fn(|_| vec![0.0; n]);
+        let (y, trace) = whittaker(&t, &w, lambda, &mut work);
         for i in 0..n {
             let want: f64 = (0..n).map(|j| inv[i][j] * w[j] * t[j]).sum();
             assert!((y[i] - want).abs() < 1e-6, "y[{i}] {} against {want}", y[i]);

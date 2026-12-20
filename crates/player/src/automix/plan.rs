@@ -206,10 +206,12 @@ pub(super) fn grid_ok(a: &TrackAnalysis) -> bool {
 /// the whole-song grid is wrong at the ends. The end's grid wins unless only the whole-song grid is usable; `None`
 /// keeps the whole-song grid. `meter` is the end's own metre (Beat This!), 0 for none.
 fn with_grid(a: &TrackAnalysis, bpm: f64, confidence: f32, offset_ms: f64, stability: f32, phase: i32, meter: i32) -> Option<TrackAnalysis> {
+    if !bpm.is_finite() || bpm <= 0.0 {
+        return None;
+    }
     let beats_per_bar = if meter > 0 { meter } else { a.beats_per_bar };
     let w = TrackAnalysis { bpm, bpm_confidence: confidence, beat_offset_ms: offset_ms, stability, downbeat_phase: phase, beats_per_bar, ..a.clone() };
-    let measured = bpm > 0.0 && bpm.is_finite();
-    (measured && (grid_ok(&w) || !grid_ok(a))).then_some(w)
+    (grid_ok(&w) || !grid_ok(a)).then_some(w)
 }
 
 /// Where the grid a song is mixed on at one end comes from.
@@ -266,9 +268,9 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
         let w = with_grid(a, bpm, confidence.max(MIN_BPM_CONFIDENCE), at, stability.max(MIN_STABILITY), phase, bars as i32)?;
         Some(if outro { TrackAnalysis { outro_grid_from_ms: span.0, outro_grid_to_ms: span.1, ..w } } else { TrackAnalysis { intro_grid_from_ms: span.0, intro_grid_to_ms: span.1, ..w } })
     };
-    let measured = with_grid(a, bpm, confidence, offset, stability, phase, meter);
+    let mut measured = with_grid(a, bpm, confidence, offset, stability, phase, meter);
     let models = source >= super::beats::GRID_CHECKED;
-    if let Some(m) = measured.clone().filter(grid_ok) {
+    if let Some(m) = measured.take_if(|m| grid_ok(m)) {
         // Beats that wander off one tempo themselves say nothing of its level.
         let level = curve.as_ref().filter(|c| models && c.steady(bars)).and_then(|c| Some((c, other_level(m.bpm, 60_000.0 / c.period(!outro, CURVE_GRID_BARS * bars))?)));
         let (end, by) = match level {
