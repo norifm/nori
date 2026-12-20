@@ -1220,12 +1220,30 @@ if (!only || only.includes("eq")) {
 }
 
 if (!only || only.includes("albumfind")) {
+  const originalViewport = page.viewport();
+  await page.setViewport({ width: 390, height: 844 });
+  await hash("#/folders", "folders");
+  await page.waitForSelector(".page-head .find-button");
+  expect(!(await page.$(".page .find input")), "narrow Library starts with a Find button");
+  await page.click(".find-button");
+  await page.waitForSelector(".find input:focus");
+  await page.keyboard.type("missing folder");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".find-button:focus");
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
+  expect(await page.$eval(".page-head .find input", (input) => !input.value), "closing Find clears the filter across widths");
+
+  const centers = await page.$$eval(".page-head h1, .page-head .places, .page-head .find", (items) =>
+    items.map((item) => { const r = item.getBoundingClientRect(); return r.top + r.height / 2; }));
+  expect(Math.max(...centers) - Math.min(...centers) <= 1, "the wide Library title, shortcuts and Find share one line");
+
   // The Albums page's field keeps the albums whose name or artist has what is typed, as it is typed.
   await hash("#/albums/alphabeticalByName", "albums");
   await page.waitForSelector(".grid .card");
   const all = await page.$$eval(".grid .card", (c) => c.length);
   const want = albums.filter((a) => /second w/i.test(a.name) || /second w/i.test(a.artist)).length;
-  await page.type(".page-head .filter input", "second w");
+  await page.type(".page-head .find input", "second w");
   // Typed a key at a time: until the cards are the whole words', not an answer to the first letters.
   await page.waitForFunction((n) => { const c = [...document.querySelectorAll(".grid .card")]; return c.length === n && c.every((x) => /second w/i.test(x.textContent)); }, { timeout: 10000 }, want).catch(() => {});
   const kept = await page.$$eval(".grid .card", (c) => c.map((x) => x.textContent));

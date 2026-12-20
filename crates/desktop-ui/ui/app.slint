@@ -704,9 +704,8 @@ export global Frame {
     // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
     out property <length> library-chips-y: Chrome.top-room + 58px + root.lead;
     out property <length> library-head-end: Chrome.top-room + 92px + root.lead;
-    out property <length> library-bar-y: Chrome.top-room + 106px + root.lead;
-    out property <length> library-under-title: Chrome.top-room + 106px + root.lead;
-    out property <length> library-under-bar: Chrome.top-room + 162px + root.lead;
+    out property <length> library-bar-y: root.library-head-end + 4px;
+    out property <length> library-under-bar: root.library-bar-y + 48px;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
@@ -3605,7 +3604,7 @@ component Grid inherits Remembered {
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
     property <length> head: root.library-head
-        ? (root.orders.length > 0 ? Frame.library-under-bar : Frame.library-under-title)
+        ? (root.orders.length > 0 ? Frame.library-under-bar : Frame.library-bar-y)
         : (root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title);
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
@@ -5311,6 +5310,8 @@ component Field inherits Rectangle {
     callback edited(string);
     callback accepted;
     // Down leaves the field for what it narrows (`down`), where it narrows a list.
+    in property <bool> dismissible;
+    callback dismissed();
     in property <bool> leads-down;
     callback down();
     height: 34px;
@@ -5339,6 +5340,10 @@ component Field inherits Rectangle {
             // Escape lets go of the keys, which the page takes back, and goes on up: a dialog it is in closes.
             FocusScope {
                 capture-key-pressed(e) => {
+                    if root.dismissible && e.text == Key.Escape {
+                        root.dismissed();
+                        return accept;
+                    }
                     if root.leads-down && e.text == Key.DownArrow && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
                         root.down();
                         return accept;
@@ -11304,6 +11309,7 @@ export component AppWindow inherits Window {
     changed full-player => { root.player-changed(); }
     changed full-panel => { root.player-changed(); }
     changed view => {
+        root.find-open = false;
         root.search-preview-open = false;
         root.player-changed();
     }
@@ -12119,12 +12125,23 @@ export component AppWindow inherits Window {
         keys.focus();
     }
     // A library list's field that narrows it, at the page's top right.
-    property <length> library-find-width: min(Frame.find-width, max(80px, root.width - root.dock-w - 2 * root.page-gutter - 236px));
+    property <length> find-width: min(Frame.find-width, max(90px, root.page-w - 2 * root.page-gutter - 206px));
+    property <bool> compact-find: root.page-w < 720px;
+    property <length> find-space: !root.compact-find ? root.find-width + 8px : root.finding ? root.find-width + 48px : 40px;
+    property <bool> find-open;
+    property <bool> finding: root.find-open || root.find-text != "";
+    function close-find() {
+        root.find-open = false;
+        root.find-text = "";
+        root.find-edited("");
+        keys.focus();
+    }
     property <bool> list-find-shown: root.list-name != "" && (root.in-library || root.view == View.favorites);
     // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
     // field, they search (app.rs).
     public function find-in-page() -> bool {
         if keys.has-focus && (root.list-find-shown || (root.view == View.page && root.page-filter-offered)) {
+            if root.list-find-shown && root.compact-find { root.find-open = true; }
             KeyPick.find-asked += 1;
             return true;
         }
@@ -13975,7 +13992,7 @@ export component AppWindow inherits Window {
                     PageTitle {
                         x: root.page-gutter;
                         y: Frame.title-y;
-                        width: parent.width - 2 * self.x - (root.list-find-shown ? Frame.find-width + 8px : 0px);
+                        width: parent.width - 2 * self.x - root.find-space;
                         text: L10n.t("Favorites");
                     }
                     favorites-flick := Remembered {
@@ -15706,7 +15723,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     // Clear of the Find field at the line's end.
                     HorizontalLayout {
-                        padding-right: Frame.find-width + 8px;
+                        padding-right: root.find-space;
                         PageTitle {
                             text: root.page-title;
                         }
@@ -15760,14 +15777,14 @@ export component AppWindow inherits Window {
                     x: root.page-gutter;
                     // Literata's visible middle sits below the middle of its line box.
                     y: Frame.title-y - 3px;
-                    width: min(self.preferred-width, parent.width - 2 * root.page-gutter - 100px - (root.list-find-shown ? root.library-find-width : 0px));
+                    width: min(self.preferred-width, parent.width - 2 * root.page-gutter - 100px);
                     text: L10n.t("Library");
                 }
                 if root.in-library && !root.scope-shown: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
-                    property <bool> has-find: root.list-find-shown;
+                    visible: !root.compact-find || !root.finding;
                     x: 0;
-                    width: parent.width - root.page-gutter - (self.has-find ? root.library-find-width + 8px : 0px);
+                    width: parent.width - root.page-gutter - root.find-space;
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
@@ -15785,11 +15802,29 @@ export component AppWindow inherits Window {
                         clicked => { root.open-place(View.history); }
                     }
                 }
-                // A field that narrows what the page lists.
-                if root.list-find-shown: Field {
-                    x: parent.width - self.width - root.page-gutter;
+                if root.list-find-shown && root.compact-find: PlaceAction {
+                    x: parent.width - root.page-gutter - self.width;
                     y: Chrome.top-room + 14px;
-                    width: root.in-library ? root.library-find-width : Frame.find-width;
+                    width: 32px;
+                    label: root.finding ? L10n.t("Close") : L10n.f("Find in {value}", root.list-name);
+                    icon: root.finding ? Icons.xmark : Icons.search;
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        if root.finding {
+                            root.close-find();
+                        } else {
+                            root.find-open = true;
+                            KeyPick.find-asked += 1;
+                        }
+                    }
+                }
+                if root.list-find-shown: Field {
+                    visible: !root.compact-find || root.finding;
+                    dismissible: root.compact-find;
+                    dismissed => { root.close-find(); }
+                    x: parent.width - self.width - root.page-gutter - (root.compact-find ? 40px : 0px);
+                    y: Chrome.top-room + 14px;
+                    width: root.find-width;
                     height: 34px;
                     border-radius: 17px;
                     icon: Icons.search;
