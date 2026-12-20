@@ -67,7 +67,7 @@ final class SettingsPage: CardsPage, UISearchBarDelegate {
         if open {
             let sections = Say.settings
             for g in SettingsGroup.all {
-                let labels = sections.filter { g.sections.contains($0.id) }.flatMap { $0.rows.map { $0.label } }
+                let labels = sections.filter { g.sections.contains($0.id) }.flatMap { $0.rows.map { $0.label } } + g.links
                 let match = term.isEmpty ? nil : labels.first(where: matches)
                 guard match != nil || matches(g.title) || matches(g.summary) else { continue }
                 rows.append(GroupRow(g.title, subtitle: match ?? g.summary, icon: Glyph.draw(g.icon, 20), chevron: true) {
@@ -94,13 +94,24 @@ struct SettingsGroup {
     let icon: [GlyphPart]
     let sections: [String]
 
+    var links: [String] {
+        switch id {
+        case "sound": return [Say.equalizer, Say.devices]
+        case "look": return [Say.language, Say.season, Say.homeRows]
+        case "library": return [Say.refreshIndex]
+        case "about": return [Say.version, Say.freeSoftware, Say.licences]
+        default: return []
+        }
+    }
+
     static let all = [
         SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
-                      sections: ["Playback", "Queue", "When something goes wrong"]),
-        SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Sound"]),
+                      sections: ["Playback", "Queue"]),
+        SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Volume", "Output"]),
         SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
         SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
         SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
+        SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads"]),
         SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
         SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
     ]
@@ -153,10 +164,13 @@ final class SettingsGroupPage: CardsPage {
             views.append(GroupCard([GroupRow(Say.refreshIndex, value: Say.songs(songs)) {
                 if Core.shared.rules.settings.contains(1) { nori_ios_sync() }
             }]))
+        case "downloads":
+            views.append(GroupCard([
+                GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)),
+            ]))
         case "about":
             views.append(GroupCard([
                 GroupRow(Say.version, value: String(cString: nori_ios_version())),
-                GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)),
                 GroupRow(Say.freeSoftware, value: "AGPL-3.0"),
                 GroupRow(Say.licences, chevron: true) { push(CreditsPage()) },
             ]))

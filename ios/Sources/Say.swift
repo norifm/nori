@@ -332,14 +332,15 @@ enum Say {
                 ("autoFill", L("When the queue ends")),
                 ("autoFillBasis", L("Chosen by")),
                 ("autoFillRemote", L("Include remote songs")),
-                ("similarListenBrainz", L("Similar music from ListenBrainz")),
             ]),
-            ("When something goes wrong", L("When something goes wrong"), [
+            ("Downloads", downloads, [
                 ("bridgeOffline", L("Play downloads when offline")),
             ]),
-            ("Sound", L("Sound"), [
+            ("Volume", volume, [
                 ("replayGain", L("Volume leveling")),
                 ("loudnessLevel", L("Level")),
+            ]),
+            ("Output", output, [
                 ("headphoneSound", L("Headphone sound")),
                 ("mono", L("Mono")),
                 ("limiter", L("Limiter")),
@@ -360,6 +361,7 @@ enum Say {
             ]),
             ("Server", L("Server"), [
                 ("thirdPartyLookups", L("Look up artist info and lyrics online")),
+                ("similarListenBrainz", L("Similar music from ListenBrainz")),
                 ("updateImports", L("Sync imported playlists")),
             ]),
         ]
