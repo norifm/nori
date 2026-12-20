@@ -3,14 +3,15 @@ import UIKit
 /// Settings, as Android's: its groups on one card, each with its icon and a line of what is in it; a group
 /// opens its rows on grouped cards under small capitals. The rows are the core's settings
 /// (`nori_ios_settings`), the ones this client shows (`Say.settings`), changed through `nori_ios_set`.
-final class SettingsPage: CardsPage, UISearchBarDelegate {
-    private let find = UISearchBar()
+final class SettingsPage: CardsPage {
+    private let find = searchField(placeholder: Say.search)
     private let results = GroupCard()
     private var server = Say.none
     private var values: [String: [String: Any]] = [:]
     private var facts: [String: Any] = [:]
 
     static let offlineChanged = Notification.Name("noriOfflineChanged")
+    static var canChangeOfflineMode: Bool { Core.shared.isOpen && !Core.shared.now.jam }
     static var offline: Bool {
         get { value("offlineMode") == "true" }
         set {
@@ -28,10 +29,12 @@ final class SettingsPage: CardsPage, UISearchBarDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        find.searchBarStyle = .minimal
-        find.placeholder = Say.search
-        find.delegate = self
-        set([find, results])
+        find.addTarget(self, action: #selector(lay), for: .editingChanged)
+        find.addTarget(self, action: #selector(finishSearch), for: .editingDidEndOnExit)
+        let field = UIStackView(arrangedSubviews: [find])
+        field.isLayoutMarginsRelativeArrangement = true
+        field.layoutMargins = UIEdgeInsets(top: 0, left: Space.groupMargin, bottom: Space.tight, right: Space.groupMargin)
+        set([field, results])
         NotificationCenter.default.addObserver(self, selector: #selector(load), name: .noriOpened, object: nil)
     }
 
@@ -53,17 +56,25 @@ final class SettingsPage: CardsPage, UISearchBarDelegate {
         }
     }
 
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { lay() }
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        finishSearch()
+    }
 
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
+    @objc private func finishSearch() { find.resignFirstResponder() }
 
-    private func lay() {
+    @objc private func lay() {
+        find.rightViewMode = (find.text ?? "").isEmpty ? .never : .always
         let term = (find.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ text: String) -> Bool { term.isEmpty || text.localizedStandardContains(term) }
         let open = Core.shared.isOpen
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
-        var rows = [GroupRow(Say.servers, subtitle: server, icon: Glyph.draw(Iconoir.server, 20), chevron: true) { push(ServersPage()) }]
-        if !matches(Say.servers) && !matches(server) { rows.removeAll() }
+        var rows: [GroupRow] = []
+        let offlineMatch = !term.isEmpty && Self.canChangeOfflineMode && matches(Say.offlineMode)
+        if matches(Say.servers) || matches(server) || offlineMatch {
+            rows.append(GroupRow(Say.servers, subtitle: offlineMatch ? Say.offlineMode : server,
+                                 icon: Glyph.draw(Iconoir.server, 20), chevron: true) { push(ServersPage()) })
+        }
         if open {
             let sections = Say.settings
             for g in SettingsGroup.all {
