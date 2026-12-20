@@ -1558,6 +1558,14 @@ fn caption(compositor: &Compositor) -> Option<CaptionBar> {
     Some(bar)
 }
 
+/// Transfers and resizes can both move progress into or out of the top bar.
+fn place_progress(ui: &AppWindow, bar: &TopBar) {
+    bar.set_show_work(ui.get_work_in_bar());
+    if ui.get_work_in_bar() {
+        bar.set_work(ui.get_work());
+    }
+}
+
 fn top(ui: &AppWindow) -> Option<TopBar> {
     let bar = TopBar::new().map_err(|e| nori_core::alog::info(&format!("no top pill: {e}"))).ok()?;
     words::bind(bar.global::<crate::L10n>());
@@ -2103,7 +2111,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
-    [ui.get_dialog_open().then(|| raised(over.get_dialog())), ui.get_working().then(|| raised(over.get_work()))].into_iter().flatten().collect()
+    [ui.get_dialog_open().then(|| raised(over.get_dialog())), (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work()))].into_iter().flatten().collect()
 }
 
 /// Where Now Playing's synced lyrics are sharp: the band of the line they are scrolled to, the next one before the
@@ -2113,9 +2121,9 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
         return None;
     }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
-    let x = size.width / 2.0;
+    let x = if ui.get_stacked_player() { 0.0 } else { size.width / 2.0 };
     // The sharp band sits where each line comes to rest.
-    Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
+    Some(Focus { region: if ui.get_stacked_player() { [x, 64.0, size.width, ui.get_full_lyrics_height()] } else { [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0] }, band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
 /// Runs shortcut `action` (keys.rs), from a key or a macOS menu item. False where it does nothing now (a
@@ -7959,6 +7967,9 @@ impl App {
                 self.devices_shown();
             }
         }
+        if let Some(top) = &self.top {
+            place_progress(&ui, top);
+        }
         // The Downloads page's head: the song in flight of how many while songs arrive, what most saved ones
         // wait for while they are worked on; its pace and how far it is.
         use nori_core::transfers::Progress;
@@ -8963,6 +8974,7 @@ impl App {
         chrome.set_player_w(player.1);
         if let Some(t) = &self.top {
             t.set_room(top.1);
+            place_progress(&ui, t);
         }
         if let Some(p) = &self.player {
             p.set_room(player.1);
@@ -8984,12 +8996,11 @@ impl App {
         ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
         ui.set_lyric_sweeping(now.sweeping);
-        let width = ui.window().size().to_logical(ui.window().scale_factor()).width;
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
         self.lyrics_side_w = ui.get_sheet_w();
-        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, ui.get_full_lyrics_width() - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -10333,6 +10344,8 @@ impl App {
         }
         self.advancing();
         if let Some(q) = queue {
+            let previous = (ui.get_shuffle() != q.view.shuffle && !ui.global::<Motion>().get_reduced())
+                .then(|| self.queue_rows.iter().enumerate().map(|(i, r)| (r.index, i as i32)).collect::<HashMap<_, _>>());
             ui.set_shuffle(q.view.shuffle);
             ui.set_repeat(q.view.repeat as i32);
             // Every song in play order, as Android's queue: those played (dimmed, above), the one playing, the rest.
@@ -10340,7 +10353,9 @@ impl App {
             let rows = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
                 let s = q.songs.get(i as usize)?;
                 let at = at as i32;
-                Some(SongRow { by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
+                // Bound travel to nearby rows even on a shuffle of thousands of entries.
+                let shift = previous.as_ref().and_then(|old| old.get(&(i as i32))).map_or(0, |old| (old - at).clamp(-3, 3));
+                Some(SongRow { shift, by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
             }).collect();
             self.queue_shown(rows);
             let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
@@ -10956,6 +10971,16 @@ fn settle(m: &VecModel<SongRow>, mut rows: Vec<SongRow>) {
     }
     let order: Vec<i32> = rows.iter().map(|r| r.index).filter(|i| had.contains(i)).collect();
     if order != m.iter().map(|r| r.index).collect::<Vec<_>>() {
+        // Keep visible delegates alive for a shuffle. A model reset recreates them at their
+        // destination, and animating at creation would replay the shuffle as the list scrolls.
+        if rows.len() == m.row_count() && rows.iter().any(|r| r.shift != 0) {
+            for (at, row) in rows.into_iter().enumerate() {
+                if m.row_data(at).as_ref() != Some(&row) {
+                    m.set_row_data(at, row);
+                }
+            }
+            return;
+        }
         m.set_vec(rows);
         return;
     }
@@ -13118,6 +13143,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn opening_lyrics_mid_song_places_the_active_line_before_gliding() {
+        let ui = testing_window();
+        ui.set_lyrics_synced(true);
+        ui.set_lyric_glide(nori_look::lyrics::GLIDE_MS.into());
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((0..30).map(|i| crate::SungLine { text: format!("Verse {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        for active in [16, 23] {
+            ui.set_lyrics_active(active);
+            ui.set_full_player(true);
+            let line = || middle(&ui, &format!("Verse {active}")).unwrap().1;
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                ui.window().take_snapshot().unwrap();
+            }
+            let opened = line();
+            settled(&ui);
+            assert!((opened - line()).abs() < 1., "line {active} moved from {opened} to {}", line());
+            ui.set_full_player(false);
+            settled(&ui);
+        }
+    }
+
+    #[test]
     fn lyrics_glide_to_the_next_line() {
         let ui = testing_window();
         ui.set_lyrics_synced(true);
@@ -13192,6 +13242,17 @@ pub(crate) mod tests {
         ui.set_details_open(false);
         assert_eq!(over_page(&ui), [], "a closed dialog leaves nothing sharp");
         ui.set_working(true);
+        ui.global::<crate::Chrome>().set_player_x(16.);
+        ui.window().take_snapshot().unwrap();
+        assert!(over_page(&ui).is_empty() && ui.get_work_in_bar(), "no progress overlay on the list");
+        ui.global::<crate::Chrome>().set_player_x(72.);
+        ui.window().take_snapshot().unwrap();
+        assert!(!ui.get_work_in_bar());
+        assert!(matches!(over_page(&ui)[..], [Raised { rect: [12., _, 48., 48.], radius: 24. }]));
+        ui.global::<crate::Chrome>().set_player_x(120.);
+        ui.window().take_snapshot().unwrap();
+        assert!(matches!(over_page(&ui)[..], [Raised { rect: [12., _, 48., 48.], radius: 24. }]));
+        ui.global::<crate::Chrome>().set_player_x(340.);
         ui.window().take_snapshot().unwrap();
         let raised = over_page(&ui);
         assert!(matches!(raised[..], [Raised { rect: [12.0, y, w, 64.0], radius: 18.0 }] if y > 0.0 && w > 0.0), "the downloads' card stays clear: {raised:?}");
@@ -15208,7 +15269,8 @@ pub(crate) mod tests {
         let tabs = ElementHandle::find_by_element_type_name(&ui, "PanelTabs").find(|e| e.absolute_position().x > 500.0).unwrap();
         let icon = tabs.query_descendants().match_inherits("Icon").find_first().unwrap();
         let first = ElementHandle::find_by_element_type_name(&ui, "QueueModePill").next().unwrap();
-        assert!((first.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
+        let mode_icon = first.query_descendants().match_inherits("Icon").find_first().unwrap();
+        assert!((mode_icon.absolute_position().x - icon.absolute_position().x).abs() <= 1.0);
         assert!(first.size().width <= 128.0);
         let back = ElementHandle::find_by_accessible_label(&ui, "Back").next().unwrap();
         assert_eq!(back.absolute_position().x, 16.0);
@@ -15238,6 +15300,8 @@ pub(crate) mod tests {
         let prefs = nori_core::settings::StoredPrefs { auto_fill: None, ..Default::default() };
         let modes = crate::settings::queue_settings(prefs, false);
         ui.set_queue_settings(modes.clone());
+        ui.set_queue_keepable(true);
+        ui.set_queue_next("8 songs".into());
         let choices = Rc::new(RefCell::new(Vec::new()));
         let seen = choices.clone();
         ui.on_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
@@ -15248,6 +15312,12 @@ pub(crate) mod tests {
             ui.set_full_player(full);
             ui.set_full_panel(Panel::Queue);
             settled(&ui);
+            let queue = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "QueueView").find(|e| e.size().width > 0.).unwrap();
+            let center = |label: &'static str| {
+                let button = queue.query_descendants().match_predicate(move |e| e.accessible_label().is_some_and(|l| l == label)).find_first().unwrap();
+                button.absolute_position().x + button.size().width / 2.
+            };
+            assert!((center("Add to playlist") - center("Repeat")).abs() < 1., "right actions share a center");
             for mode in modes.iter() {
                 let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
                 choose_option(&ui, &label, 2);
@@ -15381,7 +15451,7 @@ pub(crate) mod tests {
                 };
                 let case = format!("room {room}, {open:?}");
                 let seek_end = span("3:03").expect(&case).1;
-                let shown: Vec<_> = ["Favorite", "Devices", "Lyrics", "Queue"].into_iter().filter(|l| span(l).is_some()).collect();
+                let shown: Vec<_> = ["Add to favorites", "Devices", "Lyrics", "Queue"].into_iter().filter(|l| span(l).is_some()).collect();
                 for label in &shown {
                     let (from, to) = span(label).unwrap();
                     assert!(from >= seek_end && to <= room - 12.0 + 0.5, "{case}: {label} spans {from}..{to}, the seek bar ends at {seek_end}");
@@ -15456,6 +15526,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_volume_and_cover_finish_moving_with_the_sidebar() {
+        use i_slint_backend_testing::ElementHandle;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = pill();
+        bar.set_has_song(true);
+        bar.set_now_title("Paper Boats".into());
+        bar.set_devices_on(true);
+        bar.set_room(1040.0);
+        bar.window().set_size(slint::LogicalSize::new(1040.0, 64.0));
+        bar.show().unwrap();
+        let frame = |width, ms| {
+            bar.window().set_size(slint::LogicalSize::new(width, 64.0));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            bar.window().take_snapshot().unwrap();
+            let x = |label| ElementHandle::find_by_accessible_label(&bar, label).next().unwrap().absolute_position().x;
+            // The cover and title stay pinned to the left inset through the slide.
+            assert!((x("Paper Boats") - 68.0).abs() <= 0.5);
+            x("Add to favorites")
+        };
+        frame(1040.0, 0);
+        let wide = frame(1040.0, 500);
+        bar.set_room(816.0);
+        frame(1040.0, 0);
+        let opening = frame(882.0, 80);
+        let narrow = frame(816.0, 160);
+        // Hiding volume only once it no longer fits sends the other buttons too far
+        // left, then back right after the sidebar has stopped.
+        assert!((narrow..wide).contains(&opening), "{wide} -> {opening} -> {narrow}");
+        assert!((frame(816.0, 300) - narrow).abs() <= 0.5);
+        bar.set_room(1040.0);
+        frame(816.0, 0);
+        let closing = frame(974.0, 80);
+        assert!((narrow..wide).contains(&closing), "{narrow} -> {closing} -> {wide}");
+        assert!((frame(1040.0, 160) - wide).abs() <= 0.5);
+    }
+
+    #[test]
     fn the_pills_transport_stays_put_whatever_the_song_says() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -15480,6 +15590,61 @@ pub(crate) mod tests {
         let with_album = middle("Paper Boats", "fakemink", "Some Album");
         assert!(with_album == middle("Paper Boats", "fakemink", ""), "a song without an album");
         assert!(with_album == middle("A Long Title (Official Music Video) [Remastered]", "One, Two & Three", "A Long Album Name"), "a long song");
+    }
+
+    #[test]
+    fn narrow_progress_opens_downloads_and_gives_search_the_whole_row() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = testing_window();
+        let bar = top(&ui).unwrap();
+        dressed().paint(&bar);
+        bar.set_tabs(LibraryTabs { albums: true, favorites: true, ..Default::default() });
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        ui.on_go(move |v| seen.borrow_mut().push(v));
+        let weak = bar.as_weak();
+        ui.on_search_escaped(move || weak.unwrap().invoke_end_search());
+        ui.set_working(true);
+        ui.global::<crate::Chrome>().set_player_x(16.);
+        place_progress(&ui, &bar);
+        bar.show().unwrap();
+        let settle = || {
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
+                slint::platform::update_timers_and_animations();
+                bar.window().take_snapshot().unwrap();
+            }
+        };
+        let hit = |name| {
+            let item = ElementHandle::find_by_accessible_label(&bar, name).next().unwrap();
+            let (at, size) = (item.absolute_position(), item.size());
+            press(bar.window(), at.x + size.width / 2., at.y + size.height / 2., slint::platform::PointerEventButton::Left);
+            settle();
+        };
+        // The narrowest macOS sidebar, Windows caption buttons and macOS traffic lights.
+        for room in [300., 344., 392.] {
+            bar.window().set_size(slint::LogicalSize::new(room, 48.));
+            bar.set_room(room);
+            settle();
+            let mark = ElementHandle::find_by_element_type_name(&bar, "PluginTile").next().unwrap();
+            assert!(mark.absolute_position().x + mark.size().width <= room - 8., "profile outside {room}");
+            let narrow = bar.get_search_width();
+            assert!(narrow >= 36.);
+            // The collapsed field can be too short to give the text input any width.
+            let center = room - bar.get_search_end() - narrow / 2.;
+            press(bar.window(), center, 24., slint::platform::PointerEventButton::Left);
+            settle();
+            // Only the two 8 px insets, Close and its gap remain beside Find.
+            assert!((bar.get_search_width() - (room - 54.)).abs() <= 0.5);
+            hit("Close");
+            assert!((bar.get_search_width() - narrow).abs() <= 1.);
+            hit("Downloads");
+        }
+        assert_eq!(*opened.borrow(), [View::Downloads; 3]);
+        ui.set_working(false);
+        place_progress(&ui, &bar);
+        settle();
+        assert!(!bar.get_show_work());
     }
 
     #[test]
@@ -19055,7 +19220,7 @@ pub(crate) mod tests {
         let lead = ui.global::<crate::Frame>().get_lead();
         assert!(lead > 0.0);
         assert_eq!(filter_y(ui), library + lead, "the list under the page's head");
-        assert_eq!(shuffles(ui), 0, "Shuffle is the head's");
+        assert_eq!(shuffles(ui), 1, "only the page header offers Shuffle");
         click(ui, "Artists 8");
         click(ui, "Songs 42");
         click(ui, "Play");

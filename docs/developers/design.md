@@ -105,8 +105,9 @@ surfaces form the season's “paper”. Derive grays from ink.
   and from 760 px on desktop. Use the page background and a hairline border. Align its tabs with
   the top pill. As the panel slides in, narrow the page and recenter the pills with the same
   easing. Collapse tab labels and volume first when a pill runs out of space. Last, fold the
-  devices, lyrics and queue buttons into one that toggles the panel shown last. Keep the search
-  field visible at every desktop app width. On the web, it can collapse to an icon.
+  devices, lyrics and queue buttons into one that toggles the panel shown last. Keep Search
+  reachable at every width. If its hint won’t fit, show the icon. Give the active field the
+  full row beside Close in a narrow window. Closing it restores the surrounding controls.
 - In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.
   In a narrower desktop window, the panel covers the window under both pills, with its tabs
   below the top pill, and the page keeps its width. Going to another page closes it.
