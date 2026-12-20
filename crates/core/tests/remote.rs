@@ -679,7 +679,7 @@ impl Device {
         self.group.as_ref().and_then(|(s, _)| s.device()).expect("in a group")
     }
 
-    /// The frames it sent to the sync server so far: what a server on Cloudflare bills.
+    /// Binary frames the device sent to the relay. Socket opens and keepalives are counted separately.
     fn billed(&self) -> usize {
         self.group.as_ref().map_or(0, |(_, net)| net.sent.load(Ordering::Relaxed))
     }

@@ -667,21 +667,24 @@ the final position when the output stops.
 The player queues updates in sequence order. A controller ignores an older update from the same
 player, even while looking for a device to follow.
 
-A state goes through the server only to devices with the profile open that the sender cannot
-reach on the network. A jam host also holds playback updates until a guest is admitted.
-Playback goes directly to each listener while anyone is waiting or has yet to introduce
-themselves. Once the whole room can listen, one broadcast reaches all the listeners.
-A waiting guest gets the current song on admission.
+The player sends playback updates through the sync server when a paired device with the same
+profile open cannot get them directly. A jam host waits for admission before sharing playback
+state with a guest. While anyone is waiting or has yet to introduce themselves, the host sends
+each admitted guest an individual update. Once the whole room can listen, one broadcast reaches
+everyone. [Audio takes a separate path](#how-a-guest-gets-the-music). It never crosses the sync relay.
 
-An hour of uninterrupted listening, with another device showing it on screen, costs 19 messages for 20 songs
-(`an_hour_of_listening_watched_costs_a_message_a_song` in `crates/core/tests/remote.rs`). The
-octo-fiesta relay this replaced polled and timed for the same hour: about 1,500 requests.
+The simulated hour in [the remote tests](../../crates/core/tests/remote.rs) starts counting
+once the controller shows the first of 20 songs. It receives 19 song changes. A pause and
+resume on the player add two messages. The 21 encrypted messages total about 62 KB for the
+test queue of 200 songs. Each state includes a window of up to 51 songs, omits default fields
+and compresses the rest. The test stops counting before the queue ends. Commands from a
+controller, their answers and the final position after a fade can add messages.
 
-Each state carries the 51 songs around the one playing, so a controller shows the queue without
-asking. It skips default fields and compresses the rest. With one pause and resume, that hour
-takes 23 messages. The states weigh about 3 KB each and the hour totals about 62 KB sealed,
-down from 15 KB and 303 KB as JSON-shaped MessagePack
-(`an_hour_of_listening_watched_stays_small`, with a server's real-looking songs).
+For [Cloudflare request estimates](https://developers.cloudflare.com/durable-objects/platform/pricing/),
+count each connection and alarm, then divide incoming WebSocket messages by 20. Add browser
+and Android text keepalives to the message count. They can run up to 72 times an hour per
+idle connection. Native WebSocket protocol pings are free. The dashboard can show the full
+message count. Check daily quotas, active duration and storage separately.
 
 ### On one network
 
@@ -1053,7 +1056,7 @@ the hub (`HubSockets`). They pair, sync both ways, lose a socket with and withou
 event, move between networks and meet the daily wall. A phone
 playing with the screen off has no timer waiting. Other crates' tests use `hub.rs` through the
 `testing` feature. `nori-backup` does, and `crates/core/tests/remote.rs` runs remote control through it,
-counting the messages a server would bill (`HubSockets::sent`).
+counting binary messages sent to the relay (`HubSockets::sent`) separately from keepalives.
 
 `short/tests.rs` runs the short code's threat cases: a wrong code, a replayed message, a server that
 swaps or changes messages, a second device racing the first, an expired code, the rotation cap and the
