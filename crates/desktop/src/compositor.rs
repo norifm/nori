@@ -95,8 +95,17 @@ struct Layer {
     gpu: LayerGpu,
     size: Cell<PhysicalSize>,
     dirty: Cell<bool>,
+    ime: Cell<Option<Caret>>,
     /// Weak: `Shared` owns the layers.
     shared: Weak<Shared>,
+}
+
+// Keep only the caret, never the surrounding text. The page and search share one native IME.
+#[derive(Clone, Copy)]
+struct Caret {
+    position: LogicalPosition,
+    size: LogicalSize,
+    purpose: winit::window::ImePurpose,
 }
 
 impl WindowAdapter for Layer {
@@ -127,6 +136,24 @@ impl WindowAdapter for Layer {
 /// Only the layer under the pointer gets pointer events, and one leaving it goes back to the default first,
 /// so the last cursor asked for is the one under the pointer.
 impl i_slint_core::window::WindowAdapterInternal for Layer {
+    fn input_method_request(&self, request: i_slint_core::window::InputMethodRequest) {
+        use i_slint_core::window::InputMethodRequest;
+        use winit::window::ImePurpose;
+        let enable = matches!(request, InputMethodRequest::Enable(_));
+        self.ime.set(match request {
+            InputMethodRequest::Enable(p) | InputMethodRequest::Update(p) => Some(Caret {
+                position: p.cursor_rect_origin,
+                size: p.cursor_rect_size,
+                purpose: if p.input_type == i_slint_core::items::InputType::Password { ImePurpose::Password } else { ImePurpose::Normal },
+            }),
+            InputMethodRequest::Disable => None,
+            _ => return,
+        });
+        if let Some(shared) = self.shared.upgrade() {
+            shared.sync_ime(enable || self.ime.get().is_none());
+        }
+    }
+
     fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) -> i_slint_core::cursor::MouseCursorHandling {
         use i_slint_core::cursor::{MouseCursorHandling, MouseCursorInner};
         use i_slint_core::items::BuiltInMouseCursor as Slint;
@@ -481,6 +508,30 @@ impl Shared {
     }
 
     /// Whether `role` is shown, as the pointer and the keys find it: a pill fading out takes neither.
+    fn key_layer(&self) -> Role {
+        if self.typing.get() && self.shown(Role::Top) { Role::Top } else { Role::Page }
+    }
+
+    fn sync_ime(&self, focus_changed: bool) {
+        let Some(window) = self.window.borrow().clone() else { return };
+        let role = self.key_layer();
+        let caret = self.layers.borrow().iter().find(|(_, r)| r.get() == Some(role)).and_then(|(l, _)| l.ime.get());
+        let Some(caret) = caret else {
+            if focus_changed { window.set_ime_allowed(false); }
+            return;
+        };
+        if focus_changed {
+            window.set_ime_purpose(caret.purpose);
+            window.set_ime_allowed(true);
+        }
+        let size = self.size.get().to_logical(window.scale_factor() as f32);
+        let (origin, _) = place(role, size, self.corner(), self.sidebar());
+        window.set_ime_cursor_area(
+            winit::dpi::LogicalPosition::new(origin.x + caret.position.x, origin.y + caret.position.y),
+            winit::dpi::LogicalSize::new(caret.size.width, caret.size.height),
+        );
+    }
+
     fn shown(&self, role: Role) -> bool {
         match role {
             Role::Page => true,
@@ -574,6 +625,7 @@ impl slint::platform::Platform for Platform {
             gpu,
             size: Cell::new(PhysicalSize::new(1, 1)),
             dirty: Cell::new(true),
+            ime: Cell::new(None),
             shared: Rc::downgrade(&self.shared),
         });
         self.shared.layers.borrow_mut().push((layer.clone(), Cell::new(None)));
@@ -583,7 +635,7 @@ impl slint::platform::Platform for Platform {
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
         let placement = placement::Placement::load(&self.shared.window_file);
-        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, touch: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
+        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, touch: None, hold: Default::default(), wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -813,7 +865,7 @@ impl Compositor {
         let s = &self.0;
         if s.top_shown.get() != top || s.player_shown.get() != player {
             let now = s.clock.now();
-            s.top_shown.set(top);
+            if s.top_shown.replace(top) != top && s.typing.get() { s.sync_ime(true); }
             s.player_shown.set(player);
             s.top_seen.set(s.top_seen.get().toward(top as u8 as f32, smooth, now));
             s.player_seen.set(s.player_seen.get().toward(player as u8 as f32, smooth, now));
@@ -879,7 +931,7 @@ impl Compositor {
 
     /// Keys go to the top pill while `on` (its search field is typed in), else to the page.
     pub fn set_typing(&self, on: bool) {
-        self.0.typing.set(on);
+        if self.0.typing.replace(on) != on { self.0.sync_ime(true); }
     }
 
     pub fn on_press_away(&self, f: impl Fn() + 'static) {
@@ -1153,6 +1205,7 @@ struct Runner {
     over: Option<Role>,
     /// Only the first finger drives Slint's single pointer, until it lifts or is cancelled.
     touch: Option<(DeviceId, u64)>,
+    hold: TextHold,
     wheel: WheelGesture,
     #[cfg(not(target_os = "macos"))]
     swipe: swipe::Wheel,
@@ -1230,7 +1283,21 @@ impl Runner {
         }
         if let Some(role) = self.shared.held.get() {
             if let Some(layer) = self.layer(role) {
-                dispatch_touch(&layer.window, self.local(role, at), touch.phase);
+                let local = self.local(role, at);
+                dispatch_touch(&layer.window, local, touch.phase);
+                match touch.phase {
+                    Started => {
+                        let shared = self.shared.clone();
+                        self.hold.start(local, move || {
+                            if text_menu(&layer.window, local) {
+                                // The release belongs to the hold, not to the menu underneath it.
+                                shared.held.set(None);
+                            }
+                        });
+                    }
+                    Moved => self.hold.moved(local),
+                    Ended | Cancelled => self.hold.timer.stop(),
+                }
             }
         }
         if matches!(touch.phase, Ended | Cancelled) {
@@ -1240,6 +1307,7 @@ impl Runner {
     }
 
     fn cancel_press(&mut self) {
+        self.hold.timer.stop();
         if self.touch.take().is_some() {
             if let Some(layer) = self.shared.held.get().and_then(|r| self.layer(r)) {
                 layer.window.dispatch_event(WindowEvent::PointerExited);
@@ -1345,8 +1413,7 @@ impl Runner {
 
     /// The layer keys go to: the top pill while its field is typed in, else the page.
     fn keys(&self) -> Option<Rc<Layer>> {
-        let role = if self.shared.typing.get() && self.shared.shown(Role::Top) { Role::Top } else { Role::Page };
-        self.layer(role)
+        self.layer(self.shared.key_layer())
     }
 
     fn key(&self, event: &winit::event::KeyEvent) {
@@ -1451,6 +1518,63 @@ impl WheelGesture {
         use winit::event::TouchPhase::*;
         self.start.is_none().then_some([Started, Ended]).into_iter().flatten()
     }
+}
+
+// Slint only synthesizes a long press for context menus on Android.
+#[derive(Default)]
+struct TextHold {
+    timer: slint::Timer,
+    start: LogicalPosition,
+}
+
+impl TextHold {
+    fn start(&mut self, at: LogicalPosition, show: impl FnMut() + 'static) {
+        self.start = at;
+        self.timer.start(slint::TimerMode::SingleShot, Duration::from_millis(500), show);
+    }
+
+    fn moved(&self, at: LogicalPosition) {
+        if (at.x - self.start.x).hypot(at.y - self.start.y) > 8.0 {
+            self.timer.stop();
+        }
+    }
+}
+
+fn text_menu(window: &slint::Window, at: LogicalPosition) -> bool {
+    let inner = i_slint_core::window::WindowInner::from_pub(window);
+    let Some(item) = inner.focus_item.borrow().upgrade() else { return false };
+    let Some(input) = item.downcast::<i_slint_core::items::TextInput>() else { return false };
+    let mut bounds = item.geometry();
+    bounds.origin = item.map_to_window(bounds.origin);
+    if input.as_pin_ref().read_only() || !item.is_visible() || !bounds.contains(i_slint_core::lengths::logical_point_from_api(at)) {
+        return false;
+    }
+    input.as_pin_ref().select_word_on_long_press(&inner.window_adapter(), &item);
+    window.dispatch_event(WindowEvent::PointerExited);
+    let button = PointerEventButton::Right;
+    window.dispatch_event(WindowEvent::PointerPressed { position: at, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position: at, button });
+    true
+}
+
+fn dispatch_ime(window: &slint::Window, ime: winit::event::Ime) {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    use winit::event::Ime;
+    let mut event = InternalKeyEvent::default();
+    match ime {
+        Ime::Preedit(text, selection) => {
+            event.event_type = KeyEventType::UpdateComposition;
+            event.preedit_text = text.into();
+            event.preedit_selection = selection.map(|(a, b)| a as i32..b as i32);
+        }
+        Ime::Commit(text) => {
+            event.event_type = KeyEventType::CommitComposition;
+            event.key_event.text = text.into();
+        }
+        Ime::Disabled => event.event_type = KeyEventType::UpdateComposition,
+        Ime::Enabled => return,
+    }
+    window.dispatch_event(WindowEvent::internal(event));
 }
 
 fn dispatch_touch(window: &slint::Window, at: LogicalPosition, phase: TouchPhase) {
@@ -1683,6 +1807,7 @@ impl Runner {
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
         self.update_window_state(&window);
         *self.shared.window.borrow_mut() = Some(window);
+        self.shared.sync_ime(true);
         relayout(&self.shared);
     }
 
@@ -1952,11 +2077,8 @@ impl ApplicationHandler<Wake> for Runner {
                 }
                 _ => self.key(&event),
             },
-            E::Ime(winit::event::Ime::Commit(text)) => {
-                if let Some(to) = self.keys() {
-                    to.window.dispatch_event(WindowEvent::KeyPressed { text: text.as_str().into() });
-                    to.window.dispatch_event(WindowEvent::KeyReleased { text: text.as_str().into() });
-                }
+            E::Ime(ime) => {
+                if let Some(to) = self.keys() { dispatch_ime(&to.window, ime); }
             }
             E::RedrawRequested => {
                 let now = Instant::now();
@@ -2631,6 +2753,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn search_accepts_composition_and_a_touch_hold_opens_its_edit_menu() {
+        use slint::ComponentHandle;
+        use winit::event::Ime;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = crate::TopBar::new().unwrap();
+        let window = bar.window();
+        window.set_size(PhysicalSize::new(1000, 48));
+        bar.set_room(1000.0);
+        bar.show().unwrap();
+        let at = LogicalPosition::new(900., 24.);
+        dispatch_touch(window, at, TouchPhase::Started);
+        dispatch_touch(window, at, TouchPhase::Ended);
+        tick(300);
+        dispatch_ime(window, Ime::Preedit("uta".into(), Some((3, 3))));
+        assert!(bar.get_search_text().is_empty());
+        dispatch_ime(window, Ime::Commit("歌".into()));
+        assert_eq!(bar.get_search_text(), "歌");
+        let inner = i_slint_core::window::WindowInner::from_pub(window);
+        let mut hold = TextHold::default();
+        let weak = bar.as_weak();
+        dispatch_touch(window, at, TouchPhase::Started);
+        hold.start(at, move || { assert!(text_menu(weak.unwrap().window(), at)); });
+        tick(510);
+        assert_eq!(inner.active_popups().len(), 1);
+        inner.close_all_popups();
+        tick(300);
+        assert!(inner.active_popups().is_empty());
+        hold.start(at, || panic!("a drag should cancel the hold"));
+        hold.moved(LogicalPosition::new(870., 24.));
+        tick(510);
     }
 
     #[test]
