@@ -1,0 +1,5 @@
+- Reorder long playlists. On desktop, drag a song to either edge and hold it there to scroll through the playlist.
+- Move songs farther. Drag past the visible queue in one motion on Android, desktop and web.
+- Listen offline. Turn on offline mode below your profiles to browse downloads on Home.
+- Cast directly. Play music on Chromecast, Android TV and DLNA devices without installing a plugin.
+- Edit local playlists. Rearrange your local music and export playlists as M3U files.
