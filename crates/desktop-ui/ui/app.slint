@@ -901,7 +901,7 @@ export global Jam {
     in property <image> qr;
     // Who joined, the host left out.
     in property <[JamPerson]> people;
-    // "Jam · 2 listening", for the player and the devices panel; "2 listening" under the jam's title.
+    // "Jam · 2 joined", for the player and the devices panel; "2 joined" under the jam's title.
     in property <string> strip;
     in property <string> listening;
     in property <[JamAsk]> asks;
@@ -5456,7 +5456,7 @@ component PlayerControls inherits Rectangle {
     in property <Panel> inspector;
     in property <int> covers-rev;
     in property <bool> devices-on;
-    // The jam this computer hosts, as the strip beside the song says it ("Jam · 2 listening"); empty for none.
+    // The jam this computer hosts, as the strip beside the song says it ("Jam · 2 joined"); empty for none.
     in property <string> jam;
     // "Playing on <device>" while another device plays and this player controls it; empty while it plays here.
     in property <string> playing-on;
@@ -6177,7 +6177,7 @@ component Avatar inherits Rectangle {
 }
 
 
-// The jam over the queue, as Music's SharePlay and Spotify's Jam put it: who listens (their avatars and how
+// The jam over the queue, as Music's SharePlay and Spotify's Jam put it: who joined (their avatars and how
 // many), the invite (a QR code and the link, in a popover), ending it, and the songs asked for, each to
 // accept or refuse.
 component JamHeader inherits VerticalLayout {

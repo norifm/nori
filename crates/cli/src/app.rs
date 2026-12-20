@@ -2092,7 +2092,7 @@ impl Devices {
         self.jam.as_ref().map_or("", JamView::host)
     }
 
-    /// The jam as the player bar and the queue say it: "Jam · 2 listening", a guest's with its host.
+    /// The jam as the player bar and the queue say it: "Jam · 2 joined", a guest's with its host.
     pub fn jam_strip(&self) -> Option<String> {
         let j = self.jam.as_ref()?;
         let n = self.listeners().len();

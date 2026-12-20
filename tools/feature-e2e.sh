@@ -2584,7 +2584,7 @@ jam_checks() {
   check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
   check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
   "$app" open devices >/dev/null
-  check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 listening"'
+  check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 joined"'
   adb shell input keyevent KEYCODE_BACK
   check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
   check "Dee's Refuse button can be tapped" tapnode content-desc Refuse 2 || return 1

@@ -948,7 +948,7 @@
     <string name="jam_strip">Jam · %1$s</string>
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>
     <string name="jam_of">%1$s 的 Jam</string>
-    <string name="jam_listening">%1$d 人在聽</string>
+    <string name="jam_listening">已加入 %1$d 人</string>
     <string name="jam_no_one">還沒有人</string>
     <string name="jam_invite_button">邀請</string>
     <string name="jam_invite_title">邀請加入你的 Jam</string>

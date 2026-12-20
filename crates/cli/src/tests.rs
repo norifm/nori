@@ -2683,7 +2683,7 @@ fn jam_header_and_requests_in_the_queue() {
     let s = draw(&mut a, 160, 30);
     dump("jam-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    assert!(row("Jam · 2 listening").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
+    assert!(row("Jam · 2 joined").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
     assert!(row("Wish · asked by Gus").contains("  Wish") && row("Blue · asked by Dee").contains("  Blue"), "{s}");
     assert!(!s.contains("⏎ add · d no"), "the keys only on the request chosen:\n{s}");
     // The note is whole under the provider's song and wraps in a narrower panel.
@@ -2693,7 +2693,7 @@ fn jam_header_and_requests_in_the_queue() {
     let narrow = draw(&mut a, 36, 40);
     assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
     assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
-    assert!(s.contains("End the jam") && s.contains("Jam · 2 listening"), "{s}");
+    assert!(s.contains("End the jam") && s.contains("Jam · 2 joined"), "{s}");
 
     // Opens on the song playing, below the jam's rows.
     assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
@@ -2723,7 +2723,7 @@ fn jam_header_and_requests_in_the_queue() {
     a.overlay = None;
     key(&mut a, KeyCode::Esc);
     let s = draw(&mut a, 160, 30);
-    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 listening"), "by the song playing:\n{s}");
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 joined"), "by the song playing:\n{s}");
 }
 
 #[test]
@@ -2981,7 +2981,7 @@ fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
         assert!(!s.contains(gone), "{gone} is the account's:\n{s}");
     }
     assert!(s.contains("Settings"), "this computer's own, a guest's too:\n{s}");
-    assert!(s.contains("Jam · Desk · 2 listening") && !s.contains('▶'), "the jam, and no controls:\n{s}");
+    assert!(s.contains("Jam · Desk · 2 joined") && !s.contains('▶'), "the jam, and no controls:\n{s}");
 
     // Picking a song plays it, which the session asks the host for; the account's keys do nothing.
     a.cmds.clear();
@@ -3045,7 +3045,7 @@ fn a_guests_queue_shows_the_jam() {
     let s = draw(&mut a, 160, 30);
     dump("guest-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Jam · Desk · 2 listening", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
+    let order: Vec<usize> = ["Jam · Desk · 2 joined", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
     assert!(!s.contains("One") && !row("Jam · Desk").contains("invite") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
 

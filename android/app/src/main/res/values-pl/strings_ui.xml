@@ -1011,7 +1011,7 @@
     <string name="jam_strip">Jam · %1$s</string>
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>
     <string name="jam_of">Jam: %1$s</string>
-    <string name="jam_listening">Słucha: %1$d</string>
+    <string name="jam_listening">Goście · %1$d</string>
     <string name="jam_no_one">jeszcze nikt</string>
     <string name="jam_invite_button">Zaproś</string>
     <string name="jam_invite_title">Zaproś do Jamu</string>

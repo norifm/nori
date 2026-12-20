@@ -103,8 +103,8 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
 
     /**
-     * The jam this phone hosts or is a guest in, for the "Jam · 2 listening" strips (the host not counted
-     * among the listeners); null without one.
+     * The jam this phone hosts or is a guest in, for the "Jam · 2 joined" strips.
+     * Count everyone who joined, even those only watching. The host started it.
      */
     val jamStrip: StateFlow<JamStripState?> = nori.remotes.jam
         .map { j ->

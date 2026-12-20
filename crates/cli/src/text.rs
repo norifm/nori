@@ -2618,7 +2618,7 @@ pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     }
 }
 
-/// The jam a guest is in, as the player bar and the queue say it: "Jam · Desk · 2 listening".
+/// The jam a guest is in, as the player bar and the queue say it: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
     message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n)).to_string())])
 }
@@ -2637,15 +2637,15 @@ pub fn jam_along(l: Listening) -> &'static str {
     }
 }
 
-/// Who listens in the jam: "2 listening".
+/// Guests in the jam, including those only watching.
 pub fn jam_listening(n: usize) -> String {
     match n {
         0 => tr("no one yet").into(),
-        n => tr("{n} listening").replace("{n}", &n.to_string()),
+        n => tr("{n} joined").replace("{n}", &n.to_string()),
     }
 }
 
-/// The jam as the player bar and the devices say it: "Jam · 2 listening".
+/// The jam as the player bar and the devices say it: "Jam · 2 joined".
 pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n))
 }
@@ -3080,7 +3080,7 @@ mod tests {
         assert_eq!(net_error(&NetError::Api { code: 70, reason: "gone".into() }), "gone");
         assert!(net_error(&NetError::Parse { reason: "x".into() }).starts_with("That address answered"));
 
-        assert_eq!((jam_strip(0), jam_strip(2)), ("Jam · no one yet".into(), "Jam · 2 listening".into()));
+        assert_eq!((jam_strip(0), jam_strip(2)), ("Jam · no one yet".into(), "Jam · 2 joined".into()));
         let state = |playing| nori_core::remote::wire::DeviceState {
             playing,
             index: Some(4),

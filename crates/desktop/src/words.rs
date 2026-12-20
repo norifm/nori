@@ -1682,20 +1682,20 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
     }
 }
 
-/// Who listens in the jam: "2 listening".
+/// Guests in the jam, including those only watching.
 pub fn jam_listening(n: usize) -> String {
     match n {
         0 => tr("No one yet").into(),
-        n => tr("{n} listening").replace("{n}", &n.to_string()),
+        n => tr("{n} joined").replace("{n}", &n.to_string()),
     }
 }
 
-/// The jam as the player's strip says it: "Jam · 2 listening".
+/// The jam as the player's strip says it: "Jam · 2 joined".
 pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n).to_lowercase())
 }
 
-/// A guest's strip: "Jam · Desk · 2 listening".
+/// A guest's strip: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
     message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n).to_lowercase()).to_string())])
 }

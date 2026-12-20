@@ -25,9 +25,9 @@
 "%lld for beat detection" = "%lld para detectar el ritmo";
 "%lld hr" = "%lld h";
 "%lld hr %lld min" = "%lld h %lld min";
+"%lld joined" = "Invitados · %lld";
 "%lld kHz" = "%lld kHz";
 "%lld kbps" = "%lld kbps";
-"%lld listening" = "%lld escuchando";
 "%lld min" = "%lld min";
 "%lld minutes" = "%lld minutos";
 "%lld of %lld" = "%lld de %lld";

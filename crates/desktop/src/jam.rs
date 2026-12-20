@@ -139,7 +139,7 @@ mod tests {
         let s = shown(&v);
         let people: Vec<(&str, &str, bool)> = s.people.iter().map(|p| (p.name.as_str(), p.initial.as_str(), p.admin)).collect();
         assert_eq!(people, [("gus", "G", false), ("Dee", "D", true)], "the host is not among the listeners");
-        assert_eq!((s.strip.as_str(), s.listening.as_str()), ("Jam · 2 listening", "2 listening"));
+        assert_eq!((s.strip.as_str(), s.listening.as_str()), ("Jam · 2 joined", "2 joined"));
         let asks: Vec<(&str, &str, &str, bool)> = s.asks.iter().map(|a| (a.request.as_str(), a.title.as_str(), a.line.as_str(), !a.note.is_empty())).collect();
         assert_eq!(asks, [("7", "Wish", "Asked by Gus", true), ("12000000000", "Blue", "Asked by Dee", false)], "only the provider's song says it is downloaded");
         assert_eq!(s.asks[0].art, "al-Wish");
@@ -178,7 +178,7 @@ mod tests {
             needs_plugin: None,
         };
         let s = shown(&v);
-        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 2 listening"));
+        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 2 joined"));
         let asks: Vec<(&str, &str, bool)> = s.asks.iter().map(|a| (a.title.as_str(), a.line.as_str(), a.note.is_empty())).collect();
         assert_eq!(asks, [("X", "Waiting for Desk", true)], "only its own, with nothing to accept");
         assert_eq!(s.asked, HashSet::from(["x".to_string()]));

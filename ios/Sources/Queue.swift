@@ -403,7 +403,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         return cell
     }
 
-    /// The jam's rows: its host and who listens, Listen Here (and why it does not play), Leave.
+    /// The jam's rows: its host and who joined, Listen Here (and why it does not play), Leave.
     private func jamCell(_ tableView: UITableView, _ row: JamRow, _ jam: Jam) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "jam") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "jam")
         cell.backgroundColor = .clear

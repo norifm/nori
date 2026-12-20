@@ -1125,8 +1125,8 @@ enum Say {
     static var youAskedFor: String { L("You Asked For") }
     static var asked: String { L("Asked") }
     static func jamOf(_ host: String) -> String { LF("%@’s Jam", host) }
-    static func listening(_ n: Int) -> String { n == 0 ? L("no one yet") : LF("%lld listening", n) }
-    /// The jam on the player: "Jam · Desk · 2 listening".
+    static func listening(_ n: Int) -> String { n == 0 ? L("no one yet") : LF("%lld joined", n) }
+    /// The jam on the player: "Jam · Desk · 2 joined".
     static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host, listening(n)) }
     /// A jam guest paused its own listening; play joins the jam again.
     static var jamPausedHere: String { L("Paused here · Jam still playing") }

@@ -1022,11 +1022,11 @@
     <string name="jam_start">Start a jam</string>
     <string name="jam_yours">Your jam</string>
     <string name="jam_title">Jam</string>
-    <!-- The player's strip while this phone hosts a jam: "Jam · 2 listening". -->
+    <!-- The player's strip while this phone hosts a jam: "Jam · 2 joined". -->
     <string name="jam_strip">Jam · %1$s</string>
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>
     <string name="jam_of">%1$s’s Jam</string>
-    <string name="jam_listening">%1$d listening</string>
+    <string name="jam_listening">%1$d joined</string>
     <string name="jam_no_one">no one yet</string>
     <string name="jam_invite_button">Invite</string>
     <string name="jam_invite_title">Invite to your Jam</string>

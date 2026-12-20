@@ -934,7 +934,7 @@ export const W = localized({
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
-  jamListening: (n: number) => (n === 0 ? t("no one yet") : tf("%1$d listening", n)),
+  jamListening: (n: number) => (n === 0 ? t("no one yet") : tf("%1$d joined", n)),
   jamWillDownload: "Downloaded to your server if accepted",
   jamYoursWaiting: "You asked for",
   jamWaitingForHost: "Waiting for the host",

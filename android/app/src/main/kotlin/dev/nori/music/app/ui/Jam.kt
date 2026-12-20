@@ -57,15 +57,15 @@ import dev.nori.music.look.CoverLook
 
 /*
  * The jam, inside the player the way Spotify's Jam and Apple's SharePlay sit in theirs: a strip under the
- * song while one is on, a header over the queue (who listens, Invite, End), the requests under it, and
+ * song while one is on, a header over the queue (who joined, Invite, End), the requests under it, and
  * who asked for each song on its row. Everything is the core's (nori-core remote.rs); this words and draws it.
  */
 
-/** "Jam · 2 listening", or "Jam · no one yet". */
+/** "Jam · 2 joined", or "Jam · no one yet". */
 @Composable
 internal fun jamListening(n: Int): String = if (n == 0) words(R.string.jam_no_one) else words(R.string.jam_listening, n)
 
-/** "Jam · 2 listening" while this phone hosts a jam, or "Jam · Filip · 2 listening" in one it is a guest in. */
+/** "Jam · 2 joined" while this phone hosts a jam, or "Jam · Filip · 2 joined" in one it is a guest in. */
 @Composable
 internal fun jamLabel(jam: PlayerViewModel.JamStripState): String {
     val listening = if (jam.watching) words(R.string.jam_not_playing_here) else jamListening(jam.listening)
@@ -167,20 +167,13 @@ internal fun JamRequests(j: JamView, cover: (String?) -> String?) {
     }
 }
 
-/** People, with the listeners' count when there are any: opens who is in the jam (and, hosting, Invite). */
+/** Guests include people only watching. The People sheet also lists the host. */
 @Composable
-private fun PeopleButton(listening: Int, prominent: Boolean, onClick: () -> Unit) {
-    val label = if (listening == 0) words(R.string.jam_people) else words(R.string.jam_people_count, listening)
-    PillButton(label, Iconoir.Community, onClick, prominent = prominent)
-}
-
-/** The first listeners' discs and how many listen: only said, People is where they are shown. */
-@Composable
-private fun Listeners(names: List<String>, listening: Int, quiet: ColorProducer, modifier: Modifier, ring: ColorProducer) {
+private fun JoinedGuests(names: List<String>, quiet: ColorProducer, modifier: Modifier, ring: ColorProducer) {
     Row(modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatars(names, ring)
         LookText(
-            jamListening(listening), quiet, Modifier.padding(start = if (names.isEmpty()) 0.dp else 8.dp),
+            jamListening(names.size), quiet, Modifier.padding(start = if (names.isEmpty()) 0.dp else 8.dp),
             style = MaterialTheme.typography.bodyMedium, maxLines = 1,
         )
     }
@@ -211,7 +204,7 @@ internal fun GuestLeaveHeader() {
 }
 
 /**
- * The jam this phone is a guest in, over the host's queue: whose it is, who listens (a tap opens People),
+ * The jam this phone is a guest in, over the host's queue: whose it is, who joined (a tap opens People),
  * Leave, and the songs asked for here until the host decides. Drawn in the player's own colours.
  */
 @Composable
@@ -222,7 +215,7 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
     val quiet = ColorProducer { look.color(CoverLook.ON_VARIANT) }
     var people by remember { mutableStateOf(false) }
     val host = remember(j.members) { j.members.firstOrNull { it.role == Role.HOST } }
-    val listeners = remember(j.members) { j.members.filter { it.role != Role.HOST } }
+    val guests = remember(j.members) { j.members.filter { it.role != Role.HOST }.map { it.name } }
     val mine = remember(j.pending, j.you) { j.pending.filter { it.from == j.you } }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         // Where the host has Invite: playing the jam on this phone too, or only watching it.
@@ -241,8 +234,8 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Listeners(remember(j.members) { j.members.map { it.name } }, listeners.size, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
-            PeopleButton(listeners.size, prominent = false) { people = true }
+            JoinedGuests(guests, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
+            PillButton(words(R.string.jam_people_count, j.members.size), Iconoir.Community, { people = true }, prominent = false)
             LeaveButton(ink, vm::leave)
         }
         when (j.listening) {

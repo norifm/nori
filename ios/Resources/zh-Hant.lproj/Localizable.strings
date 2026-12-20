@@ -25,9 +25,9 @@
 "%lld for beat detection" = "待偵測節拍 %lld 首";
 "%lld hr" = "%lld 小時";
 "%lld hr %lld min" = "%lld 小時 %lld 分鐘";
+"%lld joined" = "已加入 %lld 人";
 "%lld kHz" = "%lld kHz";
 "%lld kbps" = "%lld kbps";
-"%lld listening" = "%lld 人在聽";
 "%lld min" = "%lld 分鐘";
 "%lld minutes" = "%lld 分鐘";
 "%lld of %lld" = "%lld/%lld";

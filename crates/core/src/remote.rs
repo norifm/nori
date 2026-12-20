@@ -493,7 +493,7 @@ impl JamView {
         self.members.iter().find(|m| m.role == Role::Host).map_or("", |m| m.name.as_str())
     }
 
-    /// Who listens: every member but the host.
+    /// Everyone who joined, including guests who are only watching. The host is listed separately.
     pub fn listeners(&self) -> impl Iterator<Item = &JamMember> {
         self.members.iter().filter(|m| m.role != Role::Host)
     }
