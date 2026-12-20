@@ -157,22 +157,18 @@ class Device:
 
     def follows(self, host, song, after_ms):
         """Compare two playing outputs on the same machine after a discontinuity."""
-        playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true "
+        playing = rf"^output Playing (\d+) {re.escape(song['id'])} heard=true at_us=(\d+)$"
         gaps = []
 
-        def sample(device):
-            before = time.monotonic_ns()
-            reply = device.ask("output")
-            return re.match(playing, reply), (before + time.monotonic_ns()) // 2
-
         def measured():
-            leading, at_host = sample(host)
-            following, at_guest = sample(self)
+            leading = re.match(playing, host.ask("output at"))
+            following = re.match(playing, self.ask("output at"))
             if not leading or int(leading[1]) < after_ms or not following or int(following[1]) < after_ms:
                 # Once playback starts, a dropout also fails the measurement.
                 return bool(gaps)
             # Project both positions to the same instant at normal playback speed.
-            gaps.append(round(int(following[1]) - int(leading[1]) - (at_guest - at_host) / 1e6))
+            elapsed_ms = (int(following[2]) - int(leading[2])) / 1000
+            gaps.append(round(int(following[1]) - int(leading[1]) - elapsed_ms))
             return len(gaps) == 12
 
         complete = wait_until(f"{self.name} to follow {host.name}", 15, measured)

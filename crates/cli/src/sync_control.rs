@@ -23,7 +23,7 @@ use nori_host::session::Session;
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
-enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
@@ -269,10 +269,16 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
             },
             ["now"] => session.as_ref().map_or("now closed".into(), |s| now(&s.now())),
             // A guest's 'now' mirrors the host. Read the local output for the next sample.
-            ["output"] => session.as_ref().map_or("output closed".into(), |s| {
+            ["output"] | ["output", "at"] => session.as_ref().map_or("output closed".into(), |s| {
                 s.engine.look();
                 let st = s.engine.status();
                 let id = st.id.as_ref().map_or("-", |k| k.id.as_str());
+                if words.len() == 2 {
+                    // Both test players share this machine's clock. Sample here, so time spent
+                    // waiting for either process or its pipe cannot skew the comparison.
+                    let at = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros();
+                    return format!("output {:?} {} {id} heard={} at_us={at}", st.state, st.position_now(), st.on_cpu());
+                }
                 let size = st.file_quality.as_ref().map_or(0, |f| f.size);
                 let shown = s.now().position_now();
                 format!("output {:?} {} {id} heard={} shown={shown} fading={} bytes={size}", st.state, st.position_now(), st.on_cpu(), st.fading_until.is_some())
