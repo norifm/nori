@@ -3100,11 +3100,16 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
 /** How long "MIXING" takes to come and go. */
 private const val MIXING_FADE_MS = 360f
 
+@Composable
+private fun queueLabelStyle() = MaterialTheme.typography.labelLarge.copy(
+    fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+)
+
 /** Emphasize active modes without moving the labels or changing the tap targets. */
 @Composable
 private fun QueueControl(
     icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?, description: String, on: Boolean,
-    modifier: Modifier = Modifier, hold: (() -> Unit)? = null, tap: () -> Unit,
+    modifier: Modifier = Modifier, showIcon: Boolean = true, hold: (() -> Unit)? = null, tap: () -> Unit,
 ) {
     val look = LocalLook.current
     val ink = androidx.compose.ui.graphics.ColorProducer { look.color(if (on) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
@@ -3118,29 +3123,50 @@ private fun QueueControl(
             Modifier.padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
-            if (label != null) LookText(
-                label, ink, style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium,
-                ),
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
+            if (showIcon) LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
+            if (label != null) LookText(label, ink, style = queueLabelStyle(), maxLines = 1)
         }
     }
 }
 
 @Composable
 private fun QueueModeControl(
-    q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
-    modifier: Modifier, pick: (String) -> Unit,
+    q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?,
+    modifier: Modifier, showIcon: Boolean, pick: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier.testTag("queue-${q.row.name}")) {
         val show = { open = true }
-        QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = show, tap = show)
+        QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), showIcon, hold = show, tap = show)
         NoriPopover(open, { open = false }) {
             q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == q.row.selected) { pick(o.value); open = false } }
+        }
+    }
+}
+
+/** Give each translation its full width, then share the rest. Drop both glyphs together
+ * when space is tight. At large font sizes leave just the labelled icon buttons. */
+@Composable
+private fun QueueModes(
+    modes: List<dev.nori.music.app.vm.QueueSettingUi>, modifier: Modifier, pick: (String, String) -> Unit,
+) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        val style = queueLabelStyle()
+        val measure = androidx.compose.ui.text.rememberTextMeasurer()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val labels = modes.map { if (it.row.name == "autoFill") say.autoplay else it.row.title }
+        val widths = labels.map { with(density) { measure.measure(it, style, maxLines = 1).size.width.toDp().coerceAtLeast(44.dp) } }
+        val gap = 4.dp
+        val available = maxWidth - gap * (modes.size - 1)
+        val spare = (available - widths.fold(0.dp) { total, w -> total + w }) / modes.size
+        val showLabels = spare >= 6.dp
+        val showIcons = !showLabels || spare >= 19.dp + 6.dp + 6.dp
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+            modes.forEachIndexed { i, q ->
+                val weight = if (showLabels) (widths[i] + spare).value else 1f
+                val icon = if (q.row.name == "autoFill") Iconoir.Sparks else Iconoir.SineWave
+                QueueModeControl(q, icon, labels[i].takeIf { showLabels }, Modifier.weight(weight), showIcons) { pick(q.row.name, it) }
+            }
         }
     }
 }
@@ -3270,14 +3296,12 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         // none while another device plays the queue.
         val settingsVm: SettingsViewModel = viewModel()
         val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
-        val res = androidx.compose.ui.platform.LocalResources.current
         val elsewhere = state.playingOn != null || state.jamGuest
-        val modes = remember(prefs, elsewhere, res) { dev.nori.music.app.vm.queueSettings(res, prefs, elsewhere) }
-        val mix = modes.firstOrNull { it.row.name == "autoMix" }
-        val fill = modes.firstOrNull { it.row.name == "autoFill" }
+        val modes = remember(prefs, elsewhere, say) {
+            dev.nori.music.app.vm.queueSettings(say.resources, prefs, elsewhere).sortedBy { it.row.name == "autoMix" }
+        }
         if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            fill?.let { q -> QueueModeControl(q, Iconoir.Sparks, say.autoplay, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
-            mix?.let { q -> QueueModeControl(q, Iconoir.SineWave, q.row.title, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+            if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> settingsVm.set(name, value) }
             if (state.offersReorder) {
                 if (modes.isEmpty()) Spacer(Modifier.weight(1f))
                 QueueControl(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(44.dp), tap = vm::toggleShuffle)

@@ -960,16 +960,18 @@ if (!only || only.includes("queue")) {
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
   // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
-  // glyph's ring ends where the pills do.
+  // glyph and repeat line up over the row buttons.
   const pills = await page.$$eval(".modes .mode", (b) => b.map((x) => x.dataset.setting ?? x.getAttribute("aria-label")));
   const edges = await page.evaluate(() => {
     const box = (q) => document.querySelector(q).getBoundingClientRect();
     const ring = box(".keep .icon");
-    const pills = document.querySelectorAll(".modes .mode");
+    const repeat = box(".modes .mode:last-child .icon");
     return {
       ring: ring.right - (ring.width * 1.25) / 24,
-      pillsLeft: pills[0].getBoundingClientRect().left,
-      pillsRight: pills[pills.length - 1].getBoundingClientRect().right,
+      addCenter: ring.left + ring.width / 2,
+      repeatCenter: repeat.left + repeat.width / 2,
+      pillsLeft: box(".modes .mode").left,
+      pillsRight: repeat.right,
       cover: box("#queue .row .art").left,
       buttons: box("#queue .row:not(.current) .tool:last-of-type").right,
     };
@@ -993,6 +995,11 @@ if (!only || only.includes("queue")) {
     await page.waitForFunction(() => !document.querySelector(".popover.drop"), { timeout: 5000 }).catch(() => {});
     expect(await q.evaluate((b) => b.getAttribute("aria-label")) === label, "dismissing the picker keeps " + label);
   }
+  const modePositions = () => page.$$eval(".modes .mode", (buttons) => buttons.map((b) => {
+    const r = b.getBoundingClientRect();
+    return [r.left, r.width];
+  }));
+  const initialPositions = await modePositions();
   for (const name of ["autoMix", "autoFill"]) {
     const pill = `.modes .mode[data-setting=${name}]`;
     const on = await page.$eval(pill, (b) => b.getAttribute("aria-pressed") === "true");
@@ -1001,6 +1008,7 @@ if (!only || only.includes("queue")) {
       await page.waitForSelector(".popover.drop .popover-item");
       await (await page.$$(".popover.drop .popover-item"))[enabled ? 1 : 0].click();
       await page.waitForSelector(pill + `[aria-pressed='${enabled}']`, { timeout: 5000 });
+      expect((await modePositions()).toString() === initialPositions.toString(), "changing " + name + " leaves the controls in place");
     }
   }
   await noPane();
@@ -1012,7 +1020,7 @@ if (!only || only.includes("queue")) {
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
   expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, Automix, shuffle and repeat");
   expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
-  expect(Math.abs(edges.ring - edges.pillsRight) < 1, "the + glyph's ring ends where the pills do");
+  expect(Math.abs(edges.ring - edges.buttons) < 1 && Math.abs(edges.addCenter - edges.repeatCenter) < 1, "the + ring ends at the row buttons and is centered over repeat");
   expect(drops.length === 2 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");
   expect(drops.some((d) => Math.abs(d.left - d.pill) < 1), "a setting pill's choices drop from its left edge where they fit");
   expect(drops.every((d) => Math.abs(d.left - d.pill) < 1 || Math.abs(d.right - d.rowRight) < 1), "elsewhere they end where the row does");

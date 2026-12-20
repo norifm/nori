@@ -1254,7 +1254,7 @@ mod tests {
             d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let levels: Vec<_> = buffer.slice(..).get_mapped_range().unwrap().chunks_exact(row as usize).map(|line| {
                 let middle = row as usize / 2;
-                let sum: u32 = line[middle - 64..middle + 64].chunks_exact(4).map(|p| u32::from(p[0])).sum();
+                let sum: u32 = line[middle - 64..middle + 64].as_chunks::<4>().0.iter().map(|p| u32::from(p[0])).sum();
                 sum as f32 / 32.0 * (1.0 - PILL_TINT) + bg as f32 * PILL_TINT
             }).collect();
             buffer.unmap();
