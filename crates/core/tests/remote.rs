@@ -447,7 +447,7 @@ impl RemoteRoom for PuppetRoom {
     fn in_room(&self, _: nori_core::sync::InRoom) {}
     fn keyed(&self) {}
     fn clock_changed(&self) {}
-    fn changed(&self) {}
+    fn changed(&self, _: nori_sync::LanTargets) {}
     fn heard(&self, _: String, message: serde_json::Value) {
         self.0.lock().push(serde_json::from_value(message).unwrap());
     }
@@ -5076,6 +5076,77 @@ fn a_state_costs_nothing_when_no_device_needs_the_server_for_it() {
     relay.sim.pass(Duration::from_secs(1));
     assert_eq!(phone.billed(), said, "said to nobody");
     relay.close();
+}
+
+/// A live profile edit already reaches the entire group. Don't set off another exchange
+/// between every pair of players that have also discovered one another on Wi-Fi.
+#[test]
+fn receiving_a_profile_broadcast_does_not_repeat_it_to_the_room() {
+    let relay = Relay::new();
+    let first = Arc::new(Announced::default());
+    let second = Arc::new(Announced::default());
+    let third = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(first.clone()));
+    let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(second.clone()));
+    let tablet = Device::found(&relay, ann(), DeviceKind::Desktop, "Tablet", Some(third.clone()));
+    let players = [&phone, &desk, &tablet];
+    for d in players {
+        d.remote.clone().serve(true);
+        d.remote.clone().watch(true);
+    }
+    for (n, d) in players.iter().enumerate() {
+        d.until("both over the relay", |r| (r.devices().iter().filter(|p| p.state.is_some()).count() == 2).then_some(()));
+        for (m, announced) in [&first, &second, &third].iter().enumerate() {
+            if n == m { continue; }
+            let a = announced.0.lock().clone().expect("the player's door");
+            d.remote.clone().lan_found(a.name, vec!["127.0.0.1".into()], a.port, a.txt);
+        }
+        d.until("both nearby", |r| (r.devices().iter().filter(|p| p.nearby && p.state.is_some()).count() == 2).then_some(()));
+    }
+    relay.sim.pass(Duration::from_secs(2));
+    let posts = || relay.asked.lock().iter().filter(|r| r.contains("noriRemote.sync?")).count();
+    let change = |name: &str| {
+        desk.core.session.settings.change(|p| {
+            let mut after = p.clone();
+            after.servers[0].name = name.into();
+            after
+        });
+    };
+    let received = |name: &str| {
+        for d in players {
+            d.until("same profile on every player", |_| d.core.session.settings.with_prefs(|p| p.servers[0].name == name).filter(|same| *same));
+        }
+        relay.sim.pass(Duration::from_millis(500));
+    };
+    let before = posts();
+    change("Music");
+    received("Music");
+    let online = posts() - before;
+    let author = format!("dev={}", desk.remote.id());
+    let only_editor = relay.asked().iter().filter(|r| r.contains("noriRemote.sync?")).skip(before).all(|r| r.contains(&author));
+    // A receiver can look connected while the relay has silently stopped reaching it.
+    // The editor still reaches that device's door, without waiting for a timeout.
+    let socket = &tablet.group.as_ref().unwrap().1;
+    socket.blackhole(true);
+    change("Home");
+    received("Home");
+    socket.blackhole(false);
+    // The tablet loses its group connection. Now only the phone sees the tablet's
+    // door. The phone must still forward the change it received from the relay.
+    desk.remote.clone().watch(false);
+    desk.remote.clone().lan_lost(third.0.lock().as_ref().unwrap().name.clone());
+    assert!(!desk.remote.devices().iter().any(|d| d.nearby && d.id == tablet.remote.id()));
+    relay.offline(&[&tablet]);
+    let before = posts();
+    change("Records");
+    received("Records");
+    let disconnected = posts() - before;
+    let forwarder = format!("dev={}", phone.remote.id());
+    let forwarded = relay.asked().iter().filter(|r| r.contains("noriRemote.sync?")).skip(before).any(|r| r.contains(&forwarder));
+    relay.close();
+    println!("profile edit, LAN requests with three players online: {online}, with one offline: {disconnected}");
+    assert!(forwarded, "the only device that can reach the tablet forwarded the edit");
+    assert!(only_editor && (2..=4).contains(&online), "only the editor asks both doors, with at most one answer each");
 }
 
 /// Two of my devices on one network sync their profiles through the door while the sync server

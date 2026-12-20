@@ -698,10 +698,12 @@ profile open, neither reaches the door nor lists it.
 - A state goes to a device through the door while that device polls this one's door
   (`Door::polling`). The others hear it through the server: reaching another's door does not mean it
   reaches this one's.
-- Profile sync takes the door too (`Syncing::direct_hello`, `direct_heard`). A device exchanges with
-  another's door when its first poll there answers, and again when its profiles change. The session
-  handles the messages as from a member of the room, so the group's devices on one network sync while the
-  server refuses them. With the server up, they hear the same changes twice, which merging makes harmless.
+- The first successful poll starts a direct profile exchange (`Syncing::direct_hello`,
+  `direct_heard`). The editor also sends changes directly. A device can still look connected to
+  the server after losing internet access while its local door works. When a change reaches
+  another device through a group broadcast, that device forwards it only to nearby players
+  outside the room. A private reply, a change received directly or a restored copy can contain
+  information the other players missed. Each of those still reaches every nearby player.
 
 When the devices lack a shared clock, the controller uses the times the door received and answered each poll.
 These timestamps (`Answer::timing_us`) let it subtract the time the door held the poll.

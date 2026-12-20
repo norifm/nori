@@ -38,7 +38,7 @@ impl Relay for Wire {
 }
 
 fn said(room: &RoomName, from: u32, payload: Vec<u8>) -> Heard {
-    Heard::Message { room: room.clone(), from: Member(from), payload }
+    Heard::Message { room: room.clone(), from: Member(from), alone: true, payload }
 }
 
 /// The showing device, alone in its room with its code on screen.

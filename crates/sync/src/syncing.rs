@@ -28,7 +28,7 @@ use crate::jam::{JamHeard, JamRoom};
 use crate::keys::RoomName;
 use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 use crate::room::{Heard, Refusal, Relay, RoomKind};
-use crate::session::{Elsewhere, Open, Outcome, RemoteHeard, Session, SyncEvent};
+use crate::session::{Elsewhere, LanTargets, Open, Outcome, RemoteHeard, Session, SyncEvent};
 use crate::short::{Seeking, ShortCode, Sought};
 
 /// What a client does with what sync brings. Notifications come on any thread, after sync
@@ -56,9 +56,8 @@ pub trait RemoteRoom: Send + Sync {
     fn keyed(&self);
     /// The group clock became available or a faster exchange improved it.
     fn clock_changed(&self);
-    /// The profiles changed here: the group's devices reached directly hear of it
-    /// ([`Syncing::direct_hello`]).
-    fn changed(&self);
+    /// Profiles changed. Exchange them with the indicated LAN peers ([`Syncing::direct_hello`]).
+    fn changed(&self, targets: LanTargets);
     /// Device `device` proved it is live. Publish the playback state it missed during setup.
     fn ready(&self, device: String);
     /// Device `device` (its group id) with the same synced profile open said `message`.
@@ -118,7 +117,7 @@ enum ToRemote {
     InRoom(InRoom),
     Keyed,
     Clock,
-    Changed,
+    Changed(LanTargets),
     Heard { device: String, message: serde_json::Value },
     Left { device: String },
     Gone { device: String },
@@ -448,7 +447,7 @@ impl Syncing {
                 let Some(Pair::Joining { joining, link, outbox, .. }) = running.pair.as_mut() else { break };
                 answer.append(outbox);
                 let direct = Direct::new(link.as_ref().map(|l| l as &dyn Relay));
-                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, payload };
+                let heard = Heard::Message { room: joining.meeting().clone(), from: DIRECT, alone: true, payload };
                 let step = joining.heard(&direct, heard, at);
                 answer.extend(direct.answer());
                 if let Some(step) = step {
@@ -483,7 +482,7 @@ impl Syncing {
                 let Some(Pair::Admitting { admitting, .. }) = running.pair.as_mut() else { return };
                 let direct = Direct::new(None);
                 let own = running.paired.as_ref().map(|p| &p.session);
-                let step = admitting.heard(&direct, Heard::Message { room: admitting.meeting().clone(), from: DIRECT, payload }, own, &servers);
+                let step = admitting.heard(&direct, Heard::Message { room: admitting.meeting().clone(), from: DIRECT, alone: true, payload }, own, &servers);
                 let said = direct.answer();
                 if let (false, Some(hook)) = (said.is_empty(), s.nearby_hook()) {
                     tells.push(Tell::NearbySend(hook, service.clone(), doors.clone(), said));
@@ -732,7 +731,10 @@ impl Syncing {
             }
             if let Some(events) = s.flush_profiles(running, now) {
                 tells.extend(events.into_iter().map(Tell::Event));
-                tells.extend(inner.remote.as_ref().map(|a| Tell::Remote(a.room.clone(), ToRemote::Changed)));
+                let targets = running.paired.as_mut().and_then(|p| p.session.take_lan_targets());
+                if let (Some(a), Some(targets)) = (&inner.remote, targets) {
+                    tells.push(Tell::Remote(a.room.clone(), ToRemote::Changed(targets)));
+                }
             }
         });
         self.tell(tells);
@@ -2042,7 +2044,7 @@ impl Syncing {
                 Tell::Remote(room, ToRemote::InRoom(now)) => room.in_room(now),
                 Tell::Remote(room, ToRemote::Keyed) => room.keyed(),
                 Tell::Remote(room, ToRemote::Clock) => room.clock_changed(),
-                Tell::Remote(room, ToRemote::Changed) => room.changed(),
+                Tell::Remote(room, ToRemote::Changed(targets)) => room.changed(targets),
                 Tell::Remote(room, ToRemote::Heard { device, message }) => room.heard(device, message),
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
                 Tell::Remote(room, ToRemote::Gone { device }) => room.gone(device),

@@ -74,8 +74,8 @@ pub enum Heard {
     Left { room: RoomName, member: Member },
     /// The server closed `room` (a meeting room's time ran out).
     Closed { room: RoomName },
-    /// A payload as `from` sent it.
-    Message { room: RoomName, from: Member, payload: Vec<u8> },
+    /// A payload as `from` sent it. The relay sets `alone` on a message for this member only.
+    Message { room: RoomName, from: Member, alone: bool, payload: Vec<u8> },
     /// The server's clock, Unix ms, as asked in `room`, and the way there and back, µs: of several
     /// answers, the shortest way is the truest.
     Time { room: RoomName, ms: i64, rtt_us: i64 },

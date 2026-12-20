@@ -219,13 +219,13 @@ fn a_replayed_key_is_refused() {
     m.admitting.admit_first(&pixel, false, Settings::new(), &[], &phone(), NOW).expect("sent");
     let Some(Heard::Message { payload, room, .. }) = mac.heard().into_iter().find(|h| matches!(h, Heard::Message { .. })) else { panic!("the key") };
     let from = crate::room::Member(1);
-    let welcome = Heard::Message { room, from, payload: payload.clone() };
+    let welcome = Heard::Message { room, from, alone: true, payload: payload.clone() };
     assert!(matches!(m.joining.heard(&mac, welcome.clone(), Duration::ZERO), Some(JoinStep::Paired(_))));
     assert!(matches!(m.joining.heard(&mac, welcome, Duration::ZERO), Some(JoinStep::Refused(PairingRefused::Spent))));
     // Sent into another device's meeting, it opens for no one.
     let mut other = start(&spy, "Spy");
     shown(&spy, &mut other);
-    let elsewhere = Heard::Message { room: other.meeting.clone(), from, payload };
+    let elsewhere = Heard::Message { room: other.meeting.clone(), from, alone: true, payload };
     assert!(matches!(other.heard(&spy, elsewhere, Duration::ZERO), Some(JoinStep::Refused(PairingRefused::Tampered))));
 }
 

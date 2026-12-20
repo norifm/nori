@@ -33,7 +33,7 @@ use nori_player::transitions::engine_plan;
 use nori_player::types::TransitionPlan;
 use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Entry, GroupSaid, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
-use nori_sync::{InRoom, RemoteRoom, Syncing};
+use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
 
 mod files;
 mod jam_note;
@@ -1902,9 +1902,14 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
-    fn changed(&self) {
+    fn changed(&self, targets: LanTargets) {
         if let Some(r) = self.0.upgrade() {
-            let peers: Vec<String> = r.inner.lock().peers.iter().filter(|p| p.since.is_some()).map(|p| p.base()).collect();
+            let peers = {
+                let i = r.inner.lock();
+                i.peers.iter().filter(|p| p.since.is_some())
+                    .filter(|p| targets == LanTargets::Everyone || !i.routes.contains_key(&p.member.id))
+                    .map(Peer::base).collect::<Vec<_>>()
+            };
             peers.into_iter().for_each(|base| r.sync_through(base));
         }
     }

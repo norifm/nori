@@ -457,7 +457,7 @@ impl Link {
                     r.members.remove(&m);
                     Heard::Left { room: name, member: Member(m.into()) }
                 }
-                Down::Message { from, payload, .. } => Heard::Message { room: name, from: Member(from.into()), payload },
+                Down::Message { from, alone, payload } => Heard::Message { room: name, from: Member(from.into()), alone, payload },
                 Down::Time { t1, t2, t3 } => {
                     // As NTP: the server's clock less this one's, from the request's way out and back.
                     let t4 = now + unix_offset;

@@ -39,7 +39,7 @@ pub use pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, P
 pub use presence::Reach;
 pub use profile::{Here, NeededPlugin, Plays, SignInCheck, SignInCopy};
 pub use room::{Asked, Heard, Member, Refusal, Relay, RoomKind, To};
-pub use session::{Elsewhere, Outcome, RemoteHeard, Session, SyncEvent};
+pub use session::{Elsewhere, LanTargets, Outcome, RemoteHeard, Session, SyncEvent};
 pub use syncing::{pair_side, ActiveProfile, InRoom, PairSide, PairingView, ProfilesSynced, RemoteRoom, SyncClient, SyncState, Syncing};
 
 pub use nori_remote::NORI_SERVER;

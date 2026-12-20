@@ -101,7 +101,7 @@ fn a_room_is_a_socket_of_its_own_and_what_is_sent_before_its_welcome_waits_for_i
     assert_eq!(sockets.take(), [Asked::Send(0, Up::SendTo(2, b"you").encode())], "open, it goes at once");
     for (down, heard) in [
         (Down::Joined(9), Heard::Arrived { room: room.clone(), member: Member(9) }),
-        (Down::Message { from: 9, alone: true, payload: b"hi".to_vec() }, Heard::Message { room: room.clone(), from: Member(9), payload: b"hi".to_vec() }),
+        (Down::Message { from: 9, alone: true, payload: b"hi".to_vec() }, Heard::Message { room: room.clone(), from: Member(9), alone: true, payload: b"hi".to_vec() }),
         (Down::Kept(Some(b"copy".to_vec())), Heard::Copy { room: room.clone(), blob: Some(b"copy".to_vec()) }),
         (Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::WrongSecret, retry_after_ms: 0 }, Heard::Refused { room: room.clone(), asked: room::Asked::PutCopy, reason: Refusal::WrongSecret }),
         (Down::Refused { asked: crate::wire::Asked::KeptSwap, code: Code::Changed, retry_after_ms: 0 }, Heard::CopyChanged { room: room.clone() }),

@@ -247,8 +247,19 @@ pub struct Outcome {
     pub remote: Vec<RemoteHeard>,
 }
 
+/// Which nearby devices still need a direct exchange after a profile change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanTargets {
+    /// An edit here or a change only this device received.
+    Everyone,
+    /// The relay already sent the same change to the whole room.
+    OutsideRoom,
+}
+
 /// One paired device.
 pub struct Session {
+    /// One notification covers every change before the settings watcher runs.
+    lan_targets: Option<LanTargets>,
     kept: Kept,
     store: Arc<Settings>,
     connection: Token,
@@ -322,6 +333,7 @@ impl Session {
 
     pub(crate) fn with(kept: Kept, store: Arc<Settings>, new: bool) -> Session {
         Session {
+            lan_targets: None,
             kept,
             store,
             removing: None,
@@ -677,6 +689,9 @@ impl Session {
             out.events.extend(o.events);
         }
         self.members.remove(&DIRECT);
+        if out.servers.is_some() {
+            self.lan_targets = Some(LanTargets::Everyone);
+        }
         (out, direct.answer())
     }
 
@@ -713,6 +728,9 @@ impl Session {
         if changes.is_empty() {
             return Vec::new();
         }
+        // The sender also uses the LAN. A peer can still look connected after
+        // losing its route to the relay, while its local door works immediately.
+        self.lan_targets = Some(LanTargets::Everyone);
         if self.keeps_copy() || !self.peers.is_empty() {
             relay.probe(&self.room());
         }
@@ -723,6 +741,10 @@ impl Session {
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
         events
+    }
+
+    pub(crate) fn take_lan_targets(&mut self) -> Option<LanTargets> {
+        self.lan_targets.take()
     }
 
     /// The profiles in `servers` changed here (added, edited, removed): the group hears of it.
@@ -807,7 +829,18 @@ impl Session {
                 self.save();
                 Outcome { remote: vec![RemoteHeard::Left { device: card.device, for_good: false }], ..Outcome::default() }
             }
-            Heard::Message { room: r, from, payload } if r == room => self.message(relay, from, &payload, servers, here, now_ms),
+            Heard::Message { room: r, from, alone, payload } if r == room => {
+                let out = self.message(relay, from, &payload, servers, here, now_ms);
+                if out.servers.is_some() {
+                    if alone {
+                        self.lan_targets = Some(LanTargets::Everyone);
+                    } else {
+                        // Do not hide a local edit coalesced with this broadcast.
+                        self.lan_targets.get_or_insert(LanTargets::OutsideRoom);
+                    }
+                }
+                out
+            }
             Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
@@ -1049,6 +1082,9 @@ impl Session {
         let events = self.learn(copy.contacts, now_ms);
         let behind = behind_contacts || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
+        if out.servers.is_some() {
+            self.lan_targets = Some(LanTargets::Everyone);
+        }
         out.events.extend(events);
         if !self.keeps_copy() {
             self.on_server = OnServer::Unknown;

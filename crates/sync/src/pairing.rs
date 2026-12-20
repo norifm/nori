@@ -359,7 +359,7 @@ impl Joining {
                 relay.leave(&self.meeting);
                 Some(JoinStep::Refused(PairingRefused::Gone))
             }
-            Heard::Message { room, from, payload } if room == self.meeting => self.message(relay, from, &payload, now),
+            Heard::Message { room, from, payload, .. } if room == self.meeting => self.message(relay, from, &payload, now),
             _ => None,
         }
     }

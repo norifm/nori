@@ -303,7 +303,7 @@ impl Relay for HubLink {
         let Some(r) = s.rooms.get(room) else { return };
         let targets: Vec<usize> = r.members.iter().filter(|(m, l)| *l != self.link && (to == To::Everyone || to == To::Member(*m))).map(|(_, l)| *l).collect();
         for link in targets {
-            s.tell(link, Heard::Message { room: room.clone(), from, payload: payload.clone() });
+            s.tell(link, Heard::Message { room: room.clone(), from, alone: to != To::Everyone, payload: payload.clone() });
         }
     }
 
@@ -546,7 +546,7 @@ impl HubSockets {
                     }
                     Heard::Arrived { member, .. } => Ok(Down::Joined(member.0 as u16)),
                     Heard::Left { member, .. } => Ok(Down::Left(member.0 as u16)),
-                    Heard::Message { from, payload, .. } => Ok(Down::Message { from: from.0 as u16, alone: false, payload }),
+                    Heard::Message { from, alone, payload, .. } => Ok(Down::Message { from: from.0 as u16, alone, payload }),
                     Heard::Time { ms, .. } => Ok(Down::Time { t1: s.times.pop_front().expect("asked"), t2: ms * 1000, t3: ms * 1000 }),
                     Heard::Retired { blob, .. } => Ok(Down::Retired(blob)),
                     Heard::OffMarker { marker, .. } => Ok(Down::Off(marker)),
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(b.heard(), [Heard::Joined { room: room.clone(), me: Member(1), members: vec![Member(0)] }]);
         assert_eq!(c.heard(), [Heard::Refused { room: room.clone(), asked: Asked::Join, reason: Refusal::Limit }]);
         b.send(&room, To::Everyone, b"hi".to_vec());
-        assert_eq!(a.heard(), [Heard::Message { room: room.clone(), from: Member(1), payload: b"hi".to_vec() }]);
+        assert_eq!(a.heard(), [Heard::Message { room: room.clone(), from: Member(1), alone: false, payload: b"hi".to_vec() }]);
         hub.advance(MEETING_MS);
         assert_eq!(a.heard(), [Heard::Closed { room: room.clone() }]);
         assert_eq!(hub.members(&room), 0);

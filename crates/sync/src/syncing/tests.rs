@@ -625,8 +625,8 @@ impl RemoteRoom for RoomLog {
     }
     fn keyed(&self) {}
     fn clock_changed(&self) {}
-    fn changed(&self) {
-        self.0.lock().unwrap().push("changed".into());
+    fn changed(&self, targets: LanTargets) {
+        self.0.lock().unwrap().push(match targets { LanTargets::Everyone => "changed", LanTargets::OutsideRoom => "outside" }.into());
     }
     fn heard(&self, _: String, message: serde_json::Value) {
         self.0.lock().unwrap().push(format!("heard {message}"));
