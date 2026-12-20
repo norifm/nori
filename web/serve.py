@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serves web/dist and passes /rest/ on to a Subsonic server, so the page and the API share one origin
+"""Serves web/dist and proxies Subsonic calls and jam media, so the page and the API share one origin
 (no CORS). For development only: python3 web/serve.py [--port 8080] [--server http://localhost:4533]
 [--log] [--kbps N] [--files-kbps N]. --log prints each API request (endpoint, range, status); --kbps
 sends the API's answers (songs) at most that fast, --files-kbps the client's own files, as a slow network
@@ -9,6 +9,7 @@ import argparse
 import http.server
 import ipaddress
 import json
+import re
 import socket
 import time
 import urllib.parse
@@ -32,6 +33,11 @@ def public_https(url):
     except OSError:
         return False
     return all(ipaddress.ip_address(a[4][0]).is_global for a in found)
+
+
+def jam_media(path):
+    """The same signed media as web/docker/entrypoint.sh. The /share page itself opens the player."""
+    return re.match(r"^/share/(?:[^/]+/m3u$|s/|img/)", path.split("?", 1)[0]) is not None
 
 
 def handler(server, log, kbps, files_kbps):
@@ -85,7 +91,7 @@ def handler(server, log, kbps, files_kbps):
         def do_GET(self):
             if self.path.startswith("/plugin-http"):
                 return self.plugin_http()
-            if self.path.startswith(("/rest/", "/nori/")):
+            if self.path.startswith(("/rest/", "/nori/")) or jam_media(self.path):
                 return self.forward()
             super().do_GET()
 
@@ -99,6 +105,8 @@ def handler(server, log, kbps, files_kbps):
         def do_HEAD(self):
             if self.path.startswith("/plugin-http"):
                 return self.plugin_http()
+            if jam_media(self.path):
+                return self.forward()
             super().do_HEAD()
 
         def plugin_http(self):
@@ -154,7 +162,9 @@ def handler(server, log, kbps, files_kbps):
                 self.close_connection = True
             self.end_headers()
             if log:
-                print(self.command, self.path.split("?")[0], self.headers.get("Range") or "", answer.status, flush=True)
+                # Signed media paths contain the access token even without a query string.
+                path = "/share/…" if jam_media(self.path) else self.path.split("?")[0]
+                print(self.command, path, self.headers.get("Range") or "", answer.status, flush=True)
             # Passed on as it comes, so a song streams.
             self.paced(answer.read1, self.wfile.write, kbps)
 

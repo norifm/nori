@@ -9,6 +9,9 @@
   import { drawn, library } from "../state/library.svelte";
   import { itemMenu } from "../state/menus";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
+  import { W } from "../words";
+  import Icon from "./Icon.svelte";
   import { route } from "../state/route.svelte";
   import { sources } from "../state/sources.svelte";
   import { worn } from "../state/theme.svelte";
@@ -84,6 +87,8 @@
   });
 
   const playing = $derived(!!player.song);
+  // A phone has no player to open while the host's queue is empty. The guest still needs a way out.
+  const waiting = $derived(!playing && remote.jam?.guest);
   /** The side sheet is the sidebar at the window's edge, the page narrowing for it, rather than floating over it. */
   const docked = $derived(ui.wide && ui.docks && !!ui.side && !ui.full);
   let main = $state<HTMLElement>();
@@ -122,7 +127,7 @@
 <!-- Every item's right click opens its menu, wherever it is drawn. -->
 <svelte:window oncontextmenucapture={itemMenu} onpointerdown={pressed} onkeydowncapture={escaped} />
 
-<div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
+<div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing || waiting ? "132px" : "76px"}>
   <main id="main" bind:this={main} style:--top-h={noticeHeight ? `calc(var(--above-page) + ${noticeHeight + 12}px)` : null}>
     {#if pages[route.top]}
       {#await pages[route.top]() then m}<m.default {...pageProps} />{/await}
@@ -133,8 +138,17 @@
     {#if ui.side && !ui.full}<SideSheet pane={ui.side} docked={ui.docks} />{/if}
     <PlayerBar />
   {:else}
-    <div class="dock chrome" class:playing>
-      {#if playing}<MiniPlayer /><hr />{/if}
+    <div class="dock chrome" class:playing={playing || waiting}>
+      {#if playing}
+        <MiniPlayer /><hr />
+      {:else if waiting}
+        <div class="waiting-jam">
+          <Icon name="community" />
+          <span class="clip">{remote.jam?.host ? W.jamOf(remote.jam.host) : W.jam}</span>
+          <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
+        </div>
+        <hr />
+      {/if}
       <TabBar />
     </div>
   {/if}
@@ -145,7 +159,7 @@
 {#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
-{#if ui.joining}<JoinJam close={() => (ui.joining = false)} />{/if}
+{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.show("queue")} />{/if}
 {#if shortcuts.open}{#await keysSheet() then m}<m.default />{/await}{/if}
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
@@ -215,6 +229,17 @@
   /* The mini player's cover is 8 px round and 8 px in: the outline is 16 px round. */
   .dock.playing {
     border-radius: 16px;
+  }
+  .waiting-jam {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 56px;
+    padding: 0 8px 0 16px;
+    font-weight: 600;
+  }
+  .waiting-jam .clip {
+    flex: 1;
   }
   hr {
     margin: 0;

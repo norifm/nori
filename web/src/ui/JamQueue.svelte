@@ -34,14 +34,16 @@
     <div class="line">
       <Icon name="community" />
       <span class="name clip">{j.host ? W.jamOf(j.host) : W.jam}</span>
+      <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
+    </div>
+    <div class="line members">
+      <p class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</p>
       {#if j.along || j.listening !== "Watching"}
         <button class="pill small" id="jam-listen" onclick={() => void remote.listen(j.listening === "Watching")}>
           <Icon name="computer" />{j.listening === "Playing" ? W.jamPlayingHere : W.jamListenHere}
         </button>
       {/if}
-      <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
     </div>
-    <p class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</p>
     {#if remote.nativeInvite}
       <button class="text-action" id="jam-native" onclick={() => (location.href = remote.nativeInvite)}>{W.openInNori}</button>
     {/if}
@@ -91,6 +93,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .members {
+    justify-content: space-between;
+    flex-wrap: wrap;
   }
   .line .name {
     flex: 1;

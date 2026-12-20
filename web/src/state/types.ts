@@ -159,6 +159,8 @@ export type Jam = {
   autoAccept: boolean;
   listening: string | null;
   asks: boolean;
+  /** What this guest can do now, as decided by the core. No controls until the host answers. */
+  controls: { playPause: boolean; skip: boolean; seek: boolean; reorder: boolean; volume: boolean } | null;
   askFirst: boolean;
   /** Who knocks under Ask me first, for the host and its admins. */
   knocking: { id: string; name: string }[];

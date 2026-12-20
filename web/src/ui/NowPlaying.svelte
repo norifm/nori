@@ -11,6 +11,7 @@
   import { looks, RECOLOR_MS, worn } from "../state/theme.svelte";
   import { beside, pointer, ui, type Pane } from "../state/ui.svelte";
   import { motion, still } from "./motion";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
@@ -94,7 +95,7 @@
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
       <div class="transport"><Controls big /></div>
-      <div class="volume"><Volume ends /></div>
+      {#if remote.can("volume")}<div class="volume"><Volume ends /></div>{/if}
     </section>
     <div class="tabs"><PanelTabs current={pane} pick={(p) => (ui.pane = p)} /></div>
     <section class="side {pane}">{#if pane}<PaneView {pane} look="full" />{/if}</section>

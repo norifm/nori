@@ -820,13 +820,19 @@ impl Nori {
 #[wasm_bindgen]
 impl Nori {
     /// The jam as the page shows it: `{ start, hosting, guest, link, host, you, members: [{ id, name,
-    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks }`.
+    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks, controls }`.
     pub fn jam(&self) -> String {
         self.with(|h| {
             let r = h.remote();
             let start = r.as_ref().map_or(nori_core::remote::JamStart::Unavailable, |r| r.jam_start());
             let view = r.as_ref().and_then(|r| r.jam_view());
             let controls = r.as_ref().and_then(|r| r.jam_controls());
+            // Only the start sheet needs this warning. A guest profile's URL is the invite.
+            let home_only = if start == nori_core::remote::JamStart::Offered {
+                self.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())).filter(|u| nori_core::remote::is_home_only(u))
+            } else {
+                None
+            };
             json!({
                 "start": format!("{start:?}"),
                 "guest": h.guest,
@@ -842,11 +848,22 @@ impl Nori {
                 "autoAccept": view.as_ref().is_some_and(|v| v.auto_accept),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
+                "controls": controls.map(|c| {
+                    use nori_core::remote::Reach;
+                    let c = c.controls;
+                    json!({
+                        "playPause": c.play_pause != Reach::Nowhere,
+                        "skip": c.skip != Reach::Nowhere,
+                        "seek": c.seek != Reach::Nowhere,
+                        "reorder": c.reorder != Reach::Nowhere,
+                        "volume": c.volume != Reach::Nowhere,
+                    })
+                }),
                 "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
                 "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
                 "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
                 "unplayable": view.as_ref().map_or(Vec::new(), |v| v.unplayable.clone()),
-                "homeOnly": self.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())).filter(|u| nori_core::remote::is_home_only(u)),
+                "homeOnly": home_only,
             })
             .to_string()
         })

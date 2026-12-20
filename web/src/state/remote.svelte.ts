@@ -22,6 +22,10 @@ class Remote {
   nativeInvite = $state("");
   private keys = ["", ""];
 
+  can(control: keyof NonNullable<Jam["controls"]>) {
+    return !this.jam?.guest || !!this.jam.controls?.[control];
+  }
+
   /** Reads the jam and the devices; each drawn again only when it changed. */
   async read() {
     if (!rpc.player) return;

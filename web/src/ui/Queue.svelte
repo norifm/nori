@@ -48,6 +48,7 @@
     ui.drop(e, q.options.map((o) => ({ label: W.choice(q.name, o), chosen: o === q.value, run: () => set(q, o) })));
   };
   const guest = $derived(!!remote.jam?.guest);
+  const canSkip = $derived(remote.can("skip"));
   let list = $state<HTMLOListElement>();
   /** A row's glide, ms, on one curve for both ways rows move at once ([cubicOut] in CSS), so they keep step. */
   const GLIDE_MS = 240;
@@ -198,7 +199,7 @@
         class={q ? "row" : "head"}
         animate:moved
         transition:slide={{ duration: still() ? 0 : 180 }}
-        oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
+        oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), canSkip ? { play: () => jump(q) } : {}))}
         class:current={q && at === current}
         aria-current={q && at === current ? "true" : undefined}
         class:past={q && at < current}
@@ -212,7 +213,11 @@
             {#if at === current}<span class="now"><PlayingBars moving={player.advancing} /></span>{/if}
           </span>
           <span class="text">
-            <button class="play title clip" onclick={() => jump(q)}>{q.title ?? q.id ?? ""}</button>
+            {#if canSkip}
+              <button class="play title clip" onclick={() => jump(q)}>{q.title ?? q.id ?? ""}</button>
+            {:else}
+              <span class="title clip">{q.title ?? q.id ?? ""}</span>
+            {/if}
             <!-- The artists, then the album, which is cut first; each opens its page. -->
             <span class="sub">
               {#if q.artistId}<a class="artist clip" data-still href={itemHref("artist", q.artistId, { source: q.source })}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
@@ -223,9 +228,9 @@
           {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>
           {:else if q.id && remote.jam?.unplayable.includes(q.id)}<span class="by clip">{W.jamSkippedHere}</span>{/if}
           {#if q.id}
-            <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q) })}><Icon name="more-horiz" /></button>
+            <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), canSkip ? { play: () => jump(q) } : {})}><Icon name="more-horiz" /></button>
           {/if}
-          {#if at !== current}
+          {#if at !== current && remote.can("reorder")}
             <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
           {/if}
         {:else}

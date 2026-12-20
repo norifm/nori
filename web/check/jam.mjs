@@ -94,6 +94,42 @@ const host = await open("host");
 // The worker guesses 48 kHz until a page has a sound card: music moved to the guest opens before its card.
 const guest = await open("guest", 44100);
 
+async function join(link) {
+  await guest.bringToFront();
+  if (embedded) {
+    if (!link.startsWith(server + "/jam#")) throw new Error("the invite points outside the web host");
+    await guest.goto(link, { waitUntil: "load" });
+    await guest.waitForFunction(() => window.nori?.page === "home", { timeout: 60000 });
+    return;
+  }
+  await pane(guest, "devices");
+  await guest.click("#jam-join-open");
+  await guest.waitForSelector("#jam-link");
+  await guest.type("#jam-link", link);
+  await guest.keyboard.press("Enter");
+}
+
+// Before there is a first song, the phone layout has no player from which to leave the jam.
+if (embedded || !only || only.includes("jam")) {
+  const link = await ask(host, "jam_open", false, false, false);
+  const phone = { width: 320, height: 685 };
+  if (embedded) await guest.setViewport(phone);
+  await join(link);
+  if (!embedded) {
+    await guest.waitForSelector("#side #jam", { visible: true });
+    await guest.setViewport(phone);
+  }
+  await guest.locator(".waiting-jam button").click();
+  if (embedded) {
+    await guest.waitForSelector("#welcome", { timeout: 60000 });
+  } else {
+    await until(guest, async () => !JSON.parse(await window.ask("jam"))?.guest && !document.querySelector(".waiting-jam"));
+    expect(!(await json(guest, "now")).song, "leaving an empty jam restores the previous empty queue");
+  }
+  await ask(host, "jam_close");
+  await guest.setViewport({ width: 1280, height: 800 });
+}
+
 // The host plays an album with a click (the sound card needs it).
 const played = await album(host, "Second Wind", "Alpha Waves");
 // A click starts the sound only in the tab in front.
@@ -173,18 +209,7 @@ if (embedded || !only || only.includes("jam")) {
   report.host = { link: !!link, jam: await json(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");
 
-  await guest.bringToFront();
-  if (embedded) {
-    if (!link.startsWith(server + "/jam#")) throw new Error("the invite points outside the web host");
-    await guest.goto(link, { waitUntil: "load" });
-    await guest.waitForFunction(() => window.nori?.page === "home", { timeout: 60000 });
-  } else {
-    await pane(guest, "devices");
-    await guest.click("#jam-join-open");
-    await guest.waitForSelector("#jam-link");
-    await guest.type("#jam-link", link);
-    await guest.keyboard.press("Enter");
-  }
+  await join(link);
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
   await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
   if (embedded) {
@@ -194,8 +219,21 @@ if (embedded || !only || only.includes("jam")) {
   const hostNow = await json(host, "now");
   report.guest = { jam: await json(guest, "jam"), song: seen.song?.title, hostSong: hostNow.song?.title, jamFlag: seen.jam };
   expect(seen.jam && seen.song?.title === hostNow.song?.title, "the guest sees the host's song");
+  expect(report.guest.jam.homeOnly === null, "a guest's invite is never used as a host address");
   await until(host, async () => JSON.parse(await window.ask("jam")).members.length >= 2);
   report.members = (await json(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
+
+  // Joining from Devices must leave the guest at the queue, with a way out. Watching is not
+  // listening, and only the host or an admin can change what everyone hears.
+  await guest.waitForSelector("#side #jam", { visible: true, timeout: 10000 });
+  const control = (selector) => guest.$(selector).then(Boolean);
+  expect(!(await control("#bar .controls button, #bar .seek input, #bar .vol, #queue .play")), "a watcher sees no unusable player controls");
+  const guestId = (await json(guest, "jam")).you;
+  await ask(host, "jam_promote", guestId, true);
+  await guest.waitForSelector("#bar .controls .skip", { visible: true });
+  expect(await control("#bar .seek input"), "an admin can seek");
+  await ask(host, "jam_promote", guestId, false);
+  await guest.waitForSelector("#bar .controls .skip", { hidden: true });
 
   // The guest picks a song of another album: a request the host accepts, which lands in the host's queue.
   // A guest has no album list of its own; it opens the album the host's server has, through the host.
@@ -219,12 +257,15 @@ if (embedded || !only || only.includes("jam")) {
   await guest.evaluate(() => (location.hash = "#/"));
   await pane(guest, "queue");
   await guest.waitForSelector("#jam-listen", { timeout: 30000 });
+  // The earlier Play On check has already played through this browser's sound card.
+  const beforeListen = await heard(guest);
   await guest.locator("#jam-listen").click();
   await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
-  await until(guest, async () => ((await window.nori.heard?.())?.seconds ?? 0) > 2, null, 30000).catch(() => {});
+  await until(guest, async (start) => ((await window.nori.heard?.())?.seconds ?? 0) > start + 2, beforeListen, 30000).catch(() => {});
   const along = await guest.evaluate(() => window.nori.heard?.());
-  report.along = { listening: (await json(guest, "jam")).listening, heardS: along?.seconds ?? 0, dry: along?.dry ?? null };
-  expect((along?.seconds ?? 0) > 2, "a guest listening along hears the jam");
+  report.along = { listening: (await json(guest, "jam")).listening, heardS: (along?.seconds ?? 0) - beforeListen, dry: along?.dry ?? null };
+  expect(report.along.heardS > 2, "a guest listening along hears the jam");
+  expect((await control("#bar .controls .main")) && (await control("#bar .vol")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
 
   // The host ends the jam; the guest leaves its guest profile.
   await ask(host, "jam_close");
@@ -256,7 +297,7 @@ for (const page of embedded ? [host] : [host, guest]) {
 }
 
 report.failures = failures;
-console.log(JSON.stringify(report, (key, value) => key === "link" ? !!value : value, 1));
+console.log(JSON.stringify(report, (key, value) => key === "link" || key === "homeOnly" ? !!value : value, 1));
 if (logs.length) console.log(logs.slice(0, 30).join("\n"));
 await browser.close();
 process.exit(failures.length ? 1 : 0);

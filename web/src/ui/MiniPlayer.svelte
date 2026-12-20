@@ -4,6 +4,7 @@
   // the page is open.
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -26,9 +27,13 @@
     <OutputButton />
     <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
   {/if}
-  <button class="glyph" aria-label={player.playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
-    <Icon name={player.playing ? "pause-solid" : "play-solid"} />
-  </button>
+  {#if remote.can("playPause")}
+    <button class="glyph" aria-label={player.playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
+      <Icon name={player.playing ? "pause-solid" : "play-solid"} />
+    </button>
+  {:else}
+    <button class="glyph" aria-label={W.queue} onclick={() => { ui.pane = "queue"; ui.full = true; }}><Icon name="community" /></button>
+  {/if}
 </div>
 
 <style>
