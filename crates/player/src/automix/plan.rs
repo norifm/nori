@@ -962,7 +962,13 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
                         p.takeover_ms = bridge::takeover(&p, a, b);
                         return p;
                     }
-                    why_not = format!("beat match loses {cut:.1} s of singing, overlaps {overlap:.1} s of lead vocals");
+                    why_not = if cut > 0.0 {
+                        format!("beat match loses {cut:.1} s of singing")
+                    } else if overlap > 0.0 {
+                        format!("beat match overlaps {overlap:.1} s of lead vocals")
+                    } else {
+                        "beat match skips the first word".into()
+                    };
                     locked = Some(p);
                 }
                 Err(e) => why_not = e,
@@ -1094,15 +1100,17 @@ fn word_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, cut: f64,
     // even starts. Charge for the missing line as well as a collision.
     let ending = sung_ending(a);
     let lost = if !a.vocals.is_empty() { cut } else if ending { cut * 0.5 } else { 0.0 };
+    let beat = bar_ms(a) / bar_beats(a) as f64 / 1_000.0;
     let clash = if !a.vocals.is_empty() && !b.vocals.is_empty() {
-        overlap
+        // A slow beat can cover several syllables. Allow a short handoff
+        // at the end of the file, but prefer a clean fade to a longer clash.
+        if overlap > MIN_FADE_MS as f64 / 1_000.0 { overlap.max(beat) } else { overlap }
     } else if ending || !a.vocals.is_empty() || !b.vocals.is_empty() {
         overlap * 0.5
     } else {
         0.0
     };
     let skipped = if b.vocals.is_empty() { 0.0 } else { (p.in_start_ms - b.vocal_start_ms).max(0) as f64 / 1000.0 };
-    let beat = bar_ms(a) / bar_beats(a) as f64 / 1_000.0;
     // Even part of a word is audible. Allow only the timing tolerance of a transient.
     let lost = if lost > 0.05 { lost.max(beat) } else { lost };
     (LOCKED_WORTH - moves::FADE_WORTH) * (lost + clash + skipped) / beat
@@ -3692,6 +3700,44 @@ mod tests {
         let first = p.out_start_ms + p.in_delay_ms + b.vocal_start_ms - p.in_start_ms;
         assert!(first >= a.vocal_end_ms, "both sing for {} ms: {p:?}", a.vocal_end_ms - first);
         assert!(p.in_fade_end_ms > p.in_delay_ms && p.in_fade_end_ms <= p.out_fade_end_ms, "{p:?}");
+    }
+
+    #[test]
+    fn a_quiet_head_cannot_undo_the_wait_for_the_last_word() {
+        use crate::types::VocalSpan;
+        let a = TrackAnalysis {
+            vocal_start_ms: 236_000, vocal_end_ms: 237_800,
+            vocals: vec![VocalSpan { start_ms: 236_000, end_ms: 237_800 }], ..track(120.0)
+        };
+        // The band comes in before the singer. Starting the quiet head
+        // any earlier would still bring the first word in over the last.
+        let b = TrackAnalysis {
+            mixramp_start_ms: 2_000, vocal_start_ms: 3_100, vocal_end_ms: 4_900,
+            vocals: vec![VocalSpan { start_ms: 3_100, end_ms: 4_900 }], ..track(175.0)
+        };
+        for filter_effects in [false, true] {
+            let s = AutoMixSettings { filter_effects, beat_match: false, ..dj() };
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+            assert_eq!(p.in_start_ms, b.silence_start_ms);
+            assert!(p.out_start_ms + p.in_delay_ms < a.vocal_end_ms);
+            assert_eq!(moves::lead_overlap(&p, &a, &b), 0.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_beat_is_not_a_reason_to_stack_two_timed_words() {
+        use crate::types::VocalSpan;
+        let line = |start_ms| {
+            let end_ms = start_ms + 1_800;
+            TrackAnalysis {
+                vocal_start_ms: start_ms, vocal_end_ms: end_ms,
+                vocals: vec![VocalSpan { start_ms, end_ms }], ..track(80.0)
+            }
+        };
+        let (a, b) = (line(229_800), line(100));
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.in_start_ms <= b.vocal_start_ms && sung_cut_s(&p, &a) == 0.0);
+        assert_eq!(moves::lead_overlap(&p, &a, &b), 0.0, "{p:?}");
     }
 
     #[test]

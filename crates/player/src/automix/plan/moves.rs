@@ -273,13 +273,13 @@ fn handover(kind: TransitionKind, start: f64, delay: f64, in_start: f64, dur: f6
 /// the outgoing song, as far ahead as the plan brings it in, its fade moved with it: a handover onto it would
 /// otherwise leave a near-silence after the exit.
 pub(super) fn pre_roll(m: &mut TransitionPlan, b: &TrackAnalysis) {
-    // A loop ramp's entry is locked to the loop's downbeat, and the loop plays on under a quiet head.
-    if m.kind == TransitionKind::LoopRamp {
+    // A loop ramp enters on its downbeat. A plain fade already runs
+    // the whole pickup under the last line and delays only to keep the
+    // next word clear, even if the band comes in before the singer.
+    if matches!(m.kind, TransitionKind::LoopRamp | TransitionKind::MixRampFade) {
         return;
     }
-    // A quiet lead can precede the full band by several bars. Advancing its deck
-    // would undo the delay that put the first word after the other singer.
-    if sings_before(b, b.mixramp_start_ms as f64) && (!b.vocals.is_empty() || m.kind == TransitionKind::MixRampFade) {
+    if !b.vocals.is_empty() && sings_before(b, b.mixramp_start_ms as f64) {
         return;
     }
     let head = b.mixramp_start_ms - m.in_start_ms;
