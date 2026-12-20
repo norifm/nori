@@ -5020,7 +5020,11 @@ impl Remote {
         }
         st.at_us = Some(now);
         st.server_us = i.server_clock.settled_offset_at(now).filter(|_| i.hosts_along());
-        st.sync_us = self.sync_clock();
+        // A controller projects only a moving position. Publishing an updated
+        // clock while paused would repeat the whole queue for no visible change.
+        if p.playing && !p.buffering {
+            st.sync_us = self.sync_clock();
+        }
         st
     }
 

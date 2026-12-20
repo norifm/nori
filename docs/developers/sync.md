@@ -649,8 +649,9 @@ Remote control sends playback updates only when something changes.
   asks for the server clock once it has another device in the room. A lone device waits for the
   first peer to arrive without starting a timer. If the first round trip exceeds 20 ms, it asks
   twice more and uses the fastest reply (`Syncing::server_clock`). Waiting for that first reply keeps
-  a single delayed packet from holding up all three samples. States carry the offset in
-  `DeviceState::sync_us`. Listening along in a jam uses a separate clock.
+  a single delayed packet from holding up all three samples. A moving playhead carries the offset
+  in `DeviceState::sync_us`. A stationary playhead needs no correction when a better clock sample
+  arrives. Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
 - Other profiles need to know whether a device is playing. When every peer supports it, a message
   reaching the whole group carries this bit alongside the player state. This includes a message

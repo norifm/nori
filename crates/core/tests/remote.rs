@@ -4700,6 +4700,31 @@ fn reconnecting_a_controller_does_not_start_a_timer_on_the_relay() {
     relay.close();
 }
 
+/// A better clock estimate matters when a controller projects a moving playhead.
+/// A pause or an empty buffer holds the position fixed until the next state.
+#[test]
+fn only_a_moving_playhead_needs_the_sync_clock() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.queued(&["one", "two"]);
+    desk.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    let desk_sync = &desk.group.as_ref().unwrap().0;
+    desk.until("the clock", |_| desk_sync.server_clock());
+    let state = |r: &Remote| r.devices().into_iter().find(|d| d.id == desk.remote.id()).and_then(|d| d.state);
+    relay.sim.pass(Duration::from_secs(2));
+    let paused = phone.until("paused", state);
+    assert!(!paused.playing);
+    assert_eq!(paused.sync_us, None);
+    for buffering in [true, false] {
+        desk.remote.clone().played(Playing { playing: true, buffering, position_ms: 5000, ..Default::default() });
+        let shown = phone.until("player state", |r| state(r).filter(|s| s.playing && s.buffering == buffering));
+        assert_eq!(shown.sync_us, if buffering { None } else { desk_sync.server_clock() });
+    }
+    relay.close();
+}
+
 #[test]
 fn the_controller_checks_a_slow_clock_reply_but_accepts_a_fast_one() {
     use std::sync::atomic::AtomicUsize;
