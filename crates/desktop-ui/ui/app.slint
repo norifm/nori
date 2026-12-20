@@ -4820,6 +4820,9 @@ component SongPopup inherits PopupWindow {
 
 component SongLine inherits ResultFace {
     in property <SongRow> song;
+    in property <bool> movable;
+    in property <bool> lifted;
+    callback drag-event(PointerEvent, length);
     // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
     // when the keys ask.
     in property <bool> picked;
@@ -4844,10 +4847,10 @@ component SongLine inherits ResultFace {
     property <[SongGo]> lines;
     height: root.thumb ? 56px : 44px;
     border-radius: 7px;
-    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    background: root.lifted ? Theme.raised : Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
     animate background { duration: Motion.reduced || touch.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
-    border-width: root.picked ? 1px : 0;
-    border-color: Theme.accent;
+    border-width: root.picked || root.lifted ? 1px : 0;
+    border-color: root.lifted ? Theme.hairline : Theme.accent;
     property <int> menu-asked: KeyPick.menu-asked;
     changed menu-asked => {
         if root.picked {
@@ -4860,8 +4863,10 @@ component SongLine inherits ResultFace {
     }
     // A click plays it; a right press opens the song's menu where it was pressed, drawn as the app's own menus are.
     touch := TouchArea {
-        clicked => { root.play(); }
+        mouse-cursor: root.lifted ? MouseCursor.grabbing : root.movable ? MouseCursor.grab : MouseCursor.default;
+        clicked => { if !root.lifted { root.play(); } }
         pointer-event(e) => {
+            if root.movable { root.drag-event(e, self.absolute-position.y + self.mouse-y); }
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                 root.menu-x = self.mouse-x + Chrome.menu-flip(self.absolute-position.x + self.mouse-x, MenuShape.width);
                 root.lines = root.menu();
@@ -12022,6 +12027,9 @@ export component AppWindow inherits Window {
     callback add-to-new-playlist(string);
     // The playlist shown can be changed (the core's `playlist_editable`): its list head renames and deletes it.
     in property <bool> page-editable;
+    in property <bool> page-reorderable;
+    in property <int> playlist-revision;
+    callback move-playlist-song(int, int);
     in-out property <bool> rename-open;
     in-out property <string> rename-name;
     // The playlist the rename or delete dialog was opened for: its id and name.
@@ -15289,6 +15297,7 @@ export component AppWindow inherits Window {
                         }
 
                         page-flick := Remembered {
+                            mouse-drag-pan-enabled: !root.page-reorderable;
                             content-height: detail.preferred-height;
                             detail := VerticalLayout {
                                 width: parent.width;
@@ -15613,6 +15622,58 @@ export component AppWindow inherits Window {
                                     // A playlist's and an artist's songs come from many albums: each row shows its cover and album.
                                     property <bool> mixed: root.page-kind != PageLayout.album;
                                     property <length> row-h: self.mixed ? 56px : 44px;
+                                    // Only the row being dragged stays alive beyond the visible range.
+                                    property <int> from: -1;
+                                    property <int> revision;
+                                    property <length> start;
+                                    property <length> pointer;
+                                    property <length> scroll-at;
+                                    property <bool> dragging;
+                                    property <bool> valid: root.page-reorderable && root.playlist-revision == self.revision && self.from >= 0 && self.from < root.page-songs.length;
+                                    changed valid => { if !self.valid { self.cancel(); } }
+                                    property <length> dy: clamp(self.pointer - self.start + self.scroll-at - page-flick.content-y,
+                                        -self.from * self.row-h, (root.page-songs.length - 1 - self.from) * self.row-h);
+                                    property <int> target: self.dragging ? self.from + round(self.dy / self.row-h) : -1;
+                                    property <length> top: page-flick.absolute-position.y + Chrome.top-room;
+                                    property <length> bottom: page-flick.absolute-position.y + page-flick.height - Chrome.bottom-room;
+                                    property <length> band: min(self.row-h, (self.bottom - self.top) / 4);
+                                    property <float> depth: !self.dragging || !self.valid || self.band <= 0px ? 0
+                                        : self.pointer < self.top + self.band && self.target > 0 && page-flick.content-y < 0px
+                                            ? max(-1, (self.pointer - self.top - self.band) / self.band)
+                                        : self.pointer > self.bottom - self.band && self.target < root.page-songs.length - 1 && page-flick.content-y > page-flick.height - page-flick.content-height
+                                            ? min(1, (self.pointer - self.bottom + self.band) / self.band) : 0;
+                                    Timer {
+                                        interval: 16ms;
+                                        running: song-rows.depth != 0;
+                                        triggered => {
+                                            page-flick.content-y = clamp(page-flick.content-y - song-rows.depth * 16px, min(0px, page-flick.height - page-flick.content-height), 0px);
+                                        }
+                                    }
+                                    function cancel() {
+                                        self.dragging = false;
+                                        self.from = -1;
+                                    }
+                                    function drag(index: int, e: PointerEvent, y: length) {
+                                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                            self.from = index;
+                                            self.revision = root.playlist-revision;
+                                            self.start = y;
+                                            self.pointer = y;
+                                            self.scroll-at = page-flick.content-y;
+                                        } else if self.from == index {
+                                            if e.kind == PointerEventKind.move {
+                                                self.pointer = y;
+                                                if abs(y - self.start) > 4px { self.dragging = true; }
+                                            } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                                                if self.valid && self.dragging && self.target != self.from {
+                                                    root.move-playlist-song(self.from, self.target);
+                                                }
+                                                self.cancel();
+                                            } else if e.kind == PointerEventKind.cancel {
+                                                self.cancel();
+                                            }
+                                        }
+                                    }
                                     // Their column heads, right over the rows.
                                     property <length> head: self.mixed && root.page-songs.length > 0 ? 28px : 0;
                                     // The row the keys chose comes into view.
@@ -15632,10 +15693,19 @@ export component AppWindow inherits Window {
                                     for s[i] in root.page-songs: SlidingRow {
                                         song: s;
                                         step: song-rows.row-h;
-                                        y: song-rows.head + i * song-rows.row-h + self.dy;
+                                        property <bool> held: song-rows.dragging && song-rows.from == i;
+                                        property <length> shift: !song-rows.dragging ? 0px
+                                            : i > song-rows.from && i <= song-rows.target ? -song-rows.row-h
+                                            : i < song-rows.from && i >= song-rows.target ? song-rows.row-h : 0px;
+                                        animate shift { duration: 160ms; enabled: song-rows.dragging && !Motion.reduced; easing: ease-out; }
+                                        y: song-rows.head + i * song-rows.row-h + self.dy + (self.held ? song-rows.dy : self.shift);
+                                        z: self.held ? 1 : 0;
                                         height: song-rows.row-h;
-                                        if (i + 1) * song-rows.row-h > song-rows.seen-from && i * song-rows.row-h < song-rows.seen-to: SongLine {
+                                        if self.held || ((i + 1) * song-rows.row-h > song-rows.seen-from && i * song-rows.row-h < song-rows.seen-to): SongLine {
                                             width: parent.width;
+                                            movable: root.page-reorderable;
+                                            lifted: parent.held;
+                                            drag-event(e, y) => { song-rows.drag(i, e, y); }
                                             song: s;
                                             number: s.index + 1;
                                             table: song-rows.mixed;

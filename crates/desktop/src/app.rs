@@ -2250,6 +2250,17 @@ fn page_shortcuts(ui: &AppWindow) {
     let main = ui.as_weak();
     ui.on_shortcut(move |text, primary, shift, alt, in_field| {
         let Some(m) = main.upgrade() else { return false };
+        if alt && !primary && !shift && !in_field && m.get_view() == View::Page && m.get_page_reorderable() {
+            use slint::platform::Key;
+            let pick = m.global::<crate::KeyPick>();
+            let from = pick.get_at();
+            let by = if text == SharedString::from(Key::UpArrow) { -1 } else if text == SharedString::from(Key::DownArrow) { 1 } else { 0 };
+            if by != 0 && from >= 0 && (0..m.get_page_songs().row_count() as i32).contains(&(from + by)) {
+                m.invoke_move_playlist_song(from, from + by);
+                pick.set_at(from + by);
+                return true;
+            }
+        }
         keys::actions(&text, keys::Mods { primary, shift, alt }, in_field).any(|a| shortcut(&m, a))
     });
 }
@@ -2430,6 +2441,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         marks.with(|a| mark = a.source_mark(&source_of(&source)));
         mark
     });
+    on!(ui.on_move_playlist_song, h, |a, from, to| a.move_playlist_song(from, to));
     on!(ui.on_song, h, |a, list, i, id, how| a.song(list, i as usize, &id, how));
     let menu = h.clone();
     ui.on_song_menu(move |list, i, id| {
@@ -3922,6 +3934,7 @@ impl App {
         ui.set_page_acts(ModelRc::default());
         ui.set_page_can_save(false);
         ui.set_page_editable(false);
+        ui.set_page_reorderable(false);
         ui.set_page_sorts(ModelRc::default());
         ui.set_page_songs(ModelRc::default());
         ui.set_page_filling(false);
@@ -4712,6 +4725,8 @@ impl App {
     fn newer_songs(&mut self, songs: Vec<Song>) -> Vec<Option<u32>> {
         let ids = |v: &[Song]| v.iter().map(|s| s.id.clone()).collect();
         let places = if self.page_songs.is_empty() { Vec::new() } else { nori_core::pages::newer_places(ids(&self.page_songs), ids(&songs)) };
+        let ui = self.ui();
+        ui.set_playlist_revision(ui.get_playlist_revision().wrapping_add(1));
         self.page_songs = songs;
         places
     }
@@ -4894,6 +4909,7 @@ impl App {
         let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist);
         let rows = if self.find.is_empty() { slid(rows, places) } else { rows };
         show_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+        ui.set_page_reorderable(self.can_reorder_playlist());
         ui.set_page_songs_more(n < self.page_songs.len());
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
@@ -6069,19 +6085,10 @@ impl App {
             PageLayout::List => None,
         });
         let mut lines = self.menu_lines(one, false, page);
-        if list == 0 {
-            // Its place in the playlist's own order; sorted, it only offers removal.
-            let own = self.page_order().is_none_or(|o| o.order.is_own());
-            let edits = self.own_songs(i).map_or_else(Vec::new, |(songs, at)| nori_core::menus::playlist_edits(at as u32, songs.len() as u32, self.page_playlist().is_some(), own));
+        // A sorted or filtered playlist still offers removal at the original position.
+        if list == 0 && self.page_playlist().is_some() && i < self.page_songs.len() {
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
-            lines.splice(at..at, edits.into_iter().map(|e| {
-                let (title, kind) = match e {
-                    PlaylistEdit::MoveUp => (words::move_up(), 20),
-                    PlaylistEdit::MoveDown => (words::move_down(), 21),
-                    PlaylistEdit::Remove => (words::remove_from_playlist(), 18),
-                };
-                SongGo { title: title.into(), kind, id: SharedString::default(), place: SongPlace::Main, enabled: true, filled: false, ..Default::default() }
-            }));
+            lines.insert(at, SongGo { title: words::remove_from_playlist().into(), kind: 18, place: SongPlace::Main, enabled: true, ..Default::default() });
         }
         ModelRc::new(VecModel::from(lines))
     }
@@ -6180,9 +6187,7 @@ impl App {
                 s.keep_playing(songs, i, origin);
             }),
             -1 => self.on_session(|s| s.play(songs, i, false, origin)),
-            18 => self.edit_playlist(i, PlaylistEdit::Remove),
-            20 => self.edit_playlist(i, PlaylistEdit::MoveUp),
-            21 => self.edit_playlist(i, PlaylistEdit::MoveDown),
+            18 => self.remove_playlist_song(i),
             _ => self.song_act(one, how),
         }
     }
@@ -6794,15 +6799,32 @@ impl App {
         self.show_page_rows(&moves);
     }
 
-    /// Moves the playlist's entry shown at row `row`, or takes it out. The playlist is changed in its own
-    /// order, whatever order its page shows.
-    fn edit_playlist(&self, row: usize, edit: PlaylistEdit) {
+    fn can_reorder_playlist(&self) -> bool {
+        self.page_playlist().is_some() && self.page_songs.len() > 1 && self.find.is_empty()
+            && !self.ui().get_page_filling() && self.page_order().is_some_and(|o| o.order.is_own())
+    }
+
+    /// The page is in playlist order. Use the two positions, including when a song appears twice.
+    fn move_playlist_song(&self, from: i32, to: i32) {
+        let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return };
+        if !self.can_reorder_playlist() || from == to || from.max(to) as usize >= self.page_songs.len() {
+            return;
+        }
+        let Some(p) = self.page_playlist().cloned() else { return };
+        let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
+        let change = PlaylistChange::Changed(playlist_ask(&p));
+        let edit = nori_core::sources::PlaylistChange::Move { songs, from, to };
+        self.playlist_change(move |h| h.playlist_change(p, edit), words::moved().into(), change);
+    }
+
+    fn remove_playlist_song(&self, row: usize) {
         let Some(p) = self.page_playlist().cloned() else { return };
         let Some((own, index)) = self.own_songs(row) else { return };
         let songs = own.into_iter().map(|s| s.id.clone()).collect();
-        let done = if edit == PlaylistEdit::Remove { words::removed_from_playlist(&p.name) } else { words::moved().into() };
+        let done = words::removed_from_playlist(&p.name);
         let change = PlaylistChange::Changed(playlist_ask(&p));
-        self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit }), done, change);
+        let edit = nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit: PlaylistEdit::Remove };
+        self.playlist_change(move |h| h.playlist_change(p, edit), done, change);
     }
 
     fn save_playlist(&mut self, card: Card, name: &str) {
@@ -17928,6 +17950,54 @@ pub(crate) mod tests {
         assert_eq!(ui.get_rename_name(), "Road trip");
         click(&ui, "Cancel");
         assert!(!ui.get_rename_open());
+    }
+
+    #[test]
+    fn drag_the_last_playlist_song_to_the_top() {
+        use slint::platform::{Key, PointerEventButton::Left, WindowEvent::*};
+        let ui = shown_window(1120., 760.);
+        page_shortcuts(&ui);
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::List);
+        ui.set_page_title("Road trip".into());
+        ui.set_page_editable(true);
+        ui.set_page_reorderable(true);
+        let rows = (0..32).map(|i| SongRow {
+            title: format!("Track {i:02}").into(), id: format!("s{}", i % 8).into(), index: i, ..Default::default()
+        }).collect::<Vec<_>>();
+        ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let seen = moves.clone();
+        ui.on_move_playlist_song(move |from, to| seen.borrow_mut().push((from, to)));
+        let plays = Rc::new(std::cell::Cell::new(0));
+        let seen = plays.clone();
+        ui.on_song(move |_, _, _, _| seen.set(seen.get() + 1));
+        ui.show().unwrap();
+        settled(&ui);
+        chord(&ui, &[], Key::End);
+        settled(&ui);
+        let (x, y) = middle(&ui, "Track 31").unwrap();
+        let at = |y| slint::LogicalPosition::new(x, y);
+        let send = |event| ui.window().dispatch_event(event);
+        send(PointerMoved { position: at(y) });
+        send(PointerPressed { position: at(y), button: Left });
+        send(PointerMoved { position: at(y - 12.) });
+        send(PointerMoved { position: at(82.) });
+        for i in 0..140 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+            if i % 10 == 0 { ui.window().take_snapshot().unwrap(); }
+        }
+        assert!(moves.borrow().is_empty());
+        send(PointerReleased { position: at(82.), button: Left });
+        settled(&ui);
+        assert_eq!(*moves.borrow(), [(31, 0)]);
+        assert_eq!(plays.get(), 0, "letting go should not play a song");
+        chord(&ui, &[Key::Alt], Key::UpArrow);
+        assert_eq!(moves.borrow().last(), Some(&(31, 30)));
+        ui.set_page_reorderable(false);
+        chord(&ui, &[Key::Alt], Key::DownArrow);
+        assert_eq!(moves.borrow().len(), 2);
     }
 
     #[test]
