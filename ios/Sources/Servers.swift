@@ -50,6 +50,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     private var folders: [Folder] = []
     private var foldersLoad = 0
     private var switching = false
+    private var offlineToggle: UISwitch?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -63,6 +64,18 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if SettingsPage.canChangeOfflineMode {
+            let toggle = UISwitch()
+            toggle.isOn = SettingsPage.offline
+            toggle.onTintColor = Theme.switchOn
+            toggle.addAction { [weak toggle] in
+                if let toggle { SettingsPage.offline = toggle.isOn }
+            }
+            offlineToggle = toggle
+        } else {
+            offlineToggle = nil
+        }
+        tableView.reloadData()
         load()
     }
 
@@ -124,7 +137,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return servers.count
-        case 1: return 2
+        case 1: return offlineToggle == nil ? 2 : 3
         default: return folders.count
         }
     }
@@ -153,6 +166,12 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
             return cell
         }
         if indexPath.section == 1 {
+            if indexPath.row == 2 {
+                let cell = row(tableView, id: "offline")
+                cell.textLabel?.text = Say.offlineMode
+                cell.accessoryView = offlineToggle
+                return cell
+            }
             let cell = row(tableView, id: "add")
             cell.textLabel?.text = indexPath.row == 0 ? Say.addServer : Say.newGroup
             cell.accessoryType = .disclosureIndicator
@@ -257,7 +276,15 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 1 {
-            if indexPath.row == 0 { navigationController?.pushViewController(LoginPage(), animated: true) } else { newGroup() }
+            switch indexPath.row {
+            case 0: navigationController?.pushViewController(LoginPage(), animated: true)
+            case 1: newGroup()
+            default:
+                if let toggle = offlineToggle {
+                    toggle.setOn(!toggle.isOn, animated: true)
+                    toggle.sendActions(for: .valueChanged)
+                }
+            }
             return
         }
         guard indexPath.section == 0 else { return }

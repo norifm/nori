@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -161,14 +160,14 @@ private fun DeviceSheet(vm: SettingsViewModel, d: DeviceRow, onDone: () -> Unit)
     val eq by vm.autoEq.collectAsStateWithLifecycle()
     val busy by vm.assigning.collectAsStateWithLifecycle()
     val error by vm.assignError.collectAsStateWithLifecycle()
-    val suggested by produceState(emptyList<dev.nori.music.app.vm.AutoEqHit>(), d.output, eq.count) { value = vm.autoEqFor(d.output) }
+    val suggested by produceState(emptyList<dev.nori.music.ffi.model.AutoEqEntry>(), d.output, eq.count) { value = vm.autoEqFor(d.output) }
     var query by remember { mutableStateOf("") }
     // Which profiles it offers and whether it can be forgotten are the core's (device_sheet); what it says, Say's.
     val sheet = remember(d.output, d.current, profiles) {
         dev.nori.music.ffi.devices.deviceSheet(d.output, d.current, profiles.map { it.name })
     }
-    val intro = remember(d.kind) { say.deviceIntro(d.kind) }
-    val automatic = remember(p.autoEqAuto) { say.deviceAutomatic(p.autoEqAuto) }
+    val intro = remember(d.kind, say) { say.deviceIntro(d.kind) }
+    val automatic = remember(p.autoEqAuto, say) { say.deviceAutomatic(p.autoEqAuto) }
     val curves = if (!eq.tooShort && eq.query == query) eq.hits else suggested
     val pick = { c: DeviceSound.Choice -> vm.assignDevice(d.output, c, onDone) }
     // While a plugin controls these headphones, all of it under their sound.
@@ -200,23 +199,14 @@ private fun DeviceSheet(vm: SettingsViewModel, d: DeviceRow, onDone: () -> Unit)
         controls?.let { c -> item("plugin-device") { Column(Modifier.padding(top = 16.dp)) { ControlledDevicePage(plugins, c) } } }
         item("curves") { GroupLabel(say.autoeqCurves) }
         if (eq.count == 0) item("download") {
-            Column(Modifier.padding(horizontal = Space.gutter)) {
-                Text(
-                    say.autoeqDownloadHint,
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(Modifier.padding(vertical = 10.dp).heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PillButton(say.downloadTheList, null, vm::downloadAutoEqIndex, prominent = true, enabled = !eq.busy)
-                    AnimatedVisibility(eq.busy, enter = AppMotion.appear(), exit = AppMotion.vanish()) { LoadingDots(Modifier.padding(start = 14.dp)) }
-                }
-            }
+            DownloadHeadphones(vm, eq.busy)
         } else item("search") {
-            SearchField(query, { q -> query = q; vm.searchAutoEq(q) }, eq.searchWords, Modifier.padding(horizontal = Space.gutter, vertical = 6.dp))
+            SearchField(query, { q -> query = q; vm.searchAutoEq(q) }, remember(eq.count, say) { say.autoeqSearch(eq.count) }, Modifier.padding(horizontal = Space.gutter, vertical = 6.dp))
         }
         if (curves.isNotEmpty()) item("curve-list") {
             GroupCard {
                 curves.forEachIndexed { i, e ->
-                    Option(e.entry.name, e.short, false, divider = i < curves.lastIndex) { pick(DeviceSound.Choice.Curve(e.entry)) }
+                    Option(e.name, remember(e, say) { say.autoeqCaption(e) }, false, divider = i < curves.lastIndex) { pick(DeviceSound.Choice.Curve(e)) }
                 }
             }
         }

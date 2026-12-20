@@ -942,7 +942,7 @@ impl Runner {
         s.output_picker(devices_open);
         // Something downloaded here, or offline mode on: the devices panel holds offline mode's switch.
         // Read on every redraw (two locks, no I/O), so a download that just finished offers it.
-        app.devices.show_offline = !s.guest && s.client.offline_mode_offered();
+        app.devices.show_offline = !s.guest;
         // A guest follows its jam all along.
         if let Some(r) = s.remote().filter(|_| !s.guest) {
             r.watch(devices_open);

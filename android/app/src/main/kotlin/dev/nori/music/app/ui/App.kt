@@ -211,7 +211,6 @@ class Nav(
     fun librarySection(s: dev.nori.music.ffi.settings.LibrarySection) {
         if (s.onLibraryPage()) { libraryTab = s; tab("library") } else go("library/${s.name}")
     }
-    fun autoEq() = go("autoeq")
     fun back() { if (sheet.isOpen) sheet.close() else pages.back() }
     /**
      * A tab always lands on that tab's own page: nothing above the tab roots survives a tab tap. A saved
@@ -295,13 +294,6 @@ val LocalAsked = staticCompositionLocalOf<androidx.compose.runtime.State<Set<Str
 
 /** Whether the lyrics keep the screen on (LyricsView), so burn-in protection covers them too. */
 val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.MutableState<Boolean>> { androidx.compose.runtime.mutableStateOf(false) }
-
-private val tabs = listOf(
-    Tab("home", say.home, Iconoir.HomeSimple),
-    Tab("library", say.library, Iconoir.AlbumList),
-    Tab("settings", say.settings, Iconoir.Settings),
-    Tab("search", say.search, Iconoir.Search),
-)
 
 /**
  * [launchRoute] is what the activity was asked for from outside - a tap on the download notification, or
@@ -396,6 +388,14 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 else if (open) focusManager.clearFocus(force = true)
                 if (open) keyboard?.hide()
             }
+        }
+        val tabs = remember(say) {
+            listOf(
+                Tab("home", say.home, Iconoir.HomeSimple),
+                Tab("library", say.library, Iconoir.AlbumList),
+                Tab("settings", say.settings, Iconoir.Settings),
+                Tab("search", say.search, Iconoir.Search),
+            )
         }
         val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
         val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab) }
@@ -681,7 +681,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("home-rows") { HomeRows(settings) }
                     // The places and smart playlists; a section with a chip is shown on the Library page.
                     page("library/{section}") { LibrarySectionScreen(dev.nori.music.ffi.settings.LibrarySection.valueOf(it.arguments!!.getString("section")!!), actions) }
-                    page("autoeq") { AutoEqScreen(settings) }
                     page("album/{id}", inset = false) { AlbumScreen(it.arguments!!.getString("id")!!, actions) }
                     page("downloaded/{id}", inset = false) {
                         val id = it.arguments!!.getString("id")!!

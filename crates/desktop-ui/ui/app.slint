@@ -375,6 +375,7 @@ export struct SongRow {
 // 6 a lyrics source in its ranked list, 7 a key typed in, 8 a server, 9 a note,
 // 11 a page it opens, 12 a lone button, 13 the season tiles, 14 the four modes. `first` and `last` round the group's corners.
 export struct SettingRow {
+    nested: bool,
     searchable: bool,
     kind: int,
     name: string,
@@ -1169,7 +1170,34 @@ component Popover inherits Rectangle {
 }
 
 // A row of a menu: a glyph, its words, and a few more at the end.
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.on ? Theme.on : Theme.chosen;
+    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 2px : 2px;
+        animate x { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.3, 1.2, 0.6, 1); }
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.on ? Theme.on-on : Theme.faint;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
 component MenuRow inherits Rectangle {
+    in property <bool> switchable;
+    in property <bool> on;
     in property <Glyph> icon;
     in property <string> text;
     in property <string> detail;
@@ -1193,6 +1221,11 @@ component MenuRow inherits Rectangle {
             text: root.text;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if root.switchable: Toggle {
+            y: (parent.height - self.height) / 2;
+            on: root.on;
+            toggled(value) => { root.clicked(); }
         }
         if root.detail != "": Text {
             text: root.detail;
@@ -1914,6 +1947,7 @@ component MixMark inherits Rectangle {
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
 // let go, `moved` where it is while held.
 component Bar inherits Rectangle {
+    in property <bool> interactive: true;
     in property <bool> wheel-enabled;
     callback wheel(int);
     in property <float> value;
@@ -1989,6 +2023,7 @@ component Bar inherits Rectangle {
         border-color: Theme.outline;
     }
     touch := WheelArea {
+        enabled: root.interactive;
         wheel-enabled: root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
         pointer-event(e) => {
@@ -2161,6 +2196,7 @@ component Dialog inherits Rectangle {
     in property <string> title;
     // A page before the one it shows, which the arrow beside the title goes back to.
     in property <bool> back;
+    in property <bool> close-button;
     in property <length> sheet-width: 380px;
     // Where its middle stands in the window, over the page that opened it; negative: the window's middle.
     in property <length> middle: -1px;
@@ -2213,6 +2249,12 @@ component Dialog inherits Rectangle {
                         font-size: 17px;
                         font-weight: 600;
                         wrap: word-wrap;
+                    }
+                    if root.close-button: IconButton {
+                        accessible-label: L10n.t("Close");
+                        glyph: Icons.xmark;
+                        quiet: true;
+                        clicked => { root.dismissed(); }
                     }
                 }
                 @children
@@ -6096,31 +6138,6 @@ component RoundButton inherits Rectangle {
 }
 
 // A switch in the Mac's own manner.
-component Toggle inherits Rectangle {
-    in property <bool> on;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-    width: 38px;
-    height: 22px;
-    border-radius: 11px;
-    background: root.on ? Theme.on : Theme.chosen;
-    opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-    Rectangle {
-        x: root.on ? parent.width - self.width - 2px : 2px;
-        animate x { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.3, 1.2, 0.6, 1); }
-        y: 2px;
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
-        background: root.on ? Theme.on-on : Theme.faint;
-    }
-    TouchArea {
-        enabled: root.enabled;
-        clicked => { root.toggled(!root.on); }
-    }
-}
-
 // What an option line's text is typed into: the line's own ink, its placeholder faint, and an accent rule
 // under it while it has the keys. `end` sets it at the line's end; `lines` takes more than one.
 component OptionInput inherits Rectangle {
@@ -7423,6 +7440,8 @@ component QueueView inherits Rectangle {
 
 // A menu of choices: the one chosen and a chevron; a click opens the list under it.
 component Chooser inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder: "—";
     in property <bool> searchable;
     in property <[string]> options;
     in property <int> chosen;
@@ -7432,22 +7451,29 @@ component Chooser inherits Rectangle {
     width: min(row.preferred-width, MenuShape.width);
     height: 32px;
     border-radius: 16px;
-    background: Theme.wash(ca.has-hover, ca.pressed, transparent);
+    background: Theme.wash(ca.has-hover, ca.pressed, root.label != "" ? Theme.hover : transparent);
     opacity: root.enabled ? 1 : 0.4;
     row := HorizontalLayout {
         padding-left: 10px;
-        padding-right: 4px;
+        padding-right: root.label != "" ? 10px : 4px;
         spacing: 4px;
-        Text {
-            text: root.chosen >= 0 && root.chosen < root.options.length ? root.options[root.chosen] : "—";
+        if root.label != "": Text {
+            text: root.label;
             color: Theme.dim;
+            font-size: 13.5px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.chosen >= 0 && root.chosen < root.options.length ? root.options[root.chosen] : root.placeholder;
+            color: root.label != "" ? Theme.text : Theme.dim;
             font-size: 13.5px;
             overflow: elide;
             vertical-alignment: center;
         }
         Icon {
             y: (parent.height - self.height) / 2;
-            glyph: Icons.nav-arrow-right;
+            glyph: root.label != "" ? Icons.nav-arrow-down : Icons.nav-arrow-right;
             colour: Theme.dim;
             width: 20px;
             height: 20px;
@@ -8155,6 +8181,8 @@ component SettingLine inherits VerticalLayout {
         return (i > 0 ? shares[0] : 0) + (i > 1 ? shares[1] : 0) + (i > 2 ? shares[2] : 0) + (i > 3 ? shares[3] : 0) + (i > 4 ? shares[4] : 0);
     }
     in property <SettingRow> item;
+    in property <bool> details;
+    callback show-details();
     callback toggled(string, bool);
     callback chosen(string, int);
     callback action(string);
@@ -8177,7 +8205,7 @@ component SettingLine inherits VerticalLayout {
                 color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
                 font-size: 14px;
             }
-            Wrapped {
+            if root.details: Wrapped {
                 text: root.item.detail;
                 color: Theme.dim;
                 font-size: 12px;
@@ -8280,16 +8308,22 @@ component SettingLine inherits VerticalLayout {
     // A group's heading: small capitals over its card (settings.rs gives the words in capitals).
     if root.item.kind == 0: HorizontalLayout {
         padding-left: 16px;
-        padding-right: 16px;
+        padding-right: root.item.button == "" ? 16px : 6px;
         padding-top: 22px;
         padding-bottom: 8px;
         Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
             text: root.item.title;
             color: Theme.dim;
             font-size: 11.5px;
             font-weight: 600;
             letter-spacing: 0.7px;
             overflow: elide;
+        }
+        if root.item.button != "": TextButton {
+            text: root.details ? L10n.t("Less") : root.item.button;
+            clicked => { root.show-details(); }
         }
     }
     if root.item.kind == 9: HorizontalLayout {
@@ -8364,7 +8398,7 @@ component SettingLine inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            padding-left: 16px;
+            padding-left: root.item.nested ? 36px : 16px;
             padding-right: 14px;
             padding-top: 12px;
             padding-bottom: 12px;
@@ -8654,9 +8688,6 @@ component SettingLine inherits VerticalLayout {
 // music there; this player then shows and controls it. Under them the devices paired with this one,
 // then the jam.
 component DevicesView inherits Rectangle {
-    in property <bool> offline-mode;
-    in property <string> offline-label;
-    callback offline-changed(bool);
     in property <[DeviceRow]> devices;
     in property <string> pairing-link;
     in property <[PairedRow]> paired;
@@ -8794,29 +8825,7 @@ component DevicesView inherits Rectangle {
                     line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
                 }
-                // This computer's Home from its downloads alone (`Client::offline_mode_offered`): offered once
-                // something is downloaded, and while it is on.
-                if root.offline-label != "": PanelRule {}
-                if root.offline-label != "": HorizontalLayout {
-                    height: 44px;
-                    padding-left: 6px;
-                    padding-right: 8px;
-                    spacing: 12px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.offline-label;
-                        color: Theme.text;
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Toggle {
-                        y: (parent.height - self.height) / 2;
-                        on: root.offline-mode;
-                        toggled(value) => { root.offline-changed(value); }
-                    }
-                }
+
             }
             // A controlled device's settings, or the plugins' rows that show here too, joined as one group.
             VerticalLayout {
@@ -8876,7 +8885,7 @@ component PluginHead inherits VerticalLayout {
             on: root.top.all-on;
             toggled(v) => { root.toggled("plugins-off", !v); }
         }
-        // Each tool named beside its glyph: the desktop has the room.
+        // Keep the page title readable in the narrow column. BarAction still names the tool on hover.
         for t in root.top.tools: BarAction {
             accessible-role: button;
             accessible-label: t.label;
@@ -8890,7 +8899,7 @@ component PluginHead inherits VerticalLayout {
                 width: 16px;
                 height: 16px;
             }
-            Text {
+            if root.width >= 540px: Text {
                 text: t.label;
                 color: Theme.text;
                 font-size: 14px;
@@ -8997,23 +9006,34 @@ component TypedField inherits Rectangle {
     in property <string> shown;
     in property <bool> enabled: true;
     callback typed(string);
-    height: 28px;
+    in property <string> unit;
+    in property <string> label;
+    height: 34px;
     border-radius: 8px;
-    background: Theme.ground;
+    background: input.focused ? Theme.ground : Theme.chosen;
     border-width: 1px;
     border-color: input.focused ? Theme.accent : Theme.hairline;
     property <bool> focused: input.focused;
+    property <bool> dirty;
+    in property <int> band;
+    // A draft belongs to the band it was typed for, even when two bands have identical values.
+    changed band => {
+        self.dirty = false;
+        input.text = root.shown;
+        input.clear-focus();
+    }
     // Taken back from the core: typed words it could not read show the value again.
     changed shown => {
-        if !input.focused {
+        if !self.dirty {
             input.text = root.shown;
         }
     }
     changed focused => {
         if self.focused {
             input.select-all();
-        } else if input.text != root.shown {
-            root.typed(input.text);
+        } else if self.dirty {
+            self.dirty = false;
+            if input.text != root.shown { root.typed(input.text); }
             input.text = root.shown;
         }
     }
@@ -9021,9 +9041,12 @@ component TypedField inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
+        spacing: 4px;
         FocusScope {
+            horizontal-stretch: 1;
             key-pressed(e) => {
                 if e.text == Key.Escape {
+                    root.dirty = false;
                     input.text = root.shown;
                     input.clear-focus();
                     return accept;
@@ -9031,18 +9054,28 @@ component TypedField inherits Rectangle {
                 reject
             }
             input := EditInput {
+                field-label: root.label;
+                width: parent.width;
                 enabled: root.enabled;
                 color: root.enabled ? Theme.text : Theme.dim;
                 font-size: 13px;
                 single-line: true;
                 horizontal-alignment: right;
+                edited => { root.dirty = true; }
                 accepted => { self.clear-focus(); }
             }
+        }
+        if root.unit != "": Text {
+            text: root.unit;
+            color: Theme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
         }
     }
 }
 
-component LevelRow inherits HorizontalLayout {
+component LevelRow inherits Rectangle {
+    in property <int> band;
     in property <string> label;
     in property <string> shown;
     in property <float> value;
@@ -9051,29 +9084,47 @@ component LevelRow inherits HorizontalLayout {
     in property <bool> enabled: true;
     // A band's value: the number at the end is typed in (`typed`), not only shown.
     in property <bool> typed-in;
+    in property <string> unit;
     callback moved(float, bool);
     callback typed(string);
-    spacing: 12px;
-    height: 32px;
+    // Give translated labels and the number their own row when the slider would be too short.
+    property <bool> stacked: root.width < 380px && root.label != "";
+    property <length> number-width: root.typed-in ? 94px : root.shown != "" ? 80px : 0px;
+    property <length> title-width: root.label == "" ? 0px : root.stacked ? root.width - root.number-width - 12px : 112px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: root.stacked ? 66px : 38px;
     if root.label != "": Text {
-        width: 80px;
+        x: 0px;
+        y: 0px;
+        height: 38px;
+        width: root.title-width;
+        font-size: 13px;
+        overflow: elide;
         text: root.label;
         color: Theme.text;
         vertical-alignment: center;
     }
     Bar {
-        y: (parent.height - self.height) / 2;
-        horizontal-stretch: 1;
+        x: root.stacked || root.title-width == 0px ? 0px : root.title-width + 12px;
+        y: root.stacked ? 38px : (parent.height - self.height) / 2;
+        width: parent.width - self.x - (root.stacked || root.number-width == 0px ? 0px : root.number-width + 12px);
         thin: 4px;
         thick: 6px;
-        fill: Theme.text;
+        fill: Theme.accent;
+        knob: true;
+        interactive: root.enabled;
+        height: 28px;
         opacity: root.enabled ? 1 : 0.45;
         value: (root.value - root.lo) / max(0.0001, root.hi - root.lo);
         moved(v) => { root.moved(root.lo + v * (root.hi - root.lo), false); }
         done(v) => { root.moved(root.lo + v * (root.hi - root.lo), true); }
     }
     if root.shown != "" && !root.typed-in: Text {
-        width: 72px;
+        x: parent.width - self.width;
+        y: 0px;
+        height: 38px;
+        width: root.number-width;
         text: root.shown;
         color: Theme.dim;
         font-size: 12px;
@@ -9081,20 +9132,16 @@ component LevelRow inherits HorizontalLayout {
         vertical-alignment: center;
     }
     if root.typed-in: TypedField {
-        y: (parent.height - self.height) / 2;
-        width: 72px;
+        x: parent.width - self.width;
+        y: (38px - self.height) / 2;
+        width: root.number-width;
+        unit: root.unit;
+        band: root.band;
+        label: root.label;
         shown: root.shown;
         enabled: root.enabled;
         typed(t) => { root.typed(t); }
     }
-}
-
-component EqSection inherits Text {
-    color: Theme.text;
-    font-size: 15px;
-    font-weight: 700;
-    height: 40px;
-    vertical-alignment: bottom;
 }
 
 // A switch with its title and a line under it.
@@ -9135,14 +9182,18 @@ component ToggleLine inherits HorizontalLayout {
 // A group of the equalizer's on a plate, as settings' groups are.
 component EqPlate inherits Rectangle {
     background: Theme.panel;
-    border-radius: 10px;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.hairline;
     height: plate.preferred-height;
     plate := VerticalLayout {
-        padding: 14px;
-        spacing: 10px;
+        padding: 16px;
+        spacing: 12px;
         @children
     }
 }
+
+export enum EqPanel { bands, headphones, profiles, output }
 
 component EqualizerPage inherits Flickable {
     content-width: self.width;
@@ -9156,6 +9207,7 @@ component EqualizerPage inherits Flickable {
     in property <[string]> shape-areas;
     in property <[string]> kinds;
     in property <[string]> presets;
+    in property <int> preset: -1;
     in property <bool> auto-preamp;
     in property <float> preamp;
     in property <string> preamp-label;
@@ -9191,31 +9243,36 @@ component EqualizerPage inherits Flickable {
     function set-band(i: int, x: float, db: float, q: float, kind: int, channel: int, last: bool) {
         root.band(i, x, max(root.gain-lo, min(root.gain-hi, round(db * 2) / 2)), q, kind, channel, last);
     }
-    // Headphones: the AutoEQ list (none until fetched), searched; the last curve's word or a failure.
-    in property <int> autoeq-count;
-    in property <string> autoeq-search-words;
-    in property <[EqLine]> autoeq-hits;
-    // Over the hits while nothing is searched: whose curves they may be (the output playing).
-    in property <string> autoeq-for;
-    in property <string> autoeq-note;
-    in property <bool> autoeq-busy;
-    in property <[EqLine]> profiles;
-    callback autoeq-search(string);
-    callback autoeq-pick(int);
-    callback autoeq-download();
-    callback profile-apply(int);
-    callback profile-delete(int);
-    callback profile-save(string);
-    property <string> autoeq-query;
-    property <string> profile-name;
+    callback open-picker(EqPanel);
     content-height: page.preferred-height;
-    // The equalizer shares the settings column.
+    in property <EqPanel> panel: EqPanel.bands;
+    // Settings search can land directly on a section. Scroll once, then leave the user in control.
+    function show-section() {
+        if panel == EqPanel.headphones || panel == EqPanel.profiles {
+            root.open-picker(panel);
+            return;
+        }
+        let top = panel == EqPanel.output ? output-title.y : 0px;
+        self.content-y = -min(top, max(0px, self.content-height - self.height));
+    }
+    init => { root.show-section(); }
+    changed panel => { root.show-section(); }
+    property <length> column: min(760px, Frame.column-w(self.width));
     page := VerticalLayout {
         width: parent.width;
-        padding-left: Frame.column-x(root.width);
-        padding-right: root.width - Frame.column-x(root.width) - Frame.column-w(root.width);
+        padding-left: (root.width - root.column) / 2;
+        padding-right: self.padding-left;
         padding-bottom: 110px;
         spacing: 12px;
+        DialogGroup {
+            MenuLine {
+                icon: Icons.sine-wave;
+                text: L10n.t("Profiles");
+                opens: true;
+                divider: false;
+                clicked => { root.open-picker(EqPanel.profiles); }
+            }
+        }
         if root.bypass != "": Rectangle {
             border-radius: 10px;
             background: Theme.danger.with-alpha(0.2);
@@ -9229,544 +9286,616 @@ component EqualizerPage inherits Flickable {
             }
         }
         EqPlate {
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            SectionTab {
-                text: L10n.t("Graphic");
-                lit: root.graphic;
-                clicked => { root.set("eqMode", "GRAPHIC"); }
+            HorizontalLayout {
+                spacing: 6px;
+                for mode[i] in [L10n.t("Graphic"), L10n.t("Parametric")]: SectionTab {
+                    text: mode;
+                    lit: root.graphic == (i == 0);
+                    clicked => { root.set("eqMode", i == 0 ? "GRAPHIC" : "PARAMETRIC"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                TextButton {
+                    text: L10n.t("Reset");
+                    clicked => { root.tool("reset", 0); root.chosen = -1; }
+                }
             }
-            SectionTab {
-                text: L10n.t("Parametric");
-                lit: !root.graphic;
-                clicked => { root.set("eqMode", "PARAMETRIC"); }
-            }
-            Rectangle {
-                width: 16px;
-            }
-            if root.graphic: HorizontalLayout {
-                spacing: 8px;
-                for n in root.layouts: Chip {
+            if root.graphic: FlexboxLayout {
+                alignment: start;
+                spacing: 4px;
+                for n in root.layouts: SectionTab {
                     text: L10n.f("{value} bands", n);
                     lit: root.count == n;
                     clicked => { root.set("eqLayout", n); }
                 }
             }
-        }
-        // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
-        // Clicking elsewhere adds a parametric band there.
-        curve-box := Rectangle {
-            property <length> inset: 14px;
-            property <length> across: self.width - 2 * self.inset;
-            property <length> half: self.height / 2 - 3px;
-            height: 240px;
-            border-radius: 10px;
-            background: Theme.hover;
-            clip: true;
-            changed width => { root.sized(self.width - 2 * self.inset, self.height); }
-            init => { root.sized(self.width - 2 * self.inset, self.height); }
-            for d in [-12, -6, 0, 6, 12]: Rectangle {
-                x: curve-box.inset;
-                width: curve-box.across;
-                y: curve-box.height / 2 - d / 15 * curve-box.half;
-                height: 1px;
-                background: d == 0 ? Theme.hairline : Theme.hairline.with-alpha(0.45);
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 40px;
+                    horizontal-stretch: 1;
+                    Chooser {
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: 12px;
+                        label: L10n.t("Presets");
+                        options: root.presets;
+                        chosen: root.preset;
+                        placeholder: L10n.t("Custom");
+                        picked(i) => { root.tool("preset", i); root.chosen = -1; }
+                    }
+                }
+                IconButton {
+                    accessible-label: L10n.t("Headphones");
+                    glyph: Icons.headset;
+                    base: Theme.hover;
+                    size: 40px;
+                    border-radius: 12px;
+                    clicked => { root.open-picker(EqPanel.headphones); }
+                }
             }
-            for d in [12, -12]: Text {
-                x: curve-box.inset + 2px;
-                y: curve-box.height / 2 - d / 15 * curve-box.half + (d > 0 ? 2px : -self.height - 2px);
-                text: d > 0 ? "+" + d : "−" + abs(d);
-                color: Theme.dim;
-                font-size: 10px;
-            }
-            // 100 Hz, 1 kHz and 10 kHz on the scale `band_position` keeps.
-            for f in [{ at: 0.233, name: "100" }, { at: 0.566, name: "1k" }, { at: 0.9, name: "10k" }]: Rectangle {
-                x: curve-box.inset + f.at * curve-box.across;
-                width: 1px;
-                background: Theme.hairline.with-alpha(0.45);
-                Text {
-                    x: 4px;
-                    y: curve-box.height - self.height - 4px;
-                    text: f.name;
+            // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
+            // Clicking elsewhere adds a parametric band there.
+            curve-box := Rectangle {
+                property <length> inset: 14px;
+                property <length> across: self.width - 2 * self.inset;
+                property <length> half: self.height / 2 - 3px;
+                height: clamp(root.column * 0.40, 168px, 250px);
+                border-radius: 10px;
+                background: Theme.hover;
+                clip: true;
+                changed height => { root.sized(self.width - 2 * self.inset, self.height); }
+                changed width => { root.sized(self.width - 2 * self.inset, self.height); }
+                init => { root.sized(self.width - 2 * self.inset, self.height); }
+                for d in [-12, -6, 0, 6, 12]: Rectangle {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    y: curve-box.height / 2 - d / 15 * curve-box.half;
+                    height: 1px;
+                    background: d == 0 ? Theme.hairline : Theme.hairline.with-alpha(0.45);
+                }
+                for d in [12, -12]: Text {
+                    x: curve-box.inset + 2px;
+                    y: curve-box.height / 2 - d / 15 * curve-box.half + (d > 0 ? 2px : -self.height - 2px);
+                    text: d > 0 ? "+" + d : "−" + abs(d);
                     color: Theme.dim;
                     font-size: 10px;
                 }
-            }
-            back-touch := TouchArea {
-                enabled: root.on && !root.graphic;
-                mouse-cursor: root.on && !root.graphic ? MouseCursor.crosshair : MouseCursor.default;
-                clicked => {
-                    root.chosen = root.bands.length;
-                    root.add(max(0, min(1, (self.mouse-x - curve-box.inset) / curve-box.across)),
-                        max(root.gain-lo, min(root.gain-hi, round((curve-box.height / 2 - self.mouse-y) / curve-box.half * 15 * 2) / 2)));
-                }
-            }
-            for a[i] in root.shape-areas: Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: a;
-                fill: i == root.chosen && root.on ? Theme.accent.with-alpha(0.22) : Theme.text.with-alpha(0.04);
-                stroke: i == root.chosen && root.on ? Theme.accent.with-alpha(0.6) : Theme.text.with-alpha(0.12);
-                stroke-width: 1px;
-            }
-            Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: root.area;
-                fill: (root.on ? Theme.accent : Theme.dim).with-alpha(0.1);
-                stroke: transparent;
-            }
-            Path {
-                x: curve-box.inset;
-                width: curve-box.across;
-                height: curve-box.height;
-                viewbox-width: self.width / 1px;
-                viewbox-height: self.height / 1px;
-                commands: root.curve;
-                stroke: root.on ? Theme.accent : Theme.dim;
-                stroke-width: 2px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                fill: transparent;
-            }
-            if root.held >= 0 && root.held < root.bands.length: Rectangle {
-                x: curve-box.inset + root.bands[root.held].x * curve-box.across;
-                width: 1px;
-                background: Theme.accent.with-alpha(0.5);
-            }
-            for b[i] in root.bands: Rectangle {
-                property <length> cx: curve-box.inset + b.x * curve-box.across;
-                property <length> cy: curve-box.height / 2 - max(-15, min(15, b.db)) / 15 * curve-box.half;
-                property <bool> lit: root.on && (i == root.chosen || i == root.held);
-                x: self.cx - self.width / 2;
-                y: self.cy - self.height / 2;
-                width: 28px;
-                height: 28px;
-                Rectangle {
-                    width: parent.lit ? 16px : point-touch.has-hover ? 14px : 12px;
-                    height: self.width;
-                    border-radius: self.width / 2;
-                    background: parent.lit ? Theme.accent : root.on ? Theme.text : Theme.dim;
-                    border-width: 2px;
-                    border-color: Theme.hover;
-                }
-                point-touch := TouchArea {
-                    enabled: root.on;
-                    mouse-cursor: root.graphic ? MouseCursor.ns-resize : MouseCursor.move;
-                    pointer-event(e) => {
-                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                            root.chosen = i;
-                            root.held = i;
-                        }
-                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.held == i {
-                            root.held = -1;
-                            if self.moved-once {
-                                root.set-band(i, b.x, b.gain, b.q, b.kind, b.channel, true);
-                            }
-                            self.moved-once = false;
-                        }
-                    }
-                    property <bool> moved-once;
-                    moved => {
-                        if self.pressed && root.held == i {
-                            self.moved-once = true;
-                            root.set-band(i,
-                                root.graphic ? b.x : max(0, min(1, (parent.x + self.mouse-x - curve-box.inset) / curve-box.across)),
-                                (curve-box.height / 2 - (parent.y + self.mouse-y)) / curve-box.half * 15,
-                                b.q, b.kind, b.channel, false);
-                        }
-                    }
-                }
-            }
-            // What the held point says: its frequency and level.
-            if root.held >= 0 && root.held < root.bands.length: Rectangle {
-                property <EqBandRow> h: root.bands[root.held];
-                property <length> cx: curve-box.inset + self.h.x * curve-box.across;
-                x: max(4px, min(curve-box.width - self.width - 4px, self.cx - self.width / 2));
-                y: 6px;
-                height: 24px;
-                width: bubble.preferred-width + 16px;
-                border-radius: 12px;
-                background: Theme.panel;
-                border-width: 1px;
-                border-color: Theme.hairline;
-                bubble := Text {
-                    text: (root.graphic ? parent.h.label : parent.h.freq) + "  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
-                    color: Theme.text;
-                    font-size: 11px;
-                }
-            }
-        }
-        Text {
-            text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
-            visible: self.text != "";
-            height: self.text != "" ? self.preferred-height : 0;
-            color: Theme.dim;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-        // The chosen graphic band: step to its neighbours, slide it, or nudge it half a decibel.
-        if root.on && root.graphic && root.chosen >= 0 && root.chosen < root.bands.length: VerticalLayout {
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 8px;
-                IconButton {
-                    accessible-label: L10n.t("Previous");
-                    glyph: Icons.nav-arrow-left;
-                    quiet: true;
-                    size: 28px;
-                    icon: 14px;
-                    enabled: root.chosen > 0;
-                    clicked => { root.chosen -= 1; }
-                }
-                Text {
-                    text: root.pick.label;
-                    color: Theme.text;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Next");
-                    glyph: Icons.nav-arrow-right;
-                    quiet: true;
-                    size: 28px;
-                    icon: 14px;
-                    enabled: root.chosen < root.bands.length - 1;
-                    clicked => { root.chosen += 1; }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Gain") + " −";
-                    glyph: Icons.minus-circle;
-                    quiet: true;
-                    size: 28px;
-                    icon: 16px;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain - 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
-                }
-                IconButton {
-                    accessible-label: L10n.t("Gain") + " +";
-                    glyph: Icons.plus-circle;
-                    quiet: true;
-                    size: 28px;
-                    icon: 16px;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain + 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
-                }
-            }
-            LevelRow {
-                label: L10n.t("Gain");
-                shown: root.pick.value;
-                typed-in: true;
-                value: root.pick.gain;
-                lo: root.gain-lo;
-                hi: root.gain-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
-                typed(t) => { root.typed(root.chosen, 1, t); }
-            }
-        }
-        // The chosen parametric band: its kind, side, frequency, gain and width.
-        if root.on && !root.graphic && root.chosen >= 0 && root.chosen < root.bands.length: VerticalLayout {
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 6px;
-                Chip {
-                    edged: true;
-                    text: (root.pick.kind < root.kinds.length ? root.kinds[root.pick.kind] : "") + "  ▾";
-                    lit: true;
-                    clicked => { kind-list.show(); }
-                    kind-list := PopupWindow {
-                        x: 0;
-                        y: parent.height + 4px;
-                        width: MenuShape.fit(kind-rows.preferred-width);
-                        close-policy: close-on-click-outside;
-                        Rectangle {
-                            border-radius: MenuShape.radius;
-                            background: Theme.panel;
-                            border-width: 1px;
-                            border-color: Theme.hairline;
-                            kind-rows := VerticalLayout {
-                                padding: MenuShape.inset;
-                                for k[ki] in root.kinds: Rectangle {
-                                    height: MenuShape.row;
-                                    border-radius: MenuShape.inner;
-                                    background: Theme.wash(ka.has-hover, ka.pressed, transparent);
-                                    Text {
-                                        x: 10px;
-                                        text: k;
-                                        color: ki == root.pick.kind ? Theme.accent : Theme.text;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
-                                    ka := TouchArea {
-                                        clicked => {
-                                            root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, ki, root.pick.channel, true);
-                                            kind-list.close();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    width: 10px;
-                }
-                for c[ci] in [L10n.t("Both sides"), L10n.t("Left"), L10n.t("Right")]: Chip {
-                    text: c;
-                    lit: root.pick.channel == ci;
-                    clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, ci, true); }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                IconButton {
-                    accessible-label: L10n.t("Delete");
-                    glyph: Icons.trash;
-                    quiet: true;
-                    size: 30px;
-                    icon: 16px;
-                    clicked => {
-                        root.tool("remove-band", root.chosen);
-                        root.chosen = -1;
-                    }
-                }
-            }
-            LevelRow {
-                label: L10n.t("Frequency");
-                shown: root.pick.freq;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 0, t); }
-                value: root.pick.x;
-                lo: 0;
-                hi: 1;
-                moved(v, last) => { root.set-band(root.chosen, v, root.pick.gain, root.pick.q, root.pick.kind, root.pick.channel, last); }
-            }
-            if root.pick.uses-gain: LevelRow {
-                label: L10n.t("Gain");
-                shown: root.pick.value;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 1, t); }
-                value: root.pick.gain;
-                lo: root.gain-lo;
-                hi: root.gain-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
-            }
-            LevelRow {
-                label: root.pick.kind == 8 || root.pick.kind == 9 ? L10n.t("Slope") : "Q";
-                shown: root.pick.shape;
-                typed-in: true;
-                typed(t) => { root.typed(root.chosen, 2, t); }
-                value: root.pick.q;
-                lo: root.q-lo;
-                hi: root.q-hi;
-                moved(v, last) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, round(v * 100) / 100, root.pick.kind, root.pick.channel, last); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Chip {
-                text: L10n.t("Reset");
-                clicked => { root.tool("reset", 0); }
-            }
-        }
-        }
-        EqSection {
-            text: L10n.t("Presets");
-        }
-        EqPlate {
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            for pr[i] in root.presets: Chip {
-                text: pr;
-                clicked => { root.tool("preset", i); }
-            }
-        }
-        ToggleLine {
-            padding-top: 12px;
-            title: L10n.t("Auto pre-amp");
-            value: root.preamp-label;
-            on: root.auto-preamp;
-            toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
-        }
-        if !root.auto-preamp: LevelRow {
-            value: root.preamp;
-            lo: root.ranges.length > 3 ? root.ranges[2] : -20;
-            hi: root.ranges.length > 3 ? root.ranges[3] : 6;
-            enabled: root.on;
-            moved(v, last) => { root.level("eqPreamp", v, last); }
-        }
-        }
-        EqSection {
-            text: L10n.t("Headphones");
-        }
-        // AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve.
-        EqPlate {
-            if root.autoeq-count == 0: Text {
-                text: L10n.t("AutoEQ measures headphones and publishes a correction curve for each. The list is one download of about 850 kB; after that, searching happens on this computer.");
-                color: Theme.dim;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            if root.autoeq-count == 0: HorizontalLayout {
-                alignment: start;
-                SmallButton {
-                    text: root.autoeq-busy ? L10n.t("Downloading…") : L10n.t("Download the list");
-                    enabled: !root.autoeq-busy;
-                    clicked => { root.autoeq-download(); }
-                }
-            }
-            if root.autoeq-count > 0: Field {
-                icon: Icons.search;
-                placeholder: root.autoeq-search-words;
-                text <=> root.autoeq-query;
-                edited(t) => { root.autoeq-search(t); }
-            }
-            if root.autoeq-note != "": Text {
-                text: root.autoeq-note;
-                color: Theme.accent;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            if root.autoeq-query == "" && root.autoeq-hits.length > 0: Text {
-                text: root.autoeq-for;
-                color: Theme.dim;
-                font-size: 12px;
-            }
-            for hit[i] in root.autoeq-hits: Rectangle {
-                height: hit-lines.preferred-height + 12px;
-                border-radius: 8px;
-                background: Theme.wash(hit-touch.has-hover, hit-touch.pressed, transparent);
-                hit-lines := VerticalLayout {
-                    padding-left: 8px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
+                // 100 Hz, 1 kHz and 10 kHz on the scale `band_position` keeps.
+                for f in [{ at: 0.233, name: "100" }, { at: 0.566, name: "1k" }, { at: 0.9, name: "10k" }]: Rectangle {
+                    x: curve-box.inset + f.at * curve-box.across;
+                    width: 1px;
+                    background: Theme.hairline.with-alpha(0.45);
                     Text {
-                        text: hit.title;
-                        color: Theme.text;
-                    }
-                    Text {
-                        text: hit.detail;
+                        x: 4px;
+                        y: curve-box.height - self.height - 4px;
+                        text: f.name;
                         color: Theme.dim;
+                        font-size: 10px;
+                    }
+                }
+                back-touch := TouchArea {
+                    enabled: root.on && !root.graphic;
+                    mouse-cursor: root.on && !root.graphic ? MouseCursor.crosshair : MouseCursor.default;
+                    clicked => {
+                        root.chosen = root.bands.length;
+                        root.add(max(0, min(1, (self.mouse-x - curve-box.inset) / curve-box.across)),
+                            max(root.gain-lo, min(root.gain-hi, round((curve-box.height / 2 - self.mouse-y) / curve-box.half * 15 * 2) / 2)));
+                    }
+                }
+                for a[i] in root.shape-areas: Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: a;
+                    fill: i == root.chosen && root.on ? Theme.accent.with-alpha(0.22) : Theme.text.with-alpha(0.04);
+                    stroke: i == root.chosen && root.on ? Theme.accent.with-alpha(0.6) : Theme.text.with-alpha(0.12);
+                    stroke-width: 1px;
+                }
+                Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: root.area;
+                    fill: (root.on ? Theme.accent : Theme.dim).with-alpha(0.1);
+                    stroke: transparent;
+                }
+                Path {
+                    x: curve-box.inset;
+                    width: curve-box.across;
+                    height: curve-box.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: root.curve;
+                    stroke: root.on ? Theme.accent : Theme.dim;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fill: transparent;
+                }
+                if root.held >= 0 && root.held < root.bands.length: Rectangle {
+                    x: curve-box.inset + root.bands[root.held].x * curve-box.across;
+                    width: 1px;
+                    background: Theme.accent.with-alpha(0.5);
+                }
+                for b[i] in root.bands: Rectangle {
+                    property <length> cx: curve-box.inset + b.x * curve-box.across;
+                    property <length> cy: curve-box.height / 2 - max(-15, min(15, b.db)) / 15 * curve-box.half;
+                    property <bool> lit: root.on && (i == root.chosen || i == root.held);
+                    x: self.cx - self.width / 2;
+                    y: self.cy - self.height / 2;
+                    width: 28px;
+                    height: 28px;
+                    Rectangle {
+                        width: parent.lit ? 16px : point-touch.has-hover ? 14px : 12px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: parent.lit ? Theme.accent : root.on ? Theme.text : Theme.dim;
+                        border-width: 2px;
+                        border-color: Theme.hover;
+                    }
+                    point-touch := TouchArea {
+                        enabled: root.on;
+                        mouse-cursor: root.graphic ? MouseCursor.ns-resize : MouseCursor.move;
+                        pointer-event(e) => {
+                            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                root.chosen = i;
+                                root.held = i;
+                            }
+                            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.held == i {
+                                root.held = -1;
+                                if self.moved-once {
+                                    root.set-band(i, b.x, b.gain, b.q, b.kind, b.channel, true);
+                                }
+                                self.moved-once = false;
+                            }
+                        }
+                        property <bool> moved-once;
+                        moved => {
+                            if self.pressed && root.held == i {
+                                self.moved-once = true;
+                                root.set-band(i,
+                                    root.graphic ? b.x : max(0, min(1, (parent.x + self.mouse-x - curve-box.inset) / curve-box.across)),
+                                    (curve-box.height / 2 - (parent.y + self.mouse-y)) / curve-box.half * 15,
+                                    b.q, b.kind, b.channel, false);
+                            }
+                        }
+                    }
+                }
+                // What the held point says: its frequency and level.
+                if root.held >= 0 && root.held < root.bands.length: Rectangle {
+                    property <EqBandRow> h: root.bands[root.held];
+                    property <length> cx: curve-box.inset + self.h.x * curve-box.across;
+                    x: max(4px, min(curve-box.width - self.width - 4px, self.cx - self.width / 2));
+                    y: 6px;
+                    height: 24px;
+                    width: bubble.preferred-width + 16px;
+                    border-radius: 12px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    bubble := Text {
+                        text: parent.h.freq + " Hz  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
+                        color: Theme.text;
                         font-size: 11px;
                     }
                 }
-                hit-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.autoeq-pick(i); }
-                }
             }
-            if root.autoeq-count > 0: Text {
-                text: L10n.t("Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.");
-                color: Theme.faint;
-                font-size: 11px;
+            Text {
+                text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
+                visible: self.text != "";
+                height: self.text != "" ? self.preferred-height : 0;
+                color: Theme.dim;
+                font-size: 12px;
                 wrap: word-wrap;
             }
         }
-        EqSection {
-            text: L10n.t("Profiles");
-        }
-        // The sound saved under a name, to use again or give a device (Remember sound per device).
-        EqPlate {
-            for p[i] in root.profiles: HorizontalLayout {
+        // Both editors use the same band navigator and the same units as the curve.
+        if root.on && root.chosen >= 0 && root.chosen < root.bands.length: EqPlate {
+            // Step between bands, or nudge a graphic band half a decibel.
+            VerticalLayout {
                 spacing: 8px;
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: profile-lines.preferred-height + 12px;
-                    border-radius: 8px;
-                    background: Theme.wash(profile-touch.has-hover, profile-touch.pressed, transparent);
-                    profile-lines := VerticalLayout {
-                        padding-left: 8px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        alignment: center;
-                        Text {
-                            text: p.title;
-                            color: Theme.text;
-                        }
-                        if p.detail != "": Text {
-                            text: p.detail;
-                            color: Theme.dim;
-                            font-size: 11px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    IconButton {
+                        accessible-label: L10n.t("Previous");
+                        glyph: Icons.nav-arrow-left;
+                        quiet: true;
+                        size: 28px;
+                        icon: 14px;
+                        enabled: root.chosen > 0;
+                        clicked => { root.chosen -= 1; }
+                    }
+                    Text {
+                        text: L10n.t("Band") + " " + (root.chosen + 1) + "  ·  " + root.pick.freq + " Hz";
+                        overflow: elide;
+                        color: Theme.text;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        accessible-label: L10n.t("Next");
+                        glyph: Icons.nav-arrow-right;
+                        quiet: true;
+                        size: 28px;
+                        icon: 14px;
+                        enabled: root.chosen < root.bands.length - 1;
+                        clicked => { root.chosen += 1; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if root.graphic: IconButton {
+                        accessible-label: L10n.t("Gain") + " −";
+                        glyph: Icons.minus-circle;
+                        quiet: true;
+                        size: 28px;
+                        icon: 16px;
+                        clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain - 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
+                    }
+                    if root.graphic: IconButton {
+                        accessible-label: L10n.t("Gain") + " +";
+                        glyph: Icons.plus-circle;
+                        quiet: true;
+                        size: 28px;
+                        icon: 16px;
+                        clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain + 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
+                    }
+                    if !root.graphic: IconButton {
+                        accessible-label: L10n.t("Delete");
+                        glyph: Icons.trash;
+                        quiet: true;
+                        size: 32px;
+                        icon: 17px;
+                        clicked => {
+                            root.tool("remove-band", root.chosen);
+                            root.chosen = -1;
                         }
                     }
-                    profile-touch := TouchArea {
-                        mouse-cursor: pointer;
+                }
+                if root.graphic: LevelRow {
+                    label: L10n.t("Gain");
+                    shown: root.pick.value;
+                    unit: "dB";
+                    band: root.chosen;
+                    typed-in: true;
+                    value: root.pick.gain;
+                    lo: root.gain-lo;
+                    hi: root.gain-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                    typed(t) => { root.typed(root.chosen, 1, t); }
+                }
+            }
+            // The chosen parametric band: its kind, side, frequency, gain and width.
+            if !root.graphic: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        text: L10n.t("Filter type");
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Chooser {
+                        options: root.kinds;
+                        chosen: root.pick.kind;
+                        picked(k) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, k, root.pick.channel, true); }
+                    }
+                }
+                HorizontalLayout {
+                    Text {
+                        text: L10n.t("Audio channel");
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Chooser {
+                        options: [L10n.t("Both sides"), L10n.t("Left only"), L10n.t("Right only")];
+                        chosen: root.pick.channel;
+                        picked(c) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, c, true); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+                LevelRow {
+                    label: L10n.t("Frequency");
+                    shown: root.pick.freq;
+                    unit: "Hz";
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 0, t); }
+                    value: root.pick.x;
+                    lo: 0;
+                    hi: 1;
+                    moved(v, last) => { root.set-band(root.chosen, v, root.pick.gain, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                }
+                if root.pick.uses-gain: LevelRow {
+                    label: L10n.t("Gain");
+                    shown: root.pick.value;
+                    unit: "dB";
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 1, t); }
+                    value: root.pick.gain;
+                    lo: root.gain-lo;
+                    hi: root.gain-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
+                }
+                LevelRow {
+                    label: root.pick.kind == 8 || root.pick.kind == 9 ? L10n.t("Slope") : "Q";
+                    shown: root.pick.shape;
+                    band: root.chosen;
+                    typed-in: true;
+                    typed(t) => { root.typed(root.chosen, 2, t); }
+                    value: root.pick.q;
+                    lo: root.q-lo;
+                    hi: root.q-hi;
+                    moved(v, last) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, round(v * 100) / 100, root.pick.kind, root.pick.channel, last); }
+                }
+            }
+        }
+        // AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve.
+        output-title := Caption { text: L10n.t("Output"); }
+        EqPlate {
+            ToggleLine {
+                title: L10n.t("Auto pre-amp");
+                value: root.preamp-label;
+                on: root.auto-preamp;
+                toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
+            }
+            if !root.auto-preamp: LevelRow {
+                value: root.preamp;
+                lo: root.ranges.length > 3 ? root.ranges[2] : -20;
+                hi: root.ranges.length > 3 ? root.ranges[3] : 6;
+                enabled: root.on;
+                moved(v, last) => { root.level("eqPreamp", v, last); }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
+            LevelRow {
+                label: L10n.t("Balance");
+                shown: root.balance-label;
+                value: root.balance;
+                lo: -1;
+                hi: 1;
+                moved(v, last) => { root.level("balance", v, last); }
+            }
+            ToggleLine {
+                title: L10n.t("Mono");
+                on: root.mono;
+                toggled(v) => { root.set("mono", v ? "true" : "false"); }
+            }
+            ToggleLine {
+                title: L10n.t("Limiter");
+                detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
+                on: root.limiter;
+                toggled(v) => { root.set("limiter", v ? "true" : "false"); }
+            }
+            if root.limiter: LevelRow {
+                label: L10n.t("Ceiling");
+                shown: root.ceiling-label;
+                value: root.ceiling;
+                lo: root.ranges.length > 7 ? root.ranges[6] : -12;
+                hi: root.ranges.length > 7 ? root.ranges[7] : 0;
+                moved(v, last) => { root.level("limiter", v, last); }
+            }
+        }
+    }
+}
+
+component SoundOption inherits Rectangle {
+    in property <EqLine> line;
+    in property <bool> enabled: true;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.line.title;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: max(40px, labels.preferred-height);
+    border-radius: 8px;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    labels := VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        alignment: center;
+        Text {
+            text: root.line.title;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if root.line.detail != "": Text {
+            text: root.line.detail;
+            color: Theme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SoundPicker inherits Dialog {
+    in property <bool> headphones;
+    title: root.headphones ? L10n.t("Headphones") : L10n.t("Profiles");
+    close-button: root.removing == "";
+    in-out property <bool> naming;
+    in-out property <string> removing;
+    in property <string> profile-note;
+    property <string> profile-name;
+    pure callback trimmed(string) -> string;
+    function save() {
+        let name = root.trimmed(self.profile-name);
+        if name != "" {
+            self.profile-save(name);
+            if root.profile-note == "" {
+                self.profile-name = "";
+                self.naming = false;
+            }
+        }
+    }
+
+    in property <int> autoeq-count;
+    in property <string> autoeq-search-words;
+    in property <[EqLine]> autoeq-hits;
+    in property <string> autoeq-for;
+    in property <string> autoeq-note;
+    in property <bool> autoeq-busy;
+    in property <bool> autoeq-empty;
+    in property <[EqLine]> profiles;
+    callback autoeq-search(string);
+    callback autoeq-pick(int);
+    callback autoeq-download();
+    callback profile-apply(int);
+    callback profile-delete(string);
+    callback profile-save(string);
+    property <string> autoeq-query;
+
+    if root.headphones && root.autoeq-count == 0: HorizontalLayout {
+        alignment: center;
+        Capsule {
+            text: root.autoeq-busy ? L10n.t("Downloading…") : L10n.t("Download the list");
+            icon: Icons.download;
+            size: 34px;
+            enabled: !root.autoeq-busy;
+            clicked => { root.autoeq-download(); }
+        }
+    }
+    // Keep the search field still while results change and within reach while scrolling.
+    if root.headphones && root.autoeq-count > 0: Field {
+        init => { self.take-focus(); }
+        icon: Icons.search;
+        placeholder: root.autoeq-search-words;
+        text <=> root.autoeq-query;
+        edited(t) => { root.autoeq-search(t); }
+    }
+    if root.headphones && root.autoeq-note != "": Text {
+        text: root.autoeq-note;
+        color: Theme.accent;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if !root.headphones && root.profile-note != "" && root.removing == "": Text {
+        text: root.profile-note;
+        color: Theme.danger;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.removing == "" && (root.headphones ? root.autoeq-count > 0 : root.profiles.length > 0): Flickable {
+        content-width: self.width;
+        content-height: choices.preferred-height;
+        height: min(root.headphones ? 360px : choices.preferred-height, max(64px, root.height - 288px));
+        choices := VerticalLayout {
+            width: parent.width;
+            spacing: 4px;
+            if root.headphones: VerticalLayout {
+                spacing: 6px;
+                if root.autoeq-empty: Text {
+                    text: L10n.t("Nothing matches");
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    height: 48px;
+                }
+                if root.autoeq-query == "" && root.autoeq-hits.length > 0: Text {
+                    text: root.autoeq-for;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                for hit[i] in root.autoeq-hits: SoundOption {
+                    line: hit;
+                    enabled: !root.autoeq-busy;
+                    clicked => { root.autoeq-pick(i); }
+                }
+                Text {
+                    text: L10n.t("Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.");
+                    color: Theme.faint;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            if !root.headphones: VerticalLayout {
+                spacing: 4px;
+                for p[i] in root.profiles: HorizontalLayout {
+                    spacing: 8px;
+                    SoundOption {
+                        line: p;
                         clicked => { root.profile-apply(i); }
                     }
-                }
-                IconButton {
-                    accessible-label: L10n.t("Delete");
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.xmark;
-                    quiet: true;
-                    size: 26px;
-                    icon: 12px;
-                    clicked => { root.profile-delete(i); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Field {
-                    placeholder: L10n.t("Save the sound as…");
-                    text <=> root.profile-name;
-                    accepted => {
-                        root.profile-save(root.profile-name);
-                        root.profile-name = "";
-                    }
-                }
-                SmallButton {
-                    y: (parent.height - self.height) / 2;
-                    text: L10n.t("Save");
-                    enabled: root.profile-name != "";
-                    clicked => {
-                        root.profile-save(root.profile-name);
-                        root.profile-name = "";
+                    IconButton {
+                        accessible-label: L10n.f("Delete %1$s", p.title);
+                        y: (parent.height - self.height) / 2;
+                        glyph: Icons.trash;
+                        quiet: true;
+                        size: 36px;
+                        icon: 17px;
+                        clicked => { root.removing = p.title; }
                     }
                 }
             }
         }
-        EqSection {
-            text: L10n.t("Output");
+    }
+    if root.removing != "": VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: L10n.f("Delete “%1$s”?", root.removing);
+            color: Theme.text;
+            wrap: word-wrap;
+            max-height: 120px;
+            overflow: elide;
         }
-        EqPlate {
-        LevelRow {
-            label: L10n.t("Balance");
-            shown: root.balance-label;
-            value: root.balance;
-            lo: -1;
-            hi: 1;
-            moved(v, last) => { root.level("balance", v, last); }
+        Text {
+            text: L10n.t("This can’t be undone.");
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
         }
-        ToggleLine {
-            title: L10n.t("Mono");
-            detail: L10n.t("Both channels summed, for one-earbud listening");
-            on: root.mono;
-            toggled(v) => { root.set("mono", v ? "true" : "false"); }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            SmallButton {
+                text: L10n.t("Cancel");
+                clicked => { root.removing = ""; }
+            }
+            Capsule {
+                accessible-role: button;
+                accessible-label: self.text;
+                text: L10n.t("Delete");
+                icon: Icons.trash;
+                ink: Theme.danger;
+                label: Theme.ground;
+                clicked => { root.profile-delete(root.removing); root.removing = ""; }
+            }
         }
-        ToggleLine {
-            title: L10n.t("Limiter");
-            detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
-            on: root.limiter;
-            toggled(v) => { root.set("limiter", v ? "true" : "false"); }
+    }
+    if !root.headphones && root.removing == "" && !root.naming: HorizontalLayout {
+        alignment: center;
+        Capsule {
+            accessible-role: button;
+            accessible-label: self.text;
+            text: L10n.t("Save the sound as…");
+            icon: Icons.plus;
+            size: 34px;
+            clicked => { root.naming = true; }
         }
-        if root.limiter: LevelRow {
-            label: L10n.t("Ceiling");
-            shown: root.ceiling-label;
-            value: root.ceiling;
-            lo: root.ranges.length > 7 ? root.ranges[6] : -12;
-            hi: root.ranges.length > 7 ? root.ranges[7] : 0;
-            moved(v, last) => { root.level("limiter", v, last); }
+    }
+    if root.naming && root.removing == "": HorizontalLayout {
+        spacing: 8px;
+        Field {
+            init => { self.take-focus(); }
+            placeholder: L10n.t("Name");
+            text <=> root.profile-name;
+            accepted => { root.save(); }
         }
+        SmallButton {
+            y: (parent.height - self.height) / 2;
+            text: L10n.t("Save");
+            enabled: root.trimmed(root.profile-name) != "";
+            clicked => { root.save(); }
         }
     }
 }
@@ -11069,7 +11198,7 @@ export component AppWindow inherits Window {
     in property <string> offline-label;
     in property <string> offline-status;
     in property <string> offline-off;
-    // The devices panel offers offline mode (`Client::offline_mode_offered`).
+    // A jam guest follows the host and cannot change offline mode.
     in property <bool> offline-offered;
     in property <[string]> home-filters;
     in property <int> home-filter;
@@ -11510,6 +11639,7 @@ export component AppWindow inherits Window {
     changed full-player => { root.player-changed(); }
     changed full-panel => { root.player-changed(); }
     changed view => {
+        if root.view != View.equalizer { root.eq-picker = EqPanel.bands; }
         root.find-open = false;
         root.search-preview-open = false;
         root.player-changed();
@@ -11657,6 +11787,9 @@ export component AppWindow inherits Window {
     callback support-stop();
     callback support-keep();
     callback support-open-again();
+    in-out property <EqPanel> eq-panel;
+    property <EqPanel> eq-picker: EqPanel.bands;
+    property <bool> sound-picker-open: root.view == View.equalizer && root.eq-picker != EqPanel.bands;
     in property <bool> eq-on;
     in property <bool> eq-graphic;
     in property <int> eq-count;
@@ -11667,6 +11800,7 @@ export component AppWindow inherits Window {
     in property <[string]> eq-shape-areas;
     in property <[string]> eq-kinds;
     in property <[string]> eq-presets;
+    in property <int> eq-preset: -1;
     in property <bool> eq-auto-preamp;
     in property <float> eq-preamp;
     in property <string> eq-preamp-label;
@@ -11684,12 +11818,14 @@ export component AppWindow inherits Window {
     in property <string> eq-autoeq-for;
     in property <string> eq-autoeq-note;
     in property <bool> eq-autoeq-busy;
+    in property <bool> eq-autoeq-empty;
+    in-out property <string> eq-profile-note;
     in property <[EqLine]> eq-profiles;
     callback eq-autoeq-search(string);
     callback eq-autoeq-pick(int);
     callback eq-autoeq-download();
     callback eq-profile-apply(int);
-    callback eq-profile-delete(int);
+    callback eq-profile-delete(string);
     callback eq-profile-save(string);
     callback setting-slid(string, float, bool);
     callback setting-typed(string, string);
@@ -11819,9 +11955,11 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
+        root.eq-picker = EqPanel.bands;
+        root.eq-profile-note = "";
         root.ask-open = false;
         root.analysis-open = false;
         root.download-location-open = false;
@@ -12061,6 +12199,8 @@ export component AppWindow inherits Window {
     // Settings tab: 0 General, 1 Playback, 2 Sound, 3 Lyrics, 4 Library, 5 Data, 6 Servers.
     in-out property <int> settings-tab;
     callback settings-tab-chosen(int);
+    in-out property <string> settings-query;
+    callback settings-find(string);
     // The tabs the profile in use has (settings.rs `tabs`).
     in property <[string]> settings-tabs;
 
@@ -15565,7 +15705,9 @@ export component AppWindow inherits Window {
                 // level with the column's first header.
                 // Support too: it shows in the column beside the rail, Support raised in it.
                 if root.view == View.settings || root.view == View.support: settings-page := Fade {
-                    property <bool> whole: root.plugins-tab && root.plugin-top.back;
+                    property <bool> source-details;
+                    property <bool> finding: root.view == View.settings && root.settings-query != "";
+                    property <bool> whole: !self.finding && root.plugins-tab && root.plugin-top.back;
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
                     property <length> gap: 40px;
@@ -15573,7 +15715,7 @@ export component AppWindow inherits Window {
                     property <length> rail-y: self.column-y + 11px;
                     property <length> rail-step: 38px;
                     pure function beside(span: length) -> bool {
-                        return span >= 220px + self.gap + 720px && !self.whole
+                        return span >= 220px + self.gap + 720px && !self.whole && !self.finding
                             && self.height >= self.rail-y + root.settings-tabs.length * self.rail-step + Chrome.bottom-room;
                     }
                     property <float> rail: self.beside(Frame.narrow) ? 1 : self.beside(Frame.wide) ? 1 - root.panel-in : 0;
@@ -15587,27 +15729,46 @@ export component AppWindow inherits Window {
                     }
                     property <length> title-w: self.title-span(Frame.wide) + (self.title-span(Frame.narrow) - self.title-span(Frame.wide)) * root.panel-in;
                     property <length> words-x: (self.width - self.title-w) / 2 + self.inset;
-                    property <length> column-y: Frame.under-title + 16px;
+                    property <length> title-h: 50px;
+                    property <length> column-y: Frame.title-y + self.title-h + 4px;
                     if !self.whole: PageTitle {
                         x: settings-page.words-x;
                         y: Frame.title-y;
-                        width: settings-page.title-w - 2 * settings-page.inset;
+                        height: settings-page.title-h;
+                        vertical-alignment: center;
+                        width: settings-page.title-w - 2 * settings-page.inset - (root.view == View.settings ? settings-page.field-w + 8px : 0px);
                         text: L10n.t("Settings");
                     }
+                    property <length> field-w: min(320px, self.title-w * 0.46);
+                    if !self.whole && root.view == View.settings: Field {
+                        x: settings-page.words-x + settings-page.title-w - settings-page.inset * 2 - self.width;
+                        y: Frame.title-y + (settings-page.title-h - self.height) / 2;
+                        width: settings-page.field-w;
+                        height: 34px;
+                        border-radius: 17px;
+                        icon: Icons.search;
+                        placeholder: L10n.t("Search");
+                        text <=> root.settings-query;
+                        edited(t) => { root.settings-find(t); }
+                    }
                     categories := Rectangle {
-                        y: Frame.under-title;
-                        height: settings-page.whole ? 0px : (chips.height + 12px) * (1 - settings-page.rail);
+                        y: settings-page.column-y;
+                        property <bool> compact: settings-page.column-w < 600px;
+                        // The first chip's text lines up with the title even when its padding shrinks.
+                        property <length> inset: self.compact ? 7px : 0px;
+                        height: settings-page.whole || settings-page.finding ? 0px : chips.height * (1 - settings-page.rail);
                         visible: self.height > 0px;
                         opacity: max(0, 1 - settings-page.rail * 2);
                         chips := FlexboxLayout {
-                            x: settings-page.column-x;
-                            y: (parent.height - self.height - 12px) / 2;
-                            width: settings-page.column-w;
+                            x: settings-page.column-x + categories.inset;
+                            y: 0px;
+                            width: settings-page.column-w - 2 * categories.inset;
                             height: self.preferred-height;
                             alignment: start;
-                            spacing: 4px;
+                            spacing: categories.compact ? 2px : 4px;
                             for t[i] in root.settings-tabs: Chip {
                                 text: t;
+                                compact: categories.compact;
                                 lit: i == root.settings-tab;
                                 clicked => { root.settings-tab-chosen(i); }
                             }
@@ -15623,6 +15784,8 @@ export component AppWindow inherits Window {
                         content-height: prefs.preferred-height;
                         property <int> page-seen: root.plugin-page-seen;
                         property <int> category: root.settings-tab;
+                        property <string> query: root.settings-query;
+                        changed query => { self.content-y = 0; }
                         changed page-seen => { self.content-y = 0; }
                         changed category => { self.content-y = 0; }
                         prefs := VerticalLayout {
@@ -15631,7 +15794,13 @@ export component AppWindow inherits Window {
                             padding-bottom: 100px;
                             padding-left: settings-page.column-x;
                             padding-right: self.width - settings-page.column-x - settings-page.column-w;
-                            if root.plugins-tab: PluginHead {
+                            if root.settings-query != "" && root.settings.length == 0: Text {
+                                text: L10n.t("Nothing matches");
+                                color: Theme.dim;
+                                horizontal-alignment: center;
+                                height: 64px;
+                            }
+                            if root.plugins-tab && root.settings-query == "": PluginHead {
                                 top: root.plugin-top;
                                 action(name) => { root.setting-action(name); }
                                 toggled(name, on) => { root.setting-toggled(name, on); }
@@ -15640,6 +15809,8 @@ export component AppWindow inherits Window {
                             }
                             for r in root.settings: SettingLine {
                                 item: r;
+                                details: settings-page.source-details;
+                                show-details => { settings-page.source-details = !settings-page.source-details; }
                                 toggled(name, on) => { root.setting-toggled(name, on); }
                                 chosen(name, i) => { root.setting-chosen(name, i); }
                                 action(name) => { root.setting-action(name); }
@@ -15766,8 +15937,8 @@ export component AppWindow inherits Window {
                 if root.view == View.equalizer: Fade {
                     eq-head := HorizontalLayout {
                         y: Frame.title-y;
-                        x: Frame.column-x(parent.width);
-                        width: Frame.column-w(parent.width);
+                        x: (parent.width - self.width) / 2;
+                        width: min(760px, Frame.column-w(parent.width));
                         height: self.preferred-height;
                         spacing: 12px;
                         PageTitle {
@@ -15782,6 +15953,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     EqualizerPage {
+                        panel: root.eq-panel;
                         y: eq-head.y + eq-head.height + 22px;
                         height: parent.height - self.y;
                         on: root.eq-on;
@@ -15794,6 +15966,7 @@ export component AppWindow inherits Window {
                         shape-areas: root.eq-shape-areas;
                         kinds: root.eq-kinds;
                         presets: root.eq-presets;
+                        preset: root.eq-preset;
                         auto-preamp: root.eq-auto-preamp;
                         preamp: root.eq-preamp;
                         preamp-label: root.eq-preamp-label;
@@ -15805,19 +15978,7 @@ export component AppWindow inherits Window {
                         ceiling-label: root.eq-ceiling-label;
                         bypass: root.eq-bypass;
                         ranges: root.eq-ranges;
-                        autoeq-count: root.eq-autoeq-count;
-                        autoeq-search-words: root.eq-autoeq-search-words;
-                        autoeq-hits: root.eq-autoeq-hits;
-                        autoeq-for: root.eq-autoeq-for;
-                        autoeq-note: root.eq-autoeq-note;
-                        autoeq-busy: root.eq-autoeq-busy;
-                        profiles: root.eq-profiles;
-                        autoeq-search(q) => { root.eq-autoeq-search(q); }
-                        autoeq-pick(i) => { root.eq-autoeq-pick(i); }
-                        autoeq-download => { root.eq-autoeq-download(); }
-                        profile-apply(i) => { root.eq-profile-apply(i); }
-                        profile-delete(i) => { root.eq-profile-delete(i); }
-                        profile-save(name) => { root.eq-profile-save(name); }
+                        open-picker(panel) => { root.eq-picker = panel; }
                         set(name, value) => { root.eq-set(name, value); }
                         level(name, v, last) => { root.setting-slid(name, v, last); }
                         band(i, x, db, q, kind, channel, last) => { root.eq-band(i, x, db, q, kind, channel, last); }
@@ -16362,9 +16523,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.shown-panel == Panel.devices: DevicesView {
-                    offline-label: root.offline-offered ? root.offline-label : "";
-                    offline-mode: root.offline-mode;
-                    offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
                     foot: sheet.foot;
@@ -16629,14 +16787,24 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: MenuShape.inset;
                     spacing: 2px;
-                    for p in root.profiles: ProfileLine {
-                        title: p.title;
-                        detail: p.detail;
-                        mark: p.mark;
-                        on: p.on;
-                        clicked => {
-                            root.setting-action("server:" + p.name);
-                            profiles-pop.close();
+                    // Keep the footer accessible even with more profiles than fit above the player.
+                    Flickable {
+                        height: min(profile-list.preferred-height, max(48px, Chrome.window-height - Chrome.top-room - Chrome.bottom-room - 142px));
+                        content-width: self.width;
+                        content-height: profile-list.preferred-height;
+                        profile-list := VerticalLayout {
+                            width: parent.width;
+                            spacing: 2px;
+                            for p in root.profiles: ProfileLine {
+                                title: p.title;
+                                detail: p.detail;
+                                mark: p.mark;
+                                on: p.on;
+                                clicked => {
+                                    root.setting-action("server:" + p.name);
+                                    profiles-pop.close();
+                                }
+                            }
                         }
                     }
                     Rectangle {
@@ -16661,6 +16829,19 @@ export component AppWindow inherits Window {
                             root.open-accounts();
                             profiles-pop.close();
                         }
+                    }
+                    if root.offline-offered: PanelRule {}
+                    if root.offline-offered: MenuRow {
+                        icon: Icons.cloud-xmark;
+                        text: root.offline-label;
+                        switchable: true;
+                        on: root.offline-mode;
+                        accessible-role: checkbox;
+                        accessible-label: root.offline-label;
+                        accessible-checkable: true;
+                        accessible-checked: self.on;
+                        accessible-action-default => { self.clicked(); }
+                        clicked => { root.setting-toggled("offlineMode", !root.offline-mode); }
                     }
                 }
             }
@@ -17187,9 +17368,6 @@ export component AppWindow inherits Window {
                 picked(p) => { root.full-panel = p; }
             }
             if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
-                offline-label: root.offline-offered ? root.offline-label : "";
-                offline-mode: root.offline-mode;
-                offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                 x: full-screen.panel-x - 16px;
                 width: parent.width - self.x - (root.stacked-player ? 8px : 60px);
                 y: 64px;
@@ -17579,6 +17757,37 @@ export component AppWindow inherits Window {
 
         // A device a plugin controls: its batteries, its noise modes and its plugin's settings for it, over the
         // page that opened it.
+        if root.sound-picker-open: SoundPicker {
+            headphones: root.eq-picker == EqPanel.headphones;
+            dismissed => {
+                if self.removing != "" {
+                    self.removing = "";
+                } else {
+                    if self.headphones { root.eq-autoeq-search(""); }
+                    root.eq-profile-note = "";
+                    root.eq-picker = EqPanel.bands;
+                }
+            }
+            autoeq-count: root.eq-autoeq-count;
+            autoeq-search-words: root.eq-autoeq-search-words;
+            autoeq-hits: root.eq-autoeq-hits;
+            autoeq-for: root.eq-autoeq-for;
+            autoeq-note: root.eq-autoeq-note;
+            autoeq-busy: root.eq-autoeq-busy;
+            autoeq-empty: root.eq-autoeq-empty;
+            profiles: root.eq-profiles;
+            profile-note: root.eq-profile-note;
+            trimmed(s) => { root.trimmed(s) }
+            autoeq-search(q) => { root.eq-autoeq-search(q); }
+            autoeq-pick(i) => { root.eq-autoeq-pick(i); }
+            autoeq-download => { root.eq-autoeq-download(); }
+            profile-apply(i) => {
+                root.eq-profile-apply(i);
+                if root.eq-profile-note == "" { root.eq-picker = EqPanel.bands; }
+            }
+            profile-delete(name) => { root.eq-profile-delete(name); }
+            profile-save(name) => { root.eq-profile-save(name); }
+        }
         if root.device-open: Dialog {
             title: root.device-name;
             back: root.device-back;

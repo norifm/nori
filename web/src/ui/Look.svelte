@@ -7,6 +7,8 @@
   import { refreshLanguage } from "../state/i18n.svelte";
   import { looks, refreshTheme, worn } from "../state/theme.svelte";
   import { W } from "../words";
+  import { ui } from "../state/ui.svelte";
+  import { choices } from "./choices";
   import Icon from "./Icon.svelte";
 
   let { showLanguage = true }: { showLanguage?: boolean } = $props();
@@ -64,21 +66,23 @@
   <div class="group">
     <div class="group-row chips-row" data-setting="theme">
       <span class="words">{W.settingNames.theme}</span>
-      <div class="choices" role="radiogroup" aria-label={W.settingNames.theme}>
+      <div class="choices" role="radiogroup" aria-label={W.settingNames.theme} use:choices={themes.map((id) => W.choice("theme", id))}>
         {#each themes as id (id)}
           <button class="chip" class:on={look.theme === id} role="radio" aria-checked={look.theme === id} data-theme={id} onclick={() => look.theme !== id && void set("theme", id)}><span>{W.choice("theme", id)}</span></button>
         {/each}
       </div>
     </div>
     {#if showLanguage}
-      <div class="group-row chips-row" data-setting="language">
+      <button
+        class="group-row" data-setting="language" aria-haspopup="menu"
+        onclick={(e) => ui.drop(e, languages.map((id) => ({
+          label: W.choice("language", id), chosen: look.language === id, run: () => set("language", id),
+        })))}
+      >
         <span class="words">{W.settingNames.language}</span>
-        <div class="choices" role="radiogroup" aria-label={W.settingNames.language}>
-          {#each languages as id (id)}
-            <button class="chip" class:on={look.language === id} role="radio" aria-checked={look.language === id} data-language={id} onclick={() => look.language !== id && void set("language", id)}><span>{W.choice("language", id)}</span></button>
-          {/each}
-        </div>
-      </div>
+        <span class="value">{W.choice("language", look.language)}</span>
+        <Icon name="nav-arrow-right" />
+      </button>
     {/if}
   </div>
 </div>

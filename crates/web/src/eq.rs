@@ -30,7 +30,7 @@ fn page(p: &StoredPrefs) -> String {
             .zip(&centres)
             .map(|((g, pt), c)| {
                 json!({ "x": pt.x, "db": pt.db, "gain": g, "label": numbers::iso_band(c.label_hz, POINT), "value": signed(*g), "usesGain": true,
-                        "kind": 0, "channel": 0, "q": 0.0, "freq": numbers::iso_band(c.label_hz, POINT), "shape": "" })
+                        "kind": 0, "channel": 0, "q": 0.0, "freq": c.label_hz.to_string(), "shape": "" })
             })
             .collect()
     } else {
@@ -40,7 +40,7 @@ fn page(p: &StoredPrefs) -> String {
             .map(|(b, pt)| {
                 let freq = numbers::hz(b.freq, POINT);
                 json!({ "x": pt.x, "db": pt.db, "gain": b.gain_db, "label": freq, "value": signed(b.gain_db), "usesGain": b.kind.uses_gain(),
-                        "kind": b.kind as i32, "channel": b.channel as i32, "q": b.q, "freq": freq, "shape": numbers::fixed(b.q as f64, 2, false, POINT) })
+                        "kind": b.kind as i32, "channel": b.channel as i32, "q": b.q, "freq": b.freq.round().to_string(), "shape": numbers::fixed(b.q as f64, 2, false, POINT) })
             })
             .collect()
     };
@@ -54,6 +54,7 @@ fn page(p: &StoredPrefs) -> String {
         "curve": drawing.curve,
         "each": drawing.each,
         "bands": bands,
+        "preset": nori_core::settings::preset_index(p.eq_mode, &p.eq_graphic, &p.eq_bands),
         "presets": eq_presets().iter().map(|x| format!("{:?}", x.kind)).collect::<Vec<_>>(),
         "preamp": nori_core::dsp::effective_preamp_db(p),
         "auto": p.eq_preamp_db.is_none(),

@@ -238,7 +238,7 @@ final class DevicePage: TablePage {
             if indexPath.row < curves.count {
                 let c = curves[indexPath.row]
                 cell.textLabel?.text = c.name
-                cell.detailTextLabel?.text = Say.autoeqShort(c)
+                cell.detailTextLabel?.text = Say.autoeqCaption(c)
             } else {
                 cell.textLabel?.text = listed > 0 ? Say.autoeqSearch(listed) : Say.downloadTheList
                 cell.detailTextLabel?.text = nil
@@ -398,7 +398,7 @@ final class AutoEqPage: TablePage, UISearchBarDelegate {
         }
     }
 
-    // Unlisted: the download, with what AutoEQ is under it. Listed: the hits, or "Nothing matches".
+    // Before the first download there is one action. Afterwards there are hits or an empty result.
     override func numberOfSections(in tableView: UITableView) -> Int { 1 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -413,10 +413,8 @@ final class AutoEqPage: TablePage, UISearchBarDelegate {
         cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
         cell.selectionStyle = .default
         if count == 0 {
-            // What the list is, under the one thing to do with it.
             cell.textLabel?.text = Say.downloadTheList
-            cell.detailTextLabel?.text = Say.autoeqAbout
-            cell.detailTextLabel?.numberOfLines = 0
+            cell.detailTextLabel?.text = nil
         } else if hits.isEmpty {
             cell.textLabel?.text = Say.nothingMatches
             cell.detailTextLabel?.text = nil

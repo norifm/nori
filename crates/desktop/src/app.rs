@@ -114,7 +114,8 @@ enum Where {
     Search(String, Option<nori_core::search::SearchKind>),
     Downloads(Option<nori_core::library::DownloadKind>),
     Scope(PageAsk, nori_core::browse::SongsView),
-    Settings(i32),
+    Settings(i32, String),
+    Equalizer(crate::EqPanel),
     Shelf(i32),
 }
 
@@ -128,7 +129,8 @@ impl Where {
             Where::Folder(_) => View::Folders,
             Where::Artist { .. } => View::Artists,
             Where::Search(..) => View::Search,
-            Where::Settings(_) => View::Settings,
+            Where::Settings(..) => View::Settings,
+            Where::Equalizer(_) => View::Equalizer,
             Where::Shelf(_) => View::Shelf,
         }
     }
@@ -2789,7 +2791,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_accounts, h, |a| {
         let accounts = crate::settings::tabs(&a.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Servers));
         let tab = accounts.unwrap_or(0) as i32;
-        a.moved(Where::Settings(tab));
+        a.moved(Where::Settings(tab, String::new()));
+        a.ui().set_settings_query("".into());
         a.ui().set_settings_tab(tab);
         a.show_view(View::Settings, Spot::default());
     });
@@ -2827,13 +2830,18 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
         a.setup_shown();
     });
+    on!(ui.on_settings_find, h, |a, query| {
+        let prefs = a.root.app.settings.current().unwrap_or_default();
+        a.settings_results(&prefs, &query, crate::look::Today::now());
+    });
     on!(ui.on_settings_tab_chosen, h, |a, t| {
         let tab = crate::settings::tabs(&a.facts.rules.settings).get(t.max(0) as usize).copied();
         if tab == Some(crate::settings::Tab::Support) {
             return a.go(View::Support);
         }
         if a.ui().get_view() == View::Settings {
-            a.moved(Where::Settings(t));
+            a.moved(Where::Settings(t, String::new()));
+            a.ui().set_settings_query("".into());
         }
         a.ui().set_settings_tab(t);
         a.plugins_read();
@@ -2900,7 +2908,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_autoeq_pick, h, |a, i| a.autoeq_pick(i.max(0) as usize));
     on!(ui.on_eq_autoeq_download, h, |a| a.autoeq_download());
     on!(ui.on_eq_profile_apply, h, |a, i| a.profile_apply(i.max(0) as usize));
-    on!(ui.on_eq_profile_delete, h, |a, i| a.profile_delete(i.max(0) as usize));
+    on!(ui.on_eq_profile_delete, h, |a, name| a.profile_delete(&name));
     on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name));
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
@@ -2927,6 +2935,19 @@ impl App {
             ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
             ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
             ui.set_first_run_words(words::first_run());
+            // These captions normally change only when the queue or the lyrics change. Leave the
+            // queue entries, scroll position and current word alone when switching languages.
+            if let Some(q) = &self.queue {
+                ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
+            }
+            if let Some(lyrics) = &self.lyrics {
+                ui.set_lyrics_note(self.lyrics_caption(lyrics));
+                self.lyrics_sheet(false);
+            } else if ui.get_lyrics_waiting() {
+                ui.set_lyrics_note(crate::i18n_gen::tr("Looking for lyrics…").into());
+            } else if !ui.get_lyrics_note().is_empty() {
+                ui.set_lyrics_note(words::lyrics_failed().into());
+            }
             let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global()), self.caption.as_ref().map(|b| b.global())];
             for l10n in windows.into_iter().flatten() {
                 l10n.set_rev(l10n.get_rev().wrapping_add(1));
@@ -3393,7 +3414,8 @@ impl App {
             },
             View::Downloads => Where::Downloads(self.downloads_kind),
             View::Search => Where::Search(ui.get_search_query().into(), self.search_kind()),
-            View::Settings => Where::Settings(ui.get_settings_tab()),
+            View::Settings => Where::Settings(ui.get_settings_tab(), ui.get_settings_query().into()),
+            View::Equalizer => Where::Equalizer(ui.get_eq_panel()),
             View::Shelf => Where::Shelf(ui.get_shown_shelf()),
             View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
             View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
@@ -3480,7 +3502,12 @@ impl App {
                     }
                 }
             }
-            Where::Settings(tab) => {
+            Where::Equalizer(panel) => {
+                ui.set_eq_panel(panel);
+                self.show_view(View::Equalizer, at);
+            }
+            Where::Settings(tab, query) => {
+                ui.set_settings_query(query.into());
                 ui.set_settings_tab(tab);
                 self.show_view(View::Settings, at);
             }
@@ -3537,6 +3564,7 @@ impl App {
         }
         ui.set_view(view);
         if view != View::Settings {
+            ui.set_settings_query("".into());
             self.sync.stop();
         }
         nori_host::page_shown(&format!("{view:?}"));
@@ -3818,6 +3846,7 @@ impl App {
         if matches!(self.download_location_change, Some(DownloadLocationChange::Choosing(_))) {
             self.download_location_change = None;
         }
+        self.autoeq_query.clear();
         self.ui().invoke_close_dialogs();
         self.compositor.close_menus();
         if self.plugged.dialog.is_some() {
@@ -6314,6 +6343,10 @@ impl App {
         self.on_session(|s| s.sleep_pick(c));
     }
 
+    fn lyrics_caption(&self, lyrics: &crate::lyrics::SongLyrics) -> SharedString {
+        if lyrics.is_empty() { words::no_lyrics_for_song().into() } else { lyrics.credit(&|id| self.plugin_name(id)).into() }
+    }
+
     /// Fills the lyrics' sheet from the lyrics shown, opening it when `open`.
     fn lyrics_sheet(&self, open: bool) {
         let Some(l) = &self.lyrics else { return };
@@ -6348,7 +6381,7 @@ impl App {
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
                 ui.set_lyrics_synced(l.synced());
-                ui.set_lyrics_note(if l.is_empty() { words::no_lyrics_for_song().into() } else { l.credit(&|id| self.plugin_name(id)).into() });
+                ui.set_lyrics_note(self.lyrics_caption(&l));
                 ui.set_lyrics_waiting(false);
                 self.lyrics = Some(l);
                 self.lyrics_sheet(false);
@@ -9144,12 +9177,8 @@ impl App {
         // A jam guest's music is the jam's; it moves to no other device.
         let host = &self.root.plugins().host;
         let targets = host.cast_targets();
-        // Something downloaded here, or offline mode on: the panel holds offline mode's switch.
-        let offline = self.session.as_ref().is_some_and(|s| s.client.offline_mode_offered()) && !self.guest();
-        ui.set_offline_offered(offline);
-        ui.set_devices_on((offline || remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
-        // Offline mode's switch alone still lists this computer, as Android's sheet lists this phone.
-        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty() && !offline) {
+        ui.set_devices_on((remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
+        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty()) {
             return;
         }
         let active = self.there().map(|e| e.mirror.id.as_str());
@@ -9349,6 +9378,7 @@ impl App {
         if let (Some(t), Some(on)) = (&self.top, prefs.active_server()) {
             t.set_profile_mark(crate::settings::profile_mark(&self.plugged, on, &words::profile_label(on, self.kinds())));
         }
+        ui.set_offline_offered(self.session.is_some() && !self.guest());
         ui.set_profiles(ModelRc::new(VecModel::from(profiles)));
         ui.set_profiles_editable(self.facts.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions));
     }
@@ -9404,11 +9434,7 @@ impl App {
             let plugins = tabs.get(tab.max(0) as usize) == Some(&crate::settings::Tab::Plugins);
             ui.set_plugins_tab(plugins);
             ui.set_plugin_top(crate::settings::plugin_top(&self.plugged, prefs.plugins_off));
-            ui.set_settings(if plugins {
-                crate::settings::plugin_rows(&self.plugged, &prefs, &self.facts, today)
-            } else {
-                crate::settings::rows(&prefs, &self.facts, self.kinds(), &self.plugged, tab, today)
-            });
+            self.settings_results(&prefs, &ui.get_settings_query(), today);
         }
         if view == View::Equalizer {
             crate::eq::fill(&ui, &prefs);
@@ -9418,6 +9444,17 @@ impl App {
             ui.set_sub_rows(crate::settings::home_rows(&prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
         self.setup_rows_shown(&prefs, today);
+    }
+
+    fn settings_results(&self, prefs: &nori_core::settings::StoredPrefs, query: &str, today: crate::look::Today) {
+        let ui = self.ui();
+        ui.set_settings(if !query.trim().is_empty() {
+            crate::settings::matching_groups(prefs, &self.facts, self.kinds(), &self.plugged, query, today)
+        } else if ui.get_plugins_tab() {
+            crate::settings::plugin_rows(&self.plugged, prefs, &self.facts, today)
+        } else {
+            crate::settings::rows(prefs, &self.facts, self.kinds(), &self.plugged, ui.get_settings_tab(), today)
+        });
     }
 
     fn setting(&mut self, name: &str, value: &str) {
@@ -9870,6 +9907,7 @@ impl App {
         ui.set_eq_profiles(ModelRc::new(VecModel::from(lines)));
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
+            ui.set_eq_autoeq_empty(false);
             self.autoeq_hits = s.core.autoeq_for_output(self.output.clone(), 3);
             ui.set_eq_autoeq_for(words::autoeq_for(&self.output).into());
             self.show_autoeq_hits();
@@ -9885,10 +9923,13 @@ impl App {
     fn autoeq_search(&mut self, query: &str) {
         let Some(s) = &self.session else { return };
         self.autoeq_query = query.to_string();
+        self.ui().set_eq_autoeq_note("".into());
         if query.trim().is_empty() {
             return self.eq_extras();
         }
-        self.autoeq_hits = s.core.autoeq_browse(query.to_string()).hits;
+        let found = s.core.autoeq_browse(query.to_string());
+        self.ui().set_eq_autoeq_empty(!found.too_short && found.hits.is_empty());
+        self.autoeq_hits = found.hits;
         self.show_autoeq_hits();
     }
 
@@ -9896,6 +9937,9 @@ impl App {
     fn autoeq_pick(&mut self, i: usize) {
         let (Some(s), Some(entry)) = (&self.session, self.autoeq_hits.get(i).cloned()) else { return };
         let ui = self.ui();
+        if ui.get_eq_autoeq_busy() {
+            return;
+        }
         ui.set_eq_autoeq_busy(true);
         ui.set_eq_autoeq_note("".into());
         let (client, tx) = (s.client.clone(), self.tx.clone());
@@ -9909,7 +9953,12 @@ impl App {
     /// Fetches the AutoEQ list (asked for: on any network).
     fn autoeq_download(&mut self) {
         let Some(s) = &self.session else { return };
-        self.ui().set_eq_autoeq_busy(true);
+        let ui = self.ui();
+        if ui.get_eq_autoeq_busy() {
+            return;
+        }
+        ui.set_eq_autoeq_note("".into());
+        ui.set_eq_autoeq_busy(true);
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
             let done = nori_core::transport::block_on(client.autoeq_update(true, false)).map(|_| ()).map_err(|e| words::net_error(&e));
@@ -9919,7 +9968,11 @@ impl App {
 
     /// Makes saved profile `i`'s sound the one in use.
     fn profile_apply(&mut self, i: usize) {
-        let Some(sound) = self.profiles.get(i).and_then(|p| nori_core::settings::sound_from_json(p.json.clone())) else { return };
+        let Some(sound) = self.profiles.get(i).and_then(|p| nori_core::settings::sound_from_json(p.json.clone())) else {
+            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not apply the sound curve").into());
+            return;
+        };
+        self.ui().set_eq_profile_note("".into());
         let store = &self.root.app.settings;
         let Some(prefs) = store.current() else { return };
         let effect = store.put(prefs.with_sound(sound));
@@ -9934,14 +9987,22 @@ impl App {
             return;
         }
         if let Err(e) = s.core.profile_save_sound(name.to_string(), prefs.sound()) {
-            self.say(words::sound_error(&e), true);
+            self.ui().set_eq_profile_note(words::sound_error(&e).into());
+            return;
         }
+        self.ui().set_eq_profile_note("".into());
         self.settings_shown();
     }
 
-    fn profile_delete(&mut self, i: usize) {
-        let (Some(s), Some(p)) = (&self.session, self.profiles.get(i)) else { return };
-        let _ = s.core.profile_delete(p.name.clone());
+    // The list can be refreshed while the confirmation is open. Delete by the name we showed.
+    fn profile_delete(&mut self, name: &str) {
+        let Some(s) = &self.session else { return };
+        if let Err(e) = s.core.profile_delete(name.to_string()) {
+            nori_core::alog::info(&format!("deleting a sound profile: {e}"));
+            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not save the profiles.").into());
+            return;
+        }
+        self.ui().set_eq_profile_note("".into());
         self.settings_shown();
     }
 
@@ -10124,7 +10185,10 @@ impl App {
 
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
-            Some(Act::Equalizer) => self.go(View::Equalizer),
+            Some(Act::Equalizer(panel)) => {
+                self.ui().set_eq_panel(panel);
+                self.go(View::Equalizer);
+            }
             Some(Act::CopyReport) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report());
                 self.copy(crate::settings::about_report(source), words::report_copied())
@@ -11679,6 +11743,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn equalizer_search_lands_below_the_curve_and_can_return_to_it() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        ui.set_eq_panel(crate::EqPanel::Output);
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        // Slint excludes controls clipped by the viewport from accessibility lookups.
+        let mode = || ElementHandle::find_by_accessible_label(ui, "Graphic").next();
+        assert!(mode().is_none_or(|m| m.absolute_position().y < 0.0));
+        assert!(ElementHandle::find_by_element_type_name(ui, "ToggleLine").any(|row| (0.0..400.0).contains(&row.absolute_position().y)));
+        ui.set_eq_panel(crate::EqPanel::Bands);
+        rig.settle();
+        let mode = mode().expect("the editor is visible again");
+        assert!((0.0..300.0).contains(&mode.absolute_position().y));
+        let layout = ElementHandle::find_by_accessible_label(ui, "5 bands").next().unwrap();
+        assert!((mode.absolute_position().x - layout.absolute_position().x).abs() < 1.0);
+    }
+
+    #[test]
+    fn deleting_a_sound_profile_asks_and_keeps_the_name_when_the_list_changes() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        let shown = |names: &[&str]| {
+            let rows = names.iter().map(|name| crate::EqLine { title: (*name).into(), ..Default::default() }).collect::<Vec<_>>();
+            ui.set_eq_profiles(ModelRc::new(VecModel::from(rows)));
+            rig.settle();
+        };
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap();
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        let deleted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = deleted.clone();
+        ui.on_eq_profile_delete(move |name| heard.borrow_mut().push(name.to_string()));
+        ui.set_eq_panel(crate::EqPanel::Profiles);
+        ui.set_view(View::Equalizer);
+        shown(&["Studio", "Travel"]);
+        click("Delete Studio");
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(deleted.borrow().is_empty() && ui.get_dialog_open());
+        click("Delete Studio");
+        shown(&["Travel", "Studio"]);
+        click("Delete");
+        assert_eq!(*deleted.borrow(), ["Studio"]);
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open());
+    }
+
+    #[test]
     fn home_filters_appear_only_when_offered_and_all_clears_the_choice() {
         use i_slint_backend_testing::ElementHandle;
         let rig = super::search_tests::rig(900.0, 540.0, false);
@@ -12387,7 +12509,9 @@ pub(crate) mod tests {
         let artist = |id: &str| Where::Artist { id: id.into(), source: None };
         for (one, two) in [
             (artist("a"), artist("b")),
-            (Where::Settings(1), Where::Settings(2)),
+            (Where::Settings(1, String::new()), Where::Settings(2, String::new())),
+            (Where::Settings(1, "gain".into()), Where::Equalizer(crate::EqPanel::Bands)),
+            (Where::Equalizer(crate::EqPanel::Bands), Where::Equalizer(crate::EqPanel::Output)),
             (Where::Downloads(None), Where::Downloads(Some(nori_core::library::DownloadKind::Albums))),
             (Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Albums), Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Songs)),
             (Where::Shelf(0), Where::Shelf(1)),
@@ -12896,8 +13020,13 @@ pub(crate) mod tests {
         for (kind, name) in [(1, "switch"), (3, "action"), (4, "info"), (12, "button"), (17, "plugin"), (RANKED, "ranked"), (SERVER, "profile")] {
             let row = crate::SettingRow { kind, name: "row".into(), title: "Row".into(), detail: long.into(), line: quiet.into(), button: "Get".into(), enabled: true, first: true, ..Default::default() };
             let next = crate::SettingRow { kind: 4, title: "Next".into(), enabled: true, last: true, ..Default::default() };
-            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), ..Default::default() }, row, next])));
+            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), button: if kind == RANKED { "Details".into() } else { Default::default() }, ..Default::default() }, row, next])));
             ui.window().take_snapshot().unwrap();
+            if kind == RANKED {
+                assert!(ElementHandle::find_by_accessible_label(&ui, long).next().is_none());
+                click_middle(&ui, &ElementHandle::find_by_accessible_label(&ui, "Details").next().unwrap());
+                ui.window().take_snapshot().unwrap();
+            }
             let (_, detail_h) = one(long);
             let (_, line) = one("Row");
             // The row's last words: its quiet line where it shows one, else the description.
@@ -14880,15 +15009,22 @@ pub(crate) mod tests {
         };
         pass(1000);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
-        // The first service's name; the rows below it stand 56 px apart.
+        let service = |n: usize| {
+            let model = ui.get_settings();
+            let title = model.iter().filter(|r| r.kind == crate::settings::RANKED).nth(n).unwrap().title;
+            let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &title).next().unwrap();
+            row.absolute_position().y + row.size().height / 2.
+        };
+        // A row steps aside once the drag crosses its midpoint.
+        let (start, end) = (service(0), service(2) + 2.);
         let at = |y: f32| slint::LogicalPosition::new(500.0, y);
-        ui.window().dispatch_event(PointerMoved { position: at(532.0) });
-        ui.window().dispatch_event(PointerPressed { position: at(532.0), button: Left });
-        for y in (532..=662).step_by(10) {
-            ui.window().dispatch_event(PointerMoved { position: at(y as f32) });
+        ui.window().dispatch_event(PointerMoved { position: at(start) });
+        ui.window().dispatch_event(PointerPressed { position: at(start), button: Left });
+        for i in 1..=12 {
+            ui.window().dispatch_event(PointerMoved { position: at(start + (end - start) * i as f32 / 12.) });
             pass(16);
         }
-        ui.window().dispatch_event(PointerReleased { position: at(662.0), button: Left });
+        ui.window().dispatch_event(PointerReleased { position: at(end), button: Left });
         let landed = pass(32);
         assert!(landed.as_slice() == pass(300).as_slice(), "lyrics rows still moving after the drop");
         assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);
@@ -16622,7 +16758,7 @@ pub(crate) mod tests {
         assert_eq!(at("Recently played").0, 80.0, "a full-width page at the gutter");
         settle(View::Equalizer, 1600);
         let (left, top) = at("Equalizer");
-        assert_eq!((left, top > 0.0), (280.0, true), "the equalizer's title in the pills' column");
+        assert_eq!((left, top > 0.0), ((1600.0 - 760.0) / 2.0, true), "the equalizer's title follows its centered editor");
     }
 
     /// An album opens on what its card knew, in Day and Night: its title, artist, counts and cover show before
@@ -16943,18 +17079,17 @@ pub(crate) mod tests {
         v
     }
 
-    /// Offline mode turns on from the devices panel's switch and off from Home's Turn off, the strip saying
+    /// Offline mode turns on from the profile menu and off from Home's Turn off, the strip saying
     /// what Home holds only while it is on.
     #[test]
-    fn offline_mode_in_devices_and_home() {
+    fn offline_mode_in_profiles_and_home() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
         let (ui, shelves) = home_section(1200.0, ShelfShape::Cards, Some(5));
         ui.set_greeting("Listen now".into());
         ui.set_offline_offered(true);
-        ui.set_devices_on(true);
-        ui.set_inspector(Panel::Devices);
+        ui.global::<crate::Chrome>().set_top_w(1200.);
         ui.set_offline_label("Offline mode".into());
         ui.set_offline_status("Offline mode: downloads only".into());
         ui.set_offline_off("Turn off".into());
@@ -16970,29 +17105,34 @@ pub(crate) mod tests {
             }
             shot(&ui, name);
         };
-        // The element of `kind` on the panel's side of the window (`panel`) or the page's, clicked.
-        let click = |kind: &str, panel: bool| {
-            let found = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, kind)
-                .find(|e| (e.absolute_position().x > 900.0) == panel && e.size().width > 0.0)
-                .unwrap_or_else(|| panic!("no {kind} on the {} side", if panel { "panel" } else { "page" }));
-            let (at, size) = (found.absolute_position(), found.size());
-            let position = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
-        };
+        let turn_off = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton")
+            .find(|e| e.size().width > 0.0);
         let row = |names: &[&str]| Shelf {
             title: "Recently added".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(names.iter().map(|name| Card { title: (*name).into(), ..Default::default() })),
         };
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
         drawn("desktop-online");
-        assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton").all(|e| e.absolute_position().x > 900.0 || e.size().width == 0.0), "no Turn off while it is off");
-        click("Toggle", true);
-        assert!(ui.get_offline_mode(), "the devices panel's switch turns it on");
+        assert!(turn_off().is_none(), "no Turn off while it is off");
+        ui.invoke_show_profiles();
+        drawn("profiles-offline");
+        let (x, y) = {
+            let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+            let popups = inner.active_popups();
+            let popup = &popups[0];
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popup.location else { panic!("inline profile menu") };
+            let size = i_slint_core::item_tree::ItemRc::new_root(popup.component.clone()).geometry().size;
+            (at.x + size.width - 30., at.y + size.height - 22.)
+        };
+        press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        assert!(ui.get_offline_mode(), "the profile menu turns it on");
+        press(ui.window(), 18., 320., slint::platform::PointerEventButton::Left);
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001"]));
         drawn("desktop-offline");
-        click("TextButton", false);
+        let button = turn_off().expect("Home offers Turn off across the full page width");
+        let (at, size) = (button.absolute_position(), button.size());
+        press(ui.window(), at.x + size.width / 2., at.y + size.height / 2., slint::platform::PointerEventButton::Left);
         assert!(!ui.get_offline_mode(), "Home's Turn off turns it off");
     }
 
@@ -17622,7 +17762,7 @@ pub(crate) mod tests {
         let seen = chosen.clone();
         ui.on_settings_tab_chosen(move |t| seen.set(t));
         ui.show().unwrap();
-        for (width, rail) in [(1280.0, true), (1100.0, false)] {
+        for (width, rail) in [(1280.0, true), (1100.0, false), (502.0, false)] {
             // The pills as the compositor places them.
             let top_w = f32::clamp(width - 168.0, 200.0, 1040.0);
             let top_x = (width - top_w) / 2.0;
@@ -17658,7 +17798,11 @@ pub(crate) mod tests {
                 assert!((header.1 - first.1).abs() < 2.0, "the rail's first row level with the first header: {header:?} {first:?}");
             } else {
                 assert!((third.1 - first.1).abs() < 1.0 && third.0 > first.0, "in a line at {width}: {first:?} {third:?}");
-                assert!((plate - (top_x + (top_w - 720.0) / 2.0)).abs() < 1.0, "the column in the pill's middle: {plate}");
+                let column = line.size().width;
+                assert!((plate + column / 2. - width / 2.).abs() < 1., "the category is centered: {plate}, {column}");
+                assert!(at("SEASON").1 - first.1 < 56., "the section follows its category pills");
+                let field = ElementHandle::find_by_element_type_name(&ui, "Field").find(|e| e.size().width > 0.).unwrap();
+                assert!((at("Settings").1 - field.absolute_position().y - field.size().height / 2.).abs() < 1., "search and title share a center");
             }
             chosen.set(-1);
             press(ui.window(), third.0, third.1, slint::platform::PointerEventButton::Left);

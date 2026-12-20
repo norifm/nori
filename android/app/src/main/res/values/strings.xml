@@ -76,11 +76,11 @@
     <string name="settings_section_equalizer">Equalizer</string>
     <string name="settings_section_volume">Volume</string>
     <string name="settings_section_output">Output</string>
-    <string name="settings_equalizer">Equalizer and crossfeed</string>
+    <string name="settings_equalizer">Equalizer</string>
     <string name="settings_equalizer_off_now">Off now</string>
     <string name="settings_equalizer_no_processing">No processing</string>
     <string name="settings_autoeq_auto">AutoEQ for headphones</string>
-    <string name="settings_autoeq_list">Keep the AutoEQ list</string>
+    <string name="settings_autoeq_list">AutoEQ list updates</string>
     <string name="settings_per_device">Remember sound per device</string>
     <string name="settings_sound_bypass">No processing on this output</string>
     <string name="settings_sound_bypass_detail">No equalizer or effects on this output; allows offload. Kept per device.</string>
@@ -188,7 +188,7 @@
         <item quantity="other">%1$d on</item>
     </plurals>
     <!-- The lyrics sources' own page. -->
-    <string name="settings_section_asked_order">In the order they\'re asked</string>
+    <string name="settings_section_asked_order">Source order</string>
     <string name="settings_lyrics_sources_note">Your server\'s lyrics always come first. Among these, the best match wins; the order breaks ties.</string>
     <string name="settings_lyrics_sources_note_off">Off while Find missing lyrics online is off.</string>
     <string name="settings_service_key">%1$s key</string>
@@ -328,7 +328,7 @@
     <string name="settings_covers">Covers</string>
     <string name="settings_covers_detail">Fetched again when needed.</string>
     <string name="settings_lyrics_cache">Lyrics</string>
-    <string name="settings_lyrics_cache_detail">%1$s found online. Looked up again when needed.</string>
+    <string name="settings_lyrics_cache_detail">%1$s from the web. Fetched again when needed.</string>
     <string name="settings_downloads">Downloads</string>
     <string name="settings_downloads_detail">Remove them from the Downloads page.</string>
     <string name="settings_show">Show</string>
@@ -440,7 +440,7 @@
     <string name="settings_hint_covers">Clear the covers. They are fetched again when needed</string>
     <string name="settings_hint_lyrics_cache">Clear the lyrics cache. Lyrics found online are looked up again</string>
     <string name="settings_hint_licences">Open source libraries, fonts and data, and their terms</string>
-    <!-- Remote control and jams (Settings > Library > Other devices). -->
+    <!-- Remote control and jams (Settings > Other devices). -->
     <string name="settings_section_devices">Other devices</string>
     <string name="settings_remote_control">Remote control and jams</string>
     <string name="settings_cast_devices">Cast to speakers and TVs</string>

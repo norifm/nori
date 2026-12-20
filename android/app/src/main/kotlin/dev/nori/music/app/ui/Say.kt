@@ -413,6 +413,8 @@ class Say(private val r: Resources) {
     val nothingToAnalyse: String = r.getString(R.string.said_nothing_to_analyse)
     val equalizer: String = r.getString(R.string.equalizer)
     val addBand: String = r.getString(R.string.add_band)
+    val eqFilterType: String = r.getString(R.string.eq_filter_type)
+    val eqChannel: String = r.getString(R.string.eq_channel)
     val eqGraphic: String = r.getString(R.string.eq_graphic)
     val eqParametric: String = r.getString(R.string.eq_parametric)
     fun eqBandCount(n: Int): String = r.getString(R.string.eq_band_count, n)
@@ -429,6 +431,7 @@ class Say(private val r: Resources) {
         }
     }
     val pastePreset: String = r.getString(R.string.paste_preset)
+    val customCurve: String = r.getString(R.string.eq_custom)
     val presets: String = r.getString(R.string.presets)
     val output: String = r.getString(R.string.output)
     val balance: String = r.getString(R.string.balance)
@@ -452,7 +455,6 @@ class Say(private val r: Resources) {
     val eqRaise: String = r.getString(R.string.eq_raise)
     val removeBand: String = r.getString(R.string.remove_band)
     val headphonePresets: String = r.getString(R.string.headphone_presets)
-    val autoeqAbout: String = r.getString(R.string.autoeq_about)
     val downloadTheList: String = r.getString(R.string.download_the_list)
     val refreshList: String = r.getString(R.string.refresh_list)
     val autoeqNoCurve: String = r.getString(R.string.autoeq_no_curve)
@@ -472,7 +474,6 @@ class Say(private val r: Resources) {
     val leaveAsIsDetail: String = r.getString(R.string.leave_as_is_detail)
     val savedProfile: String = r.getString(R.string.saved_profile)
     val autoeqCurves: String = r.getString(R.string.autoeq_curves)
-    val autoeqDownloadHint: String = r.getString(R.string.autoeq_download_hint)
     val forgetDevice: String = r.getString(R.string.forget_device)
     val searchSettings: String = r.getString(R.string.search_settings)
     val performance: String = r.getString(R.string.performance)
@@ -1409,9 +1410,8 @@ class Say(private val r: Resources) {
         },
     )
 
-    /** Under a saved profile: which devices use it, or that choosing it loads it. */
-    fun profileUse(devices: List<String>): String =
-        if (devices.isEmpty()) r.getString(R.string.profile_choose_to_load) else r.getString(R.string.profile_used_for, devices.joinToString(", "))
+    fun profileUse(devices: List<String>): String? =
+        if (devices.isEmpty()) null else r.getString(R.string.profile_used_for, devices.joinToString(", "))
 
     // ---- output devices: a key's parts (`outputs::parts`) in words ----
 
@@ -1502,13 +1502,17 @@ class Say(private val r: Resources) {
         else r.getString(R.string.device_notice_applied, curve) to r.getString(R.string.device_notice_undo)
 
     /** The size of the AutoEQ list, and the search field's hint. */
-    fun autoeqCount(n: Int): String = r.getString(R.string.autoeq_count, n)
     fun autoeqSearch(n: Int): String = r.getString(R.string.autoeq_search_count, n)
 
-    /** An AutoEQ curve's line in the browser: who measured it, the form and the target, whichever are known. */
-    fun autoeqCaption(e: AutoEqEntry): String = listOf(e.source, e.form, e.target).filter { it.isNotEmpty() }.joinToString(" · ")
-    /** Its line in a device's sheet: who measured it and the form. */
-    fun autoeqShort(e: AutoEqEntry): String = "${e.source} · ${e.form}"
+    fun autoeqCaption(e: AutoEqEntry): String {
+        val form = when (e.form) {
+            "over-ear" -> r.getString(R.string.autoeq_over_ear)
+            "in-ear" -> r.getString(R.string.autoeq_in_ear)
+            "earbud" -> r.getString(R.string.autoeq_earbud)
+            else -> e.form
+        }
+        return listOf(e.source, form, e.target).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 
     // ---- confirmations ----
 
@@ -1686,8 +1690,10 @@ class Say(private val r: Resources) {
         if (db > 0.05f) r.getString(R.string.eq_compressing, Fmt.fixed(db.toDouble(), 1)) else r.getString(R.string.eq_not_compressing)
     fun reduction(db: Float): String =
         if (db > 0.05f) r.getString(R.string.eq_reduction, Fmt.fixed(db.toDouble(), 1)) else r.getString(R.string.eq_not_clipping)
-    /** The band dialog's title: "63 Hz", "1k Hz". */
-    fun hzTitle(freq: Float): String = r.getString(R.string.eq_hz_title, Fmt.hz(freq))
+    fun hzTitle(freq: Float): String {
+        val places = if (freq < 100f && freq % 1f != 0f) 1 else 0
+        return r.getString(R.string.eq_hz_title, Fmt.fixed(freq.toDouble(), places))
+    }
     /** "Slope 0.71" for a shelf given by its slope, "Q 1.41" for the rest. */
     /** What a band's width is called in its editor: a shelf's slope, or Q. */
     fun widthName(slope: Boolean): String = if (slope) slopeName else qName
@@ -1695,7 +1701,7 @@ class Say(private val r: Resources) {
     private val qName: String = r.getString(R.string.eq_q_name)
     /** A band's label: its frequency and a mark for its channel or kind (the core's `band_mark`). */
     fun band(freq: Float, mark: BandMark): String {
-        val hz = Fmt.hz(freq)
+        val hz = hzTitle(freq)
         return when (mark) {
             BandMark.NONE -> hz
             BandMark.LEFT -> r.getString(R.string.eq_band_left, hz)

@@ -38,7 +38,7 @@ import dev.nori.music.net.said
 data class SettingsGroup(val id: String, val title: String, val summary: String)
 
 /** One search result: the page it opens, the row it points at, and the line under its title. */
-data class SettingsHit(val group: String, val key: String, val title: String, val detail: String)
+data class SettingsHit(val group: String, val key: String, val title: String, val detail: String, val link: SettingsLink? = null)
 
 /** One of a server's libraries, under it: whether it is shown, and the `musicFolders` value a tap sets. */
 data class Pick(val name: String, val label: String, val on: Boolean, val tapped: String)
@@ -70,7 +70,7 @@ sealed interface SettingRow {
     /** [byProfile]: the downloads part split by profile, when more than one has any. [accents]: the first parts' colors. */
     data class Usage(val key: String, val title: String, val total: String, val parts: List<UsagePart>, val byProfile: List<UsagePart>, val accents: List<Int>) : SettingRow
     /** [level]: dragged through the core's in-place level edit instead of by [name]. */
-    data class Slider(val name: String, val label: String, val value: Float, val min: Float, val max: Float, val centred: Boolean, val level: EqLevel?) : SettingRow
+    data class Slider(val key: String, val name: String, val label: String, val value: Float, val min: Float, val max: Float, val centred: Boolean, val level: EqLevel?) : SettingRow
     /**
      * The four seasons' themes as tiles, each with its paper, accent and on dots, and following the calendar
      * as a switch under them: [chosen] is the core's value, [following] the value that follows, [now] the
@@ -108,7 +108,7 @@ sealed interface SettingRow {
 /** One season's tile: its value, its name, and the colors of its theme in the mode the app is in (ARGB). */
 data class SeasonTile(val season: dev.nori.music.ffi.look.Season, val value: String, val label: String, val page: Int, val accent: Int)
 
-data class SettingsSection(val title: String, val rows: List<SettingRow>)
+data class SettingsSection(val title: String, val rows: List<SettingRow>, val nested: Set<SettingRow> = emptySet())
 
 /** Empty [sections] for a page the screen draws itself (About, Licences). */
 data class SettingsPage(val title: String, val sections: List<SettingsSection>)
@@ -143,11 +143,11 @@ sealed interface BackupUi {
     data class Failed(val restore: Boolean, val error: dev.nori.music.ffi.backup.BackupException?) : BackupUi
 }
 
-/** A row's key: its title, lowercased, with every run of anything but a-z and 0-9 made one '-'. Search lands on a row by it. */
+/** A row's key: its title, lowercased, with every run of non-alphanumeric characters made one '-'. Search lands on a row by it. */
 fun settingKey(title: String): String {
     val key = StringBuilder(title.length)
     for (c in title.lowercase()) {
-        if (c in 'a'..'z' || c in '0'..'9') key.append(c) else if (key.isEmpty() || key.last() != '-') key.append('-')
+        if (c.isLetterOrDigit()) key.append(c) else if (key.isEmpty() || key.last() != '-') key.append('-')
     }
     return key.toString().trim('-')
 }
@@ -162,6 +162,7 @@ private val GROUPS = listOf(
     Triple("lyrics-sources", dev.nori.music.ffi.settings.SettingsPage.LYRICS_SOURCES, R.string.settings_page_lyrics_sources to 0),
     Triple("setup-online", dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE, R.string.setup_online to 0),
     Triple("library", dev.nori.music.ffi.settings.SettingsPage.LIBRARY, R.string.settings_group_library to R.string.settings_group_library_summary),
+    Triple("devices", dev.nori.music.ffi.settings.SettingsPage.DEVICES, R.string.devices to R.string.settings_remote_control),
     Triple("data", dev.nori.music.ffi.settings.SettingsPage.DATA, R.string.settings_group_data to R.string.settings_group_data_summary),
     Triple("about", dev.nori.music.ffi.settings.SettingsPage.ABOUT, R.string.settings_group_about to R.string.settings_group_about_summary),
 )
@@ -171,9 +172,6 @@ fun settingsGroups(res: Resources, parts: List<SettingsPart>): List<SettingsGrou
     val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)
     return GROUPS.filter { it.second in pages && it.third.second != 0 }.map { (id, _, words) -> SettingsGroup(id, res.getString(words.first), res.getString(words.second)) }
 }
-
-/** A page's title: a group's, or one of the pages reached from inside another (`page:<id>`). */
-private fun pageTitle(id: String): Int? = GROUPS.firstOrNull { it.first == id }?.third?.first ?: if (id == "licences") R.string.settings_page_licences else null
 
 /** Each lyrics service's name and what it is good at, by the id the core stores it under. */
 private val SERVICES: Map<String, Pair<Int, Int>> = mapOf(
@@ -212,7 +210,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "similarListenBrainz" to (R.string.settings_similar_listenbrainz to R.string.settings_hint_similar_listenbrainz),
     "offlineMode" to (R.string.settings_offline_mode to 0),
     "bridgeOffline" to (R.string.settings_bridge_offline to R.string.settings_hint_bridge_offline),
-    "playOnBluetooth" to (R.string.settings_play_on_bluetooth to R.string.settings_hint_play_on_bluetooth),
+    "playOnBluetooth" to (R.string.settings_play_on_bluetooth to 0),
     "autoEqAuto" to (R.string.settings_autoeq_auto to R.string.settings_hint_autoeq_auto),
     "autoEqDownload" to (R.string.settings_autoeq_list to R.string.settings_hint_autoeq_list),
     "profilePerOutput" to (R.string.settings_per_device to R.string.settings_hint_per_device),
@@ -340,27 +338,55 @@ private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart
  * pages have them, so the entry and the row cannot drift apart): titles first, then anything whose words
  * mention the query, each in the order of the pages (the core's `TextIndex`, one call per query).
  */
-class SettingsSearch(private val res: Resources, p: StoredPrefs, s: SettingsState, f: SettingsFacts, parts: List<SettingsPart>) {
-    private val entries: List<Triple<String, String, String>> = GROUPS.flatMap { (id, page, _) ->
-        dev.nori.music.ffi.settings.settingsPage(page, SettingsClient.PHONE, p, s, pageFacts(res, f, parts)).flatMap { it.rows }.mapNotNull { row ->
-            val item = row.item
-            val (title, hint) = when (item) {
-                is RowItem.Setting -> SETTING_WORDS[item.spec.name]?.let { (t, h) -> res.getString(t) to (if (h == 0) "" else res.getString(h)) }
-                is RowItem.LyricsSource -> s.lyricsSources.getOrNull(item.index.toInt())?.let { src ->
-                    SERVICES[src.id]?.let { (t, _) -> res.getString(t) to (SERVICE_HINTS[src.id]?.let(res::getString) ?: "") }
-                }
-                else -> itemWords(item)?.let { (t, h) -> res.getString(t) to (if (h == 0) "" else res.getString(h)) }
-            } ?: return@mapNotNull null
-            Triple(id, title, hint)
-        }
-    } + listOf(Triple("about", res.getString(R.string.settings_page_licences), res.getString(R.string.settings_hint_licences)))
-    private val text: TextIndex by lazy { TextIndex(entries.map { (_, t, h) -> listOf(t, h) }) }
+class SettingsSearch(res: Resources, p: StoredPrefs, s: SettingsState, f: SettingsFacts, parts: List<SettingsPart>) {
+    private data class Entry(val hit: SettingsHit, val words: List<String>)
 
-    fun find(query: String): List<SettingsHit> = text.ranked(query.trim()).map { i ->
-        val (group, title, hint) = entries[i.toInt()]
-        val page = pageTitle(group)?.let(res::getString).orEmpty()
-        SettingsHit(group, settingKey(title), title, if (hint.isEmpty()) page else res.getString(R.string.settings_hit_detail, page, hint))
-    }
+    private val entries = buildList {
+        val pages = dev.nori.music.ffi.settings.settingsPages(SettingsClient.PHONE, parts)
+        val facts = pageFacts(res, f, parts)
+        fun page(id: String, name: Int, summary: Int) {
+            val title = res.getString(name)
+            val detail = res.getString(summary)
+            add(Entry(SettingsHit(id, "", title, detail), listOf(title, detail)))
+        }
+        for ((id, group, words) in GROUPS) {
+            if (group !in pages) continue
+            if (words.second != 0) page(id, words.first, words.second)
+            val section = res.getString(words.first)
+            val sections = dev.nori.music.ffi.settings.settingsPage(group, SettingsClient.PHONE, p, s, facts)
+            for (row in sections.flatMap { it.rows }) {
+                if (!row.shown) continue
+                val item = row.item
+                val (name, description) = when (item) {
+                    is RowItem.Setting -> SETTING_WORDS[item.spec.name]
+                    is RowItem.LyricsSource -> s.lyricsSources.getOrNull(item.index.toInt())?.let { src ->
+                        SERVICES[src.id]?.let { (t, _) -> t to (SERVICE_HINTS[src.id] ?: 0) }
+                    }
+                    else -> itemWords(item)
+                } ?: continue
+                val title = res.getString(name)
+                val hint = if (description == 0) "" else res.getString(description)
+                val detail = if (hint.isEmpty()) section else res.getString(R.string.settings_hit_detail, section, hint)
+                val fields = mutableListOf(title, hint)
+                // These controls live in the editor behind a single row on the Sound page.
+                val link = (item as? RowItem.Link)?.to?.takeIf { row.enabled }
+                if (link == SettingsLink.EQUALIZER) {
+                    listOf(
+                        R.string.eq_graphic, R.string.eq_parametric, R.string.presets, R.string.headphone_presets,
+                        R.string.profiles, R.string.eq_auto_preamp, R.string.balance, R.string.mono, R.string.limiter,
+                        R.string.frequency, R.string.gain, R.string.paste_preset, R.string.eq_filter_type, R.string.eq_channel,
+                    ).mapTo(fields) { res.getString(it) }
+                    fields.addAll(listOf("EQ", "Equalizer", "AutoEQ"))
+                }
+                add(Entry(SettingsHit(id, settingKey(title), title, detail, link), fields))
+            }
+        }
+        if (dev.nori.music.ffi.settings.SettingsPage.ABOUT in pages) page("licences", R.string.settings_page_licences, R.string.settings_hint_licences)
+        page("plugins", R.string.plugins, R.string.plugins_summary)
+    }.distinctBy { it.hit.group to it.hit.title }
+    private val text = TextIndex(entries.map { it.words })
+
+    fun find(query: String): List<SettingsHit> = text.ranked(query.trim()).map { entries[it.toInt()].hit }
 }
 
 /** One group's page for these settings, facts and the core's state; null for a group there is not, or one the profile does not open ([parts]). */
@@ -377,7 +403,11 @@ fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s
         f.folders.getOrNull(item.index.toInt())?.let { Pick("musicFolders", it.name, item.on, item.tapped) }
     }
     val shown = sections.filter { it.id != SectionId.MUSIC_FOLDERS }.map { sec ->
-        SettingsSection(res.getString(b.sectionTitle(sec.id)), sec.rows.filter { it.shown }.mapNotNull { b.row(it, libraries) })
+        val nested = mutableSetOf<SettingRow>()
+        val rows = sec.rows.filter { it.shown }.mapNotNull { r ->
+            b.row(r, libraries)?.also { if (r.depth > 0u && it !is SettingRow.Placed) nested.add(it) }
+        }
+        SettingsSection(res.getString(b.sectionTitle(sec.id)), rows, nested)
     }.filter { it.rows.isNotEmpty() }
     return SettingsPage(res.getString(words.first), shown)
 }
@@ -482,6 +512,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.ACCOUNTS -> R.string.settings_section_accounts
         SectionId.MUSIC_FOLDERS, SectionId.THIS_SERVER -> R.string.settings_section_this_server
         SectionId.BETWEEN -> R.string.settings_section_between
+        SectionId.AUTOPLAY -> R.string.queue_autoplay
         SectionId.QUEUE -> R.string.settings_section_queue
         SectionId.EQUALIZER -> R.string.settings_section_equalizer
         SectionId.EFFECTS -> R.string.settings_section_effects
@@ -652,7 +683,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingKind.LEVEL -> {
                 val db = value.toFloatOrNull() ?: spec.min
                 val shown = if (db <= 0f) str(R.string.settings_off) else str(R.string.settings_db, Fmt.signedDb(db))
-                SettingRow.Slider(name, str(R.string.settings_volume_boost, shown), db, spec.min, spec.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null)
+                SettingRow.Slider(key, name, str(R.string.settings_volume_boost, shown), db, spec.min, spec.max, false, if (name == "volumeBoostDb") EqLevel.VOLUME_BOOST else null)
             }
         }
     }

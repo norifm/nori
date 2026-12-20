@@ -906,7 +906,7 @@ internal fun OutputButton(
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val playingOn = otherName ?: cast?.device
     val icon = otherDevice?.let(::kindIcon) ?: cast?.let { castIcon(it.look) } ?: outputIcon(o.glyph, LocalTv.current)
-    val description = remember(o, playingOn) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
+    val description = remember(o, playingOn, say) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
     // With remote control or jams on, or a plugin's rows to show, the button opens nori's own devices
@@ -914,9 +914,7 @@ internal fun OutputButton(
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
     val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
-    // Something downloaded: the devices sheet holds offline mode's switch.
-    val downloads by settings.hasDownloads.collectAsStateWithLifecycle()
-    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds || downloads || prefs.offlineMode
+    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds
     val openDevices = LocalDevices.current
     val tell = LocalMessages.current
     val open = { if (devices) openDevices() else openOutputPicker(context, output, tell) }
@@ -3086,7 +3084,7 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
     // Read through a derived state, so the fade's frames redraw the word and recompose nothing.
     val present by remember { androidx.compose.runtime.derivedStateOf { shown.value > 0f } }
     if (!on && !present) return
-    val word = remember { say.mixing.uppercase() }
+    val word = remember(say) { say.mixing.uppercase() }
     LookText(
         word, colour, Modifier.graphicsLayer { alpha = fadeEase(shown.value) },
         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(1.4f, androidx.compose.ui.unit.TextUnitType.Sp), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
@@ -3183,7 +3181,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // `state` while it measures, and an older place read in a shorter queue runs past its end.
     val queue = state.queue
     val keys = remember(queue) { queueKeys(queue.map { it.id }) }
-    val remaining = remember(rows.nextSongs, rows.nextSeconds) {
+    val remaining = remember(rows.nextSongs, rows.nextSeconds, say) {
         say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
     }
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
@@ -3254,10 +3252,10 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
             // Where what plays next comes from (the core's `QueueRows::from`), else how much plays next, under the title.
             Column(Modifier.weight(1f).padding(top = 4.dp, bottom = 8.dp)) {
                 LookText(
-                    remember { say.queue }, ink,
+                    say.queue, ink,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
                 )
-                val about = remember(rows.from, remaining) { rows.from?.let(say::queueFrom) ?: remaining }
+                val about = remember(rows.from, remaining, say) { rows.from?.let(say::queueFrom) ?: remaining }
                 if (about.isNotEmpty()) {
                     LookText(about, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }

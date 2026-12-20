@@ -1075,7 +1075,7 @@ pub fn album_sort(sort: nori_core::browse::AlbumSort) -> &'static str {
 
 /// A decade by its first year: "1990s".
 pub fn decade(start: u32) -> String {
-    format!("{start}s")
+    tr("%1$ds").replace("%1$d", &start.to_string())
 }
 
 pub fn songs(n: usize) -> String {
@@ -2050,7 +2050,13 @@ pub fn autoeq_search(count: u32) -> String {
 
 /// An AutoEQ curve's line under its name: who measured it, the form and the target, whichever are known.
 pub fn autoeq_caption(e: &nori_core::AutoEqEntry) -> String {
-    [e.source.as_str(), e.form.as_str(), e.target.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    let form = match e.form.as_str() {
+        "over-ear" => tr("over-ear"),
+        "in-ear" => tr("in-ear"),
+        "earbud" => tr("earbud"),
+        other => other,
+    };
+    [e.source.as_str(), form, e.target.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn autoeq_applied(name: &str) -> String {

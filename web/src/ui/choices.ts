@@ -10,6 +10,7 @@ export function gridColumns(natural: number[], room: number, gap: number): numbe
   const widest = Math.max(...natural);
   for (let rows = 2; rows <= natural.length; rows++) {
     const columns = Math.ceil(natural.length / rows);
+    if (columns > 1 && natural.length % columns === 1) continue;
     if (widest <= (room - gap * (columns - 1)) / columns) return columns;
   }
   return 1;

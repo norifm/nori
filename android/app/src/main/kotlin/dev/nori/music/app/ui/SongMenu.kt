@@ -125,7 +125,7 @@ fun SongMenu(
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
             val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page) { dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page) }
-            val labels = remember(items) { items.map { say.songAction(it.action) } }
+            val labels = remember(items, say) { items.map { say.songAction(it.action) } }
             val at = { place: dev.nori.music.ffi.library.SongMenuPlace -> items.indices.filter { items[it].place == place } }
             @Composable fun titleGlyph(n: Int) = when (val a = items[n].action) {
                 is dev.nori.music.ffi.library.SongAction.Favourite -> SheetGlyph(if (a.on) Kanji.Seal else Kanji.Sealed, labels[n], lit = !a.on) { actions.star(song, a.on) }
@@ -168,7 +168,7 @@ fun SongMenu(
             val qualitySong = shown?.takeIf { it.key == song.key } ?: song
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = SHEET_INSET, end = SHEET_GLYPH_END), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
-                    remember(qualitySong) { say.quality(qualitySong) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    remember(qualitySong, say) { say.quality(qualitySong) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS).forEach { glyph(it) }
@@ -469,8 +469,8 @@ private fun LyricsSheet(player: dev.nori.music.app.vm.PlayerViewModel, id: ItemK
         SheetTitle(say.lyrics)
         SheetGroup {
             GroupRow(
-                remember(found.source, lyrics.synced, lyrics.wordTimed, pluginNames) { say.lyricsSource(found.source, lyrics.synced, lyrics.wordTimed, pluginNames) },
-                subtitle = if (lyrics.synced) remember(lyrics.timing) { say.lyricsTiming(lyrics.timing) } else null,
+                remember(found.source, lyrics.synced, lyrics.wordTimed, pluginNames, say) { say.lyricsSource(found.source, lyrics.synced, lyrics.wordTimed, pluginNames) },
+                subtitle = if (lyrics.synced) remember(lyrics.timing, say) { say.lyricsTiming(lyrics.timing) } else null,
                 minHeight = SHEET_ROW, divider = lyrics.synced,
             )
             // The value in a slot of its own width, so − and + stay put as it changes.
@@ -499,7 +499,7 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
         val running = state.sleep !is dev.nori.music.ffi.queue.Sleep.Off
         // The choices are the core's (`menus::sleep_choices`); "Off" is all zeros.
         val choices = remember(running) { dev.nori.music.ffi.library.sleepChoices(running) }
-        val words = remember(choices) { choices.map(say::sleepChoice) }
+        val words = remember(choices, say) { choices.map(say::sleepChoice) }
         SheetGroup {
             choices.forEachIndexed { n, c -> Item(words[n], divider = n < choices.lastIndex) { player.sleep(c.minutes.toInt(), c.endOfTrack, c.songs.toInt()); onDone() } }
         }
@@ -593,7 +593,7 @@ private val PICKED_COVER = 40.dp
 @Composable
 fun TrackInfo(song: Song, actions: ActionsViewModel) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
-    val rows = remember(song) { say.trackInfo(song) }
+    val rows = remember(song, say) { say.trackInfo(song) }
     val groups by androidx.compose.runtime.produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     DetailsSheet(rows) {
@@ -688,8 +688,8 @@ private fun BarAction(label: String, onClick: () -> Unit) =
  */
 @Composable
 private fun SelectedCount(n: Int, modifier: Modifier) {
-    val full = remember(n) { say.selected(n) }
-    val short = remember(n) { say.selectedShort(n) }
+    val full = remember(n, say) { say.selected(n) }
+    val short = remember(n, say) { say.selectedShort(n) }
     val style = androidx.compose.material3.LocalTextStyle.current
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {

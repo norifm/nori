@@ -27,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.clickable
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -594,6 +596,7 @@ fun GroupRow(
     divider: Boolean = true,
     minHeight: Dp = 52.dp,
     onLongClick: (() -> Unit)? = null,
+    wrapTitle: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -615,14 +618,30 @@ fun GroupRow(
                 Icon(icon, null, Modifier.size(GROUP_ICON), tint = scheme.onSurface)
                 Spacer(Modifier.width(GROUP_INSET))
             }
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            @Composable
+            fun Words(inset: Modifier) {
+                Column(inset) {
+                    val style = MaterialTheme.typography.bodyLarge
+                    if (wrapTitle) Text(title, style = style.copy(lineBreak = LineBreak.Heading))
+                    else Text(title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
             }
-            if (!value.isNullOrEmpty()) Text(
-                value, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                color = scheme.onSurfaceVariant, maxLines = 1,
-            )
+            if (value.isNullOrEmpty()) {
+                Words(Modifier.weight(1f))
+            } else {
+                val style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp)
+                if (wrapTitle) {
+                    // When a translated choice would crowd out its label, let it take the next line.
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                        Words(Modifier.padding(end = 10.dp))
+                        Text(value, style = style, color = scheme.onSurfaceVariant)
+                    }
+                } else {
+                    Words(Modifier.weight(1f))
+                    Text(value, Modifier.padding(start = 10.dp), style = style, color = scheme.onSurfaceVariant, maxLines = 1)
+                }
+            }
             if (trailing != null) RowControls(links, trailing)
             if (chevron) Icon(
                 Iconoir.NavArrowRight, null, Modifier.padding(start = 4.dp).size(20.dp), tint = scheme.onSurfaceVariant,
