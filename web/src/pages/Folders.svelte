@@ -15,12 +15,15 @@
   import { motion, still } from "../ui/motion";
   import { fade } from "svelte/transition";
   import Lines from "../ui/Lines.svelte";
+  import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
   const page = reading("folders", () => ({ kind: "folders" }), (asked) => read<{ folders: Folder[] }>(asked).then((p) => p.folders ?? []));
-  const roots = $derived(page.data ?? []);
+  const ordered = (items: Folder[]) => reversed ? [...items].reverse() : items;
+  const roots = $derived(ordered(page.data ?? []));
   let find = $state("");
+  let reversed = $state(false);
   /** The tree's list, for the arrows to step through its folders. */
   let tree = $state<HTMLUListElement>();
   /** The row of the folder holding the tree's row `i`, or -1 at the top. */
@@ -207,7 +210,7 @@
   const chosenKey = $derived(chosen ? keyOf(chosen) : "");
   const chosenDir = $derived(chosenKey ? loaded[chosenKey] : undefined);
   const chosenLoading = $derived(chosenKey ? !!loading[chosenKey] : false);
-  const subfolders = $derived(chosenDir?.folders ?? []);
+  const subfolders = $derived(ordered(chosenDir?.folders ?? []));
   const songs = $derived(chosenDir?.songs ?? []);
   const seconds = $derived(songs.reduce((sum, s) => sum + (s.duration || 0), 0));
   const caption = $derived(chosenDir ? W.folderCaption(subfolders.length, songs.length, seconds) : "");
@@ -230,7 +233,7 @@
       if (!q) {
         target.push({ key: k, folder: f, name, depth, expanded: isExpanded, hasChildren, selected });
         if (isExpanded && dir) {
-          for (const child of dir.folders) collect(child, depth + 1, target);
+          for (const child of ordered(dir.folders)) collect(child, depth + 1, target);
         }
         return true;
       }
@@ -238,7 +241,7 @@
       const childRows: TreeNode[] = [];
       let childHit = false;
       if (dir) {
-        for (const child of dir.folders) {
+        for (const child of ordered(dir.folders)) {
           if (collect(child, depth + 1, childRows)) childHit = true;
         }
       }
@@ -254,6 +257,11 @@
 
 <Page section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
   {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
+  {#if page.data?.length}
+    <div class="bar list-bar">
+      <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />
+    </div>
+  {/if}
   {#if page.data && !roots.length}
     <p class="empty"><Icon name="folder" />{W.noFolders}</p>
   {:else if ui.wide}
