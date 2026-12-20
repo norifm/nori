@@ -1287,11 +1287,10 @@ component IconButton inherits Rectangle {
         height: root.icon;
     }
     touch := WheelArea {
-        wheel-enabled: root.wheel-enabled && !self.pressed;
+        wheel-enabled: root.enabled && root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { if root.enabled { root.clicked(); } }
     }
 }
 
@@ -2772,14 +2771,14 @@ component CollectionMenu inherits PopupWindow {
                     icon: Icons.edit-pencil;
                     text: L10n.t("Edit playlist");
                     key-at: root.at-edit;
-                    clicked => { root.close(); root.edit(); }
+                    clicked => { root.edit(); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.trash;
                     text: L10n.t("Delete playlist");
                     key-at: root.at-edit + 1;
                     divider: false;
-                    clicked => { root.close(); root.remove(); }
+                    clicked => { root.remove(); root.close(); }
                 }
             }
         }
@@ -11279,7 +11278,7 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12003,7 +12002,8 @@ export component AppWindow inherits Window {
         keys.focus();
     }
     // A library list's field that narrows it, at the page's top right.
-    property <bool> list-find-shown: root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites);
+    property <length> library-find-width: min(Frame.find-width, max(80px, root.width - root.dock-w - 2 * root.page-gutter - 236px));
+    property <bool> list-find-shown: root.list-name != "" && (root.in-library || root.view == View.favorites);
     // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
     // field, they search (app.rs).
     public function find-in-page() -> bool {
@@ -15586,16 +15586,18 @@ export component AppWindow inherits Window {
 
                 // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
                 if root.in-library && !root.scope-shown: PageTitle {
+                    height: 46px;
+                    vertical-alignment: center;
                     x: root.page-gutter;
                     y: Frame.title-y;
-                    width: self.preferred-width;
+                    width: min(self.preferred-width, parent.width - 2 * root.page-gutter - 100px - (root.list-find-shown ? root.library-find-width : 0px));
                     text: L10n.t("Library");
                 }
                 if root.in-library && !root.scope-shown: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
-                    property <bool> has-find: root.list-name != "" && root.view != View.decades;
+                    property <bool> has-find: root.list-find-shown;
                     x: 0;
-                    width: parent.width - root.page-gutter - (self.has-find ? Frame.find-width + 8px : 0px);
+                    width: parent.width - root.page-gutter - (self.has-find ? root.library-find-width + 8px : 0px);
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
@@ -15617,7 +15619,7 @@ export component AppWindow inherits Window {
                 if root.list-find-shown: Field {
                     x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
-                    width: Frame.find-width;
+                    width: root.in-library ? root.library-find-width : Frame.find-width;
                     height: 34px;
                     border-radius: 17px;
                     icon: Icons.search;
@@ -18935,10 +18937,11 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             property <bool> shown: root.search-preview-shown;
-            x: Chrome.top-x + Chrome.top-w - Chrome.search-end - self.width;
+            property <bool> wide-preview: Chrome.search-w < 300px;
+            x: Chrome.top-x + (self.wide-preview ? 0px : Chrome.top-w - Chrome.search-end - self.width);
             y: Chrome.top-room - 12px + (self.shown ? 0px : -6px);
             animate y { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-            width: Chrome.search-w;
+            width: self.wide-preview ? Chrome.top-w : Chrome.search-w;
             border-radius: Chrome.top-radius;
             background: Theme.ground;
             border-width: 1px;

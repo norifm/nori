@@ -111,6 +111,7 @@ enum Where {
     Page(PageAsk),
     Folder(FolderKey),
     Artist { id: String, source: Option<String> },
+    Search(String, Option<nori_core::search::SearchKind>),
     Settings(i32),
     Shelf(i32),
 }
@@ -123,6 +124,7 @@ impl Where {
             Where::Page(_) => View::Page,
             Where::Folder(_) => View::Folders,
             Where::Artist { .. } => View::Artists,
+            Where::Search(..) => View::Search,
             Where::Settings(_) => View::Settings,
             Where::Shelf(_) => View::Shelf,
         }
@@ -399,6 +401,7 @@ struct Lists {
     artists: Vec<nori_core::Artist>,
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<nori_core::browse::GenreTile>,
+    decades: Vec<nori_core::browse::Decade>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
     /// Others' playlists saved to the account's library, where its source keeps such.
@@ -3356,6 +3359,7 @@ impl App {
                 id: ui.get_artist_chosen().into(),
                 source: self.chosen_artist_source.clone(),
             },
+            View::Search => Where::Search(ui.get_search_query().into(), self.search_kind()),
             View::Settings => Where::Settings(ui.get_settings_tab()),
             View::Shelf => Where::Shelf(ui.get_shown_shelf()),
             View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
@@ -3413,6 +3417,18 @@ impl App {
                 }
                 if ui.get_artist_chosen().as_str() != id || self.chosen_artist_source != source {
                     self.choose_artist(id, source);
+                }
+            }
+            Where::Search(query, kind) => {
+                self.show_view(View::Search, at);
+                if ui.get_search_query().as_str() != query {
+                    self.search_again(&query);
+                }
+                if self.search_kind() != kind {
+                    if let Some(s) = &self.session {
+                        let view = s.search_pick(kind);
+                        self.show_search(view);
+                    }
                 }
             }
             Where::Settings(tab) => {
@@ -3723,6 +3739,7 @@ impl App {
     /// it is read, as Android's pages do.
     fn open_card(&mut self, card: Card) {
         let Some(ask) = card_page(&card) else { return };
+
         self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
         self.known.push_back(card);
         if self.known.len() > KNOWN_CARDS {
@@ -4290,7 +4307,10 @@ impl App {
                 ui.set_search_genres(cards(genres.iter().map(genre_card)));
                 ui.set_decades(decade_lines(&decades));
             }
-            Data::Page(PageGot::Decades(v)) if shown => ui.set_decades(decade_lines(&v)),
+            Data::Page(PageGot::Decades(v)) if shown => {
+                self.lists.decades = v;
+                self.narrowed();
+            }
             Data::Page(PageGot::Decade { songs, summary }) if shown => {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
                 self.scope_read(PageAsk::Decade(start), words::decade(start), songs, summary);
@@ -4882,6 +4902,11 @@ impl App {
         let ui = self.ui();
         ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
+        if ui.get_view() == View::Decades {
+            let shown: Vec<_> = self.lists.decades.iter().filter(|d| find.keeps(&[&words::decade(d.start)])).cloned().collect();
+            ui.set_decades(decade_lines(&shown));
+            return;
+        }
         let pick = |v: &[Card]| kept_cards(&find, v);
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
         ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
@@ -5697,10 +5722,16 @@ impl App {
         self.show_search_songs();
     }
 
+    fn search_kind(&self) -> Option<nori_core::search::SearchKind> {
+        (self.ui().get_search_chip() as usize).checked_sub(1).and_then(|i| self.search_kinds.get(i).copied())
+    }
+
     /// Kind chip `i` picked (0 All): its results shown whole, in place.
     fn search_chip(&mut self, i: usize) {
         let kind = i.checked_sub(1).and_then(|k| self.search_kinds.get(k).copied());
         let Some(s) = &self.session else { return };
+        let next = kind.filter(|&k| Some(k) != self.search_kind());
+        self.history.moved(self.here(), Spot::of(&self.ui()), &Where::Search(self.ui().get_search_query().into(), next));
         let v = s.search_pick(kind);
         self.start_at(Spot::default());
         self.show_search(v);
@@ -5856,12 +5887,16 @@ impl App {
         }
         let card = ui.get_search_preview().row_data(i).unwrap_or_default();
         let line = self.search_preview.get(i).copied();
-        // A song played keeps the query itself.
-        if !matches!(line, Some(PreviewLine::Song { .. })) {
+        // Opening a collection records its query in open_page. A song keeps the query itself.
+        if matches!(line, Some(PreviewLine::All)) {
             self.search_used();
         }
         match line {
-            Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => self.open_card(card),
+            Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => {
+                // Leave the results between the originating page and the picked collection.
+                self.go(View::Search);
+                self.open_card(card);
+            }
             Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
             Some(PreviewLine::All) => self.go(View::Search),
             Some(PreviewLine::Top | PreviewLine::Head { .. }) | None => {}
@@ -12219,6 +12254,7 @@ pub(crate) mod tests {
             (artist("a"), artist("b")),
             (Where::Settings(1), Where::Settings(2)),
             (Where::Shelf(0), Where::Shelf(1)),
+            (Where::Search("test".into(), None), Where::Search("test".into(), Some(nori_core::search::SearchKind::Albums))),
         ] {
             let mut history = History::default();
             let top = Spot::default();
