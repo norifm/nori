@@ -11,7 +11,7 @@ use crate::client::{Client, NetResult, Write};
 use crate::transport::NetError;
 use crate::{db, Core, CoreError, Result};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Hash)]
 pub(super) struct List {
     pub name: String,
     pub songs: Vec<String>,

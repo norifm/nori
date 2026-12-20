@@ -46,9 +46,11 @@ const MAX_PENDING: usize = 16;
 /// retry locally with a smaller page. Never drop a song or truncate a legacy answer.
 #[cfg(not(target_arch = "wasm32"))]
 async fn catalog_reply<T>(owner: &Arc<Client>, read: HostRead, selection: Option<CatalogSelection>, fits: impl Fn(HostPage) -> Option<T>) -> Option<T> {
-    let paged = !matches!(selection, None | Some(CatalogSelection::Held { .. }));
+    let paged = selection.is_some();
     let mut limit = match selection {
         Some(CatalogSelection::Overview { .. }) => 2 * crate::overview::OVERVIEW_SHELF,
+        // Small index records fit many more to a frame than a song with all its tags.
+        Some(CatalogSelection::Entries { .. }) if matches!(read, HostRead::Artists | HostRead::Genres | HostRead::Playlists) => 2048,
         _ => crate::providers::FAVORITES_PAGE as usize,
     };
     loop {

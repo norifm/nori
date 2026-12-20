@@ -4,6 +4,8 @@
 //! account's on the host's server, or the jam's share's ([`crate::remote::Remote::jam_stream`]). The
 //! host's side, answering those asks, is here too.
 
+mod catalog;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -304,9 +306,8 @@ pub(crate) async fn playlist_matches(client: &Client, songs: &[Song]) -> NetResu
     let mut lists = Vec::new();
     if rows.is_empty() { return Ok(None) }
     for batch in rows.chunks(PICKER_PAGE) {
-        let selection = CatalogSelection::Held { rows: batch.to_vec() };
-        let page = selected(client, HostRead::Playlists, Some(selection)).await?;
-        let HostPage::Playlists { playlists, held } = page else { return Err(nowhere("paired playlists")) };
+        let page = catalog::entries(client, HostRead::Playlists, batch).await?;
+        let HostPage::Playlists { playlists, held, .. } = page else { return Err(nowhere("paired playlists")) };
         let Some(held) = held else { return Ok(None) };
         if held.len() != playlists.len() { return Err(nowhere("paired playlist selection")) }
         for (p, bits) in playlists.iter().zip(held) {
@@ -321,6 +322,9 @@ pub(crate) async fn playlist_matches(client: &Client, songs: &[Song]) -> NetResu
 
 async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
     if client.core.paired_files() {
+        if matches!(asked, HostRead::Artists | HostRead::Genres | HostRead::Album { .. } | HostRead::Artist { .. } | HostRead::Playlists) {
+            return catalog::entries(client, asked, &[]).await;
+        }
         return selected(client, asked, None).await;
     }
     if client.core.lan_jam.read().is_none() {
@@ -396,19 +400,19 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
 /// The page `read` asked for, from the host's answer.
 fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
     Ok(match (read, page) {
-        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Wait { .. } | HostPage::Unchanged) => return Err(nowhere("library page")),
+        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::CatalogChanged | HostPage::Wait { .. } | HostPage::Unchanged) => return Err(nowhere("library page")),
         (_, HostPage::Favorites { songs, albums, artists, .. }) => Page::StarredPage { v: crate::Starred::new(artists, albums, songs) },
         (_, HostPage::Playlists { playlists, .. }) => Page::Playlists { v: playlists },
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
         (_, HostPage::Albums { albums }) => Page::Albums { v: albums },
-        (_, HostPage::Artists { artists }) => Page::Artists { v: artists },
-        (_, HostPage::Genres { genres }) => Page::Genres { v: genres },
+        (_, HostPage::Artists { artists, .. }) => Page::Artists { v: artists },
+        (_, HostPage::Genres { genres, .. }) => Page::Genres { v: genres },
         (_, HostPage::Songs { songs }) => Page::Songs { v: songs },
         (_, HostPage::About { info }) => Page::About { v: info },
         (_, HostPage::Lyrics { lyrics }) => Page::LyricsPage { v: lyrics },
         (_, HostPage::Found { songs, albums, artists, playlists }) => Page::Found { v: SearchResult { songs, albums, artists, playlists } },
-        (_, HostPage::Album { album, songs }) => Page::AlbumPage { v: AlbumDetail::new(*album, songs, Vec::new()) },
-        (_, HostPage::Artist { artist, albums, top_songs }) => Page::ArtistPage { v: ArtistDetail::new(artist, albums, top_songs) },
+        (_, HostPage::Album { album, songs, .. }) => Page::AlbumPage { v: AlbumDetail::new(*album, songs, Vec::new()) },
+        (_, HostPage::Artist { artist, albums, top_songs, .. }) => Page::ArtistPage { v: ArtistDetail::new(artist, albums, top_songs) },
         (_, HostPage::Playlist { playlist, songs, .. }) => Page::PlaylistPage { v: PlaylistDetail::new(playlist, songs) },
         (_, HostPage::Song { song }) => Page::OneSong { v: song.map(|s| *s) },
     })
@@ -541,7 +545,7 @@ pub(crate) fn host_song(s: Song) -> Song {
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Wait { .. } | HostPage::Unchanged => return false,
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::CatalogChanged | HostPage::Wait { .. } | HostPage::Unchanged => return false,
         HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Favorites { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
@@ -615,16 +619,9 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
     let mut version = None;
     let mut edit = None;
     let (page, more, next) = match (read, selection) {
-        (HostRead::Playlists, selection) => {
-            let rows = match selection {
-                None => None,
-                Some(CatalogSelection::Held { rows }) if (1..=PICKER_PAGE).contains(&rows.len()) => Some(rows),
-                _ => return Err(nowhere("paired playlist selection")),
-            };
-            let (playlists, bits) = reads::playlist_index(&client.core.db.lock(), Some(rows.as_deref().unwrap_or_default()))?;
-            let held = rows.map(|_| bits.into_iter().map(|b| STANDARD.encode(b)).collect());
-            return Ok(HostPage::Playlists { playlists, held });
-        }
+        (read, Some(CatalogSelection::Entries { after, rows })) => return catalog::answer(client, read, rows, after, limit).await,
+        // Older readers have no cursor and expect the complete list.
+        (HostRead::Playlists, None) => return catalog::answer(client, HostRead::Playlists, Vec::new(), None, usize::MAX).await,
         (HostRead::Playlist { id }, Some(CatalogSelection::Playlist { after })) => {
             let (v, next) = reads::playlist_page(&client.core.db.lock(), id, after, limit)?.ok_or_else(|| nowhere("unchanged playlist"))?;
             (Page::PlaylistPage { v }, None, next)
@@ -804,14 +801,14 @@ fn host_page(client: &Client, mut page: Page, paired: bool) -> NetResult<HostPag
     };
     Ok(match page {
         Page::Albums { v } => HostPage::Albums { albums: albums(v) },
-        Page::Artists { v } => HostPage::Artists { artists: v.into_iter().map(artist).collect() },
-        Page::Genres { v } => HostPage::Genres { genres: v },
+        Page::Artists { v } => HostPage::Artists { artists: v.into_iter().map(artist).collect(), next: None },
+        Page::Genres { v } => HostPage::Genres { genres: v, next: None },
         Page::Songs { v } => HostPage::Songs { songs: songs(v) },
         Page::About { v } => HostPage::About { info: nori_model::ArtistInfo { similar: v.similar.into_iter().map(artist).collect(), image_url: None, ..v } },
         Page::LyricsPage { v } => HostPage::Lyrics { lyrics: v },
         Page::Found { v } => HostPage::Found { songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), playlists: v.playlists.into_iter().filter(|p| paired || p.public).map(playlist).collect() },
-        Page::AlbumPage { v } => HostPage::Album { album: Box::new(album(v.album)), songs: songs(v.songs) },
-        Page::ArtistPage { v } => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs) },
+        Page::AlbumPage { v } => HostPage::Album { album: Box::new(album(v.album)), songs: songs(v.songs), next: None },
+        Page::ArtistPage { v } => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs), next: None },
         Page::PlaylistPage { v } if paired || v.playlist.public => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs), next: None },
         Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(paired_song(s))) },
         Page::StarredPage { v } if paired => HostPage::Favorites {
@@ -975,7 +972,7 @@ mod tests {
     fn a_group_host_reads_its_guests_items_from_their_members() {
         let (_dir, g, a, b) = crate::sources::tests::saved_group();
         a.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Same","artistId":"ar","song":[{"id":"1","title":"One","isDir":false,"albumId":"al","artistId":"ar"}]}}}"#);
-        let HostPage::Album { album, songs } = block(answer_read(&g, HostRead::Album { id: "al\u{1f}a".into() }, false)).unwrap() else { panic!("an album") };
+        let HostPage::Album { album, songs, next: None } = block(answer_read(&g, HostRead::Album { id: "al\u{1f}a".into() }, false)).unwrap() else { panic!("an album") };
         assert_eq!((album.id.as_str(), album.source.as_deref()), ("al\u{1f}a", None));
         let ids: Vec<_> = songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect();
         assert_eq!(ids, [("1\u{1f}a", Some("al\u{1f}a"), None)]);

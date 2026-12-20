@@ -176,8 +176,8 @@ fn list_songs(c: &Connection, list: &List, offset: usize, limit: usize) -> Resul
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn playlist_page(c: &Connection, id: String, after: Option<nori_remote::wire::PlaylistCursor>, limit: usize)
-    -> Result<Option<(PlaylistDetail, Option<nori_remote::wire::PlaylistCursor>)>> {
+pub(crate) fn playlist_page(c: &Connection, id: String, after: Option<nori_remote::wire::CatalogCursor>, limit: usize)
+    -> Result<Option<(PlaylistDetail, Option<nori_remote::wire::CatalogCursor>)>> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
     // A rename, reorder or removal between pages must not silently splice two versions together.
@@ -187,7 +187,7 @@ pub(crate) fn playlist_page(c: &Connection, id: String, after: Option<nori_remot
     if after.is_some_and(|p| p.revision != revision) { return Ok(None) }
     let (listed, next) = list_songs(c, &found, after.map_or(0, |p| p.offset as usize), limit)?;
     let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
-    Ok(Some((PlaylistDetail::new(list, listed), next.map(|offset| nori_remote::wire::PlaylistCursor { revision, offset }))))
+    Ok(Some((PlaylistDetail::new(list, listed), next.map(|offset| nori_remote::wire::CatalogCursor { revision, offset }))))
 }
 
 fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
@@ -205,13 +205,39 @@ fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<St
 /// Search and the playlist picker need metadata only. Read it once per playlist in
 /// playlist order, including repeated tracks, without constructing every Song.
 pub(crate) fn playlists(c: &Connection) -> Result<Vec<Playlist>> {
-    Ok(playlist_index(c, None)?.0)
+    Ok(summarize_lists(c, playlists::all(c)?, None)?.0)
 }
 
 /// For a paired reader return an opaque song-art id and a bit per selected song in each
 /// playlist. The picker needs neither all the tracks nor any path on the owner's device.
-pub(crate) fn playlist_index(c: &Connection, selected: Option<&[i64]>) -> Result<(Vec<Playlist>, Vec<Vec<u8>>)> {
-    let found = playlists::all(c)?;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PlaylistIndex {
+    pub lists: Vec<Playlist>,
+    pub held: Vec<Vec<u8>>,
+    pub next: Option<nori_remote::wire::CatalogCursor>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn playlist_index(c: &Connection, selected: &[i64], after: Option<nori_remote::wire::CatalogCursor>, limit: usize) -> Result<Option<PlaylistIndex>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut found = playlists::all(c)?;
+    let start = after.map_or(0, |p| p.offset as usize);
+    let mut next = None;
+    if after.is_some() || found.len() > limit {
+        let mut hash = DefaultHasher::new();
+        found.hash(&mut hash);
+        let revision = hash.finish();
+        if start > found.len() || after.is_some_and(|p| p.revision != revision) { return Ok(None) }
+        let end = start.saturating_add(limit);
+        if end < found.len() { next = Some(nori_remote::wire::CatalogCursor { revision, offset: end as u32 }); }
+        found.truncate(end);
+        found.drain(..start);
+    }
+    let (lists, held) = summarize_lists(c, found, Some(selected))?;
+    Ok(Some(PlaylistIndex { lists, held, next }))
+}
+
+fn summarize_lists(c: &Connection, found: Vec<(String, List)>, selected: Option<&[i64]>) -> Result<(Vec<Playlist>, Vec<Vec<u8>>)> {
     let mut out = Vec::with_capacity(found.len());
     let mut held = Vec::new();
     let positions: std::collections::HashMap<_, _> = selected.unwrap_or_default().iter().enumerate().map(|(i, &row)| (row, i)).collect();

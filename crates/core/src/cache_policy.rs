@@ -981,6 +981,24 @@ impl Client {
         Ok((changed || Some(kept) != digest).then_some(page))
     }
 
+    /// Borrow an owned library's complete page only while selecting the requested
+    /// part. A continuation must not clone every other row or read the index again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn catalog_part<T>(&self, read: &Read, select: impl FnOnce(&Page, u64) -> T) -> NetResult<T> {
+        let (key, window) = self.kept_key(read).ok_or_else(|| crate::providers::nowhere("local index"))?;
+        let _turn = self.turn(read).await;
+        let fresh = |p: &&Kept| crate::db::now_ms() - p.at < window;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        let page = self.read_fetch(read.clone(), None, None).await?.ok_or_else(|| crate::providers::nowhere("local index"))?;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        // A concurrent write may have prevented this answer from being cached.
+        Ok(select(&page, page_digest(&page)))
+    }
+
     /// The kept page while fresh, else the source's, kept; the stale one when it can't be reached.
     pub(crate) async fn cached_or_fetched(&self, read: Read) -> NetResult<Option<Page>> {
         let stored = self.read_stored(read.clone())?;

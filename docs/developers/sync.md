@@ -558,9 +558,12 @@ The owner uses the reader's shuffle seed and the same sort keys visible to the r
 listening history stays private. The artist index already includes favorite marks. A partial
 answer never replaces the complete list of marks on the reading device.
 
-Playlist pages keep repeated entries in order. An edit between pages invalidates the cursor so
-the reader cannot combine two versions. The picker sends selected row numbers and gets one bit
-per selection per playlist. An older owner can still answer the original read without a selection.
+Artist, genre and playlist indexes travel in groups of up to 2,048 records. Albums, artist
+details and playlist contents use up to 500 records at a time. Long tags can shorten a page.
+The cursor identifies the order as well as the next position. If the owner rescans an index
+midway, the reader discards the partial result and starts over once. Playlist pages preserve
+repeated entries. The picker sends selected row numbers and gets one bit per selection per
+playlist. An older owner can still answer the original read without a selection.
 
 On a long read, either device can approach the relay's per-connection frame or byte limit.
 Each uses the limits in its welcome and counts binary sends on that socket, leaving room

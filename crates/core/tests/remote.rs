@@ -1431,6 +1431,96 @@ fn a_paired_library_album_filter_never_asks_for_songs() {
     relay.close();
 }
 
+/// The paired catalog has a byte cap. An ordinary library can exceed it in a
+/// single artist index, release, compilation credit list or playlist picker.
+#[test]
+fn a_paired_library_pages_long_indexes_and_detail_views() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    let (relay, desk, phone, _dir) = paired_lists();
+    let db = desk.core.session.db.get().unwrap();
+    let artists: Vec<_> = (0..5000).map(|i| nori_core::Artist {
+        id: format!("local-ar-{i:016x}"), name: format!("Studio musicians {i:04}"), starred: i % 10 == 0, ..Default::default()
+    }).collect();
+    let mut albums: Vec<_> = (0..505).map(|i| nori_core::Album {
+        id: format!("a{i}"), artist_id: Some(artists[0].id.clone()), name: format!("Side {i}"), ..Default::default()
+    }).collect();
+    albums.push(nori_core::Album { id: "guest".into(), name: "Guest sets".into(), ..Default::default() });
+    let songs: Vec<_> = (0..1030).map(|i| Song {
+        id: format!("local-{}", 10 + i), title: format!("Concert {i} {}", "Encore ".repeat(24)),
+        album_id: Some("guest".into()), artist_id: Some(artists[0].id.clone()), track: i + 1,
+        genre: Some(format!("Style {i}")), ..Default::default()
+    }).collect();
+    nori_core::db::index(&mut db.lock(), &artists, &albums, &songs).unwrap();
+    {
+        let c = db.lock();
+        for i in 0..2001 {
+            let list = format!(r#"{{"name":"Night bus {i:04} {}","songs":["local-10"]}}"#, "Archives ".repeat(18));
+            nori_core::db::kv_put(&c, &format!("local_list/{i:04}"), &list).unwrap();
+        }
+    }
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let seen = frames.clone();
+    relay.sync.lose(move |payload| { seen.lock().push(payload.len()); false });
+    let read = |r| phone.sim.run("paired catalog", phone.client.read_now(r));
+    let measure = |label| {
+        let sizes = std::mem::take(&mut *frames.lock());
+        println!("{label}: {} sealed bytes in {} frames", sizes.iter().sum::<usize>(), sizes.len());
+        assert!(sizes.iter().all(|n| *n <= nori_sync::hub::FRAME_BYTES));
+        sizes.len()
+    };
+    let index = read(PageRead::ArtistIndex);
+    let artist_frames = measure("5001 artists");
+    let styles = read(PageRead::GenreList);
+    let genre_frames = measure("1030 genres");
+    let album = read(PageRead::AlbumById { id: "guest".into() });
+    let album_frames = measure("1030 tracks");
+    let artist = read(PageRead::ArtistById { id: artists[0].id.clone() });
+    let detail_frames = measure("505 releases and 1030 guest appearances");
+    let lists = read(PageRead::PlaylistList);
+    let list_frames = measure("2001 playlists");
+    let picker = phone.sim.run("open the picker", phone.client.clone().playlist_choices(songs[..1].to_vec()));
+    let picker_frames = measure("2001 matching playlists");
+    let Page::Artists { v } = index.unwrap() else { panic!("no artists") };
+    assert_eq!(v.len(), artists.len() + 1);
+    assert_eq!(v.iter().filter(|a| a.starred).count(), 500);
+    assert!(v.iter().filter(|a| a.name.starts_with("Studio")).map(|a| &a.id).eq(artists.iter().map(|a| &a.id)));
+    assert_eq!(artist_frames, 6, "three pages without an empty probe");
+    let Page::Genres { v } = styles.unwrap() else { panic!("no genres") };
+    assert_eq!(v.len(), songs.len());
+    assert_eq!(genre_frames, 2, "short genre records should fit in one reply");
+    let Page::AlbumPage { v } = album.unwrap() else { panic!("no album") };
+    assert!(v.songs.iter().map(|s| &s.id).eq(songs.iter().map(|s| &s.id)));
+    assert_eq!(album_frames, 6);
+    let Page::ArtistPage { v } = artist.unwrap() else { panic!("no artist") };
+    assert_eq!(v.albums.len(), 505);
+    assert!(v.songs.iter().map(|s| &s.id).eq(songs.iter().map(|s| &s.id)));
+    assert_eq!(detail_frames, 8);
+    let Page::Playlists { v } = lists.unwrap() else { panic!("no playlists") };
+    assert_eq!(v.len(), 2001);
+    assert_eq!(list_frames, 4);
+    let choices = picker.unwrap();
+    assert_eq!(choices.len(), v.len());
+    assert!(choices.iter().all(|choice| choice.holds == 1));
+    assert_eq!(picker_frames, 4);
+    // The owner rescans after the first page. Discard the partial result rather
+    // than joining the beginning of the old index to the end of the new one.
+    let owner = Arc::downgrade(&desk.client);
+    let mut changed = false;
+    relay.sync.lose(move |payload| {
+        if !changed && payload.len() > 1024 {
+            changed = true;
+            let c = db.lock();
+            assert_eq!(c.execute("DELETE FROM items WHERE server=sid() AND kind=0 AND name='Studio musicians 0000'", []).unwrap(), 1);
+            drop(c);
+            owner.upgrade().unwrap().drop_cached(vec!["page:artists".into()]).unwrap();
+        }
+        false
+    });
+    let Page::Artists { v } = read(PageRead::ArtistIndex).unwrap() else { panic!("no refreshed artists") };
+    assert!(v.iter().filter(|a| a.name.starts_with("Studio")).map(|a| &a.id).eq(artists[1..].iter().map(|a| &a.id)));
+    relay.close();
+}
+
 /// The server receives a page only when the phone asks for it. Measure the actual sealed
 /// frames, including every request, the last full page, and artwork ids.
 #[test]

@@ -867,13 +867,20 @@ pub enum CatalogSelection {
         count: Option<u32>,
     },
     /// A playlist in order, repeated entries included.
-    Playlist { after: Option<PlaylistCursor> },
-    /// Row numbers in the owner's local index, in selection order.
-    Held { rows: Vec<i64> },
+    Playlist { after: Option<CatalogCursor> },
+    /// One part of a library index, album or artist. In a playlist picker
+    /// `rows` are row numbers in the owner's index, in selection order.
+    Entries {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<CatalogCursor>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<i64>,
+    },
 }
 
+/// Continue in the same order. A different revision requires a fresh first page.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct PlaylistCursor {
+pub struct CatalogCursor {
     pub offset: u32,
     pub revision: u64,
 }
@@ -951,19 +958,38 @@ impl FavoritesEdit {
 pub enum HostPage {
     Cover { data: String },
     Albums { albums: Vec<nori_model::Album> },
-    Artists { artists: Vec<nori_model::Artist> },
-    Genres { genres: Vec<nori_model::Genre> },
+    Artists {
+        artists: Vec<nori_model::Artist>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Genres {
+        genres: Vec<nori_model::Genre>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
     Songs { songs: Vec<Song> },
     About { info: nori_model::ArtistInfo },
     Lyrics { lyrics: nori_model::Lyrics },
     Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
-    Album { album: Box<nori_model::Album>, songs: Vec<Song> },
-    Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
+    Album {
+        album: Box<nori_model::Album>,
+        songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Artist {
+        artist: nori_model::Artist,
+        albums: Vec<nori_model::Album>,
+        top_songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
     Playlist {
         playlist: nori_model::Playlist,
         songs: Vec<Song>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        next: Option<PlaylistCursor>,
+        next: Option<CatalogCursor>,
     },
     Song { song: Option<Box<Song>> },
     Favorites {
@@ -985,7 +1011,11 @@ pub enum HostPage {
         /// When asked, one bit per selection per playlist, in selection order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
     },
+    /// The page behind an index cursor was replaced. Restart this read once.
+    CatalogChanged,
     /// The answer to a [`HostWrite`] the library's device took.
     Written,
     /// The requested row no longer refers to the order the user saw.
@@ -1021,14 +1051,14 @@ mod tests {
         let mut frame: GroupSaid = serde_json::from_str(read).unwrap();
         assert_eq!(serde_json::to_string(&frame).unwrap(), read);
         let GroupSaid::CatalogRead { select, .. } = &mut frame else { panic!() };
-        *select = Some(CatalogSelection::Held { rows: vec![2] });
+        *select = Some(CatalogSelection::Entries { after: None, rows: vec![2] });
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "camelCase")]
         enum Legacy { CatalogRead { id: u64, read: HostRead } }
         let Legacy::CatalogRead { id, read } = serde_json::from_value(serde_json::to_value(frame).unwrap()).unwrap();
         assert_eq!((id, read), (9, HostRead::Playlists));
         let page: HostPage = serde_json::from_str(r#"{"playlists":{"playlists":[]}}"#).unwrap();
-        assert_eq!(page, HostPage::Playlists { playlists: Vec::new(), held: None });
+        assert_eq!(page, HostPage::Playlists { playlists: Vec::new(), held: None, next: None });
     }
 
     #[test]
