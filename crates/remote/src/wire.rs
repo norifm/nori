@@ -728,7 +728,7 @@ pub enum JamSaid {
     Hello {
         member: Box<Member>,
         lock: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         packed: bool,
     },
     /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
@@ -747,7 +747,7 @@ pub enum JamSaid {
     /// the key of `epoch` (nori-sync's `JamEpoch`): JSON, or `packed` (nori-sync's `pack_state`).
     Members {
         epoch: u64,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         packed: bool,
     },
     /// What a guest waiting to be let in sees of the jam, to it alone.
