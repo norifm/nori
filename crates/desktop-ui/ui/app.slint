@@ -1399,6 +1399,7 @@ component Caption inherits Text {
 // A word that does something (Clear, Undo): the ink, or `ink` (rose for removing), and a faint plate under
 // the pointer.
 component TextButton inherits Rectangle {
+    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <color> ink: Theme.text;
     callback clicked;
@@ -1545,6 +1546,7 @@ component PlayPause inherits Rectangle {
 // The headphones' noise control, as Android's: one glyph, a press moves it to the next mode. It opens its width
 // and fades in, and goes the same way, holding its last mode as it leaves.
 component NoiseButton inherits Rectangle {
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <bool> on;
     in property <int> mode;
     in property <string> label;
@@ -3161,6 +3163,7 @@ component LibraryTab inherits SectionTab {
 
 // List actions extend into the gutter so the first label lines up with the covers.
 component BarAction inherits Rectangle {
+    Tooltip { Hint { label: root.accessible-label; } }
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
@@ -4385,6 +4388,9 @@ component ShelfView inherits VerticalLayout {
             }
         }
         for b[i] in [{ by: -1, glyph: Icons.nav-arrow-left }, { by: 1, glyph: Icons.nav-arrow-right }]: Rectangle {
+            accessible-role: button;
+            accessible-label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next");
+            Tooltip { Hint { label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next"); } }
             property <bool> shown: hover.has-hover && (b.by < 0 ? flick.content-x < 0 : flick.content-x > root.end);
             // In the gutter beside the row, clear of its first and last cards.
             x: b.by < 0 ? (root.pad - self.width) / 2 : root.width - (root.pad + self.width) / 2;
@@ -5861,6 +5867,7 @@ component PlayerControls inherits Rectangle {
 
 // A small rounded button of the Mac's.
 component SmallButton inherits Rectangle {
+    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked;
@@ -5952,6 +5959,8 @@ component PanelRule inherits Rectangle {
 
 // A round button in a panel's row: a quiet grey one, or the accent's for the yes.
 component RoundButton inherits Rectangle {
+    accessible-role: button;
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <bool> lit;
     callback clicked;
@@ -6365,12 +6374,14 @@ component JamHeader inherits VerticalLayout {
             if !Jam.guest: RoundButton {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.xmark;
+                accessible-label: L10n.t("Decline");
                 clicked => { Jam.decide(a.request, false); }
             }
             if !Jam.guest: RoundButton {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.check;
                 lit: true;
+                accessible-label: L10n.t("Accept");
                 clicked => { Jam.decide(a.request, true); }
             }
         }
@@ -6567,11 +6578,13 @@ component JamHeader inherits VerticalLayout {
                             y: (parent.height - self.height) / 2;
                             glyph: Icons.key;
                             lit: p.admin;
+                            accessible-label: p.admin ? L10n.t("Make guest") : L10n.t("Make admin");
                             clicked => { Jam.promote(p.id, !p.admin); }
                         }
                         if !Jam.guest: RoundButton {
                             y: (parent.height - self.height) / 2;
                             glyph: Icons.xmark;
+                            accessible-label: L10n.t("Remove from the Jam");
                             clicked => { Jam.send-out(p.id); }
                         }
                     }
@@ -10155,6 +10168,7 @@ component ShowAllLink inherits Text {
 
 // Show all under a list cut short: a plate with its words in the page's ink, as the page's other buttons.
 component ShowAllButton inherits Rectangle {
+    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     callback clicked;
     height: 34px;
@@ -19702,6 +19716,7 @@ export component TopBar inherits Window {
 }
 
 component CaptionButton inherits TouchArea {
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <length> middle;
     in property <string> label;
