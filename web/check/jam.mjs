@@ -111,7 +111,14 @@ async function join(link) {
 
 // Before there is a first song, the phone layout has no player from which to leave the jam.
 if (embedded || !only || only.includes("jam")) {
+  await pane(host, "devices");
+  const fits = () => host.$eval("#devices", (d) => d.scrollWidth === d.clientWidth);
+  await host.waitForSelector("#jam-start");
+  expect(await fits(), "the start and join rows fit the devices pane");
   const link = await ask(host, "jam_open", false, false, false);
+  await host.waitForSelector("#jam-invite");
+  expect(await fits(), "the host's admission choices fit the devices pane");
+  await host.click("#bar [data-pane=devices]");
   const phone = { width: 320, height: 685 };
   if (embedded) await guest.setViewport(phone);
   await join(link);
@@ -229,7 +236,15 @@ if (embedded || !only || only.includes("jam")) {
   // listening, and only the host or an admin can change what everyone hears.
   await guest.waitForSelector("#side #jam", { visible: true, timeout: 10000 });
   const control = (selector) => guest.$(selector).then(Boolean);
-  expect(!(await control("#bar .controls button, #bar .seek input, #bar .vol, #queue .play")), "a watcher sees no unusable player controls");
+  await guest.waitForSelector("#bar .listen-here", { visible: true });
+  expect(!(await control("#bar .controls .glyph, #bar .seek input, #bar .vol, #queue .play")), "a watcher sees no unusable player controls");
+  await ask(host, "jam_along", false);
+  await guest.waitForSelector("#bar .unavailable", { visible: true });
+  expect(!(await control("#bar .listen-here")), "watching offers no stream when the host turns listening off");
+  await ask(host, "jam_along", true);
+  await guest.setViewport({ width: 320, height: 685 });
+  await guest.waitForSelector(".mini .listen-here", { visible: true });
+  await guest.setViewport({ width: 1280, height: 800 });
   const guestId = (await json(guest, "jam")).you;
   await ask(host, "jam_promote", guestId, true);
   await guest.waitForSelector("#bar .controls .skip", { visible: true });
@@ -253,21 +268,20 @@ if (embedded || !only || only.includes("jam")) {
   report.request = { title: request.song.title, from: request.from, accepted: true };
 
   // The guest listens along: its own player plays the jam's music.
-  await ask(host, "jam_along", true);
-  await until(guest, async () => JSON.parse(await window.ask("jam")).along);
   await guest.bringToFront();
-  await guest.evaluate(() => (location.hash = "#/"));
-  await pane(guest, "queue");
-  await guest.waitForSelector("#jam-listen", { timeout: 30000 });
   // The earlier Play On check has already played through this browser's sound card.
   const beforeListen = await heard(guest);
-  await guest.locator("#jam-listen").click();
+  await guest.locator("#bar .listen-here").click();
   await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
   await until(guest, async (start) => ((await window.nori.heard?.())?.seconds ?? 0) > start + 2, beforeListen, 30000).catch(() => {});
   const along = await guest.evaluate(() => window.nori.heard?.());
   report.along = { listening: (await json(guest, "jam")).listening, heardS: (along?.seconds ?? 0) - beforeListen, dry: along?.dry ?? null };
   expect(report.along.heardS > 2, "a guest listening along hears the jam");
-  expect((await control("#bar .controls .main")) && (await control("#bar .vol")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
+  await guest.waitForSelector("#bar .vol", { visible: true });
+  expect((await control("#bar .controls .main")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
+  await pane(guest, "queue");
+  await guest.locator("#jam-listen").click();
+  await guest.waitForSelector("#bar .listen-here", { visible: true });
 
   // The host ends the jam; the guest leaves its guest profile.
   await ask(host, "jam_close");

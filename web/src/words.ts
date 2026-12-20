@@ -940,6 +940,7 @@ export const W = localized({
   jamYoursWaiting: "You asked for",
   jamWaitingForHost: "Waiting for the host",
   jamListenHere: "Listen here",
+  jamListenUnavailable: "Listening unavailable",
   jamPlayingHere: "Playing here",
   jamWatching: "Watching the Jam · Tap Listen here to hear the music",
   accept: "Accept",

@@ -8,6 +8,7 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import JamListen from "./JamListen.svelte";
   import OutputButton from "./OutputButton.svelte";
   import Seal from "./Seal.svelte";
 
@@ -27,6 +28,7 @@
     <OutputButton />
     <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
   {/if}
+  <JamListen />
   {#if remote.can("playPause")}
     <button class="glyph" aria-label={player.playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
       <Icon name={player.playing ? "pause-solid" : "play-solid"} />

@@ -66,7 +66,7 @@
 {#snippet whoJoins(askFirst: boolean, set: (on: boolean) => void)}
   <div class="who-joins">
     <span>{W.jamWhoJoins}</span>
-    <div class="chips" role="radiogroup" aria-label={W.jamWhoJoins}>
+    <div class="join-options" role="radiogroup" aria-label={W.jamWhoJoins}>
       <button class="chip" class:on={!askFirst} role="radio" aria-checked={!askFirst} onclick={() => askFirst && set(false)}>{W.jamAnyone}</button>
       <button class="chip" class:on={askFirst} role="radio" aria-checked={askFirst} id="jam-ask-first" onclick={() => !askFirst && set(true)}>{W.jamAskFirst}</button>
     </div>
@@ -166,10 +166,6 @@
   .jam > .pill {
     align-self: flex-start;
   }
-  .jam > :global(.panel-row) {
-    margin: 0 -8px;
-    width: calc(100% + 16px);
-  }
   .line {
     display: flex;
     align-items: center;
@@ -235,7 +231,7 @@
     font-size: 14px;
     padding: 6px 0;
   }
-  .chips {
+  .join-options {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
