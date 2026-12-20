@@ -914,9 +914,7 @@ internal fun OutputButton(
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
     val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
-    // Something downloaded: the devices sheet holds offline mode's switch.
-    val downloads by settings.hasDownloads.collectAsStateWithLifecycle()
-    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds || downloads || prefs.offlineMode
+    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds
     val openDevices = LocalDevices.current
     val tell = LocalMessages.current
     val open = { if (devices) openDevices() else openOutputPicker(context, output, tell) }

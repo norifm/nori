@@ -355,22 +355,25 @@ impl Page<'_> {
         // AutoMix plans its own transitions, so the plain crossfade gives way to it.
         between.push(self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()));
         between.push(self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)));
-        let mut queue = vec![
+        let queue = vec![
             self.setting("skipExplicit"),
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
             self.setting("similarListenBrainz"),
         ];
-        // A browser has no downloads, and hears no Bluetooth devices connect.
+        let mut sections = vec![(SectionId::Between, between), (SectionId::Queue, queue)];
         if !self.web() {
-            if self.client != SettingsClient::Desktop {
-                queue.push(self.setting("offlineMode"));
+            // The desktop and phone put offline mode beside the active profile.
+            let mut downloads = Vec::new();
+            if self.client == SettingsClient::Terminal {
+                downloads.push(self.setting("offlineMode"));
             }
-            queue.push(self.setting("bridgeOffline"));
-            queue.push(self.setting("playOnBluetooth"));
+            downloads.push(self.setting("bridgeOffline"));
+            sections.push((SectionId::Downloads, downloads));
+            sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
-        vec![(SectionId::Between, between), (SectionId::Queue, queue)]
+        sections
     }
 
     fn sound(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -412,12 +415,12 @@ impl Page<'_> {
             theme.push(self.chips("theme"));
         }
         theme.push(self.setting("language"));
-        if self.f.title_bar_choice {
-            theme.push(self.setting("systemTitleBar"));
-        }
         let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows })];
         if self.client == SettingsClient::Desktop {
-            let window = vec![self.setting("closeKeepsPlaying"), self.setting("trayIcon")];
+            let mut window = vec![self.setting("closeKeepsPlaying"), self.setting("trayIcon")];
+            if self.f.title_bar_choice {
+                window.insert(0, self.setting("systemTitleBar"));
+            }
             return vec![(SectionId::Theme, theme), (SectionId::Home, home), (SectionId::Screen, window)];
         }
         if !self.phone() {
@@ -653,7 +656,7 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
         // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's.
-        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi"];
+        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -713,7 +716,8 @@ mod tests {
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
         let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);
         assert!(desktop.iter().any(|n| n == "soundBypass"));
-        assert!(!desktop.iter().any(|n| n == "offlineMode"));
+        assert!(!desktop.iter().chain(&phone).any(|n| n == "offlineMode"));
+        assert!(terminal.iter().any(|n| n == "offlineMode"));
         assert!(!d.local_api);
         assert_eq!(desktop.iter().any(|n| n == "localApi"), cfg!(unix));
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Web] {
