@@ -231,8 +231,13 @@ impl BeatThis {
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
     /// `READ_FRAMES` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
     pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
+        self.track_end(x, rate, intro).0
+    }
+
+    /// Only a window with both borders intact can also serve the opposite end.
+    pub(super) fn track_end(&self, x: &[f32], rate: u32, intro: bool) -> (Tracked, bool) {
         if rate < FPS as u32 || x.is_empty() {
-            return Tracked::default();
+            return (Tracked::default(), false);
         }
         let (y, sr) = decimate(x, rate);
         let mel = LogMel::new(sr).frames(&y);
@@ -242,7 +247,7 @@ impl BeatThis {
         let mut t = self.track(&mel[from..(from + READ_FRAMES).min(n)], intro || whole, !intro || whole);
         let shift = from as f64 / FPS;
         t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += shift);
-        t
+        (t, whole)
     }
 }
 

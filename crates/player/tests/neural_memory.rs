@@ -123,18 +123,12 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     let decoded = peak() - base;
     drop(a);
     let before = mark();
-    let rate = ends.rate();
     let mut windows = 0;
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
+    let mut read = ends.reader(model, &row);
     for end in [MixEnd::Intro, MixEnd::Outro] {
-        let (x, start_ms) = match end {
-            MixEnd::Intro => (ends.head(), 0),
-            MixEnd::Outro => ends.tail(),
-        };
-        let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
-        let have = (start_ms, start_ms + x.len() as i64 * 1000 / rate as i64);
-        let (from, to) = beats::window(&row, end, have).unwrap();
-        let at = |ms| ((ms - start_ms) * rate as i64 / 1000) as usize;
-        let g = beats::read(model, &x[at(from)..at(to)], rate, end, from);
+        let (from, to) = beats::window(&row, end, (0, row.silence_end_ms)).unwrap();
+        let g = read(end);
         let first = g.beats.first().unwrap().at_ms;
         let last = g.beats.last().unwrap().at_ms;
         assert!(first < from + 1_000 && last > to - 1_000 && to - from == 60_000, "{end:?} tracked {first}..{last} ms");
@@ -143,9 +137,26 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     }
     assert_eq!(windows, 2);
     let run = peak() - before;
+    drop(read);
     drop(ends);
     let left = LIVE.load(Ordering::Relaxed) - base;
     [decoded, run, left]
+}
+
+/// At 40 seconds both reads cover the same recording. Their tempo fits,
+/// however, should use the first and last 30 seconds respectively.
+fn short_song(model: &BeatThis) {
+    let mut ends = Ends::new(44_100);
+    pieces(40, |x| ends.feed(x, 2));
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: 40_000, ..Default::default() };
+    let mut read = ends.reader(model, &row);
+    let intro = read(MixEnd::Intro);
+    let before = mark();
+    let outro = read(MixEnd::Outro);
+    assert!(peak() - before < 1 << 20, "the second grid allocated another model window");
+    assert_eq!(intro.beats, outro.beats);
+    assert!(intro.grid.unwrap().anchor_ms < 20_000.0);
+    assert!(outro.grid.unwrap().anchor_ms > 20_000.0);
 }
 
 #[test]
@@ -177,6 +188,7 @@ fn beat_model_heap_is_bounded() {
             eprintln!("  resident {held:.1} MiB after the song, {trimmed:.1} MiB once freed memory is handed back");
         }
     }
+    short_song(&model);
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));

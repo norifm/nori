@@ -272,13 +272,43 @@ impl Ends {
         let start_ms = ((self.total - kept as u64) * 1000 / self.rate.max(1) as u64) as i64;
         (&self.ring[..kept], start_ms)
     }
+
+    /// Read each end on demand. On short songs the two cuts can be
+    /// identical. Run the network once, still fitting a grid at each end.
+    #[cfg(feature = "neural-beats")]
+    pub fn reader<'a>(&'a mut self, model: &'a super::neural::BeatThis, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
+        let rate = self.rate.max(1);
+        let whole = self.total <= self.ring.len() as u64;
+        let mut outro = None;
+        move |end| {
+            if let (MixEnd::Outro, Some(read)) = (end, outro.take()) {
+                return read;
+            }
+            let (x, start) = match end {
+                MixEnd::Intro => (self.head(), 0),
+                MixEnd::Outro => self.tail(),
+            };
+            let have = (start, start + x.len() as i64 * 1000 / rate as i64);
+            let Some((from, to)) = window(row, end, have) else { return EndRead::default() };
+            let both = whole && end == MixEnd::Intro && needs_end(row, MixEnd::Outro) && window(row, MixEnd::Outro, have) == Some((from, to));
+            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
+            let (read, other) = read_window(model, &x[at(from)..at(to)], rate, end, from, both);
+            outro = other;
+            read
+        }
+    }
 }
 
 /// Beat This! over one end of a song: `x` (mono at `rate`, cut by [`window`]) starts `from_ms` into the file. Its
 /// beats are kept over all of it, its grid fitted over the [`GRID_MS`] next to the mix.
 #[cfg(feature = "neural-beats")]
 pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
-    let mut t = model.track_window(x, rate, end == MixEnd::Intro);
+    read_window(model, x, rate, end, from_ms, false).0
+}
+
+#[cfg(feature = "neural-beats")]
+fn read_window(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
+    let (mut t, whole) = model.track_end(x, rate, end == MixEnd::Intro);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
@@ -288,7 +318,7 @@ pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, 
         a.feed(x);
         a.take_features()
     };
-    let beats = super::refine(&t.beats, &f.onset, f.fps, f.t0 + from_s)
+    let beats: Vec<_> = super::refine(&t.beats, &f.onset, f.fps, f.t0 + from_s)
         .into_iter()
         .zip(&t.beats)
         .map(|((at, sure), b)| Beat { at_ms: (at * 1000.0).round() as i64, downbeat: t.downbeats.iter().any(|d| (d - b).abs() < 1e-6), sure })
@@ -297,23 +327,26 @@ pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, 
         g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(&f.onset, f.fps, f.t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
     };
     let span = x.len() as f64 / rate as f64;
-    let near = if end == MixEnd::Intro { from_s..from_s + GRID_MS as f64 / 1000.0 } else { from_s + span - GRID_MS as f64 / 1000.0..from_s + span };
-    let near = super::neural::Tracked {
-        beats: t.beats.iter().copied().filter(|b| near.contains(b)).collect(),
-        downbeats: t.downbeats.iter().copied().filter(|b| near.contains(b)).collect(),
+    let fit = |end: MixEnd| {
+        let near = if end == MixEnd::Intro { from_s..from_s + GRID_MS as f64 / 1000.0 } else { from_s + span - GRID_MS as f64 / 1000.0..from_s + span };
+        let near = super::neural::Tracked {
+            beats: t.beats.iter().copied().filter(|b| near.contains(b)).collect(),
+            downbeats: t.downbeats.iter().copied().filter(|b| near.contains(b)).collect(),
+        };
+        super::neural::grid(&near, end == MixEnd::Outro, heard).map(|g| EndGrid {
+            bpm: g.bpm,
+            offset_ms: g.offset_s * 1000.0,
+            confidence: g.confidence,
+            stability: g.stability,
+            downbeat_phase: g.downbeat_phase,
+            beats_per_bar: g.beats_per_bar,
+            other_phase: g.other_phase,
+            anchor_ms: g.anchor_s * 1000.0,
+            span_ms: g.span_s.map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
+        })
     };
-    let grid = super::neural::grid(&near, end == MixEnd::Outro, heard).map(|g| EndGrid {
-        bpm: g.bpm,
-        offset_ms: g.offset_s * 1000.0,
-        confidence: g.confidence,
-        stability: g.stability,
-        downbeat_phase: g.downbeat_phase,
-        beats_per_bar: g.beats_per_bar,
-        other_phase: g.other_phase,
-        anchor_ms: g.anchor_s * 1000.0,
-        span_ms: g.span_s.map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
-    });
-    EndRead { grid, beats }
+    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone() });
+    (EndRead { grid: fit(end), beats }, other)
 }
 
 #[cfg(test)]

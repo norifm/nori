@@ -1517,7 +1517,7 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
     let _one = model.models.running.lock();
     // The other worker may have finished this song while we waited.
     let Ok(Some(row)) = core.analysis_get(id.clone()) else { return false };
-    let rate = ends.rate();
+    let mut read_end = beats_model.reader(ends, &row);
     let mut checked = false;
     for end in [MixEnd::Intro, MixEnd::Outro] {
         if !beats_enabled(core) {
@@ -1526,19 +1526,8 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
         if !beats::needs_end(&row, end) {
             continue;
         }
-        let (x, start_ms) = match end {
-            MixEnd::Intro => (ends.head(), 0),
-            MixEnd::Outro => ends.tail(),
-        };
-        let have = (start_ms, start_ms + x.len() as i64 * 1000 / rate as i64);
         let t0 = nori_time::Instant::now();
-        let read = match beats::window(&row, end, have) {
-            Some((from, to)) => {
-                let at = |ms: i64| ((ms - start_ms) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-                beats_model.read(&x[at(from)..at(to)], rate, end, from)
-            }
-            None => beats::EndRead::default(),
-        };
+        let read = read_end(end);
         let stored = core.analysis_neural_store(id, end, &read);
         checked |= stored.is_ok();
         let used = stored.unwrap_or(false);
@@ -1630,13 +1619,13 @@ impl Models {
 
 impl BeatModel {
     #[cfg(feature = "neural-beats")]
-    fn read(&self, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> beats::EndRead {
-        beats::read(&self.tracker, x, rate, end, from_ms)
+    fn reader<'a>(&'a self, ends: &'a mut Ends, row: &'a nori_player::types::TrackAnalysis) -> impl FnMut(MixEnd) -> beats::EndRead + 'a {
+        ends.reader(&self.tracker, row)
     }
 
     #[cfg(not(feature = "neural-beats"))]
-    fn read(&self, _: &[f32], _: u32, _: MixEnd, _: i64) -> beats::EndRead {
-        beats::EndRead::default()
+    fn reader(&self, _: &mut Ends, _: &nori_player::types::TrackAnalysis) -> impl FnMut(MixEnd) -> beats::EndRead {
+        |_| beats::EndRead::default()
     }
 }
 
