@@ -1346,7 +1346,19 @@ component IconButton inherits Rectangle {
 
 // A page head's stop control while songs from the page are downloading or waiting: a 24 px ring with a
 // stop square inside, matching Android's `PageStopButton` and IconButton's 44 px target.
+global PageLabels {
+    public pure function action(a: int) -> string {
+        return a == 2 ? L10n.t("Remove downloads") : a == 3 ? L10n.t("Download everything")
+            : a == 4 ? L10n.t("Add to queue") : a == 5 ? L10n.t("Update")
+            : a == 6 ? L10n.t("Instant mix") : a == 7 ? L10n.t("Sync")
+            : a == 8 ? L10n.t("Share") : a == 10 ? L10n.t("Save as playlist") : L10n.t("Download");
+    }
+}
+
 component PageStopButton inherits Rectangle {
+    accessible-role: button;
+    accessible-label: L10n.t("Stop download");
+    Tooltip { Hint { label: root.accessible-label; } }
     callback clicked;
     width: 44px;
     height: 44px;
@@ -2211,6 +2223,7 @@ component Dialog inherits Rectangle {
                 if root.title != "" || root.back: HorizontalLayout {
                     spacing: 8px;
                     if root.back: IconButton {
+                        accessible-label: L10n.t("Back");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.nav-arrow-left;
                         clicked => { root.went-back(); }
@@ -4575,6 +4588,7 @@ component SongMenuBody inherits Popover {
                         clicked => { root.chosen(m, i); }
                     }
                     if m.place == SongPlace.title && m.kind != 0: IconButton {
+                        accessible-label: m.title;
                         y: (parent.height - self.height) / 2;
                         glyph: SongLines.song-icon(m);
                         quiet: true;
@@ -4601,6 +4615,7 @@ component SongMenuBody inherits Popover {
                 Rectangle { horizontal-stretch: 1; }
                 for m[i] in root.lines: HorizontalLayout {
                     if m.place == SongPlace.glyphs: IconButton {
+                        accessible-label: m.title;
                         glyph: SongLines.song-icon(m);
                         quiet: true;
                         enabled: m.enabled;
@@ -5790,6 +5805,7 @@ component PlayerControls inherits Rectangle {
                 shown: root.volume-shown;
                 full: 34px + 2px + 84px;
                 IconButton {
+                    accessible-label: L10n.t("Volume");
                     x: 0;
                     y: (parent.height - self.height) / 2;
                     wheel-enabled: true;
@@ -6201,6 +6217,7 @@ component JamHeader inherits VerticalLayout {
             clicked => { people.show(); }
         }
         IconButton {
+            accessible-label: Jam.guest ? L10n.t("Leave the jam") : L10n.t("End the jam");
             y: (parent.height - self.height) / 2;
             glyph: Icons.log-out;
             size: 28px;
@@ -7184,6 +7201,7 @@ component QueueView inherits Rectangle {
                                 HorizontalLayout {
                                     alignment: end;
                                     rm := IconButton {
+                                        accessible-label: L10n.t("Remove");
                                         y: (parent.height - self.height) / 2;
                                         glyph: Icons.xmark;
                                         size: 26px;
@@ -7421,6 +7439,7 @@ component ListeningPreview inherits Rectangle {
 // A row's "…": a popover at its end of `options`, each sending its `values` entry. An entry acts before the
 // popover closes: closed, an entry of a repeated list can no longer reach the row.
 component RowMenu inherits IconButton {
+    accessible-label: L10n.t("More");
     in property <[string]> options;
     in property <[string]> values;
     callback chosen(string);
@@ -8588,6 +8607,7 @@ component DevicesView inherits Rectangle {
                         }
                     }
                     if Jam.hosting: IconButton {
+                        accessible-label: L10n.t("End the jam");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.log-out;
                         size: 30px;
@@ -8629,6 +8649,7 @@ component PluginHead inherits VerticalLayout {
     HorizontalLayout {
         spacing: 12px;
         if root.top.back: IconButton {
+            accessible-label: L10n.t("Back");
             y: (parent.height - self.height) / 2;
             glyph: Icons.nav-arrow-left;
             clicked => { root.action("plugin-back"); }
@@ -8685,6 +8706,7 @@ component PluginHead inherits VerticalLayout {
             }
         }
         if root.top.menu.length > 0: IconButton {
+            accessible-label: L10n.t("More");
             y: (parent.height - self.height) / 2;
             glyph: Icons.more-horiz;
             clicked => { more.show(); }
@@ -9205,6 +9227,7 @@ component EqualizerPage inherits Flickable {
             HorizontalLayout {
                 spacing: 8px;
                 IconButton {
+                    accessible-label: L10n.t("Previous");
                     glyph: Icons.nav-arrow-left;
                     quiet: true;
                     size: 28px;
@@ -9219,6 +9242,7 @@ component EqualizerPage inherits Flickable {
                     vertical-alignment: center;
                 }
                 IconButton {
+                    accessible-label: L10n.t("Next");
                     glyph: Icons.nav-arrow-right;
                     quiet: true;
                     size: 28px;
@@ -9230,6 +9254,7 @@ component EqualizerPage inherits Flickable {
                     horizontal-stretch: 1;
                 }
                 IconButton {
+                    accessible-label: L10n.t("Gain") + " −";
                     glyph: Icons.minus-circle;
                     quiet: true;
                     size: 28px;
@@ -9237,6 +9262,7 @@ component EqualizerPage inherits Flickable {
                     clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain - 0.5, root.pick.q, root.pick.kind, root.pick.channel, true); }
                 }
                 IconButton {
+                    accessible-label: L10n.t("Gain") + " +";
                     glyph: Icons.plus-circle;
                     quiet: true;
                     size: 28px;
@@ -9311,6 +9337,7 @@ component EqualizerPage inherits Flickable {
                     horizontal-stretch: 1;
                 }
                 IconButton {
+                    accessible-label: L10n.t("Delete");
                     glyph: Icons.trash;
                     quiet: true;
                     size: 30px;
@@ -9487,6 +9514,7 @@ component EqualizerPage inherits Flickable {
                     }
                 }
                 IconButton {
+                    accessible-label: L10n.t("Delete");
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.xmark;
                     quiet: true;
@@ -10131,6 +10159,7 @@ component PageActions inherits HorizontalLayout {
         clicked => { root.star(); }
     }
     if root.can-save: IconButton {
+        accessible-label: L10n.t("Save as playlist");
         y: (parent.height - self.height) / 2;
         glyph: Icons.plus-circle;
         size: 48px;
@@ -12449,6 +12478,7 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: Theme.outline;
                 IconButton {
+                    accessible-label: L10n.t("Back");
                     glyph: Icons.arrow-left;
                     size: 40px;
                     clicked => {
@@ -12636,6 +12666,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     IconButton {
+                                        accessible-label: L10n.t("Close");
                                         x: parent.width - self.width - 2px;
                                         y: 2px;
                                         glyph: Icons.xmark;
@@ -13711,6 +13742,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 IconButton {
+                                    accessible-label: L10n.t("Play");
                                     y: (parent.height - self.height) / 2;
                                     glyph: Icons.play-solid;
                                     ink: Theme.plate-ink;
@@ -14664,12 +14696,14 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         if l.phase == 2: IconButton {
+                                            accessible-label: L10n.t("Retry");
                                             y: (parent.height - self.height) / 2;
                                             glyph: Icons.refresh;
                                             icon: 18px;
                                             clicked => { root.download-line-act(l.at, true); }
                                         }
                                         if l.phase != 3: IconButton {
+                                            accessible-label: L10n.t("Cancel");
                                             y: (parent.height - self.height) / 2;
                                             glyph: Icons.xmark;
                                             icon: 18px;
@@ -14999,6 +15033,7 @@ export component AppWindow inherits Window {
                                                             clicked => { root.page-act(a); }
                                                         }
                                                         if a != 9: IconButton {
+                                                            accessible-label: PageLabels.action(a);
                                                             glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
                                                             quiet: true;
                                                             size: 44px;
@@ -15061,6 +15096,7 @@ export component AppWindow inherits Window {
                                                 clicked => { root.page-act(a); }
                                             }
                                             if a != 9: IconButton {
+                                                accessible-label: PageLabels.action(a);
                                                 glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
                                                 quiet: true;
                                                 size: 44px;
@@ -15631,6 +15667,7 @@ export component AppWindow inherits Window {
                                 clicked => { root.page-act(a); }
                             }
                             if a != 9: IconButton {
+                                accessible-label: PageLabels.action(a);
                                 glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
                                 quiet: true;
                                 size: 44px;
@@ -15895,6 +15932,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.downloads-stoppable: IconButton {
+                        accessible-label: L10n.t("Stop all");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.xmark;
                         icon: 18px;
@@ -17020,6 +17058,7 @@ export component AppWindow inherits Window {
                 zoom => { root.zoom-window(); }
             }
             if root.welcome-can-back: IconButton {
+                accessible-label: L10n.t("Back");
                 x: 16px;
                 y: 44px;
                 glyph: Icons.nav-arrow-left;
@@ -17102,6 +17141,7 @@ export component AppWindow inherits Window {
                             Rectangle {
                                 width: 96px;
                                 if root.setup-at > 0: IconButton {
+                                    accessible-label: L10n.t("Back");
                                     x: 0;
                                     glyph: Icons.nav-arrow-left;
                                     clicked => { root.setup-back(); }
@@ -17705,6 +17745,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     IconButton {
+                        accessible-label: L10n.t("Earlier");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.minus;
                         icon: 18px;
@@ -17720,6 +17761,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     IconButton {
+                        accessible-label: L10n.t("Later");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.plus;
                         icon: 18px;
