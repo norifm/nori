@@ -1170,7 +1170,34 @@ component Popover inherits Rectangle {
 }
 
 // A row of a menu: a glyph, its words, and a few more at the end.
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.on ? Theme.on : Theme.chosen;
+    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 2px : 2px;
+        animate x { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.3, 1.2, 0.6, 1); }
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.on ? Theme.on-on : Theme.faint;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
 component MenuRow inherits Rectangle {
+    in property <bool> switchable;
+    in property <bool> on;
     in property <Glyph> icon;
     in property <string> text;
     in property <string> detail;
@@ -1194,6 +1221,11 @@ component MenuRow inherits Rectangle {
             text: root.text;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if root.switchable: Toggle {
+            y: (parent.height - self.height) / 2;
+            on: root.on;
+            toggled(value) => { root.clicked(); }
         }
         if root.detail != "": Text {
             text: root.detail;
@@ -5899,31 +5931,6 @@ component RoundButton inherits Rectangle {
 }
 
 // A switch in the Mac's own manner.
-component Toggle inherits Rectangle {
-    in property <bool> on;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-    width: 38px;
-    height: 22px;
-    border-radius: 11px;
-    background: root.on ? Theme.on : Theme.chosen;
-    opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-    Rectangle {
-        x: root.on ? parent.width - self.width - 2px : 2px;
-        animate x { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.3, 1.2, 0.6, 1); }
-        y: 2px;
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
-        background: root.on ? Theme.on-on : Theme.faint;
-    }
-    TouchArea {
-        enabled: root.enabled;
-        clicked => { root.toggled(!root.on); }
-    }
-}
-
 // What an option line's text is typed into: the line's own ink, its placeholder faint, and an accent rule
 // under it while it has the keys. `end` sets it at the line's end; `lines` takes more than one.
 component OptionInput inherits Rectangle {
@@ -16370,27 +16377,6 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: MenuShape.inset;
                     spacing: 2px;
-                    if root.offline-offered: HorizontalLayout {
-                        height: 44px;
-                        padding-left: 6px;
-                        padding-right: 8px;
-                        spacing: 12px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.offline-label;
-                            color: Theme.text;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Toggle {
-                            y: (parent.height - self.height) / 2;
-                            on: root.offline-mode;
-                            toggled(value) => { root.setting-toggled("offlineMode", value); profiles-pop.close(); }
-                        }
-                    }
-                    if root.offline-offered: PanelRule {}
                     for p in root.profiles: ProfileLine {
                         title: p.title;
                         detail: p.detail;
@@ -16423,6 +16409,19 @@ export component AppWindow inherits Window {
                             root.open-accounts();
                             profiles-pop.close();
                         }
+                    }
+                    if root.offline-offered: PanelRule {}
+                    if root.offline-offered: MenuRow {
+                        icon: Icons.cloud-xmark;
+                        text: root.offline-label;
+                        switchable: true;
+                        on: root.offline-mode;
+                        accessible-role: checkbox;
+                        accessible-label: root.offline-label;
+                        accessible-checkable: true;
+                        accessible-checked: self.on;
+                        accessible-action-default => { self.clicked(); }
+                        clicked => { root.setting-toggled("offlineMode", !root.offline-mode); }
                     }
                 }
             }

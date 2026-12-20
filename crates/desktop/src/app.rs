@@ -16691,8 +16691,18 @@ pub(crate) mod tests {
         assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton").all(|e| e.absolute_position().x > 900.0 || e.size().width == 0.0), "no Turn off while it is off");
         ui.invoke_show_profiles();
         drawn("profiles-offline");
-        click("Toggle", true);
+        let (x, y) = {
+            let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+            let popups = inner.active_popups();
+            let popup = &popups[0];
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popup.location else { panic!("inline profile menu") };
+            let size = i_slint_core::item_tree::ItemRc::new_root(popup.component.clone()).geometry().size;
+            (at.x + size.width - 30., at.y + size.height - 22.)
+        };
+        press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+        settled(&ui);
         assert!(ui.get_offline_mode(), "the profile menu turns it on");
+        press(ui.window(), 18., 320., slint::platform::PointerEventButton::Left);
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001"]));
         drawn("desktop-offline");
         click("TextButton", false);

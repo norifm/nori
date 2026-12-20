@@ -219,11 +219,6 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
         val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profiles)
-            if (options || prefs.offlineMode) GroupCard {
-                Toggle(say.offlineMode, "", prefs.offlineMode, divider = false) { on ->
-                    vm.update { it.copy(offlineMode = on) }
-                }
-            }
             GroupCard {
                 // The groups and the profiles in no group; a group's members are listed on the profiles page.
                 val shown = remember(prefs.servers) { profilesListed(prefs.servers) }
@@ -238,6 +233,12 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
             if (options) GroupCard {
                 GroupRow(say.addProfile, { onDismiss(); adding = true }, icon = Iconoir.Plus)
                 GroupRow(say.manageProfiles, { onDismiss(); onManage() }, icon = Iconoir.Settings, divider = false)
+            }
+            if (options || prefs.offlineMode) GroupCard {
+                GroupRow(
+                    say.offlineMode, { vm.update { it.copy(offlineMode = !it.offlineMode) } },
+                    icon = Iconoir.CloudXmark, divider = false, trailing = { NoriSwitch(prefs.offlineMode, null) },
+                )
             }
         }
     }

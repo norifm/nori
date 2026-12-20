@@ -63,6 +63,19 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if Core.shared.isOpen && !Core.shared.now.jam {
+            let toggle = UISwitch()
+            toggle.isOn = SettingsPage.offline
+            toggle.onTintColor = Theme.switchOn
+            toggle.addAction { [weak toggle] in
+                if let toggle { SettingsPage.offline = toggle.isOn }
+            }
+            let footer = GroupCard([GroupRow(Say.offlineMode, trailing: toggle)])
+            footer.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 68)
+            tableView.tableFooterView = footer
+        } else {
+            tableView.tableFooterView = nil
+        }
         load()
     }
 

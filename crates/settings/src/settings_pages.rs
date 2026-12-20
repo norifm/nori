@@ -364,13 +364,7 @@ impl Page<'_> {
         ];
         let mut sections = vec![(SectionId::Between, between), (SectionId::Queue, queue)];
         if !self.web() {
-            // The desktop and phone put offline mode beside the active profile.
-            let mut downloads = Vec::new();
-            if self.client == SettingsClient::Terminal {
-                downloads.push(self.setting("offlineMode"));
-            }
-            downloads.push(self.setting("bridgeOffline"));
-            sections.push((SectionId::Downloads, downloads));
+            sections.push((SectionId::Downloads, vec![self.setting("bridgeOffline")]));
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
         sections
@@ -716,8 +710,7 @@ mod tests {
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
         let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);
         assert!(desktop.iter().any(|n| n == "soundBypass"));
-        assert!(!desktop.iter().chain(&phone).any(|n| n == "offlineMode"));
-        assert!(terminal.iter().any(|n| n == "offlineMode"));
+        assert!(!desktop.iter().chain(&phone).chain(&terminal).any(|n| n == "offlineMode"));
         assert!(!d.local_api);
         assert_eq!(desktop.iter().any(|n| n == "localApi"), cfg!(unix));
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Web] {
