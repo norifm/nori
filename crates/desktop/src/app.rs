@@ -16417,7 +16417,7 @@ pub(crate) mod tests {
         assert_eq!(at("Recently played").0, 80.0, "a full-width page at the gutter");
         settle(View::Equalizer, 1600);
         let (left, top) = at("Equalizer");
-        assert_eq!((left, top > 0.0), (280.0, true), "the equalizer's title in the pills' column");
+        assert_eq!((left, top > 0.0), ((1600.0 - 760.0) / 2.0, true), "the equalizer's title follows its centered editor");
     }
 
     /// An album opens on what its card knew, in Day and Night: its title, artist, counts and cover show before
