@@ -356,12 +356,16 @@ profile, so its downloads, history and queue stay with it.
 
 ### What travels
 
-A profile travels as the profile list stores it (`server_json` in `nori-settings`). What stays on each
-device is left out: its id, its client certificate and Sync this profile. Its sign-in (`user`,
-`password`, `apiKey`) travels to every paired device when the sending provider permits copying it.
-The pairing prompt counts all synced profiles, including those the new device cannot play. So a profile that arrives without its sign-in names no account, and every client shows it as not
-signed in until a sign-in here. A profile also names the plugin it needs. For a sign-in that is not
-copied, it names the account it is signed in to: its stable identifier and its name.
+A profile travels as the profile list stores it (`server_json` in `nori-settings`). Its local ID,
+folder paths, client certificate and **Sync this profile** switch stay on the device. Local files
+and profile groups have no sign-in. Omitting empty sign-in fields on every client lets a browser
+and a native client recognize an unchanged profile when reconnecting.
+
+A sign-in (`user`, `password`, `apiKey`) travels to every paired device when the sending provider
+permits copying it. The pairing prompt counts all synced profiles, including those the new device
+cannot play. A profile identifies any plugin it needs. If that service requires a separate sign-in
+on each device, the profile can carry the account's stable identifier and display name so nori
+can ask for the right account.
 
 A device keeps what a newer nori added, unchanged: unknown keys in the profile and beside it. Settings,
 local data and downloads never travel. Jam guests' profiles never sync.

@@ -253,6 +253,7 @@ impl Book {
                 Some(i) if s.sync_off => self.records[i].off = true,
                 None if s.sync_off => {}
                 Some(i) => {
+                    self.records[i].shared.omit_unused_sign_in();
                     let before = &self.records[i].shared;
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());

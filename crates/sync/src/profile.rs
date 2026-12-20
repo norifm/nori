@@ -58,7 +58,8 @@ pub struct Here {
 impl Here {
     /// Whether this device sends `kind`'s sign-in: it plays the kind and its provider lets it go.
     fn sends_sign_in(&self, kind: &ServerKind) -> bool {
-        self.plays.plays(kind) && self.copied.iter().any(|k| k == kind.id())
+        !matches!(kind, ServerKind::Local | ServerKind::Group)
+            && self.plays.plays(kind) && self.copied.iter().any(|k| k == kind.id())
     }
 
     /// The plugin `kind` needs, as installed here.
@@ -130,6 +131,16 @@ pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String
 }
 
 impl Shared {
+    /// Older native clients stored empty sign-in fields on profiles with no sign-in.
+    /// Drop them without advancing the version so the browser and native books agree.
+    pub(crate) fn omit_unused_sign_in(&mut self) {
+        if matches!(self.kind(), ServerKind::Local | ServerKind::Group) {
+            for key in SIGN_IN {
+                self.profile.remove(key);
+            }
+        }
+    }
+
     /// Whether this version is `stamp` or was made over it.
     pub(crate) fn knows(&self, stamp: &Stamp) -> bool {
         self.stamp == *stamp || self.base.contains(stamp)

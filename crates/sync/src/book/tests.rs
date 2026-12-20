@@ -73,6 +73,38 @@ fn a_merge_keeps_the_profile_in_use_else_the_first() {
 }
 
 #[test]
+fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
+    let profiles = [ServerKind::Local, ServerKind::Group].map(|kind| SavedServer {
+        id: kind.id().into(),
+        name: kind.id().into(),
+        members: if kind == ServerKind::Group { vec![ServerKind::Local.id().into()] } else { vec![] },
+        kind, ..Default::default()
+    });
+    let mut native = Device::new("phone", profiles.to_vec());
+    // Native providers declare that sign-in can be copied. These two have none.
+    native.here.copied.extend(profiles.iter().map(|p| p.kind.id().to_owned()));
+    let mut web = Device { here: browser(), ..Device::new("web", vec![]) };
+    native.meet(&mut web);
+    let first = native.book.state();
+    assert_eq!(first.profiles.len(), 2);
+    assert_eq!(first, web.book.state(), "matching profiles must not trigger another exchange on reconnect");
+    for r in &mut native.book.records {
+        for key in ["user", "password", "apiKey"] {
+            assert!(!r.shared.profile.contains_key(key));
+            // An earlier native client stored empty fields on its side.
+            r.shared.profile.insert(key.into(), "".into());
+        }
+    }
+    assert!(native.say().is_empty(), "upgrading is not a profile edit");
+    assert_eq!(native.book.state(), first);
+    native.edit(ServerKind::Local.id(), |p| p.name = "Songs".into());
+    let changes = native.say();
+    assert_eq!(changes.profiles.len(), 1);
+    assert!(web.hear(changes));
+    assert_eq!(native.book.state(), web.book.state());
+}
+
+#[test]
 fn profiles_added_on_two_devices_apart_are_both_kept() {
     let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![named("Work", "https://work.example")]));
     a.meet(&mut b);
