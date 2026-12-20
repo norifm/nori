@@ -39,10 +39,6 @@ fun AutoEqScreen(vm: SettingsViewModel) {
         ui.applied?.let { Text(androidx.compose.runtime.remember(it) { say.autoeqApplied(it) }, Modifier.padding(16.dp)) }
 
         if (ui.count == 0) {
-            Text(
-                say.autoeqAbout,
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             PillButton(say.downloadTheList, null, vm::downloadAutoEqIndex, Modifier.padding(horizontal = Space.gutter), prominent = true, enabled = !ui.busy)
             return@Column
         }

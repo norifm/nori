@@ -27,6 +27,21 @@
   /** The AutoEQ list on its way, a curve being fetched, and the last one's word or failure. */
   let fetching = $state(false);
   let note = $state("");
+  let picker = $state<"headphones" | "profiles" | null>(null);
+  let dialog = $state<HTMLDialogElement>();
+  let naming = $state(false);
+  let nameField = $state<HTMLInputElement>();
+  $effect(() => {
+    if (picker && dialog && !dialog.open) dialog.showModal();
+  });
+  $effect(() => { if (naming) nameField?.focus(); });
+  function closePicker() {
+    picker = null;
+    naming = false;
+    profileName = "";
+    query = "";
+    note = "";
+  }
   let profileName = $state("");
   let savingProfile = $state(false);
 
@@ -39,6 +54,7 @@
     }
   }
   $effect(() => {
+    if (picker !== "headphones" || !extras.headphones) return;
     const q = query;
     let gone = false;
     void ask<string>("autoeq_search", q).then(
@@ -93,7 +109,7 @@
     } finally {
       savingProfile = false;
     }
-    if (profileName === input) profileName = "";
+    if (profileName === input) { profileName = ""; naming = false; }
     try {
       extras = JSON.parse(await ask<string>("eq_extras"));
     } catch {
@@ -108,6 +124,7 @@
   async function applyProfile(name: string) {
     try {
       eq = JSON.parse(await ask<string>("sound_profile_apply", name));
+      dialog?.close();
       chosen = -1;
     } catch {
       await load();
@@ -233,6 +250,9 @@
     {#if eq}<input type="checkbox" class="switch" aria-label={W.equalizer} checked={eq.on} onchange={(e) => void set("eq", e.currentTarget.checked ? "true" : "false")} />{/if}
   {/snippet}
   {#if eq}
+    <div class="group pickers">
+      <button class="group-row" id="open-profiles" onclick={() => picker = "profiles"}><Icon name="sine-wave" /><span class="words">{W.eq.profiles}</span><Icon name="nav-arrow-right" /></button>
+    </div>
     {#if eq.bypass}<p class="bypass">{W.eq.bypass[eq.bypass] ?? ""}</p>{/if}
     <div class="group plate">
       <div class="chips-line wrap">
@@ -247,11 +267,14 @@
           </div>
         {/if}
       </div>
-      <button class="group-row preset" onclick={choosePreset}>
-        <span class="words">{W.eq.presets}</span>
-        <span>{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
-        <Icon name="nav-arrow-down" />
-      </button>
+      <div class="preset-row">
+        <button class="group-row preset" onclick={choosePreset}>
+          <span class="words">{W.eq.presets}</span>
+          <span>{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
+          <Icon name="nav-arrow-down" />
+        </button>
+        <button class="glyph quiet" id="open-headphones" title={W.eq.headphones} aria-label={W.eq.headphones} onclick={() => picker = "headphones"}><Icon name="headset" /></button>
+      </div>
       <div class="curve" bind:clientWidth={w}>
         {#if w}
           <svg width={w} height={h} class:off={!eq.on} class:adds={eq.on && !eq.graphic} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} role="application" aria-label={W.equalizer}>
@@ -326,37 +349,51 @@
       {#if eq.limiter}{@render level(W.eq.ceiling, W.eq.db(eq.ceiling.toFixed(1)), eq.ceiling, eq.ranges.limiter, 0.5, (v) => void set("limiterThresholdDb", String(v)))}{/if}
     </div>
 
-    <!-- AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve. -->
-    <div class="group-label">{W.eq.headphones}</div>
-    <div class="group plate" id="headphones">
-      {#if !extras.headphones}
-        <p class="hint">{W.eq.autoeqAbout}</p>
-        <div class="chips-line"><button class="chip" disabled={fetching} onclick={() => void download()}>{fetching ? W.eq.autoeqDownloading : W.eq.autoeqDownload}</button></div>
-      {:else}
-        <label class="field search-field"><Icon name="search" /><input type="search" placeholder={W.eq.autoeqSearch(extras.headphones)} aria-label={W.eq.autoeqSearch(extras.headphones)} bind:value={query} /></label>
-      {/if}
-      {#if note}<p class="note">{note}</p>{/if}
-      {#each hits as h, i (h.name + h.source + i)}
-        <button class="line" disabled={fetching} onclick={() => void pick(h)}><span>{h.name}</span><span class="sub">{W.eq.autoeqCaption(h)}</span></button>
-      {/each}
-      {#if extras.headphones}<p class="credit">{W.eq.autoeqCredit}</p>{/if}
-    </div>
-
-    <!-- The sound saved under a name, to use again or give a device (Remember sound per device). -->
-    <div class="group-label">{W.eq.profiles}</div>
-    <div class="group plate" id="sound-profiles">
-      {#each extras.profiles as p, ki (keyAt(extras.profiles, ki, (p) => p.name))}
-        <div class="profile">
-          <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
-          <button class="glyph quiet" aria-label={W.eq.removeProfile} title={W.eq.removeProfile} onclick={() => void removeProfile(p.name)}><Icon name="xmark" /></button>
+    {#if picker}
+      <dialog class="card picker" bind:this={dialog} onclose={closePicker} aria-labelledby="picker-title" closedby="any">
+        <div class="picker-head">
+          <h2 id="picker-title">{picker === "headphones" ? W.eq.headphones : W.eq.profiles}</h2>
+          <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => dialog?.close()}><Icon name="xmark" /></button>
         </div>
-      {/each}
-      <form class="save" onsubmit={(e) => (e.preventDefault(), void saveProfile())}>
-        <input class="field" placeholder={W.eq.saveAs} aria-label={W.eq.saveAs} bind:value={profileName} />
-        <button class="chip" disabled={savingProfile || !profileName.trim()}>{W.eq.save}</button>
-      </form>
-    </div>
-
+        {#if picker === "headphones"}
+          <div class="choices" id="headphones">
+            {#if !extras.headphones}
+              <div class="chips-line"><button class="chip list-action" disabled={fetching} onclick={() => void download()}>{fetching ? W.eq.autoeqDownloading : W.eq.autoeqDownload}</button></div>
+            {:else}
+              <label class="field search-field"><Icon name="search" /><input type="search" placeholder={W.eq.autoeqSearch(extras.headphones)} aria-label={W.eq.autoeqSearch(extras.headphones)} bind:value={query}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    dialog?.close();
+                  }
+                }} /></label>
+            {/if}
+            {#if note}<p class="note">{note}</p>{/if}
+            {#each hits as h, i (h.name + h.source + i)}
+              <button class="line" disabled={fetching} onclick={() => void pick(h)}><span>{h.name}</span><span class="sub">{W.eq.autoeqCaption(h)}</span></button>
+            {/each}
+            {#if extras.headphones}<p class="credit">{W.eq.autoeqCredit}</p>{/if}
+          </div>
+        {:else}
+          <div class="choices" id="sound-profiles">
+            {#each extras.profiles as p, ki (keyAt(extras.profiles, ki, (p) => p.name))}
+              <div class="profile">
+                <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
+                <button class="glyph quiet" aria-label={W.eq.removeProfile} title={W.eq.removeProfile} onclick={() => void removeProfile(p.name)}><Icon name="xmark" /></button>
+              </div>
+            {/each}
+            {#if naming}
+              <form class="save" onsubmit={(e) => (e.preventDefault(), void saveProfile())}>
+                <input class="field" placeholder={W.librarySorts.name} aria-label={W.eq.saveAs} bind:this={nameField} bind:value={profileName} />
+                <button class="chip" disabled={savingProfile || !profileName.trim()}>{W.eq.save}</button>
+              </form>
+            {:else}
+              <button class="chip list-action save-as" onclick={() => naming = true}><Icon name="plus" />{W.eq.saveAs}</button>
+            {/if}
+          </div>
+        {/if}
+      </dialog>
+    {/if}
   {/if}
 </Page>
 </div>
@@ -415,7 +452,14 @@
     flex-direction: column;
     gap: 10px;
   }
+  .preset-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .plate .preset {
+    flex: 1;
+    min-width: 0;
     padding-inline: var(--chip-inset, 14px);
     background: transparent;
   }
@@ -650,6 +694,27 @@
     font-size: 11px;
     color: color-mix(in srgb, var(--ink) 45%, transparent);
   }
+  .pickers {
+    margin: 0 -4px 12px;
+  }
+  .picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .choices {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 10px;
+    gap: 8px;
+  }
+  .choices > * {
+    flex-shrink: 0;
+  }
+  .save-as {
+    align-self: flex-start;
+  }
   .profile {
     display: flex;
     align-items: center;
@@ -668,6 +733,10 @@
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+  .save .chip {
+    flex: none;
+    width: auto;
   }
   .save .field {
     flex: 1;

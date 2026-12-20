@@ -86,6 +86,11 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         LargeTitle(say.equalizer, Modifier.padding(end = Space.gutter - Space.tight)) {
             NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
         }
+        var showProfiles by remember { mutableStateOf(false) }
+        GroupCard {
+            GroupRow(say.profiles, { showProfiles = true }, icon = Iconoir.MusicNote, chevron = true, divider = false)
+        }
+        Spacer(Modifier.height(8.dp))
         // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
         // move, the limiter says it is on, and nothing whatsoever happens to the sound.
         val dac by vm.dac.collectAsStateWithLifecycle()
@@ -121,19 +126,23 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
         var open by remember { mutableStateOf(false) }
         GroupCard {
-            val selected = current?.let { vm.presets.getOrNull(it) }
-            GroupRow(say.presets, { open = true }, value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true, divider = false,
-                trailing = {
-                    NoriPopover(open, { open = false }) {
-                        vm.presets.forEachIndexed { index, preset ->
-                            PopoverItem(say.preset(preset.kind), chosen = current == index) {
-                                open = false
-                                vm.applyPreset(preset)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val selected = current?.let { vm.presets.getOrNull(it) }
+                GroupRow(say.presets, { open = true }, Modifier.weight(1f), value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true, divider = false,
+                    trailing = {
+                        NoriPopover(open, { open = false }) {
+                            vm.presets.forEachIndexed { index, preset ->
+                                PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                    open = false
+                                    vm.applyPreset(preset)
+                                }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+                GlyphButton(Iconoir.Headset, say.headphonePresets, iconSize = 22.dp, onClick = nav::autoEq)
+                GlyphButton(Iconoir.Copy, say.pastePreset, iconSize = 22.dp) { importing = true }
+            }
         }
         Spacer(Modifier.height(8.dp))
         if (graphic) GraphicBands(vm, p.eqGraphic, p.eqGraphicTarget, p.eqEnabled)
@@ -161,35 +170,33 @@ fun EqualizerScreen(vm: SettingsViewModel) {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        GroupCard {
-            GroupRow(say.headphonePresets, nav::autoEq, icon = Iconoir.Headset, chevron = true)
-            GroupRow(say.pastePreset, { importing = true }, icon = Iconoir.Copy, divider = false)
-        }
         DevicesSection(vm)
-
-        GroupLabel(say.profiles)
-        val profiles by vm.profiles.collectAsStateWithLifecycle()
-        var naming by remember { mutableStateOf(false) }
-        var newName by remember { mutableStateOf("") }
-        NoriDialog(naming, { naming = false }) {
-            AlertCard(
-                title = { Text(say.saveTheseSettings) },
-                text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
-                confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
-                dismissButton = { TextAction(say.cancel, { naming = false }) },
-            )
-        }
-        val rows by vm.deviceRows.collectAsStateWithLifecycle()
-        GroupCard {
-            AnimatedRows(profiles, { it.name }) { profile ->
-                val used = remember(rows, profile) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
-                GroupRow(
-                    profile.name, { vm.applyProfile(profile) }, subtitle = used,
-                    trailing = { IconButton({ vm.deleteProfile(profile.name) }) { Icon(Iconoir.Trash, remember(profile.name) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                )
+        NoriSheet(showProfiles, { showProfiles = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SheetTitle(say.profiles)
+                val profiles by vm.profiles.collectAsStateWithLifecycle()
+                var naming by remember { mutableStateOf(false) }
+                var newName by remember { mutableStateOf("") }
+                NoriDialog(naming, { naming = false }) {
+                    AlertCard(
+                        title = { Text(say.saveTheseSettings) },
+                        text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
+                        confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
+                        dismissButton = { TextAction(say.cancel, { naming = false }) },
+                    )
+                }
+                val rows by vm.deviceRows.collectAsStateWithLifecycle()
+                GroupCard {
+                    AnimatedRows(profiles, { it.name }) { profile ->
+                        val used = remember(rows, profile) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
+                        GroupRow(
+                            profile.name, { vm.applyProfile(profile); showProfiles = false }, subtitle = used,
+                            trailing = { IconButton({ vm.deleteProfile(profile.name) }) { Icon(Iconoir.Trash, remember(profile.name) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                        )
+                    }
+                    GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
+                }
             }
-            GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
         }
     }
 }

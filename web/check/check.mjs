@@ -1165,7 +1165,7 @@ if (!only || only.includes("eq")) {
   // name is listed, and removed is gone.
   // The equalizer reads no library page: it is drawn once its part is.
   await page.evaluate(() => (location.hash = "#/equalizer"));
-  await page.waitForSelector("#headphones");
+  await page.waitForSelector("#open-headphones");
   const viewport = page.viewport();
   await page.setViewport({ width: 390, height: 844 });
   await page.waitForSelector(".plate .layouts .chip");
@@ -1180,6 +1180,17 @@ if (!only || only.includes("eq")) {
   });
   expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
   await page.setViewport(viewport);
+  const openProfiles = async () => {
+    await page.click("#open-profiles");
+    await page.waitForSelector("#sound-profiles .save-as");
+  };
+  const dismissPicker = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("dialog.picker", { hidden: true });
+  };
+  await openProfiles();
+  expect(!(await page.$("#sound-profiles input")), "the profile picker offers saved sounds before asking for a name");
+  await page.click("#sound-profiles .save-as");
   await page.type("#sound-profiles .save .field", "Check sound");
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);
@@ -1188,6 +1199,9 @@ if (!only || only.includes("eq")) {
   const at = saved.findIndex((x) => x.includes("Check sound"));
   await (await page.$$("#sound-profiles .profile .glyph"))[at].click();
   await listed(false);
+  await dismissPicker();
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones");
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
   // The headphones clicked are the ones applied, though the field changed after their row was drawn and
   // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
@@ -1195,9 +1209,15 @@ if (!only || only.includes("eq")) {
     await page.click("#headphones .chip");
     await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
   }
+  await dismissPicker();
+  await openProfiles();
+  await page.click("#sound-profiles .save-as");
   await page.type("#sound-profiles .save .field", "Check before");
   await page.click("#sound-profiles .save .chip");
   await page.waitForFunction(() => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await dismissPicker();
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones input[type=search]");
   await page.type("#headphones input[type=search]", "HD 6");
   await page.waitForSelector("#headphones .line", { timeout: 10000 });
   const clicked = await page.evaluate(() => {
@@ -1209,10 +1229,15 @@ if (!only || only.includes("eq")) {
     return row.firstElementChild.textContent;
   });
   const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
+  await dismissPicker();
+  await openProfiles();
   const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
   await (await page.$$("#sound-profiles .profile .line"))[before].click();
+  await page.waitForSelector("dialog.picker", { hidden: true });
+  await openProfiles();
   await (await page.$$("#sound-profiles .profile .glyph"))[before].click();
   await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await dismissPicker();
   report.eq = { saved, headphones, clicked, said };
   expect(at >= 0, "a sound saved under a name is listed and removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
