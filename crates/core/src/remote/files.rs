@@ -46,8 +46,11 @@ const MAX_PENDING: usize = 16;
 /// retry locally with a smaller page. Never drop a song or truncate a legacy answer.
 #[cfg(not(target_arch = "wasm32"))]
 async fn catalog_reply<T>(owner: &Arc<Client>, read: HostRead, selection: Option<CatalogSelection>, fits: impl Fn(HostPage) -> Option<T>) -> Option<T> {
-    let paged = matches!(selection, Some(CatalogSelection::Favorites { .. } | CatalogSelection::Albums { .. } | CatalogSelection::Playlist { .. }));
-    let mut limit = crate::providers::FAVORITES_PAGE as usize;
+    let paged = !matches!(selection, None | Some(CatalogSelection::Held { .. }));
+    let mut limit = match selection {
+        Some(CatalogSelection::Overview { .. }) => 2 * crate::overview::OVERVIEW_SHELF,
+        _ => crate::providers::FAVORITES_PAGE as usize,
+    };
     loop {
         let page = crate::providers::hosted::answer_catalog(owner, read.clone(), selection.clone(), limit).await.ok()?;
         let answer = fits(page);

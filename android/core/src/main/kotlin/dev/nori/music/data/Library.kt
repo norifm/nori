@@ -221,6 +221,9 @@ class Library(
     suspend fun featuredPlaylists(): List<Playlist> = withContext(Dispatchers.IO) { client.featuredPlaylists() }
     /** Playlist [id]'s page where it is kept (the core's `read_playlist`). */
     fun playlist(id: String, at: dev.nori.music.ffi.PlaylistAt): Flow<PlaylistDetail> = shown { c, page -> c.readPlaylist(id, at, page) }.map { (it as Page.PlaylistPage).v }
+    /** The album grid's favorites, in their current order. */
+    fun favoriteAlbums(sort: AlbumSort, reversed: Boolean): Flow<List<Album>> =
+        shown { c, page -> c.readFavoriteAlbums(sort, reversed, page) }.map { (it as Page.Albums).v }
     /** The favourites, with this session's marks laid over them by the core as they are read. */
     fun starred(): Flow<Starred> = cached(Read.StarredItems) { (it as Page.StarredPage).v }
 

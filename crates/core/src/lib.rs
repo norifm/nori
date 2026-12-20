@@ -756,9 +756,14 @@ impl Core {
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
         c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
+        self.stale_kept(prefix);
+        Ok(())
+    }
+
+    /// Paired pages live only in memory. A confirmed press needs no database write here.
+    pub(crate) fn stale_kept(&self, prefix: &str) {
         self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = 0);
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Invalidate just this playlist. Keep the edit time for sources without their own.

@@ -12,7 +12,7 @@ use nori_remote::wire::{CatalogSelection, HostPage, HostRead, HostSource, HostWr
 use parking_lot::Mutex;
 
 use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, SignInCopy, StreamParts};
-use crate::browse::{AlbumSort, ProfileRules};
+use crate::browse::{AlbumSort, LibrarySort, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
@@ -84,7 +84,7 @@ impl Provider for HostedProvider {
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let before = self.files.then(|| self.likes.try_lock().map(|n| *n)).flatten();
-        let (mut page, version) = if self.files && matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+        let (mut page, version) = if self.files && matches!(read, Read::StarredItems | Read::StarredAlbums | Read::OverviewFavorites { .. } | Read::FavouriteAlbums { .. }) {
             paired_favorites(client, &read).await?
         } else {
             let page = match if self.files { paired_read(client, &read).await? } else { None } {
@@ -98,7 +98,7 @@ impl Provider for HostedProvider {
         };
         if let Some(n) = before {
             if let Some(_unchanged) = self.likes.try_lock().filter(|now| **now == n) {
-                owner_marks(&client.core, &mut page);
+                owner_marks(&client.core, &read, &mut page);
             }
         }
         Ok(Some(match version {
@@ -159,11 +159,15 @@ impl Provider for HostedProvider {
 
 /// A fresh answer from the device holding the files supersedes earlier presses on this one.
 /// Cached pages and the reading device's own playlist seals never change a press.
-fn owner_marks(core: &Core, page: &mut Page) {
+fn owner_marks(core: &Core, read: &Read, page: &mut Page) {
     use crate::client::Starrable;
     let mut marks = core.stars.lock();
-    if let Page::StarredPage { v } = page {
+    if let (Read::StarredItems, Page::StarredPage { v }) = (read, &*page) {
         marks.follow(v);
+        return;
+    }
+    if let (Read::StarredAlbums, Page::Albums { v }) = (read, &*page) {
+        marks.follow_albums(v);
         return;
     }
     let mut listed = core.listed.lock();
@@ -202,21 +206,34 @@ pub(crate) fn playlist_detail(mut playlist: crate::Playlist, songs: Vec<Song>) -
 /// An older owner ignores selections and pages only songs, with albums and artists up front.
 async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Option<u64>)> {
     let shelf = match read { Read::FavouriteAlbums { size } => Some((*size).max(0) as usize), _ => None };
+    let albums_only = shelf.is_some() || matches!(read, Read::StarredAlbums);
     let mut known = client.kept_version(read);
     // An edit can shift every later page. Retry once from the beginning with no
     // condition, also covering eviction of a page while the request was in flight.
     'attempt: for _ in 0..2 {
         let (mut songs, mut albums, mut artists) = (Vec::new(), Vec::new(), Vec::new());
         let mut version = None;
+        // An older owner ignores the selection and sends its first ordinary page.
+        // Keep paging in that case, so a shuffle still uses the entire library.
+        let mut overview = match read {
+            Read::OverviewFavorites { sort, reversed, seed } => Some(CatalogSelection::Overview {
+                sort: sort.name().into(), reversed: *reversed, seed: (*sort == LibrarySort::Random).then_some(*seed),
+            }),
+            _ => None,
+        };
         while shelf.is_none_or(|size| albums.len() < size) {
             let first = songs.is_empty() && albums.is_empty() && artists.is_empty();
             let check = known.take();
-            let (count, selection) = if let Some(size) = shelf {
-                (0, CatalogSelection::Albums { offset: albums.len() as u32, count: FAVORITES_PAGE.min((size - albums.len()) as u32) })
+            let (offset, selection) = if let Some(selection) = overview.clone() {
+                (songs.len() + albums.len(), selection)
+            } else if albums_only {
+                let count = shelf.map(|size| FAVORITES_PAGE.min((size - albums.len()) as u32));
+                (0, CatalogSelection::Albums { offset: albums.len() as u32, count })
             } else {
-                (FAVORITES_PAGE, CatalogSelection::Favorites { albums: albums.len() as u32, artists: artists.len() as u32, known: check })
+                (songs.len(), CatalogSelection::Favorites { albums: albums.len() as u32, artists: artists.len() as u32, known: check })
             };
-            let page = selected(client, HostRead::Favorites { offset: songs.len() as u32, count }, Some(selection)).await?;
+            let count = if albums_only { 0 } else { FAVORITES_PAGE };
+            let page = selected(client, HostRead::Favorites { offset: offset as u32, count }, Some(selection)).await?;
             if let (HostPage::Unchanged, Some(v)) = (&page, check) {
                 if let Some(kept) = client.checked_page(read, v) { return Ok((kept, Some(v))) }
                 continue 'attempt;
@@ -235,15 +252,16 @@ async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Opti
             } else if version != actual {
                 continue 'attempt;
             }
-            let again = more.unwrap_or(shelf.is_none() && s.len() == FAVORITES_PAGE as usize);
-            if again && a.is_empty() && (shelf.is_some() || s.is_empty() && r.is_empty()) { return Err(nowhere("paired favorites")) }
+            if more.is_none() { overview = None; }
+            let again = more.unwrap_or(!albums_only && s.len() == FAVORITES_PAGE as usize);
+            if again && a.is_empty() && (albums_only || s.is_empty() && r.is_empty()) { return Err(nowhere("paired favorites")) }
             songs.extend(s);
             albums.extend(a);
             artists.extend(r);
             if !again { break }
         }
-        if let Some(size) = shelf {
-            albums.truncate(size);
+        if albums_only {
+            if let Some(size) = shelf { albums.truncate(size); }
             return Ok((Page::Albums { v: albums }, None));
         }
         return Ok((Page::StarredPage { v: crate::Starred::new(artists, albums, songs) }, version));
@@ -635,8 +653,26 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
             tx.commit()?;
             (Page::StarredPage { v }, Some(more), None)
         }
+        (HostRead::Favorites { offset, .. }, Some(CatalogSelection::Overview { sort, reversed, seed })) => {
+            let sort = LibrarySort::of_name(&sort).ok_or_else(|| nowhere("library order"))?;
+            let mut db = client.core.db.lock();
+            let tx = db.transaction()?;
+            let (v, more) = favorites::overview(&tx, sort, reversed, seed.unwrap_or_default(), offset as usize, limit)?;
+            if more || offset != 0 {
+                version = Some(client.core.favorites_version.lock().get_or_insert_default().read(&tx)?);
+            }
+            tx.commit()?;
+            (Page::StarredPage { v }, Some(more), None)
+        }
         (HostRead::Favorites { .. }, Some(CatalogSelection::Albums { offset, count })) => {
-            let (v, more) = favorites::page(&client.core.db.lock(), [0, offset, 0], limit.min(count as usize), true)?;
+            let mut db = client.core.db.lock();
+            let tx = db.transaction()?;
+            let (v, more) = favorites::page(&tx, [0, offset, 0], limit.min(count.unwrap_or(FAVORITES_PAGE) as usize), true)?;
+            // Only a grid that spans several pages needs a consistent version.
+            if count.is_none() && (more || offset != 0) {
+                version = Some(client.core.favorites_version.lock().get_or_insert_default().read(&tx)?);
+            }
+            tx.commit()?;
             (Page::StarredPage { v }, Some(more), None)
         }
         (HostRead::Favorites { offset, count }, None) => {

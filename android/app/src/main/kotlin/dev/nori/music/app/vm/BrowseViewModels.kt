@@ -655,8 +655,7 @@ class AlbumsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHan
 
     /** Every favorite at once, in [sort]'s order (the core's `favorite_albums_in_order`): the stored answer, then the server's. */
     private suspend fun loadFavorites(sort: AlbumSort, reversed: Boolean) {
-        nori.library.starred().collect { starred ->
-            val all = withContext(Dispatchers.IO) { nori.core.favoriteAlbumsInOrder(starred.albums, sort, reversed) }
+        nori.library.favoriteAlbums(sort, reversed).collect { all ->
             if (sort == AlbumSort.ARTIST_ROWS) regroup(all, 0)
             _albums.value = _albums.value.from(0, all)
             _none.value = all.isEmpty()
@@ -785,7 +784,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun pagesOf(read: Read): Flow<Page?> = when (read) {
-        Read.StarredItems -> nori.library.starsVersion
+        Read.StarredItems, is Read.OverviewFavorites -> nori.library.starsVersion
         Read.PlaylistList -> nori.library.playlistsVersion
         else -> flowOf(0)
     }.flatMapLatest {
@@ -802,7 +801,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
         .flatMapLatest { (core, _, choice) ->
             val sort = sorts[choice.order.toInt()]
             // Which pages, of the profile as it is now: the albums read follows the order.
-            val reads = core.libraryOverviewReads(sort)
+            val reads = core.libraryOverviewReads(sort, choice.reversed, seed)
             val pages = if (reads.isEmpty()) flowOf(emptyList<Page>()) else combine(reads.map { pagesOf(it) }) { it.filterNotNull() }
             // The client's, not the core's: it fills the playlists' mosaics from the songs the device keeps.
             val client = nori.client

@@ -1285,6 +1285,152 @@ fn a_paired_library_never_splices_favorites_from_two_orders() {
     relay.close();
 }
 
+/// Only the owner needs to see every star. Its short answer must fill the same
+/// shelves, without using the owner's private listening history to rank songs.
+#[test]
+fn a_paired_library_reads_just_the_favorites_shown_on_all() {
+    use nori_core::browse::{library_sorts, LibrarySort};
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::overview::OVERVIEW_SHELF;
+    let (relay, desk, phone, _dir) = paired_lists();
+    let db = desk.core.session.db.get().unwrap();
+    let songs = (0..502).map(|i| Song {
+        id: format!("local-{}", 10 + i), title: format!("Song {}", i / 2),
+        starred: true, play_count: i, played: Some("2026-03-16T00:01:05Z".into()), ..Default::default()
+    }).collect::<Vec<_>>();
+    let albums = (0..27).map(|i| nori_core::Album { id: format!("a{i}"), name: format!("Side {i}"), starred: true, ..Default::default() }).collect::<Vec<_>>();
+    let artists = (0..25).map(|i| nori_core::Artist { id: format!("r{i}"), name: format!("Group {i}"), starred: i % 2 == 0, ..Default::default() }).collect::<Vec<_>>();
+    nori_core::db::index(&mut db.lock(), &artists, &albums, &songs).unwrap();
+    let read = |r| phone.sim.run("paired page", phone.client.read_now(r)).unwrap();
+    let index = read(PageRead::ArtistIndex);
+    let all = read(PageRead::StarredItems);
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let seen = frames.clone();
+    relay.sync.lose(move |payload| { seen.lock().push(payload.len()); false });
+    for sort in library_sorts() {
+        for reversed in [false, true] {
+            let seed = 73;
+            let make = |page| phone.core.library_overview(vec![page, index.clone()], sort, reversed, seed).unwrap();
+            let request = phone.core.library_overview_reads(sort, reversed, seed).remove(0);
+            let short = read(request);
+            let Page::StarredPage { v } = &short else { panic!("no favorites") };
+            let sizes = std::mem::take(&mut *frames.lock());
+            println!("All favorites {sort:?} reversed={reversed}: {sizes:?}");
+            assert_eq!(v.songs.len(), OVERVIEW_SHELF);
+            assert_eq!(v.albums.len(), if sort == LibrarySort::Favorite { OVERVIEW_SHELF } else { 0 });
+            assert!(v.artists.is_empty(), "the artist index already has the marks");
+            assert!(sizes.len() == 2 && sizes[0] < 300 && sizes[1] < 4096);
+            assert_eq!(make(short), make(all.clone()), "{sort:?} reversed={reversed}");
+        }
+    }
+    assert!(phone.core.starred(Starrable::Song, &songs[143].id, false), "a shelf cannot replace the complete list of marks");
+    // Opening the full favorites list first must make the subsequent partial
+    // reads local. Only the chosen records should go through the client bindings.
+    phone.sim.run("show all favorites", phone.client.read_each(PageRead::StarredItems, |_| {})).unwrap();
+    frames.lock().clear();
+    for sort in library_sorts() {
+        let request = phone.core.library_overview_reads(sort, true, 73).remove(0);
+        let mut last = None;
+        phone.sim.run("from the complete list", phone.client.read_each(request, |page| last = Some(page))).unwrap();
+        let short = last.unwrap();
+        assert!(matches!(&short, Page::StarredPage { v } if v.songs.len() == OVERVIEW_SHELF));
+        let make = |page| phone.core.library_overview(vec![page, index.clone()], sort, true, 73).unwrap();
+        assert_eq!(make(short), make(all.clone()));
+    }
+    phone.sim.run("the saved albums", phone.client.read_each(PageRead::StarredAlbums, |page| {
+        assert!(matches!(page, Page::Albums { v } if v.len() == albums.len()));
+    })).unwrap();
+    assert!(frames.lock().is_empty(), "the full list already holds every item");
+    // Discard the complete answer so the next check starts with only a short shelf.
+    phone.client.drop_cached(vec!["page:starred".into()]).unwrap();
+    let shown = || {
+        let request = phone.core.library_overview_reads(LibrarySort::Favorite, false, 0).remove(0);
+        let mut last = None;
+        phone.sim.run("show favorites on All", phone.client.read_each(request, |page| {
+            if let Page::StarredPage { v } = page { last = Some(v.songs); }
+        })).unwrap();
+        last.unwrap()
+    };
+    let before = shown();
+    frames.lock().clear();
+    assert_eq!(shown(), before);
+    assert!(frames.lock().is_empty(), "reopening the shelf needs no messages");
+    phone.sim.run("remove the first mark", phone.client.star(Starrable::Song, before[0].id.clone(), false, Arc::new(NoMarks))).unwrap();
+    let after = shown();
+    assert_eq!(after.len(), OVERVIEW_SHELF, "the next favorite fills the shelf");
+    assert_eq!(&after[..OVERVIEW_SHELF - 1], &before[1..]);
+    assert_eq!(frames.lock().len(), 4, "one change and one shelf read");
+    // Even twenty records can cross the catalog limit. Split just those records,
+    // keeping albums after the songs without asking for the other 480 favorites.
+    db.lock().execute("UPDATE items SET title=?1 WHERE kind=2 AND id IN (
+          SELECT id FROM items WHERE server=sid() AND kind=2 AND starred=1 ORDER BY title_key, id LIMIT 20)", ["long".repeat(7200)]).unwrap();
+    frames.lock().clear();
+    let request = phone.core.library_overview_reads(LibrarySort::Favorite, false, 0).remove(0);
+    let Page::StarredPage { v } = read(request) else { panic!("no favorites") };
+    assert_eq!((v.songs.len(), v.albums.len()), (OVERVIEW_SHELF, OVERVIEW_SHELF));
+    assert!(v.songs.iter().all(|s| s.title.len() == 28_800));
+    assert_eq!(frames.lock().len(), 4, "only the visible records, in two pages");
+    relay.close();
+}
+
+#[test]
+fn a_paired_library_album_filter_never_asks_for_songs() {
+    use nori_core::browse::{AlbumOrder, AlbumSort};
+    use nori_core::cache_policy::Page;
+    let (relay, desk, phone, _dir) = paired_lists();
+    let db = desk.core.session.db.get().unwrap();
+    let songs = (0..1000).map(|i| Song {
+        id: format!("local-{}", 10 + i), title: format!("Song {i}"), starred: true, ..Default::default()
+    }).collect::<Vec<_>>();
+    nori_core::db::index(&mut db.lock(), &[], &[], &songs).unwrap();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let seen = frames.clone();
+    relay.sync.lose(move |payload| { seen.lock().push(payload.len()); false });
+    let grid = |reversed| {
+        let mut last = None;
+        let order = AlbumOrder { sort: AlbumSort::ByName, reversed };
+        phone.sim.run("favorite albums", phone.client.read_album_grid(order, true, Default::default(), 0, 25, |page| {
+            if let Page::Albums { v } = page { last = Some(v); }
+        })).unwrap();
+        last.unwrap()
+    };
+    assert!(grid(false).is_empty());
+    let sizes = std::mem::take(&mut *frames.lock());
+    println!("empty album filter with 1000 liked songs: {sizes:?}");
+    assert!(sizes.len() == 2 && sizes.iter().sum::<usize>() < 650);
+    let albums = (0..650).map(|i| nori_core::Album { id: format!("a{i}"), name: format!("Side {i}"), starred: true, ..Default::default() }).collect::<Vec<_>>();
+    nori_core::db::index(&mut db.lock(), &[], &albums, &[]).unwrap();
+    phone.client.drop_cached(vec!["page:".into()]).unwrap();
+    let shown = grid(false);
+    assert_eq!(shown.len(), 650);
+    assert!(shown.iter().map(|a| &a.id).eq(albums.iter().map(|a| &a.id)));
+    let sizes = std::mem::take(&mut *frames.lock());
+    assert_eq!(sizes.len(), 4, "two pages of albums without songs");
+    assert_eq!(grid(true), shown.into_iter().rev().collect::<Vec<_>>());
+    assert!(frames.lock().is_empty(), "turning the order around needs no messages");
+    for (on, count) in [(false, 649), (true, 650)] {
+        phone.sim.run("toggle album", phone.client.star(Starrable::Album, albums[0].id.clone(), on, Arc::new(NoMarks))).unwrap();
+        let latest = grid(false);
+        assert_eq!(latest.len(), count);
+        assert_eq!(latest.iter().any(|a| a.id == albums[0].id), on);
+        let sent = std::mem::take(&mut *frames.lock());
+        assert_eq!(sent.len(), 2, "a known album press needs only its acknowledgement: {sent:?}");
+    }
+    // A removal just after the first page must not skip the next album.
+    phone.client.drop_cached(vec!["page:".into()]).unwrap();
+    let mut changed = false;
+    relay.sync.lose(move |payload| {
+        if !changed && payload.len() > 1024 {
+            assert_eq!(db.lock().execute("UPDATE items SET starred=0 WHERE server=sid() AND kind=1 AND id='a0'", []).unwrap(), 1);
+            changed = true;
+        }
+        false
+    });
+    let updated = grid(false);
+    assert!(updated.iter().map(|a| &a.id).eq(albums[1..].iter().map(|a| &a.id)));
+    relay.close();
+}
+
 /// The server receives a page only when the phone asks for it. Measure the actual sealed
 /// frames, including every request, the last full page, and artwork ids.
 #[test]

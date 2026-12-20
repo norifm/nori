@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 
 use rusqlite::OptionalExtension;
 
-use crate::browse::AlbumSort;
+use crate::browse::{AlbumSort, LibrarySort};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::providers::Answer;
 
@@ -62,6 +62,10 @@ pub enum Read {
     PlaylistList,
     PlaylistById { id: String },
     StarredItems,
+    /// The paired library's complete list of favorite albums, for the album grid.
+    StarredAlbums,
+    /// The favorites visible on a paired library's All page, never the full list of marks.
+    OverviewFavorites { sort: LibrarySort, reversed: bool, seed: u64 },
     GenreList,
     RadioList,
     /// With word cues and translations where the source has them.
@@ -187,6 +191,12 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::PlaylistList => ("page:playlists".into(), BROWSE),
         Read::PlaylistById { id } => (format!("page:playlist/{id}"), BROWSE),
         Read::StarredItems => ("page:starred".into(), BROWSE),
+        // A complete grid can apply a confirmed mark in place. Only short album
+        // shelves (page:albums/starred/) need to ask for a replacement row.
+        Read::StarredAlbums => ("page:starred/albums".into(), BROWSE),
+        // A shuffle seed changes on every opening. Never accumulate one page per seed.
+        Read::OverviewFavorites { sort: LibrarySort::Random, .. } => return None,
+        Read::OverviewFavorites { sort, reversed, .. } => (format!("page:starred/overview/{}/{reversed}", sort.name()), BROWSE),
         Read::GenreList => ("page:genres".into(), HOUR),
         Read::RadioList => ("page:radio".into(), HOUR),
         Read::LyricsBySong { song_id } => (format!("page:lyrics/{song_id}"), HOUR),
@@ -266,7 +276,7 @@ impl Client {
     /// library list whose membership it changes settles ([`crate::Core::settle_list`]).
     pub(crate) fn star_moved(&self, kind: Starrable, paired_mark: Option<(String, bool)>) -> crate::Result<()> {
         // A paired library confirmed this exact change. Our marks already update the
-        // cached pages on display. Only a short album shelf may need its next album.
+        // cached pages on display. A short shelf may need its next item.
         if let Some((id, on)) = paired_mark {
             let shown = self.core.stars.lock().get(kind, &id) == Some(on);
             let known = match (kind, on) {
@@ -277,7 +287,8 @@ impl Client {
                 (Starrable::Artist, true) => self.known_artist(&id).is_some(),
             };
             if shown && known {
-                if kind == Starrable::Album { self.core.cache_stale("page:albums/starred/")?; }
+                if kind != Starrable::Artist { self.core.stale_kept("page:starred/overview/"); }
+                if kind == Starrable::Album { self.core.stale_kept("page:albums/starred/"); }
                 return Ok(());
             }
         }
@@ -334,7 +345,7 @@ impl Client {
 /// The page `read` makes of a source that has nothing for it.
 pub(crate) fn empty(read: &Read) -> NetResult<Page> {
     Ok(match read {
-        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } => Page::Albums { v: Vec::new() },
+        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } | Read::StarredAlbums => Page::Albums { v: Vec::new() },
         Read::ArtistIndex | Read::FolderIndex => Page::Artists { v: Vec::new() },
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
@@ -345,7 +356,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::SongById { .. } => Page::OneSong { v: None },
         Read::PlaylistList => Page::Playlists { v: Vec::new() },
         Read::PlaylistById { .. } => Page::PlaylistPage { v: PlaylistDetail::new(Playlist::default(), Vec::new()) },
-        Read::StarredItems => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
+        Read::StarredItems | Read::OverviewFavorites { .. } => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
         Read::GenreList => Page::Genres { v: Vec::<Genre>::new() },
         Read::RadioList => Page::Stations { v: Vec::<RadioStation>::new() },
         Read::LyricsBySong { .. } => Page::LyricsPage { v: crate::lyrics::build(Vec::new()) },
@@ -519,15 +530,53 @@ impl Client {
         Ok(())
     }
 
+    /// A complete paired list can also answer the grid and the All page. Copy
+    /// only what the screen needs, never a library of songs across the bindings.
+    fn held_favorites(&self, read: &Read) -> Option<Page> {
+        use crate::overview::{ranked, Rank, OVERVIEW_SHELF};
+        // A press may have shifted a shelf past the records present in this
+        // answer. The grid can overlay presses because it has every album.
+        if matches!(read, Read::OverviewFavorites { .. }) && *self.core.stars.lock() != Default::default() { return None }
+        let key = self.kept_key(read);
+        let held = self.core.kept.lock();
+        let full = held.get("page:starred")?;
+        if crate::db::now_ms() - full.at >= BROWSE || key.is_some_and(|(k, _)| held.get(&k).is_some_and(|p| p.at >= full.at)) {
+            return None;
+        }
+        let Page::StarredPage { v } = &full.page else { return None };
+        match read {
+            Read::StarredAlbums => Some(Page::Albums { v: v.albums.clone() }),
+            Read::OverviewFavorites { sort: LibrarySort::Favorite, .. } => {
+                let songs = v.songs.iter().take(OVERVIEW_SHELF).cloned().collect();
+                let albums = v.albums.iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), albums, songs) })
+            }
+            Read::OverviewFavorites { sort, reversed, seed } => {
+                let order = ranked(v.songs.iter().collect(), *sort, *reversed, *seed, |s| Rank {
+                    name: std::borrow::Cow::Borrowed(&s.title), starred: true, ..Default::default()
+                });
+                let songs = order.into_iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), songs) })
+            }
+            _ => None,
+        }
+    }
+
     /// `page` as `read` shows it this session: the favourites with this session's marks laid over them.
     /// Every item's heart is this session's mark, and a song without a length takes the one its known
     /// record has (a Home row YouTube lists without one).
     pub(crate) fn overlaid(&self, read: &Read, page: Page) -> Page {
         let mut page = match (read, page) {
+            // A shelf can lose a mark, but it says nothing about favorites outside it.
+            (Read::OverviewFavorites { .. }, Page::StarredPage { v }) => Page::StarredPage { v: self.core.stars.lock().overlay(v) },
             (_, Page::StarredPage { v }) => {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
                 *self.core.artists_starred.lock() = v.artists.iter().filter_map(|a| Some((a.id.clone(), a.starred_at?))).collect();
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
+            }
+            (Read::StarredAlbums, Page::Albums { v }) => {
+                self.core.listed.lock().replace_albums(&v);
+                Page::Albums { v: self.marked_albums(v) }
             }
             (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },
             // A plugin answers its whole library list at offset 0 (later offsets are empty), so what this
@@ -814,6 +863,12 @@ impl Client {
     pub(crate) fn read_stored(&self, read: Read) -> NetResult<Stored> {
         if matches!(read, Read::HomeFeed) {
             return self.home_stored();
+        }
+        if matches!(read, Read::OverviewFavorites { .. } | Read::StarredAlbums) {
+            if let Some(page) = self.held_favorites(&read) {
+                let digest = page_digest(&page);
+                return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
+            }
         }
         self.stored(read, None)
     }

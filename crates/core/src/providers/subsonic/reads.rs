@@ -84,7 +84,7 @@ pub(super) fn request(read: &Read) -> Option<Request> {
         Read::NowPlaying { id: i } => ("scrobble", pairs(&[("id", i.clone()), ("submission", "false".into())]), Parser::Status),
         Read::ShareLink { id: i, expires, downloadable, .. } => ("createShare", pairs(&[("id", i.clone()), ("expires", expires.to_string()), ("downloadable", downloadable.to_string())]), Parser::Share),
         Read::PullQueue => ("getPlayQueue", vec![], Parser::Queue),
-        Read::HomeFeed => return None,
+        Read::HomeFeed | Read::OverviewFavorites { .. } | Read::StarredAlbums => return None,
     })
 }
 

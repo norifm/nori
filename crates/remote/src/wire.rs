@@ -853,8 +853,19 @@ pub enum CatalogSelection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known: Option<u64>,
     },
-    /// Just the shelf of favorite albums.
-    Albums { offset: u32, count: u32 },
+    /// Favorites visible on the All page. The seed is needed only for a shuffle.
+    Overview {
+        sort: String,
+        reversed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+    },
+    /// Favorite albums for the grid, or just enough to fill a shelf.
+    Albums {
+        offset: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+    },
     /// A playlist in order, repeated entries included.
     Playlist { after: Option<PlaylistCursor> },
     /// Row numbers in the owner's local index, in selection order.

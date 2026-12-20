@@ -5,12 +5,56 @@ use nori_remote::wire::FavoritesEdit;
 use rusqlite::{params, Connection};
 
 use super::reads::{albums, artists, songs};
+use crate::browse::LibrarySort;
 use crate::db::items::{ALBUM, ARTIST, SONG};
 use crate::db::ItemKind;
+use crate::overview::{shuffle_key, OVERVIEW_SHELF};
 use crate::{Result, Song, Starred};
 
 const SONG_ORDER: &str = "AND starred=1 ORDER BY title_key, id LIMIT ?1 OFFSET ?2";
 const NAME_ORDER: &str = "AND starred=1 ORDER BY name_key, id LIMIT ?1 OFFSET ?2";
+
+/// A local star has no timestamp. A paired song also carries no play history,
+/// so recent and frequent ties use the same natural name order as on the reader.
+/// Favorite artists are already marked in the artist index.
+pub(crate) fn overview(c: &Connection, sort: LibrarySort, reversed: bool, seed: u64, offset: usize, limit: usize) -> Result<(Starred, bool)> {
+    let count = OVERVIEW_SHELF as u32;
+    let albums = if sort == LibrarySort::Favorite { albums(c, NAME_ORDER, [count, 0])? } else { Vec::new() };
+    let songs = match sort {
+        LibrarySort::Favorite => songs(c, SONG_ORDER, [count, 0])?,
+        LibrarySort::Random => shuffled(c, seed)?,
+        LibrarySort::ByName if reversed => songs(c, "AND starred=1 ORDER BY title COLLATE natural_order DESC, title_key, id LIMIT ?1", [count])?,
+        _ => songs(c, "AND starred=1 ORDER BY title COLLATE natural_order, title_key, id LIMIT ?1", [count])?,
+    };
+    // Normally both shelves fit at once. If long tags force a smaller reply,
+    // the offset counts songs followed by albums, always within the same shelves.
+    let more = (songs.len() + albums.len()).saturating_sub(offset) > limit;
+    let skip_albums = offset.saturating_sub(songs.len());
+    let songs: Vec<_> = songs.into_iter().skip(offset).take(limit).collect();
+    let albums = albums.into_iter().skip(skip_albums).take(limit - songs.len()).collect();
+    Ok((Starred::new(Vec::new(), albums, songs), more))
+}
+
+/// Keep only the best shelf of row numbers. Break shuffle ties in the original
+/// favorites order, including when several recordings have the same title.
+fn shuffled(c: &Connection, seed: u64) -> Result<Vec<Song>> {
+    let mut statement = c.prepare_cached("SELECT rowid, coalesce(title, '') FROM items
+        WHERE server=sid() AND kind=2 AND starred=1 ORDER BY title_key, id")?;
+    let mut rows = statement.query([])?;
+    let mut first = std::collections::BinaryHeap::with_capacity(OVERVIEW_SHELF + 1);
+    let mut at = 0usize;
+    while let Some(row) = rows.next()? {
+        let title = row.get_ref(1)?.as_str().unwrap_or_default();
+        first.push((shuffle_key(seed, title), at, row.get::<_, i64>(0)?));
+        if first.len() > OVERVIEW_SHELF { first.pop(); }
+        at += 1;
+    }
+    let mut records = Vec::with_capacity(first.len());
+    for (_, _, row) in first.into_sorted_vec() {
+        records.extend(songs(c, "AND rowid=?1 AND starred=1", [row])?);
+    }
+    Ok(records)
+}
 
 /// A reader one version behind needs only the changed range in each list. Keep
 /// at most 128 KiB of row fingerprints per open owner, shared by all its readers.
