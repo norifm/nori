@@ -517,6 +517,7 @@ type FolderKey = (Option<String>, String);
 /// tree nodes, breadcrumb path from root to the selected folder, and the selected folder's songs.
 #[derive(Default)]
 struct FolderExplorer {
+    descending: bool,
     roots: Vec<nori_core::Artist>,
     loaded: HashMap<FolderKey, nori_core::Directory>,
     expanded: HashSet<FolderKey>,
@@ -540,7 +541,8 @@ impl FolderExplorer {
     }
 
     /// Keeps folder `key` as read; whether that changed what was kept.
-    fn keep(&mut self, key: FolderKey, d: nori_core::Directory) -> bool {
+    fn keep(&mut self, key: FolderKey, mut d: nori_core::Directory) -> bool {
+        nori_core::pages::order_folders(&mut d.folders, self.descending);
         if self.loaded.get(&key) == Some(&d) {
             return false;
         }
@@ -2709,6 +2711,22 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
     on!(ui.on_page_sort_chosen, h, |a, at| a.sort_page(at as usize));
+    on!(ui.on_reverse_decades, h, |a| {
+        let ui = a.ui();
+        ui.set_oldest_first(!ui.get_oldest_first());
+        a.narrowed();
+    });
+    on!(ui.on_reverse_folders, h, |a| {
+        let descending = !a.folders.descending;
+        a.folders.descending = descending;
+        a.ui().set_folders_descending(descending);
+        nori_core::pages::order_folders(&mut a.folders.roots, descending);
+        for dir in a.folders.loaded.values_mut() {
+            nori_core::pages::order_folders(&mut dir.folders, descending);
+        }
+        a.show_folders();
+        a.show_folder_children();
+    });
     on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_library_shelf_opened, h, |a, at| a.library_shelf_opened(at.max(0) as usize));
@@ -4341,7 +4359,8 @@ impl App {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
                 self.scope_read(PageAsk::Decade(start), words::decade(start), songs, summary);
             }
-            Data::Page(PageGot::Folders(v)) => {
+            Data::Page(PageGot::Folders(mut v)) => {
+                nori_core::pages::order_folders(&mut v, self.folders.descending);
                 self.folders.listed(&v);
                 self.folders.roots = v;
                 let still_root = self.folders.trail.first().is_some_and(|r| self.folders.roots.iter().any(|f| f.id == r.1 && f.source == r.0));
@@ -4931,7 +4950,8 @@ impl App {
         ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
         if ui.get_view() == View::Decades {
-            let shown: Vec<_> = self.lists.decades.iter().filter(|d| find.keeps(&[&words::decade(d.start)])).cloned().collect();
+            let mut shown: Vec<_> = self.lists.decades.iter().filter(|d| find.keeps(&[&words::decade(d.start)])).cloned().collect();
+            if ui.get_oldest_first() { shown.reverse(); }
             ui.set_decades(decade_lines(&shown));
             return;
         }
@@ -5553,6 +5573,7 @@ impl App {
     fn reset_folders(&mut self) {
         self.folders = FolderExplorer::default();
         let ui = self.ui();
+        ui.set_folders_descending(self.folders.descending);
         ui.set_folder_tree(ModelRc::default());
         ui.set_folder_chosen("".into());
         ui.set_folder_crumbs(ModelRc::default());
@@ -18537,6 +18558,12 @@ pub(crate) mod tests {
             ui.set_shared_playlists(if shared { cards(2) } else { ModelRc::default() });
             ui.set_view(view);
             keep_shot(&settled(&ui), &format!("gap-{name}"));
+            if matches!(view, View::Genres | View::Decades | View::Folders) {
+                let bar = ElementHandle::find_by_element_type_name(&ui, "ListBar").next().unwrap();
+                let kind = if view == View::Folders { "FolderTreeLine" } else { "PlainLine" };
+                let row = ElementHandle::find_by_element_type_name(&ui, kind).next().unwrap();
+                assert!((top(&row) - top(&bar) - 56.).abs() <= 1., "{name} keeps the first row under the order");
+            }
             // Every Library hub section starts at the same gap below the section chips row.
             let chips_end = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| top(&e) + e.size().height).next().unwrap();
             let first = ["ListBar", "CardView", "ShelfView", "PlainLine", "FolderTreeLine"]

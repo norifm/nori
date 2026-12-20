@@ -16,7 +16,7 @@
 <button
   class="chip on sort-chip list-action"
   aria-label="{W.sortBy} {label}"
-  onclick={(e) => ui.drop(e, orders.map((s) => ({ label: labels[s] ?? s, chosen: s === name, run: () => void choose(s) })))}
+  onclick={(e) => orders.length === 1 ? choose(name) : ui.drop(e, orders.map((s) => ({ label: labels[s] ?? s, chosen: s === name, run: () => void choose(s) })))}
 >
   {label}
   {#if way === "up"}<Icon name="arrow-up" />{:else if way === "down"}<Icon name="arrow-down" />{/if}
