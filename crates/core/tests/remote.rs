@@ -1696,7 +1696,8 @@ fn a_paired_library_pages_all_three_kinds_of_favorites_and_just_the_shelf_reques
     assert_eq!(got.songs.len(), records.len());
     assert_eq!(got.songs.iter().map(|s| &s.id).collect::<std::collections::HashSet<_>>().len(), records.len());
     assert_eq!(sizes.len(), pages * 2, "one request and one reply per page, no empty page");
-    assert!(sizes.iter().sum::<usize>() <= 370 * 1024, "default song fields should stay off the wire");
+    // Twelve batches this large still fit in the default 4 MiB minute with room for controls.
+    assert!(sizes.iter().sum::<usize>() <= 320 * 1024);
     assert!(sizes.iter().all(|n| *n <= nori_sync::hub::FRAME_BYTES));
 
     // On return the reader checks the original page. Saving playback state on

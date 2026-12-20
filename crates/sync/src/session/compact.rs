@@ -65,9 +65,16 @@ pub(super) fn encode(said: &Said, live: &Live, states: bool) -> Option<Vec<u8>> 
     let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
     // Never mix profile credentials, keys or tokens into the compression context.
     // A shelf of a dozen short titles fits below 512 bytes once empty tags are gone.
-    let worth_trying = (body.len() >= 256 && catalog(said)) || (body.len() >= 512 && states && playback(said));
-    if worth_trying && body.len() <= MAX_INFLATED {
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
+    let library = body.len() >= 256 && catalog(said);
+    if body.len() <= MAX_INFLATED && (library || (body.len() >= 512 && states && playback(said))) {
+        let mut compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
+        // Above 32 KiB a minute's 4 MiB allowance fits fewer than 128 pages.
+        // Try harder only on those catalog messages. Short and repetitive
+        // pages can grow at higher levels, and playback must stay cheap.
+        if library && compressed.len() > 32 * 1024 {
+            let smaller = miniz_oxide::deflate::compress_to_vec_zlib(&body, 3);
+            if smaller.len() < compressed.len() { compressed = smaller }
+        }
         if compressed.len() < body.len() {
             flags |= DEFLATED;
             body = compressed;
