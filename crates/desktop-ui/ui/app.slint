@@ -8745,12 +8745,13 @@ component SettingLine inherits VerticalLayout {
         if root.item.kind == 3 && root.item.control != "": TouchArea {
             clicked => { root.action(root.item.control); }
         }
+        // 11 px over and under: a choice's 32 px value then fits the 54 px a switch's row has, one height for both.
         VerticalLayout {
             alignment: center;
             padding-left: root.item.nested ? 36px : 16px;
             padding-right: 14px;
-            padding-top: 12px;
-            padding-bottom: 12px;
+            padding-top: 11px;
+            padding-bottom: 11px;
             spacing: 6px;
             HorizontalLayout {
                 spacing: 12px;
