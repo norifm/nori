@@ -8730,7 +8730,7 @@ component PluginHead inherits VerticalLayout {
             on: root.top.all-on;
             toggled(v) => { root.toggled("plugins-off", !v); }
         }
-        // Each tool named beside its glyph: the desktop has the room.
+        // Keep the page title readable in the narrow column. BarAction still names the tool on hover.
         for t in root.top.tools: BarAction {
             accessible-role: button;
             accessible-label: t.label;
@@ -8744,7 +8744,7 @@ component PluginHead inherits VerticalLayout {
                 width: 16px;
                 height: 16px;
             }
-            Text {
+            if root.width >= 540px: Text {
                 text: t.label;
                 color: Theme.text;
                 font-size: 14px;
