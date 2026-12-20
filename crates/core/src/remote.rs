@@ -3170,8 +3170,8 @@ impl Remote {
     fn along(&self, index: Option<u32>, playing: Playing) -> Along {
         let session = &self.client.core.session;
         let mix = playing.mix_from.or(index).and_then(|at| {
-            let id = session.playlist(|p| p.ids().get(at as usize).cloned())?;
-            let mut mix = mix_of(at, &session.planner.made(&id)??)?;
+            let seq = session.playlist(|p| p.seqs().get(at as usize).copied())?;
+            let mut mix = mix_of(at, &session.planner.made(seq)??)?;
             if playing.mix_from == Some(at) {
                 mix.position_ms = Some(playing.mix_position_ms);
                 mix.rate = Some(playing.mix_rate);
@@ -4438,12 +4438,15 @@ impl Remote {
         }
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
-        let (ids, index, order, shuffle, repeat) = session.playlist(|p| (p.ids().to_vec(), p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat()));
+        let (entries, index, order, shuffle, repeat) = session.playlist(|p| {
+            let entries: Vec<_> = p.ids().iter().cloned().zip(p.seqs().iter().copied()).collect();
+            (entries, p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat())
+        });
         let Some(current) = index else { return Ok(()) };
         let naming = Naming::of(&self.client);
-        let songs: Vec<Song> = ids
+        let songs: Vec<Song> = entries
             .iter()
-            .map(|id| {
+            .map(|(id, _)| {
                 let mut song = session.song(id).unwrap_or_else(|| Song::only_key(id.clone()));
                 if let Some(n) = &naming {
                     n.out_source(&mut song.source);
@@ -4462,10 +4465,10 @@ impl Remote {
             i.handed_to = Some(to.clone());
             let now = self.now();
             let shown = DeviceState { playing: i.playing.playing, buffering: false, position_ms: i.position_now(now), handed_to: None, obeyed: Vec::new(), ..self.state_now(&i) };
-            let mixed_out_of = i.playing.mix_from.filter(|&from| i.playing.mixing && (from as usize) < ids.len());
+            let mixed_out_of = i.playing.mix_from.filter(|&from| i.playing.mixing && (from as usize) < entries.len());
             let (index, position_ms, mix) = match mixed_out_of {
                 Some(from) => {
-                    let mix = session.planner.made(&ids[from as usize]).flatten().and_then(|plan| mix_of(from, &plan));
+                    let mix = session.planner.made(entries[from as usize].1).flatten().and_then(|plan| mix_of(from, &plan));
                     (from, i.mix_position_now(now), mix)
                 }
                 None => (current as u32, i.position_now(now), None),
@@ -5701,26 +5704,13 @@ mod tests {
         let mut prefs = session.settings.current().unwrap();
         prefs.crossfade_sec = 4;
         session.settings.put(prefs);
-        session.set(
-            vec![ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")],
-            Some(0),
-            false,
-            None,
-        );
-        session.planner.transition_window(
-            ["a", "b", "c"]
-                .into_iter()
-                .map(|id| nori_player::transitions::WindowSong {
-                    id: ItemKey::own(id),
-                    duration_ms: 30_000,
-                    ..Default::default()
-                })
-                .collect(),
-            vec![1, 2, 3],
-            false,
-        );
-        let a = session.planner.plan_for(&ItemKey::own("a"), 1).unwrap();
-        session.planner.plan_for(&ItemKey::own("b"), 2).unwrap();
+        let ids = ["a", "b", "a", "c"];
+        session.register(ids.iter().map(|id| Song { id: id.to_string(), duration: 30, ..Default::default() }).collect());
+        session.set(ids.into_iter().map(ItemKey::own).collect(), Some(0), false, None);
+        session.window();
+        let entries = session.playlist(|p| p.seqs().to_vec());
+        let a = session.planner.plan_for(&ItemKey::own("a"), entries[0]).unwrap();
+        session.planner.plan_for(&ItemKey::own("b"), entries[1]).unwrap();
         let remote = Remote::new(
             client,
             RemoteMe {
@@ -5751,6 +5741,19 @@ mod tests {
                 "the displayed song changed, the audible transition did not"
             );
         }
+        // The decoder can plan the second copy of “a” while guests
+        // are still hearing the first mix.
+        let session = &remote.client.core.session;
+        let next = session.planner.plan_for(&ItemKey::own("a"), entries[2]).unwrap();
+        assert_eq!(remote.along(Some(0), Playing::default()).mix, mix_of(0, &a));
+        assert_eq!(remote.along(Some(2), Playing::default()).mix, mix_of(2, &next));
+        let (first, into) = session.transition_notes(Some(0), &ItemKey::own("a"), true);
+        assert_eq!(first.unwrap().incoming_id, ItemKey::own("b"));
+        assert!(into.is_none());
+        let (second, into) = session.transition_notes(Some(2), &ItemKey::own("a"), true);
+        assert_eq!(second.unwrap().incoming_id, ItemKey::own("c"));
+        assert_eq!(into.unwrap().outgoing_id, ItemKey::own("b"));
+        assert_eq!(session.transition_notes(Some(1), &ItemKey::own("a"), true), (None, None), "stale index");
         remote.stop();
     }
 

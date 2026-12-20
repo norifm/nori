@@ -32,6 +32,14 @@ struct Made {
     plan: Option<Plan>,
 }
 
+/// The sending device's sequence numbers don't apply here. Bind the
+/// received plan to the first local copy that asks for it.
+struct Handed {
+    song: ItemKey,
+    entry: Option<u64>,
+    plan: Plan,
+}
+
 /// The planner's memory between questions.
 struct State {
     /// The settings last read.
@@ -48,9 +56,7 @@ struct State {
     /// The last few plans made, newest last, each told and as made (None: gapless): a jam's guests still
     /// learn the plan out of the song heard once the host's decoder has planned the next one.
     made: Vec<Made>,
-    /// The transition another device was in the middle of when it handed its queue here, out of that
-    /// song (its id): played on as it was planned there rather than planned again.
-    handed: Option<(ItemKey, Plan)>,
+    handed: Option<Handed>,
 }
 
 impl State {
@@ -74,8 +80,41 @@ impl State {
         self.made.iter().rev().find(|m| m.pair == Some(pair)).map(|m| m.note.kind)
     }
 
+    fn out_of(&self, seq: u64) -> Option<&Made> {
+        self.made.iter().rev().find(|m| m.pair.is_some_and(|(from, _)| from == seq))
+    }
+
+    fn handed_for(&mut self, id: &ItemKey, seq: u64) -> Option<Plan> {
+        let mut h = self.handed.take()?;
+        if h.song != *id || h.entry.is_some_and(|s| s != seq) {
+            return None;
+        }
+        // The player can ask before its queue arrives. Once we know
+        // the next entry, an edit to it ends the handoff.
+        if let Some(i) = self.seqs.iter().position(|&s| s == seq) {
+            if self.window.get(i + 1)?.id != h.plan.incoming_id {
+                return None;
+            }
+            let pair = Some((seq, *self.seqs.get(i + 1)?));
+            if let Some(at) = self.made.iter().position(|m| m.pair.is_none()) {
+                let m = self.made.remove(at);
+                self.keep(pair, m.note, m.plan);
+            } else if !self.made.iter().any(|m| m.pair == pair) {
+                return None;
+            }
+        }
+        h.entry = Some(seq);
+        let plan = h.plan.clone();
+        self.handed = Some(h);
+        Some(plan)
+    }
+
+    fn forget(&mut self, seq: Option<u64>) {
+        self.made.retain(|m| m.pair.map(|p| p.0) != seq);
+    }
+
     fn keep(&mut self, pair: Option<(u64, u64)>, note: TransitionNote, plan: Option<Plan>) {
-        self.made.retain(|m| m.pair.map(|p| p.0) != pair.map(|p| p.0));
+        self.forget(pair.map(|p| p.0));
         if self.made.len() >= NOTES_KEPT {
             self.made.remove(0);
         }
@@ -186,12 +225,8 @@ impl Planner {
         // Read without the planner locked: the settings may call into the planner under their own lock.
         let kept = (self.read_settings)();
         let mut p = self.state.lock();
-        // A handed transition holds while its song is the one ending; asked for another, it is over.
-        if let Some((id, plan)) = p.handed.take() {
-            if id == *outgoing_id {
-                p.handed = Some((id, plan.clone()));
-                return Some(plan);
-            }
+        if let Some(plan) = p.handed_for(outgoing_id, seq) {
+            return Some(plan);
         }
         if let Some(kept) = kept {
             p.take_prefs(kept);
@@ -211,6 +246,11 @@ impl Planner {
             Err(skip) => {
                 if !p.none.is_some_and(|(s, _, k)| k == Some(skip) && s == seq) {
                     alog::info(&format!("planFor: {}", skip.describe(outgoing_id)));
+                }
+                // An older mix can still be audible after it leaves the
+                // planning window. Only an explicit cancellation retires it.
+                if skip != Skip::NotInWindow {
+                    p.forget(Some(seq));
                 }
                 p.none = Some((seq, generation, Some(skip)));
                 return None;
@@ -299,12 +339,12 @@ impl Planner {
         let plan = engine_plan(t, incoming_id);
         let mut p = self.state.lock();
         p.keep(None, TransitionNote::of(outgoing_id, incoming_id, t, plan.is_some()), plan.clone());
-        p.handed = plan.map(|plan| (outgoing_id.clone(), plan));
+        p.handed = plan.map(|plan| Handed { song: outgoing_id.clone(), entry: None, plan });
     }
 
-    /// The plan last made out of `outgoing_id`: None while none was, Some(None) when gapless.
-    pub fn made(&self, outgoing_id: &ItemKey) -> Option<Option<Plan>> {
-        self.state.lock().made.iter().rev().find(|m| m.note.outgoing_id == *outgoing_id).map(|m| m.plan.clone())
+    /// The plan out of this queue entry. None while unplanned, Some(None) for gapless.
+    pub fn made(&self, seq: u64) -> Option<Option<Plan>> {
+        self.state.lock().out_of(seq).map(|m| m.plan.clone())
     }
 
     /// Tells `told` after each plan made, from the thread that asked for it; None stops.
@@ -317,9 +357,17 @@ impl Planner {
         self.state.lock().made.iter().rev().find(|m| m.note.outgoing_id == *outgoing_id).map(|m| m.note.clone())
     }
 
-    /// The last plan into `incoming_id`.
-    pub fn transition_into(&self, incoming_id: &ItemKey) -> Option<TransitionNote> {
-        self.state.lock().made.iter().rev().find(|m| m.note.incoming_id == *incoming_id).map(|m| m.note.clone())
+    /// What to show for this queue entry. A decoder can already have
+    /// planned the same recording again later in the queue.
+    pub fn notes_for(&self, seq: u64, mixing: bool) -> (Option<TransitionNote>, Option<TransitionNote>) {
+        let p = self.state.lock();
+        let out = p.out_of(seq).map(|m| m.note.clone());
+        let into = if mixing {
+            p.made.iter().rev().find(|m| m.pair.is_some_and(|(_, to)| to == seq)).map(|m| m.note.clone())
+        } else {
+            None
+        };
+        (out, into)
     }
 
     /// Whether `song_id` should be measured as it plays, and its length in ms (0 unknown) to size the measurement.
@@ -533,12 +581,13 @@ mod tests {
         assert!(planner.plan_for(&k("a"), 1).is_some(), "a new window");
         let note = planner.transition_note(&k("a")).unwrap();
         assert_eq!((note.incoming_id.id.as_str(), note.kind, note.duration_ms), ("b", TransitionKind::EqualPowerFade, 6000));
-        assert_eq!(planner.transition_into(&k("b")), Some(note));
-        assert_eq!(planner.transition_into(&k("a")), None);
+        assert_eq!(planner.notes_for(2, true), (None, Some(note.clone())));
+        assert_eq!(planner.notes_for(1, true), (Some(note), None));
 
         planner.transition_setup(true);
         assert!(planner.transitions_off());
         assert!(planner.plan_for(&k("a"), 1).is_none(), "the output forbids it");
+        assert_eq!(planner.made(1), None, "a guest must not play the canceled plan");
         planner.transition_setup(false);
         assert!(!planner.transitions_off());
         assert!(planner.plan_for(&k("a"), 1).is_some(), "the output allows it again");
@@ -581,7 +630,49 @@ mod tests {
         assert!(planner.plan_for(&k("a"), 1).is_none(), "into itself, on its album: gapless");
         let second = planner.plan_for(&k("a"), 2).expect("the second time mixes into b");
         assert_eq!(second.incoming_id, k("b"));
+        assert_eq!(planner.made(1), Some(None));
+        assert_eq!(planner.made(2), Some(Some(second)));
+        assert_eq!(planner.notes_for(1, true).0.unwrap().kind, TransitionKind::Gapless);
+        assert_eq!(planner.notes_for(2, false).0.unwrap().incoming_id, k("b"));
         assert!(planner.plan_for(&k("a"), 4).is_none(), "an entry the window doesn't hold");
+    }
+
+    #[test]
+    fn a_handed_mix_only_applies_to_the_copy_that_was_playing() {
+        let (planner, _, _db) = crossfading();
+        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
+        planner.handed(&k("a"), &k("a"), &mix);
+        planner.transition_window(vec![song("a", 200_000), song("a", 200_000), song("b", 200_000)], vec![7, 8, 9], false);
+        let first = planner.plan_for(&k("a"), 7).unwrap();
+        assert_eq!(first.mixer, mix);
+        assert_eq!(planner.plan_for(&k("a"), 7), Some(first), "replanning keeps the handed mix");
+        assert_eq!(planner.state.lock().previous(1), Some(mix.kind));
+        assert_eq!(planner.plan_for(&k("a"), 8).unwrap().incoming_id, k("b"));
+        assert_eq!(planner.made(7).flatten().unwrap().incoming_id, k("a"));
+    }
+
+    #[test]
+    fn replacing_the_next_song_retires_its_handed_mix() {
+        let (planner, _, _db) = crossfading();
+        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
+        planner.handed(&k("a"), &k("b"), &mix);
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 8], false);
+        assert_eq!(planner.plan_for(&k("a"), 7).unwrap().mixer, mix);
+        planner.transition_window(vec![song("a", 200_000), song("c", 200_000)], vec![7, 9], false);
+        assert_eq!(planner.plan_for(&k("a"), 7).unwrap().incoming_id, k("c"));
+        planner.transition_window(vec![song("a", 200_000)], vec![7], false);
+        assert_eq!(planner.plan_for(&k("a"), 7), None);
+        assert_eq!(planner.notes_for(7, true), (None, None));
+
+        // Removing the target and queueing the same recording again
+        // gives it a new entry. Its transition belongs to that entry.
+        planner.handed(&k("a"), &k("b"), &mix);
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 10], false);
+        assert_eq!(planner.plan_for(&k("a"), 7).unwrap().mixer, mix);
+        planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 11], false);
+        assert!(planner.plan_for(&k("a"), 7).is_some());
+        assert_eq!(planner.notes_for(10, true).1, None);
+        assert_eq!(planner.notes_for(11, true).1.unwrap().outgoing_id, k("a"));
     }
 
     /// The engine's decoder asks for the plan out of the next song while the song heard still plays to its
@@ -594,9 +685,9 @@ mod tests {
         let a = planner.plan_for(&k("a"), 1).expect("a plan out of a");
         planner.transition_window(vec![song("a", 200_000), song("b", 200_000), song("c", 200_000)], vec![1, 2, 3], false);
         assert!(planner.plan_for(&k("b"), 2).is_some());
-        assert_eq!(planner.made(&k("a")), Some(Some(a)), "still known");
-        assert!(planner.made(&k("b")).is_some_and(|p| p.is_some_and(|p| p.incoming_id.id == "c")));
-        assert_eq!(planner.made(&k("c")), None, "not planned");
+        assert_eq!(planner.made(1), Some(Some(a)), "still known");
+        assert!(planner.made(2).is_some_and(|p| p.is_some_and(|p| p.incoming_id.id == "c")));
+        assert_eq!(planner.made(3), None, "not planned");
     }
 
     #[test]

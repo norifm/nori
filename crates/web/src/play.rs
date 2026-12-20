@@ -718,7 +718,7 @@ impl Nori {
                 "system": h.playback().shown_to_system(),
                 "asks": h.rules().asks,
                 "underruns": status.as_ref().map_or(0, |s| s.underruns),
-                "transition": status.as_ref().and_then(|s| s.id.as_ref()).and_then(|id| h.core.session.planner.transition_note(id)).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
+                "transition": status.as_ref().and_then(|s| core.session.transition_notes(s.index, s.id.as_ref()?, false).0).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
             });
             report["queue"] = match (held, queue.since) {
                 (Some(held), Some(since)) if held >= since => Value::Null,

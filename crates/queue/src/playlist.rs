@@ -1,6 +1,7 @@
 //! The app's queue (`nori_player::playlist::Playlist`). Every change is made here first; the platform's
 //! player mirrors it from the returned [`QueueChange`] / [`QueueEdit`].
 
+use nori_automix::planner::TransitionNote;
 use nori_model::{ItemKey, PageOrigin, Song};
 use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
 
@@ -151,6 +152,16 @@ impl Session {
     /// Lends the queue to `f`.
     pub fn playlist<R>(&self, f: impl FnOnce(&Playlist) -> R) -> R {
         f(&self.queue.lock().list)
+    }
+
+    /// The plan out of the audible entry and, while mixing, the plan into it.
+    /// The queue may have changed since the player reported the song.
+    pub fn transition_notes(&self, index: Option<usize>, id: &ItemKey, mixing: bool) -> (Option<TransitionNote>, Option<TransitionNote>) {
+        let seq = self.playlist(|p| {
+            let i = index?;
+            (p.ids().get(i) == Some(id)).then(|| p.seqs()[i])
+        });
+        seq.map(|s| self.planner.notes_for(s, mixing)).unwrap_or_default()
     }
 
     /// The page the queue was started from, if any; saved with the queue (`Core::playlist_save`).
