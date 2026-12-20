@@ -233,10 +233,11 @@
         <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && ((chosen = -1), void set("eqMode", "GRAPHIC"))}>{W.eq.graphic}</button>
         <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
         {#if eq.graphic}
-          <span class="fill"></span>
-          {#each eq.layouts as n (n)}
-            <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
-          {/each}
+          <div class="chips-line wrap layouts">
+            {#each eq.layouts as n (n)}
+              <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
+            {/each}
+          </div>
         {/if}
       </div>
       <div class="curve" bind:clientWidth={w}>
@@ -418,6 +419,19 @@
   }
   .chips-line.wrap {
     flex-wrap: wrap;
+  }
+  .layouts {
+    margin-inline-start: auto;
+  }
+  @container (max-width: 555px) {
+    .layouts {
+      width: 100%;
+      justify-content: space-between;
+      gap: 2px;
+    }
+    .layouts .chip {
+      padding-inline: 5px;
+    }
   }
   .fill {
     flex: 1;
