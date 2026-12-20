@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -153,8 +152,8 @@ impl Kept {
     }
 
     /// Re-pairing still needs to know which local libraries belong to a different device.
-    pub(crate) fn previous_book(settings: &Settings, servers: &mut [SavedServer]) -> Book {
-        Self::load(settings).filter(|k| k.unpaired).map(|k| k.book.rejoining(servers)).unwrap_or_default()
+    pub(crate) fn previous_book(settings: &Settings) -> Book {
+        Self::load(settings).filter(|k| k.unpaired).map(|k| k.book).unwrap_or_default()
     }
 
     pub(crate) fn save(&self, settings: &Settings) {

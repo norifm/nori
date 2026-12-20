@@ -327,6 +327,44 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
 }
 
 #[test]
+fn resolving_a_conflict_keeps_edits_to_a_second_profile() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://a.example"), navidrome("b", "https://b.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &phone];
+    pair(&desk, &phone);
+    desk.syncing.keep_copy(false);
+    settle(&both);
+    for d in both { d.set_sync(false); }
+    settle(&both);
+    desk.rename("Music");
+    phone.rename("Records");
+    for d in both { d.set_sync(true); }
+    settle(&both);
+    assert_eq!(desk.names(), phone.names());
+    let other = if desk.names()[0] == "Music" { "Records" } else { "Music" };
+    let conflict = desk.told.events.lock().unwrap().iter().find_map(|event| match event {
+        SyncEvent::Conflict { id, .. } => Some(id.clone()),
+        _ => None,
+    }).expect("concurrent edits are set aside");
+    let mut editing = Some(desk.settings.clone());
+    hub.lose(move |_| {
+        if let Some(settings) = editing.take() {
+            settings.change(|prefs| {
+                let mut next = prefs.clone();
+                next.servers[1].name = "Studio".into();
+                next
+            });
+        }
+        false
+    });
+    desk.syncing.use_other(conflict);
+    settle(&both);
+    assert_eq!(desk.names(), [other, "Studio"]);
+    assert_eq!(phone.names(), desk.names());
+}
+
+#[test]
 fn edits_while_sync_is_off_reach_a_peer_without_a_kept_copy() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -884,6 +922,49 @@ fn exchange(from: &Device, to: &Device) {
 }
 
 #[test]
+fn an_edit_during_a_profile_merge_survives_on_both_devices() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://a.example"), navidrome("b", "https://b.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &phone];
+    pair(&desk, &phone);
+    assert_eq!(phone.names().len(), 2);
+
+    desk.rename("Music");
+    settle(&[&desk]);
+    // The phone has its own pending rename when the desk's edit reaches it.
+    let rename = |settings: &Settings, name: &str| {
+        settings.change(|prefs| {
+            let mut next = prefs.clone();
+            next.servers[1].name = name.into();
+            next
+        });
+    };
+    let settings = phone.settings.clone();
+    *phone.told.on_here.lock().unwrap() = Some(Box::new(move || rename(&settings, "Office")));
+    // Commit one more edit as the phone sends its pending one, before the
+    // old implementation wrote the whole list from the earlier snapshot.
+    let mut editing = Some(phone.settings.clone());
+    hub.lose(move |_| {
+        if let Some(settings) = editing.take() {
+            rename(&settings, "Studio");
+        }
+        false
+    });
+    settle(&both);
+    assert_eq!(phone.names(), ["Music", "Studio"]);
+    assert_eq!(desk.names(), ["Music", "Studio"]);
+    phone.syncing.shutdown();
+    desk.syncing.shutdown();
+    settle(&both);
+    phone.syncing.settings_changed();
+    desk.syncing.settings_changed();
+    settle(&both);
+    assert_eq!(phone.names(), ["Music", "Studio"]);
+    assert_eq!(desk.names(), ["Music", "Studio"]);
+}
+
+#[test]
 fn overlapping_lan_replies_do_not_turn_the_old_name_into_a_new_edit() {
     let hub = Hub::new(NOW);
     let phone = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -1260,6 +1341,35 @@ fn a_paired_device_s_sync_tells_its_client_nothing_before_the_client_has_it() {
     let again = Syncing::new(pixel.settings.clone(), Net::new(&hub, None), told.clone(), Reach::Computer, Box::new(move || tasks.clone() as Arc<dyn Tasks>));
     assert_eq!(told.changed.load(Ordering::Relaxed), 0, "nothing while it is made");
     assert_eq!(again.state(), SyncState::Connecting, "and it starts at once");
+}
+
+#[test]
+fn an_edit_on_the_joining_device_survives_the_welcome() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://a.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![navidrome("b", "https://b.example")]);
+    let both = [&desk, &phone];
+    phone.syncing.pair_show("MacBook".into());
+    settle(&both);
+    let PairingView::Code { link, .. } = phone.syncing.pairing() else { panic!("code") };
+    assert_eq!(desk.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
+    settle(&both);
+    desk.syncing.pair_confirm(true);
+    phone.syncing.pair_join();
+    // The local form finishes while the client supplies its capabilities
+    // for the profiles in the welcome.
+    let settings = phone.settings.clone();
+    *phone.told.on_here.lock().unwrap() = Some(Box::new(move || {
+        settings.change(|prefs| {
+            let mut next = prefs.clone();
+            next.servers[0].name = "Studio".into();
+            next
+        });
+    }));
+    settle(&both);
+    assert_eq!(phone.syncing.pairing(), PairingView::Paired);
+    assert_eq!(phone.names(), ["Studio", "Home"]);
+    assert_eq!(desk.names(), ["Home", "Studio"]);
 }
 
 #[test]

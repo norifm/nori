@@ -377,6 +377,11 @@ local data and downloads never travel. Jam guests' profiles never sync.
 
 ### Versions and merge
 
+A running client reads the current profiles and applies a merge in one settings edit. A form
+can finish while an incoming change is being decoded. Writing an earlier snapshot of the whole
+list would undo that edit, even on an unrelated profile. Relay and LAN replies use the same path.
+The client sends messages and saves the sync book after releasing the settings lock.
+
 The merge is git's. Each version of a profile has a `Stamp`: a counter that moves past the highest one
 the device has seen, then the device's id to settle a tie. No wall clock orders anything. Each version
 names the versions it was made over (`Shared::base`, the latest 32). The rules:

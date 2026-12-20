@@ -26,7 +26,7 @@ use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
 use crate::keys::{b64, digest, random, unb64, GroupKey, Lock, LockKey, RoomName};
 use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
-use crate::session::Session;
+use crate::session::{Outcome, Profiles, Session};
 use crate::short::Showing;
 
 const LINK: &str = "nori://pair#";
@@ -491,12 +491,25 @@ impl Welcomed {
     /// that let it in into `servers`, the profiles here, which it returns when they changed. The client
     /// connects the session.
     pub fn join(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> (Session, Option<Vec<SavedServer>>) {
-        let mut list = servers.to_vec();
-        let mut book = previous.map(|(s, relay)| s.leave(relay).book).unwrap_or_else(|| Kept::previous_book(&store, &mut list));
-        book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
+        let (session, out) = self.join_profiles(previous, store, Profiles::Listed(servers), here, now_ms).expect("the caller supplied its profiles");
+        (session, out.servers)
+    }
+
+    pub(crate) fn join_profiles(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Session, Outcome)> {
+        let (book, rejoining) = match previous {
+            Some((session, relay)) => (session.leave(relay).book, false),
+            None => (Kept::previous_book(&store), true),
+        };
+        let mut out = Outcome::default();
+        let book = servers.edit(&mut out, |current| {
+            let mut list = current.to_vec();
+            let mut book = if rejoining { book.rejoining(&mut list) } else { book };
+            book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
+            (book, (list != current).then_some(list))
+        })?;
         let session = Session::with(Kept { unpaired: false, group: *self.group, book, observed_off: None, prior_off: Vec::new() }, store, true);
         session.save_pairing();
-        (session, (list != servers).then_some(list))
+        Some((session, out))
     }
 }
 
@@ -690,13 +703,18 @@ impl Admitting {
         }
     }
 
-    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there; the id
-    /// the new device has in the group.
-    fn send(&mut self, relay: &dyn Relay, group: &Group, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
+    fn require_present(&mut self, relay: &dyn Relay) -> Result<(), PairingRefused> {
         if !self.present {
             self.end(relay, PairingRefused::Gone);
             return Err(PairingRefused::Gone);
         }
+        Ok(())
+    }
+
+    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there; the id
+    /// the new device has in the group.
+    fn send(&mut self, relay: &dyn Relay, group: &Group, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
+        self.require_present(relay)?;
         let shake = self.shake.as_ref().expect("asked after the reveal");
         let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
@@ -746,14 +764,26 @@ impl Admitting {
     /// connect; no group is made when the new device left the meeting ([`PairingRefused::Gone`]) or did
     /// not say yes. Like [`Welcomed::join`], it returns any changes to the profiles here.
     pub fn admit_first(&mut self, relay: &dyn Relay, keep_copy: bool, store: Arc<Settings>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Result<(Session, Option<Vec<SavedServer>>), PairingRefused> {
+        let (session, out) = self.start_group(relay, keep_copy, store, Profiles::Listed(servers), here, now_ms)?;
+        Ok((session, out.servers))
+    }
+
+    pub(crate) fn start_group(&mut self, relay: &dyn Relay, keep_copy: bool, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Result<(Session, Outcome), PairingRefused> {
         if !self.ready() {
             return Err(PairingRefused::Gone);
         }
+        // Do not restore group membership on a pairing that cannot complete.
+        self.require_present(relay)?;
         let device = new_device_id();
-        let mut list = servers.to_vec();
-        let mut book = Kept::previous_book(&store, &mut list);
-        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
-        book.notice(&list, here, &device, now_ms);
+        let previous = Kept::previous_book(&store);
+        let mut out = Outcome::default();
+        let (book, keep) = servers.edit(&mut out, |current| {
+            let mut list = current.to_vec();
+            let mut book = previous.rejoining(&mut list);
+            let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
+            book.notice(&list, here, &device, now_ms);
+            ((book, keep), (list != current).then_some(list))
+        }).ok_or(PairingRefused::SyncOff)?;
         let mut group =
             Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep, unpaired_by: None };
         let new = self.send(relay, &group, book.state(), now_ms)?;
@@ -763,7 +793,7 @@ impl Admitting {
         group.saw(&new, &self.code.name, now_ms);
         let session = Session::with(Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new() }, store, false);
         session.save_pairing();
-        Ok((session, (list != servers).then_some(list)))
+        Ok((session, out))
     }
 }
 

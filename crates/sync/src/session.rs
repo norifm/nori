@@ -241,10 +241,59 @@ pub enum RemoteHeard {
 pub struct Outcome {
     /// The profiles as they are now, when sync changed them: the client keeps this list.
     pub servers: Option<Vec<SavedServer>>,
+    /// Changes already applied to the live settings. Only the notifications remain.
+    pub applied: Vec<crate::ProfilesSynced>,
     /// The profile (its id here) a device of the group asked this one to open.
     pub switch: Option<String>,
     pub events: Vec<SyncEvent>,
     pub remote: Vec<RemoteHeard>,
+}
+
+/// A standalone session works on its caller's list. A running client merges
+/// against the latest settings in one edit, even if the UI is editing too.
+#[derive(Clone, Copy)]
+pub(crate) enum Profiles<'a> {
+    Listed(&'a [SavedServer]),
+    Stored(&'a Settings),
+}
+
+impl Profiles<'_> {
+    fn any(self, matches: impl Fn(&SavedServer) -> bool) -> bool {
+        match self {
+            Self::Listed(list) => list.iter().any(matches),
+            Self::Stored(settings) => settings.with_prefs(|p| p.servers.iter().any(matches)).unwrap_or(false),
+        }
+    }
+
+    /// Keep the lock only for the in-memory merge. Sending replies, saving
+    /// the book and notifying the client all happen after releasing it.
+    pub(crate) fn edit<T>(self, out: &mut Outcome, change: impl FnOnce(&[SavedServer]) -> (T, Option<Vec<SavedServer>>)) -> Option<T> {
+        match self {
+            Self::Listed(list) => {
+                let (value, next) = change(list);
+                out.servers = next;
+                Some(value)
+            }
+            Self::Stored(settings) => {
+                let mut result = None;
+                settings.change(|prefs| {
+                    let (value, next) = change(&prefs.servers);
+                    result = Some(value);
+                    let Some(next) = next else { return prefs.clone() };
+                    let (after, synced) = crate::syncing::synced(prefs, next);
+                    out.applied.push(synced);
+                    after
+                });
+                result
+            }
+        }
+    }
+}
+
+impl Outcome {
+    fn profiles_changed(&self) -> bool {
+        self.servers.is_some() || !self.applied.is_empty()
+    }
 }
 
 /// Which nearby devices still need a direct exchange after a profile change.
@@ -677,19 +726,16 @@ impl Session {
     /// What a device of the group reached directly said, handled as from a member of the room, with
     /// what this device says back to it; what the client is to do. What the server is to hear goes to
     /// `server`.
-    pub(crate) fn direct(&mut self, server: &dyn Relay, payloads: Vec<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> (Outcome, Vec<Vec<u8>>) {
+    pub(crate) fn direct(&mut self, server: &dyn Relay, payloads: Vec<Vec<u8>>, settings: &Settings, here: &Here, now_ms: i64) -> (Outcome, Vec<Vec<u8>>) {
         let direct = Direct::new(Some(server));
-        let (mut out, mut list) = (Outcome::default(), servers.to_vec());
+        let mut out = Outcome::default();
         for payload in payloads {
-            let o = self.message(&direct, DIRECT, &payload, &list, here, now_ms);
-            if let Some(changed) = o.servers {
-                list = changed.clone();
-                out.servers = Some(changed);
-            }
+            let o = self.message(&direct, DIRECT, &payload, Profiles::Stored(settings), here, now_ms);
+            out.applied.extend(o.applied);
             out.events.extend(o.events);
         }
         self.members.remove(&DIRECT);
-        if out.servers.is_some() {
+        if out.profiles_changed() {
             self.lan_targets = Some(LanTargets::Everyone);
         }
         (out, direct.answer())
@@ -771,11 +817,14 @@ impl Session {
     }
 
     /// Takes `theirs` into `servers` and the group's choice; what changed for the client.
-    fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: &[SavedServer], here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
-        let mut events = self.changed(relay, servers, here, now_ms);
-        let mut list = servers.to_vec();
-        let (changed, notices) = self.kept.book.take(theirs, &mut list, here, now_ms);
-        events.extend(notices.into_iter().map(|c| self.notice_event(c)));
+    fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: Profiles<'_>, here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
+        let mut out = Outcome::default();
+        let Some((local, notices)) = servers.edit(&mut out, |current| {
+            let local = self.kept.book.notice(current, here, &self.kept.group.device, now_ms);
+            let mut list = current.to_vec();
+            let (changed, notices) = self.kept.book.take(theirs, &mut list, here, now_ms);
+            ((local, notices), changed.then_some(list))
+        }) else { return out };
         self.kept.book.seen(&keep.stamp);
         if keep.stamp > self.group().keep.stamp {
             // A peer may have enabled the copy without seeing our relay's later opt-out.
@@ -786,12 +835,22 @@ impl Session {
             self.kept.prior_off.clear();
             self.kept.group.keep = keep;
         }
-        self.save();
-        Outcome { servers: changed.then_some(list), events, ..Outcome::default() }
+        // Respect the merged choice before sending any edits made here.
+        if local.is_empty() {
+            self.save();
+        } else {
+            out.events = self.spread(relay, &local);
+        }
+        out.events.extend(notices.into_iter().map(|c| self.notice_event(c)));
+        out
     }
 
     /// Hands the session what the server said; what the client is to do follows.
     pub fn heard(&mut self, relay: &dyn Relay, heard: Heard, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
+        self.receive(relay, heard, Profiles::Listed(servers), here, now_ms)
+    }
+
+    pub(crate) fn receive(&mut self, relay: &dyn Relay, heard: Heard, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         let room = self.room();
         match heard {
             Heard::Joined { room: r, members, .. } if r == room => {
@@ -831,7 +890,7 @@ impl Session {
             }
             Heard::Message { room: r, from, alone, payload } if r == room => {
                 let out = self.message(relay, from, &payload, servers, here, now_ms);
-                if out.servers.is_some() {
+                if out.profiles_changed() {
                     if alone {
                         self.lan_targets = Some(LanTargets::Everyone);
                     } else {
@@ -925,7 +984,7 @@ impl Session {
         true
     }
 
-    fn message(&mut self, relay: &dyn Relay, from: Member, payload: &[u8], servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
+    fn message(&mut self, relay: &dyn Relay, from: Member, payload: &[u8], servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         if from != DIRECT && !self.peers.contains_key(&from) {
             return Outcome::default();
         }
@@ -1008,7 +1067,7 @@ impl Session {
                 if self.members.contains_key(&from) && (!back.is_empty() || self.group().keep.stamp > their_keep) {
                     self.say(relay, To::Member(from), &Said::Profiles { changes: back, keep: self.group().keep.clone(), whole: false, saving: false });
                 }
-                if out.servers.is_some() && self.keeps_copy() {
+                if out.profiles_changed() && self.keeps_copy() {
                     if writer && their_keep == self.group().keep.stamp {
                         self.on_server.saving(from);
                     } else {
@@ -1045,7 +1104,7 @@ impl Session {
                 if let Some(card) = self.members.get_mut(&from) {
                     if let (Some(previous), Some(next)) = (previous, &open) {
                         if let Some(local) = self.kept.book.local_of(&next.profile) {
-                            if previous != next.profile && servers.iter().any(|s| s.id == local && !s.sync_off && here.plays.plays(&s.kind)) {
+                            if previous != next.profile && servers.any(|s| s.id == local && !s.sync_off && here.plays.plays(&s.kind)) {
                                 out.remote.push(RemoteHeard::Follow { previous, local: local.to_string() });
                             }
                         }
@@ -1061,7 +1120,7 @@ impl Session {
 
     /// The kept copy arrived: older than what is here, it changes nothing, and what is here newer goes
     /// back into it.
-    fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: &[SavedServer], here: &Here, now_ms: i64) -> Outcome {
+    fn copy(&mut self, relay: &dyn Relay, blob: Option<Vec<u8>>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         let Some(blob) = blob else {
             self.on_server = OnServer::Known(self.group().keep.replaces.map_or(Replaces::Nothing, Replaces::Off));
             let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
@@ -1082,7 +1141,7 @@ impl Session {
         let events = self.learn(copy.contacts, now_ms);
         let behind = behind_contacts || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
-        if out.servers.is_some() {
+        if out.profiles_changed() {
             self.lan_targets = Some(LanTargets::Everyone);
         }
         out.events.extend(events);
@@ -1143,22 +1202,36 @@ impl Session {
 
     /// Merges profile `drop` into `keep` on every device; this device's profiles as they are after.
     pub fn merge(&mut self, relay: &dyn Relay, keep: &str, drop: &str, servers: &[SavedServer], now_ms: i64) -> Outcome {
-        let by = self.group().device.clone();
-        let mut list = servers.to_vec();
-        let changes = self.kept.book.merge(keep, drop, &mut list, &by, now_ms);
-        let events = self.spread(relay, &changes);
-        Outcome { servers: Some(list), events, ..Outcome::default() }
+        self.merge_profiles(relay, keep, drop, Profiles::Listed(servers), now_ms)
+    }
+
+    pub(crate) fn merge_profiles(&mut self, relay: &dyn Relay, keep: &str, drop: &str, servers: Profiles<'_>, now_ms: i64) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(changes) = servers.edit(&mut out, |current| {
+            let mut list = current.to_vec();
+            let changes = self.kept.book.merge(keep, drop, &mut list, &self.kept.group.device, now_ms);
+            (changes, Some(list))
+        }) else { return out };
+        out.events = self.spread(relay, &changes);
+        out
     }
 
     /// Takes the side of profile `id` a conflict or a removal set aside, as this device's change.
     pub fn use_other(&mut self, relay: &dyn Relay, id: &str, servers: &[SavedServer], here: &Here) -> Outcome {
-        let by = self.group().device.clone();
-        let mut list = servers.to_vec();
-        let (changes, notices) = self.kept.book.use_other(id, &mut list, here, &by);
-        let changed = !changes.is_empty();
-        let mut events: Vec<SyncEvent> = notices.into_iter().map(|n| self.notice_event(n)).collect();
-        events.extend(self.spread(relay, &changes));
-        Outcome { servers: changed.then_some(list), events, ..Outcome::default() }
+        self.restore_profile(relay, id, Profiles::Listed(servers), here)
+    }
+
+    pub(crate) fn restore_profile(&mut self, relay: &dyn Relay, id: &str, servers: Profiles<'_>, here: &Here) -> Outcome {
+        let mut out = Outcome::default();
+        let Some((changes, notices)) = servers.edit(&mut out, |current| {
+            let mut list = current.to_vec();
+            let result = self.kept.book.use_other(id, &mut list, here, &self.kept.group.device);
+            let changed = !result.0.is_empty();
+            (result, changed.then_some(list))
+        }) else { return out };
+        out.events.extend(notices.into_iter().map(|n| self.notice_event(n)));
+        out.events.extend(self.spread(relay, &changes));
+        out
     }
 
     /// Profiles `a` and `b` are not one: they are offered for merging no more.

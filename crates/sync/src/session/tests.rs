@@ -419,7 +419,7 @@ fn a_copy_reenabled_offline_is_saved_on_reconnect() {
     stale.stamp.n += 1;
     stale.replaces = Some([5; 32]);
     let servers = pixel.servers.clone();
-    pixel.act(|s, l| s.take(Changes::default(), stale, &servers, &phone(), NOW + 2, l));
+    pixel.act(|s, l| s.take(Changes::default(), stale, Profiles::Listed(&servers), &phone(), NOW + 2, l));
     assert!(!pixel.session().keeps_copy());
     settle(&mut [&mut pixel], NOW + 2);
     pixel.store.writer.flush();
@@ -478,7 +478,7 @@ fn a_delayed_read_cannot_delete_a_newer_reenabled_copy() {
     mac.act(|s, l| s.keep_copy(l, true));
     let fresh = hub.copy(&room).unwrap();
     let servers = pixel.servers.clone();
-    pixel.act(|s, l| s.copy(l, Some(old), &servers, &phone(), NOW + 1));
+    pixel.act(|s, l| s.copy(l, Some(old), Profiles::Listed(&servers), &phone(), NOW + 1));
     assert_eq!(hub.copy(&room).as_ref(), Some(&fresh));
     settle(&mut [&mut pixel, &mut mac], NOW + 1);
     assert!(pixel.session().keeps_copy());
@@ -499,7 +499,7 @@ fn a_peer_reenables_the_marker_the_relay_has_before_its_upload_arrives() {
     pending.on = true;
     pending.replaces = pixel.session().kept.observed_off;
     let servers = pixel.servers.clone();
-    pixel.act(|s, l| s.take(Changes::default(), pending, &servers, &phone(), NOW, l));
+    pixel.act(|s, l| s.take(Changes::default(), pending, Profiles::Listed(&servers), &phone(), NOW, l));
     assert!(!pixel.session().keeps_copy(), "a peer cannot clear the cached marker");
     pixel.link.drop_connection();
     pixel.link.heard(); // Lose the read response with the connection.
@@ -512,7 +512,7 @@ fn a_peer_reenables_the_marker_the_relay_has_before_its_upload_arrives() {
     enabled.on = true;
     enabled.replaces = Some(marker);
     let servers = pixel.servers.clone();
-    pixel.act(|s, l| s.take(Changes::default(), enabled, &servers, &phone(), NOW + 1, l));
+    pixel.act(|s, l| s.take(Changes::default(), enabled, Profiles::Listed(&servers), &phone(), NOW + 1, l));
     assert!(!pixel.session().keeps_copy(), "wait for the relay to confirm the new marker");
     settle(&mut [&mut pixel], NOW + 1);
     assert!(pixel.session().keeps_copy() && hub.copy(&room).is_some());

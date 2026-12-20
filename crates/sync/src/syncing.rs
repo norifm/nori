@@ -28,7 +28,7 @@ use crate::jam::{JamHeard, JamRoom};
 use crate::keys::RoomName;
 use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 use crate::room::{Heard, Refusal, Relay, RoomKind};
-use crate::session::{Elsewhere, LanTargets, Open, Outcome, RemoteHeard, Session, SyncEvent};
+use crate::session::{Elsewhere, LanTargets, Open, Outcome, Profiles, RemoteHeard, Session, SyncEvent};
 use crate::short::{Seeking, ShortCode, Sought};
 
 /// What a client does with what sync brings. Notifications come on any thread, after sync
@@ -147,7 +147,7 @@ pub enum ActiveProfile {
 
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
 /// first one left is.
-fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredPrefs, ProfilesSynced) {
+pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredPrefs, ProfilesSynced) {
     let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)).map(|s| s.id.clone()).collect();
     let kept = servers.iter().any(|s| s.id == prefs.active_server_id);
     let active_server_id = if kept { prefs.active_server_id.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
@@ -748,21 +748,9 @@ impl Syncing {
         self.settings.with_prefs(|p| p.servers.clone()).unwrap_or_default()
     }
 
-    /// Keeps `servers` in the settings, as sync left them, and tells the client.
-    fn keep(&self, servers: Vec<SavedServer>, tells: &mut Vec<Tell>) {
-        let mut told = None;
-        self.settings.change(|p| {
-            let (after, synced) = synced(p, servers);
-            told = Some(synced);
-            after
-        });
-        tells.extend(told.map(Tell::Profiles));
-    }
-
     fn outcome(&self, out: Outcome, tells: &mut Vec<Tell>) {
-        if let Some(servers) = out.servers {
-            self.keep(servers, tells);
-        }
+        debug_assert!(out.servers.is_none(), "a live merge must edit the settings directly");
+        tells.extend(out.applied.into_iter().map(Tell::Profiles));
         if let Some(local) = out.switch {
             self.open(local, tells);
         }
@@ -909,7 +897,7 @@ impl Syncing {
                         continue;
                     }
                     let here = here.get_or_insert_with(|| self.client.here());
-                    let mut out = paired.session.heard(&paired.link, h, &self.servers(), here, unix_ms);
+                    let mut out = paired.session.receive(&paired.link, h, Profiles::Stored(&self.settings), here, unix_ms);
                     Syncing::remote_heard(remote.as_ref(), std::mem::take(&mut out.remote), tells);
                     if out.switch.is_some() {
                         paired.session.following();
@@ -1050,14 +1038,18 @@ impl Syncing {
                 }) {
                     link.leave_all();
                 }
-                let (servers, here, unix_ms) = (self.servers(), self.client.here(), (now + running.unix_offset) / 1000);
-                let (session, changed) = match running.paired.take() {
-                    Some(Paired { session, link, .. }) => welcomed.join(Some((session, &link)), self.settings.clone(), &servers, &here, unix_ms),
-                    None => welcomed.join(None, self.settings.clone(), &servers, &here, unix_ms),
+                let here = self.client.here();
+                let unix_ms = (now + running.unix_offset) / 1000;
+                let servers = Profiles::Stored(&self.settings);
+                let joined = match running.paired.take() {
+                    Some(Paired { session, link, .. }) => welcomed.join_profiles(Some((session, &link)), self.settings.clone(), servers, &here, unix_ms),
+                    None => welcomed.join_profiles(None, self.settings.clone(), servers, &here, unix_ms),
                 };
-                if let Some(servers) = changed {
-                    self.keep(servers, tells);
-                }
+                let Some((session, out)) = joined else {
+                    *view = PairingView::Refused { reason: PairingRefused::SyncOff };
+                    return;
+                };
+                self.outcome(out, tells);
                 running.paired = Some(self.paired(session, running, presence, now, false));
                 *view = PairingView::Paired;
             }
@@ -1104,11 +1096,9 @@ impl Syncing {
         };
         let step = match running.paired.as_mut() {
             Some(own) => admitting.admit(relay, &mut own.session, &self.servers(), &self.client.here(), unix_ms),
-            None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), &self.servers(), &self.client.here(), unix_ms) {
-                Ok((session, changed)) => {
-                    if let Some(servers) = changed {
-                        self.keep(servers, tells);
-                    }
+            None => match admitting.start_group(relay, *keep_copy, self.settings.clone(), Profiles::Stored(&self.settings), &self.client.here(), unix_ms) {
+                Ok((session, out)) => {
+                    self.outcome(out, tells);
                     running.paired = Some(self.paired(session, running, presence, now, false));
                     Some(AdmitStep::Sent)
                 }
@@ -1441,7 +1431,7 @@ impl Syncing {
         self.with(|s, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                let out = p.session.merge(&p.link, keep, drop, &s.servers(), unix_ms);
+                let out = p.session.merge_profiles(&p.link, keep, drop, Profiles::Stored(&s.settings), unix_ms);
                 s.outcome(out, &mut tells);
             }
         });
@@ -1475,7 +1465,7 @@ impl Syncing {
         let mut tells = Vec::new();
         self.with(|s, inner, _| {
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-                let out = p.session.use_other(&p.link, &id, &s.servers(), &here);
+                let out = p.session.restore_profile(&p.link, &id, Profiles::Stored(&s.settings), &here);
                 s.outcome(out, &mut tells);
             }
         });
@@ -1908,9 +1898,7 @@ impl Syncing {
         let answer = self.with(|s, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
             let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return Vec::new() };
-            // Another LAN reply or relay update may have landed while waiting for the
-            // session lock. An earlier snapshot would make the old name a fresh local edit.
-            let (out, answer) = p.session.direct(&p.link, payloads, &s.servers(), &here, unix_ms);
+            let (out, answer) = p.session.direct(&p.link, payloads, &s.settings, &here, unix_ms);
             s.outcome(out, &mut tells);
             answer
         });
