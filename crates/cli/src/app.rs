@@ -7373,6 +7373,16 @@ impl App {
                 let options = nori_core::dsp::eq_presets().iter().enumerate().map(|(i, p)| (crate::text::preset(p.kind).to_string(), i.to_string())).collect();
                 self.overlay = Some(Overlay::Picker { title: tr("Presets").into(), options, sel: Sel::default(), target: Target::Preset });
             }
+            // Asked first when it discards something, as desktop and web ask.
+            Some(crate::settings_view::EqRow::Reset) if crate::settings_view::EqRow::resets(&self.prefs) => {
+                let graphic = self.prefs.eq_mode == nori_core::settings::EqMode::Graphic;
+                let (title, line) = if graphic {
+                    (tr("Reset the graphic equalizer?"), tr("Every band goes back to 0 dB and Auto pre-amp turns on."))
+                } else {
+                    (tr("Reset the parametric equalizer?"), tr("Every band is removed and Auto pre-amp turns on."))
+                };
+                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: tr("Reset").into(), cmd: Box::new(Cmd::Sound(SoundToolCmd::ResetBands)) });
+            }
             Some(row) => {
                 if let Some(c) = row.open(&self.prefs) {
                     self.cmds.push(c);
@@ -7581,9 +7591,9 @@ impl App {
         };
         let r = nori_core::settings::EQ_RANGES.gain;
         self.cmds.push(Cmd::Sound(SoundToolCmd::AddBand(nori_core::dsp::band_freq_at(at), ((db * 2.0).round() / 2.0).clamp(r.min, r.max))));
-        // The new band's row: after the bands there are, where Balance is now.
+        // The new band's row: after the bands there are, where the pre-amp is now.
         let rows = crate::settings_view::eq_rows(&self.prefs);
-        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Balance)) {
+        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::AutoPreamp)) {
             self.focus = Focus::Main;
             self.eq_sel.at = at;
         }

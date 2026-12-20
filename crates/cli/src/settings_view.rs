@@ -1908,7 +1908,8 @@ pub fn slider_share(row: &Row) -> Option<(f32, bool)> {
 
 // ---- the equalizer ----
 
-/// Equalizer screen controls: toolbar, bands, then the rest of the chain.
+/// Equalizer screen controls, in the screen's order: the switch on the title line, the editor (its bar,
+/// the bands, the pre-amp), the sound actions, then Output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EqRow {
     Enabled,
@@ -1930,6 +1931,23 @@ pub enum EqRow {
     Ceiling,
 }
 
+/// Where a control sits on the equalizer screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqGroup {
+    /// The master switch, on the title line.
+    Title,
+    /// Over the curve: the two equalizers, the band count or Add band, and Reset.
+    Bar,
+    /// The bands, chosen on the curve and edited under it.
+    Bands,
+    /// Under the bands: the pre-amp they make room for.
+    Preamp,
+    /// What is done now and then: a preset. Saved sound profiles join it.
+    Actions,
+    /// The output's own processing, whatever the equalizer does.
+    Output,
+}
+
 /// A parametric band's frequency step for [ and ], on the band scale (a sixth of an octave).
 const FREQ_STEP: f32 = 1.0 / 60.0;
 /// A parametric band's Q step for { and }.
@@ -1937,27 +1955,20 @@ const Q_STEP: f32 = 1.12;
 /// The band kinds there are (`EqKind`).
 const KINDS: i32 = 10;
 
-/// The controls in ← → order.
+/// The controls in ← → order, which is the order they are on screen.
 pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
     let graphic = p.eq_mode == EqMode::Graphic;
-    let mut rows = vec![EqRow::Enabled, EqRow::Mode];
-    if graphic {
-        rows.push(EqRow::Layout);
-    }
-    rows.extend([EqRow::Presets, EqRow::AutoPreamp]);
-    if p.eq_preamp_db.is_some() {
-        rows.push(EqRow::Preamp);
-    }
-    if !graphic {
-        rows.push(EqRow::AddBand);
-    }
-    rows.push(EqRow::Reset);
+    let mut rows = vec![EqRow::Enabled, EqRow::Mode, if graphic { EqRow::Layout } else { EqRow::AddBand }, EqRow::Reset];
     if graphic {
         rows.extend((0..p.eq_graphic.len()).map(EqRow::Slider));
     } else {
         rows.extend((0..p.eq_bands.len()).map(EqRow::Band));
     }
-    rows.extend([EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
+    rows.push(EqRow::AutoPreamp);
+    if p.eq_preamp_db.is_some() {
+        rows.push(EqRow::Preamp);
+    }
+    rows.extend([EqRow::Presets, EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
     if p.limiter {
         rows.push(EqRow::Ceiling);
     }
@@ -1967,28 +1978,29 @@ pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
 impl EqRow {
     /// Title and value.
     pub fn words(&self, p: &StoredPrefs) -> (String, String) {
-        let on = |b: bool| (if b { "on" } else { "off" }).to_string();
         match *self {
-            EqRow::Enabled => (tr("Equalizer").into(), on(p.eq_enabled)),
-            EqRow::Mode => (tr("Kind").into(), if p.eq_mode == EqMode::Graphic { tr("graphic") } else { tr("parametric") }.into()),
-            EqRow::Layout => (tr("Bands").into(), p.eq_graphic.len().to_string()),
+            EqRow::Enabled => (tr("Equalizer").into(), text::on_off(p.eq_enabled).into()),
+            EqRow::Mode => (String::new(), if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }.into()),
+            EqRow::Layout => (String::new(), tr("{value} bands").replace("{value}", &p.eq_graphic.len().to_string())),
             EqRow::Slider(i) => {
                 let label = nori_core::dsp::graphic_bands(p.eq_graphic.len() as u32).get(i).map_or(0.0, |b| b.label_hz);
                 (numbers::iso_band(label, POINT), format!("{} dB", numbers::signed_db(p.eq_graphic.get(i).copied().unwrap_or(0.0), POINT)))
             }
             EqRow::Presets => (tr("Presets").into(), String::new()),
-            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), on(p.eq_preamp_db.is_none())),
+            // The level it plays at, automatic or not.
+            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), format!("{} dB", numbers::signed_db(nori_core::dsp::effective_preamp_db(p), POINT))),
             EqRow::Preamp => (tr("Pre-amp").into(), text::preamp(p.eq_preamp_db.unwrap_or(0.0), false)),
             EqRow::Band(i) => {
                 let b = p.eq_bands.get(i).copied().unwrap_or(nori_core::settings::band_from(0, 0.0, 0.0, 1.0, 0));
                 (text::band(b.freq, nori_core::settings::band_mark(b.kind as i32, b.channel as i32)), format!("{} dB", numbers::signed_db(b.gain_db, POINT)))
             }
-            EqRow::AddBand => (tr("Add a band").into(), String::new()),
-            EqRow::Reset => (tr("Back to flat").into(), String::new()),
+            EqRow::AddBand => (tr("Add band").into(), String::new()),
+            EqRow::Reset => (tr("Reset").into(), String::new()),
             EqRow::Balance => (tr("Balance").into(), text::balance(p.balance)),
-            EqRow::Mono => (tr("Mono").into(), on(p.mono)),
-            EqRow::Limiter => (tr("Limiter").into(), on(p.limiter)),
-            EqRow::Ceiling => (tr("Limiter ceiling").into(), text::ceiling(p.limiter_threshold_db)),
+            EqRow::Mono => (tr("Mono").into(), text::on_off(p.mono).into()),
+            EqRow::Limiter => (tr("Limiter").into(), text::on_off(p.limiter).into()),
+            // One step in from the limiter it belongs to, so its name needs no "limiter".
+            EqRow::Ceiling => (tr("Ceiling").into(), text::ceiling(p.limiter_threshold_db)),
         }
     }
 
@@ -2001,9 +2013,15 @@ impl EqRow {
         }
     }
 
-    /// Whether it is in the toolbar above the bands.
-    pub fn above_bands(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Layout | EqRow::Presets | EqRow::AutoPreamp | EqRow::Preamp | EqRow::AddBand | EqRow::Reset)
+    pub fn group(&self) -> EqGroup {
+        match self {
+            EqRow::Enabled => EqGroup::Title,
+            EqRow::Mode | EqRow::Layout | EqRow::AddBand | EqRow::Reset => EqGroup::Bar,
+            EqRow::Band(_) | EqRow::Slider(_) => EqGroup::Bands,
+            EqRow::AutoPreamp | EqRow::Preamp => EqGroup::Preamp,
+            EqRow::Presets => EqGroup::Actions,
+            EqRow::Balance | EqRow::Mono | EqRow::Limiter | EqRow::Ceiling => EqGroup::Output,
+        }
     }
 
     /// Its point dragged to `pos` across the curve and `db` (rounded to 0.5 dB): a graphic band only up
@@ -2061,18 +2079,14 @@ impl EqRow {
         matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
     }
 
-    /// Chip label.
-    pub fn chip(&self, p: &StoredPrefs) -> String {
-        let (title, value) = self.words(p);
-        match self {
-            EqRow::Enabled => (if p.eq_enabled { tr("Equalizer on") } else { tr("Equalizer off") }).into(),
-            EqRow::Presets => tr("Presets").into(),
-            EqRow::AddBand => tr("Add a band").into(),
-            EqRow::Reset => tr("Flat").into(),
-            EqRow::Mode => (if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }).into(),
-            EqRow::Layout => tr("{value} bands").replace("{value}", &(p.eq_graphic.len()).to_string()),
-            _ => format!("{} {}", title.trim(), value),
-        }
+    /// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp
+    /// set by hand.
+    pub fn resets(p: &StoredPrefs) -> bool {
+        p.eq_preamp_db.is_some()
+            || match p.eq_mode {
+                EqMode::Graphic => p.eq_graphic.iter().any(|g| *g != 0.0) || !p.eq_graphic_target.is_empty(),
+                EqMode::Parametric => !p.eq_bands.is_empty(),
+            }
     }
 
     /// ↑ or ↓ on it; None when the value would not change, so a key held at a range end sends nothing.
@@ -2123,7 +2137,6 @@ impl EqRow {
             EqRow::Limiter => Some(Cmd::Setting("limiter".into(), (!p.limiter).to_string())),
             EqRow::AutoPreamp => Some(Cmd::Sound(SoundToolCmd::AutoPreamp(p.eq_preamp_db.is_some()))),
             EqRow::AddBand => Some(Cmd::Sound(SoundToolCmd::AddBand(1000.0, 0.0))),
-            EqRow::Reset => Some(Cmd::Sound(SoundToolCmd::ResetBands)),
             _ => None,
         }
     }
