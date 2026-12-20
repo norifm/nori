@@ -9086,7 +9086,8 @@ component EqualizerPage inherits Flickable {
     property <string> autoeq-query;
     property <string> profile-name;
     content-height: page.preferred-height;
-    in-out property <EqPanel> panel: EqPanel.bands;
+    in property <EqPanel> panel: EqPanel.bands;
+    callback pick-panel(EqPanel);
     changed panel => { self.content-y = 0; }
     property <length> column: min(760px, Frame.column-w(self.width));
     page := VerticalLayout {
@@ -9107,7 +9108,7 @@ component EqualizerPage inherits Flickable {
             ]: SectionTab {
                 text: tab.title;
                 lit: root.panel == tab.kind;
-                clicked => { root.panel = tab.kind; }
+                clicked => { root.pick-panel(tab.kind); }
             }
         }
         if root.bypass != "": Rectangle {
@@ -11520,6 +11521,7 @@ export component AppWindow inherits Window {
     callback eq-typed(int, int, string);
     callback eq-add(float, float);
     callback eq-tool(string, int);
+    callback eq-panel-picked(EqPanel);
     callback eq-sized(length, length);
     // The curve's box, points.
     in-out property <length> eq-curve-w: 800px;
@@ -15591,7 +15593,8 @@ export component AppWindow inherits Window {
                         }
                     }
                     EqualizerPage {
-                        panel <=> root.eq-panel;
+                        panel: root.eq-panel;
+                        pick-panel(panel) => { root.eq-panel-picked(panel); }
                         y: eq-head.y + eq-head.height + 22px;
                         height: parent.height - self.y;
                         on: root.eq-on;

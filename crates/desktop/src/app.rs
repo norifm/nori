@@ -2867,6 +2867,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         (None, None) => a.setting(&name, &text),
     });
     on!(ui.on_row_placed, h, |a, kind, id, by| a.row_placed(kind, &id, by));
+    on!(ui.on_eq_panel_picked, h, |a, panel| {
+        let ui = a.ui();
+        a.history.moved(a.here(), Spot::of(&ui), &Where::Equalizer(panel));
+        ui.set_eq_panel(panel);
+    });
     on!(ui.on_eq_set, h, |a, name, value| {
         a.setting(&name, &value);
     });
@@ -12324,6 +12329,7 @@ pub(crate) mod tests {
             (artist("a"), artist("b")),
             (Where::Settings(1, String::new()), Where::Settings(2, String::new())),
             (Where::Settings(1, "gain".into()), Where::Equalizer(crate::EqPanel::Bands)),
+            (Where::Equalizer(crate::EqPanel::Bands), Where::Equalizer(crate::EqPanel::Output)),
             (Where::Downloads(None), Where::Downloads(Some(nori_core::library::DownloadKind::Albums))),
             (Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Albums), Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Songs)),
             (Where::Shelf(0), Where::Shelf(1)),
