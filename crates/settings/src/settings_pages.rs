@@ -364,7 +364,9 @@ impl Page<'_> {
         ];
         // A browser has no downloads, and hears no Bluetooth devices connect.
         if !self.web() {
-            queue.push(self.setting("offlineMode"));
+            if self.client != SettingsClient::Desktop {
+                queue.push(self.setting("offlineMode"));
+            }
             queue.push(self.setting("bridgeOffline"));
             queue.push(self.setting("playOnBluetooth"));
         }
@@ -711,6 +713,7 @@ mod tests {
         assert!(["season", "theme"].iter().all(|n| terminal.iter().any(|t| t == n)));
         let desktop = names(&every_row(SettingsClient::Desktop, &d, &facts()), false);
         assert!(desktop.iter().any(|n| n == "soundBypass"));
+        assert!(!desktop.iter().any(|n| n == "offlineMode"));
         assert!(!d.local_api);
         assert_eq!(desktop.iter().any(|n| n == "localApi"), cfg!(unix));
         for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Web] {

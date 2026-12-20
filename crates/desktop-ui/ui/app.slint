@@ -8460,9 +8460,6 @@ component SettingLine inherits VerticalLayout {
 // music there; this player then shows and controls it. Under them the devices paired with this one,
 // then the jam.
 component DevicesView inherits Rectangle {
-    in property <bool> offline-mode;
-    in property <string> offline-label;
-    callback offline-changed(bool);
     in property <[DeviceRow]> devices;
     in property <string> pairing-link;
     in property <[PairedRow]> paired;
@@ -8599,29 +8596,7 @@ component DevicesView inherits Rectangle {
                     line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
                 }
-                // This computer's Home from its downloads alone (`Client::offline_mode_offered`): offered once
-                // something is downloaded, and while it is on.
-                if root.offline-label != "": PanelRule {}
-                if root.offline-label != "": HorizontalLayout {
-                    height: 44px;
-                    padding-left: 6px;
-                    padding-right: 8px;
-                    spacing: 12px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.offline-label;
-                        color: Theme.text;
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Toggle {
-                        y: (parent.height - self.height) / 2;
-                        on: root.offline-mode;
-                        toggled(value) => { root.offline-changed(value); }
-                    }
-                }
+
             }
             // A controlled device's settings, or the plugins' rows that show here too, joined as one group.
             VerticalLayout {
@@ -10800,7 +10775,7 @@ export component AppWindow inherits Window {
     in property <string> offline-label;
     in property <string> offline-status;
     in property <string> offline-off;
-    // The devices panel offers offline mode (`Client::offline_mode_offered`).
+    // A jam guest follows the host and cannot change offline mode.
     in property <bool> offline-offered;
     in property <[string]> home-filters;
     in property <int> home-filter;
@@ -11785,6 +11760,8 @@ export component AppWindow inherits Window {
     // Settings tab: 0 General, 1 Playback, 2 Sound, 3 Lyrics, 4 Library, 5 Data, 6 Servers.
     in-out property <int> settings-tab;
     callback settings-tab-chosen(int);
+    in-out property <string> settings-query;
+    callback settings-find(string);
     // The tabs the profile in use has (settings.rs `tabs`).
     in property <[string]> settings-tabs;
 
@@ -15303,15 +15280,37 @@ export component AppWindow inherits Window {
                     if !self.whole: PageTitle {
                         x: settings-page.words-x;
                         y: Frame.title-y;
-                        width: settings-page.title-w - 2 * settings-page.inset;
+                        width: settings-page.title-w - 2 * settings-page.inset - (root.view == View.settings ? settings-page.field-w + 8px : 0px);
                         text: L10n.t("Settings");
+                    }
+                    property <length> field-w: min(320px, self.title-w * 0.46);
+                    if !self.whole && root.view == View.settings: Field {
+                        x: settings-page.words-x + settings-page.title-w - settings-page.inset * 2 - self.width;
+                        y: Frame.title-y + 6px;
+                        width: settings-page.field-w;
+                        height: 34px;
+                        border-radius: 17px;
+                        icon: Icons.search;
+                        placeholder: L10n.f("Find in {value}", L10n.t("Settings"));
+                        text <=> root.settings-query;
+                        edited(t) => { root.settings-find(t); }
                     }
                     categories := Rectangle {
                         y: Frame.under-title;
-                        height: settings-page.whole ? 0px : (chips.height + 12px) * (1 - settings-page.rail);
+                        property <bool> compact: settings-page.column-w < 600px;
+                        height: settings-page.whole ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
+                        if self.compact: Chooser {
+                            x: settings-page.column-x;
+                            y: 0px;
+                            width: settings-page.column-w;
+                            options: root.settings-tabs;
+                            chosen: root.settings-tab;
+                            picked(i) => { root.settings-tab-chosen(i); }
+                        }
                         visible: self.height > 0px;
                         opacity: max(0, 1 - settings-page.rail * 2);
                         chips := FlexboxLayout {
+                            visible: !categories.compact;
                             x: settings-page.column-x;
                             y: (parent.height - self.height - 12px) / 2;
                             width: settings-page.column-w;
@@ -15335,6 +15334,8 @@ export component AppWindow inherits Window {
                         content-height: prefs.preferred-height;
                         property <int> page-seen: root.plugin-page-seen;
                         property <int> category: root.settings-tab;
+                        property <string> query: root.settings-query;
+                        changed query => { self.content-y = 0; }
                         changed page-seen => { self.content-y = 0; }
                         changed category => { self.content-y = 0; }
                         prefs := VerticalLayout {
@@ -15343,7 +15344,13 @@ export component AppWindow inherits Window {
                             padding-bottom: 100px;
                             padding-left: settings-page.column-x;
                             padding-right: self.width - settings-page.column-x - settings-page.column-w;
-                            if root.plugins-tab: PluginHead {
+                            if root.settings-query != "" && root.settings.length == 0: Text {
+                                text: L10n.t("Nothing matches");
+                                color: Theme.dim;
+                                horizontal-alignment: center;
+                                height: 64px;
+                            }
+                            if root.plugins-tab && root.settings-query == "": PluginHead {
                                 top: root.plugin-top;
                                 action(name) => { root.setting-action(name); }
                                 toggled(name, on) => { root.setting-toggled(name, on); }
@@ -16099,9 +16106,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.shown-panel == Panel.devices: DevicesView {
-                    offline-label: root.offline-offered ? root.offline-label : "";
-                    offline-mode: root.offline-mode;
-                    offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
                     foot: sheet.foot;
@@ -16366,6 +16370,27 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: MenuShape.inset;
                     spacing: 2px;
+                    if root.offline-offered: HorizontalLayout {
+                        height: 44px;
+                        padding-left: 6px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.offline-label;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Toggle {
+                            y: (parent.height - self.height) / 2;
+                            on: root.offline-mode;
+                            toggled(value) => { root.setting-toggled("offlineMode", value); profiles-pop.close(); }
+                        }
+                    }
+                    if root.offline-offered: PanelRule {}
                     for p in root.profiles: ProfileLine {
                         title: p.title;
                         detail: p.detail;
@@ -16935,9 +16960,6 @@ export component AppWindow inherits Window {
                 picked(p) => { root.full-panel = p; }
             }
             if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
-                offline-label: root.offline-offered ? root.offline-label : "";
-                offline-mode: root.offline-mode;
-                offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                 x: full-screen.panel-x - 16px;
                 width: parent.width - self.x - (root.stacked-player ? 8px : 60px);
                 y: 64px;

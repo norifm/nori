@@ -2798,7 +2798,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
         a.setup_shown();
     });
+    on!(ui.on_settings_find, h, |a, query| {
+        let prefs = a.root.app.settings.current().unwrap_or_default();
+        a.settings_results(&prefs, &query, crate::look::Today::now());
+    });
     on!(ui.on_settings_tab_chosen, h, |a, t| {
+        a.ui().set_settings_query("".into());
         let tab = crate::settings::tabs(&a.facts.rules.settings).get(t.max(0) as usize).copied();
         if tab == Some(crate::settings::Tab::Support) {
             return a.go(View::Support);
@@ -3488,6 +3493,7 @@ impl App {
         }
         ui.set_view(view);
         if view != View::Settings {
+            ui.set_settings_query("".into());
             self.sync.stop();
         }
         nori_host::page_shown(&format!("{view:?}"));
@@ -9075,12 +9081,8 @@ impl App {
         // A jam guest's music is the jam's; it moves to no other device.
         let host = &self.root.plugins().host;
         let targets = host.cast_targets();
-        // Something downloaded here, or offline mode on: the panel holds offline mode's switch.
-        let offline = self.session.as_ref().is_some_and(|s| s.client.offline_mode_offered()) && !self.guest();
-        ui.set_offline_offered(offline);
-        ui.set_devices_on((offline || remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
-        // Offline mode's switch alone still lists this computer, as Android's sheet lists this phone.
-        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty() && !offline) {
+        ui.set_devices_on((remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
+        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty()) {
             return;
         }
         let active = self.there().map(|e| e.mirror.id.as_str());
@@ -9280,6 +9282,7 @@ impl App {
         if let (Some(t), Some(on)) = (&self.top, prefs.active_server()) {
             t.set_profile_mark(crate::settings::profile_mark(&self.plugged, on, &words::profile_label(on, self.kinds())));
         }
+        ui.set_offline_offered(self.session.is_some() && !self.guest());
         ui.set_profiles(ModelRc::new(VecModel::from(profiles)));
         ui.set_profiles_editable(self.facts.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions));
     }
@@ -9335,11 +9338,7 @@ impl App {
             let plugins = tabs.get(tab.max(0) as usize) == Some(&crate::settings::Tab::Plugins);
             ui.set_plugins_tab(plugins);
             ui.set_plugin_top(crate::settings::plugin_top(&self.plugged, prefs.plugins_off));
-            ui.set_settings(if plugins {
-                crate::settings::plugin_rows(&self.plugged, &prefs, &self.facts, today)
-            } else {
-                crate::settings::rows(&prefs, &self.facts, self.kinds(), &self.plugged, tab, today)
-            });
+            self.settings_results(&prefs, &ui.get_settings_query(), today);
         }
         if view == View::Equalizer {
             crate::eq::fill(&ui, &prefs);
@@ -9349,6 +9348,17 @@ impl App {
             ui.set_sub_rows(crate::settings::home_rows(&prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
         self.setup_rows_shown(&prefs, today);
+    }
+
+    fn settings_results(&self, prefs: &nori_core::settings::StoredPrefs, query: &str, today: crate::look::Today) {
+        let ui = self.ui();
+        ui.set_settings(if !query.trim().is_empty() {
+            crate::settings::matching_groups(prefs, &self.facts, self.kinds(), &self.plugged, query, today)
+        } else if ui.get_plugins_tab() {
+            crate::settings::plugin_rows(&self.plugged, prefs, &self.facts, today)
+        } else {
+            crate::settings::rows(prefs, &self.facts, self.kinds(), &self.plugged, ui.get_settings_tab(), today)
+        });
     }
 
     fn setting(&mut self, name: &str, value: &str) {
@@ -16635,18 +16645,17 @@ pub(crate) mod tests {
         v
     }
 
-    /// Offline mode turns on from the devices panel's switch and off from Home's Turn off, the strip saying
+    /// Offline mode turns on from the profile menu and off from Home's Turn off, the strip saying
     /// what Home holds only while it is on.
     #[test]
-    fn offline_mode_in_devices_and_home() {
+    fn offline_mode_in_profiles_and_home() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
         let (ui, shelves) = home_section(1200.0, ShelfShape::Cards, Some(5));
         ui.set_greeting("Listen now".into());
         ui.set_offline_offered(true);
-        ui.set_devices_on(true);
-        ui.set_inspector(Panel::Devices);
+        ui.global::<crate::Chrome>().set_top_w(1200.);
         ui.set_offline_label("Offline mode".into());
         ui.set_offline_status("Offline mode: downloads only".into());
         ui.set_offline_off("Turn off".into());
@@ -16680,8 +16689,10 @@ pub(crate) mod tests {
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
         drawn("desktop-online");
         assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton").all(|e| e.absolute_position().x > 900.0 || e.size().width == 0.0), "no Turn off while it is off");
+        ui.invoke_show_profiles();
+        drawn("profiles-offline");
         click("Toggle", true);
-        assert!(ui.get_offline_mode(), "the devices panel's switch turns it on");
+        assert!(ui.get_offline_mode(), "the profile menu turns it on");
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001"]));
         drawn("desktop-offline");
         click("TextButton", false);

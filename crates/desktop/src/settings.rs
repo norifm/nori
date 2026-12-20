@@ -1020,6 +1020,23 @@ pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i
     self::model(groups(p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
 }
 
+/// Search complete sections so a dependent control always keeps its switch and context.
+pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
+    let find = nori_core::pages::Find::new(query);
+    let mut matched = Vec::new();
+    for tab in tabs(&f.rules.settings) {
+        let Tab::Page(page) = tab else { continue };
+        let category = tab_name(tab);
+        for (section, rows) in groups(p, f, kinds, plugged, page, today) {
+            if rows.iter().any(|r| find.keeps(&[category, &section, &r.title, &r.detail])) {
+                let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
+                matched.push((title, rows));
+            }
+        }
+    }
+    model(matched, p, f, today)
+}
+
 /// Home's rows' page, opened from Look.
 pub fn home_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     self::model(groups(p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
@@ -2271,6 +2288,17 @@ pub fn level_of(name: &str) -> Option<EqLevel> {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn settings_search_keeps_the_controls_that_enable_a_match() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let search = |q| matching_groups(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), q, today);
+        let found = search("crossfade");
+        assert!(found.iter().any(|r| r.name == "crossfadeSec"));
+        assert!(found.iter().any(|r| r.name == "autoMix"));
+        assert_eq!(search("zzzz-nothing-here").row_count(), 0);
+    }
 
     /// A key that is optional has its button; one needed is asked for when switching on; one kept changes.
     #[test]
