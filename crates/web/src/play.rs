@@ -255,11 +255,22 @@ impl Nori {
             kinds: self.kinds(),
             output: Box::new(Output(live.card.clone())),
             volume: {
+                const VOLUME: &str = "web.volume";
+                let settings = self.app.settings.clone();
+                let initial = settings.app_value(VOLUME).and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(1.0);
+                // Level sets the card once at open. Only an actual change needs a database write.
+                let saved = Mutex::new(initial);
                 let (card, wake) = (live.card.clone(), live.wake.clone());
-                nori_host::Level::new(1.0, Some(Box::new(move |level| {
-                    card.lock().orders.push(Order::Volume { level });
-                    wake.call();
-                })))
+                nori_host::Level::new(
+                    initial,
+                    Some(Box::new(move |level| {
+                        card.lock().orders.push(Order::Volume { level });
+                        wake.call();
+                        if std::mem::replace(&mut *saved.lock(), level) != level {
+                            settings.keep_app_value(VOLUME, level.to_string());
+                        }
+                    })),
+                )
             },
             memory_mb: 128,
             covers: None,
