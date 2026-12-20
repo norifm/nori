@@ -112,6 +112,8 @@ enum Where {
     Folder(FolderKey),
     Artist { id: String, source: Option<String> },
     Search(String, Option<nori_core::search::SearchKind>),
+    Downloads(Option<nori_core::library::DownloadKind>),
+    Scope(PageAsk, nori_core::browse::SongsView),
     Settings(i32),
     Shelf(i32),
 }
@@ -121,7 +123,8 @@ impl Where {
     fn view(&self) -> View {
         match self {
             Where::View(view) => *view,
-            Where::Page(_) => View::Page,
+            Where::Page(_) | Where::Scope(..) => View::Page,
+            Where::Downloads(_) => View::Downloads,
             Where::Folder(_) => View::Folders,
             Where::Artist { .. } => View::Artists,
             Where::Search(..) => View::Search,
@@ -3352,6 +3355,9 @@ impl App {
     fn here(&self) -> Where {
         let ui = self.ui();
         if let Some(scope) = &self.scope {
+            if let Some(view) = scope_view_of(ui.get_view()) {
+                return Where::Scope(scope.page.clone(), view);
+            }
             return Where::Page(scope.page.clone());
         }
         match ui.get_view() {
@@ -3359,6 +3365,7 @@ impl App {
                 id: ui.get_artist_chosen().into(),
                 source: self.chosen_artist_source.clone(),
             },
+            View::Downloads => Where::Downloads(self.downloads_kind),
             View::Search => Where::Search(ui.get_search_query().into(), self.search_kind()),
             View::Settings => Where::Settings(ui.get_settings_tab()),
             View::Shelf => Where::Shelf(ui.get_shown_shelf()),
@@ -3417,6 +3424,22 @@ impl App {
                 }
                 if ui.get_artist_chosen().as_str() != id || self.chosen_artist_source != source {
                     self.choose_artist(id, source);
+                }
+            }
+            Where::Downloads(kind) => {
+                self.downloads_kind = kind;
+                self.show_view(View::Downloads, at);
+            }
+            Where::Scope(page, view) => {
+                if !self.scope.as_ref().is_some_and(|s| s.page == page) {
+                    self.show_page(page, at);
+                }
+                if let Some(scope) = &self.scope {
+                    let ready = !scope.reading;
+                    if !ready || nori_core::browse::songs_views(&scope.summary).contains(&view) {
+                        self.show_scope_view(view, ready);
+                        self.start_at(at);
+                    }
                 }
             }
             Where::Search(query, kind) => {
@@ -3739,12 +3762,16 @@ impl App {
     /// it is read, as Android's pages do.
     fn open_card(&mut self, card: Card) {
         let Some(ask) = card_page(&card) else { return };
+        self.remember_card(card);
+        self.open_page(ask);
+    }
+
+    fn remember_card(&mut self, card: Card) {
         self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
         self.known.push_back(card);
         if self.known.len() > KNOWN_CARDS {
             self.known.pop_front();
         }
-        self.open_page(ask);
     }
 
     fn open_page(&mut self, ask: PageAsk) {
@@ -4701,7 +4728,8 @@ impl App {
         let prefs = self.root.app.settings.current().unwrap_or_default().list_prefs;
         let Some(scope) = self.scope.as_mut() else { return };
         (scope.summary, scope.reading) = (summary, false);
-        let view = scope.view(prefs);
+        // Back can restore a different tab from the last one saved for a new page.
+        let view = scope_view_of(ui.get_view()).filter(|v| nori_core::browse::songs_views(&scope.summary).contains(v)).unwrap_or_else(|| scope.view(prefs));
         if scope_view_of(ui.get_view()) != Some(view) {
             return self.show_scope_view(view, true);
         }
@@ -4774,6 +4802,7 @@ impl App {
         if scope_view_of(self.ui().get_view()) == Some(view) {
             return;
         }
+        self.history.moved(self.here(), Spot::of(&self.ui()), &Where::Scope(scope.page.clone(), view));
         let kept = nori_core::browse::songs_view_kept(view);
         let settings = &self.root.app.settings;
         let mut prefs = settings.current().unwrap_or_default();
@@ -5739,7 +5768,9 @@ impl App {
     /// Downloads kind chip `i` picked (0 All): narrows the Downloads page in place.
     fn downloads_chip_picked(&mut self, i: usize) {
         let picked = i.checked_sub(1).and_then(|at| self.downloads_kinds.get(at).copied());
-        self.downloads_kind = if picked == self.downloads_kind { None } else { picked };
+        let next = if picked == self.downloads_kind { None } else { picked };
+        self.history.moved(self.here(), Spot::of(&self.ui()), &Where::Downloads(next));
+        self.downloads_kind = next;
         self.start_at(Spot::default());
         self.show_downloads();
     }
@@ -5892,9 +5923,14 @@ impl App {
         }
         match line {
             Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => {
-                // Leave the results between the originating page and the picked collection.
-                self.go(View::Search);
-                self.open_card(card);
+                // Record the results without briefly opening Search and requesting its browse page.
+                let Some(ask) = card_page(&card) else { return };
+                self.remember_card(card);
+                self.search_used();
+                let results = Where::Search(ui.get_search_query().into(), self.search_kind());
+                self.moved(results.clone());
+                self.history.moved(results, Spot::default(), &Where::Page(ask.clone()));
+                self.show_page(ask, Spot::default());
             }
             Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
             Some(PreviewLine::All) => self.go(View::Search),
@@ -12255,6 +12291,8 @@ pub(crate) mod tests {
         for (one, two) in [
             (artist("a"), artist("b")),
             (Where::Settings(1), Where::Settings(2)),
+            (Where::Downloads(None), Where::Downloads(Some(nori_core::library::DownloadKind::Albums))),
+            (Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Albums), Where::Scope(PageAsk::Decade(1990), nori_core::browse::SongsView::Songs)),
             (Where::Shelf(0), Where::Shelf(1)),
             (Where::Search("test".into(), None), Where::Search("test".into(), Some(nori_core::search::SearchKind::Albums))),
         ] {
@@ -17462,7 +17500,16 @@ pub(crate) mod tests {
         let card = Card { kind: 2, id: "p1".into(), title: "Road trip".into(), writable: true, ..Default::default() };
         ui.invoke_card_menu_at(card, slint::Image::default(), 120., 150.);
         settled(&ui);
-        click(&ui, "Edit playlist");
+        // Edit is the penultimate row, above Delete, inside the menu's 6 px inset.
+        let (x, y) = {
+            let inner = i_slint_core::window::WindowInner::from_pub(ui.window());
+            let popups = inner.active_popups();
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = popups[0].location else { panic!("inline menu") };
+            let size = i_slint_core::item_tree::ItemRc::new_root(popups[0].component.clone()).geometry().size;
+            (at.x + 70., at.y + size.height - 54.)
+        };
+        press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
+        settled(&ui);
         assert!(ui.get_rename_open());
         assert_eq!(ui.get_rename_name(), "Road trip");
         click(&ui, "Cancel");
