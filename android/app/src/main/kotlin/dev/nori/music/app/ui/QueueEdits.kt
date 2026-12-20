@@ -46,6 +46,18 @@ internal fun reorderShift(at: Int, from: Int, target: Int, offset: Float, rowHei
     else -> 0f
 }
 
+/** Rows per second at the list edge. A short viewport still has a neutral middle. */
+internal fun queueScrollSpeed(y: Float, height: Float, row: Float): Float {
+    val band = minOf(row, height / 4f)
+    if (band <= 0f) return 0f
+    val depth = when {
+        y < band -> y - band
+        y > height - band -> y - (height - band)
+        else -> 0f
+    }
+    return 10f * (depth / band).coerceIn(-1f, 1f)
+}
+
 /** A normal move changes the list. A shuffled move changes only the play order. */
 internal data class QueueOrder(val songs: List<*>, val order: List<Int>)
 
@@ -64,6 +76,12 @@ internal class QueueDrag {
     var liftKey by mutableStateOf<String?>(null)
     val offset = mutableFloatStateOf(0f)
     val lift = mutableFloatStateOf(0f)
+    // LazyColumn can place a pinned row just outside the viewport, regardless of how far
+    // we scrolled. Keep its actual placement separate from the distance through the queue.
+    var startTop = 0f
+    var placedTop by mutableFloatStateOf(0f)
+    var scrolled by mutableFloatStateOf(0f)
+    val translation: Float get() = startTop - placedTop + offset.floatValue - scrolled
     var rowHeight by mutableFloatStateOf(0f)
     var size = 0
     /** The highest row a drop may land on: the one after the song playing. */
@@ -101,6 +119,7 @@ internal class QueueDrag {
 
     fun clear() {
         from = null
+        scrolled = 0f
         offset.floatValue = 0f
         landing = null
     }

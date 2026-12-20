@@ -20,6 +20,9 @@ import androidx.compose.foundation.basicMarquee
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.drawText
@@ -3382,7 +3385,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 val area = androidx.compose.ui.geometry.Size(size.width + 2f, size.height + 2f)
                 onDrawWithContent {
                     drawContent()
-                    drawRect(mask, topLeft = at, size = area, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                    if (drag.from == null) drawRect(mask, topLeft = at, size = area, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
                 }
             },
         state = list,
@@ -3449,7 +3452,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         // a whole old list drawn still over the real one, which scrolled under it.
                         fadeOutSpec = null,
                     )
-                    .zIndex(if (held) 1f else 0f),
+                    .zIndex(if (held) 1f else 0f)
+                    .then(if (held) Modifier.onPlaced { drag.placedTop = it.positionInParent().y } else Modifier),
             ) {
                 Box(
                     Modifier.fillMaxWidth()
@@ -3457,7 +3461,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                             // Once the drag is over the rows are where they were drawn: no step is left over.
                             translationY = when {
                                 drag.from == null -> 0f
-                                drag.from == place -> drag.offset.floatValue
+                                drag.from == place -> drag.translation
                                 else -> stepping.value
                             }
                         }
@@ -3478,6 +3482,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     val seen = remember { RowPlace() }
                     val links = if (edits) rememberRowLinks() else null
                     val move = if (!reorderable || at <= now) Modifier else {
+                        val container = LocalPinnableContainer.current
                         val up = say.moveUp
                         val down = say.moveDown
                         Modifier.semantics {
@@ -3499,6 +3504,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                     true
                                 }
                                 if (released == true) return@awaitEachGesture
+                                val info = list.layoutInfo
+                                val item = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return@awaitEachGesture
+                                // Keep this pointer handler alive after its original slot leaves the screen.
+                                val pin = container?.pin()
+                                drag.startTop = (item.offset - info.viewportStartOffset).toFloat()
+                                drag.placedTop = drag.startTop
+                                val pickup = drag.startTop + press.position.y
+                                var finger = pickup
                                 drag.from = at
                                 drag.liftKey = key
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -3507,6 +3520,23 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                     else androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ -> drag.lift.floatValue = v }
                                 }
                                 var target = at
+                                var scrolling: Job? = null
+                                fun advance() {
+                                    // Keep the entire song visible even if the finger passes the edge.
+                                    val bottom = (list.layoutInfo.viewportSize.height - drag.rowHeight).coerceAtLeast(0f)
+                                    val top = (drag.startTop + finger - pickup).coerceIn(0f, bottom)
+                                    val offset = top - drag.startTop + drag.scrolled
+                                    if (drag.moveBy(offset - drag.offset.floatValue)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                fun speed(): Float {
+                                    val speed = queueScrollSpeed(finger, list.layoutInfo.viewportSize.height.toFloat(), drag.rowHeight)
+                                    val slot = drag.target() ?: return 0f
+                                    return when {
+                                        speed < 0 && slot > drag.first && list.canScrollBackward -> speed
+                                        speed > 0 && slot < drag.size - 1 && list.canScrollForward -> speed
+                                        else -> 0f
+                                    }
+                                }
                                 try {
                                     while (true) {
                                         val c = awaitPointerEvent().changes.singleOrNull() ?: break
@@ -3517,13 +3547,30 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                             target = drag.target() ?: at
                                             break
                                         }
-                                        if (drag.moveBy(dy)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        finger += dy
+                                        advance()
+                                        if (speed() != 0f && scrolling?.isActive != true) scrolling = scope.launch {
+                                            dragged[0] = true
+                                            list.scroll(androidx.compose.foundation.MutatePriority.UserInput) {
+                                                var last = androidx.compose.runtime.withFrameNanos { it }
+                                                while (speed() != 0f) {
+                                                    val time = androidx.compose.runtime.withFrameNanos { it }
+                                                    val seconds = (time - last).coerceAtMost(50_000_000L) / 1_000_000_000f
+                                                    last = time
+                                                    val consumed = scrollBy(speed() * drag.rowHeight * seconds)
+                                                    if (consumed == 0f) break
+                                                    drag.scrolled += consumed
+                                                    advance()
+                                                }
+                                            }
+                                        }
                                     }
                                 } finally {
+                                    scrolling?.cancel()
                                     scope.launch {
                                         val rest = (target - at) * drag.rowHeight
                                         lift.cancel()
-                                        if (!plain) {
+                                        if (!plain && (target != at || drag.scrolled == 0f)) {
                                             val start = drag.offset.floatValue
                                             val height = drag.lift.floatValue
                                             androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ ->
@@ -3539,7 +3586,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                         if (target != at && rowsNow == rows && queueNow == queue) {
                                             drag.landing = Pending(displayed, vm.move(i, order[target]))
                                         } else drag.clear()
-                                    }
+                                    }.invokeOnCompletion { pin?.release() }
                                 }
                             }
                         }

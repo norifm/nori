@@ -1043,6 +1043,37 @@ if (!only || only.includes("queue")) {
       else expect(await page.$eval("#queue", (list) => list.scrollTop === 0), "Shuffle keeps the start of the list in view");
     }
   }
+  // Hold a song still at either edge until it can reach a slot outside the original view.
+  await page.setViewport({ width: 1280, height: 480 });
+  await page.$eval("#queue .current", (row) => row.parentElement.scrollTop = row.offsetTop);
+  const list = await (await page.$("#queue")).boundingBox();
+  const { queue, index } = await now();
+  const original = queue.map((song) => song.id);
+  const first = index + 1;
+  for (const down of [true, false]) {
+    const source = down ? first : original.length - 1;
+    const dest = down ? original.length - 1 : first;
+    const row = await (await page.$(`#queue [data-at="${source}"]`)).boundingBox();
+    const x = row.x + 24;
+    await page.mouse.move(x, row.y + row.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, list.y + (down ? list.height - 4 : 4), { steps: 8 });
+    await page.waitForFunction((d) => {
+      const queue = document.querySelector("#queue");
+      const bounds = queue.getBoundingClientRect();
+      // The slot itself moves aside for the held row. Its unshifted position marks the end.
+      const slot = queue.querySelector(`[data-at="${d}"]`);
+      const y = slot.offsetTop - queue.scrollTop;
+      return y >= -1 && y + slot.offsetHeight <= bounds.height + 1;
+    }, { timeout: 5000 }, dest);
+    expect((await now()).queue[source].id === original[first], "the held song stays in its queue slot until release");
+    await page.mouse.up();
+    await page.waitForFunction(async (d, id) => JSON.parse(await window.ask("now")).queue[d].id === id, { timeout: 5000 }, dest, original[first]);
+    await page.waitForSelector("#queue .held", { hidden: true });
+  }
+  expect((await now()).queue.map((song) => song.id).join() === original.join(), "dragging back to the first upcoming slot restores the queue");
+  await page.setViewport({ width: 1280, height: 800 });
+
   await noPane();
   await page.click(".song button.art");
   await page.waitForSelector("#full .panel-tabs [data-pane=queue]");

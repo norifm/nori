@@ -186,7 +186,7 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
   {#key shuffled}{#key whole}
@@ -396,6 +396,10 @@
     flex: 1;
     min-height: 0;
     mask-image: linear-gradient(transparent, #000 var(--fade-top), #000 calc(100% - 64px), transparent);
+  }
+  /* Keep the song under the pointer legible while the list moves past it. */
+  .queue:has(:global(.held)) {
+    mask-image: none;
   }
   /* Room after the last song, so any song, the last too, can be the list's first row. */
   .queue::after {
