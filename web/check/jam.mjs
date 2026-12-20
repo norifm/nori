@@ -282,6 +282,13 @@ if (embedded || !only || only.includes("jam")) {
   expect((await control("#bar .controls .main")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
   await guest.locator("#bar .jam-speaker").click();
   await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Watching");
+  await guest.waitForSelector("#bar .vol input", { hidden: true });
+  await guest.locator("#bar .jam-speaker").click();
+  await guest.waitForSelector("#bar .vol input", { visible: true });
+  await ask(guest, "volume", 0.03);
+  await guest.$eval("#bar .vol", (v) => v.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 })));
+  await until(guest, () => window.nori.jam.listening === "Watching");
+  expect(Math.abs((await json(guest, "now")).volume - 0.03) < 0.001, "wheeling to mute stops the stream and keeps the last audible level");
   expect((await json(host, "now")).state === "Playing", "muting the guest leaves the host playing");
 
   // The host ends the jam; the guest leaves its guest profile.

@@ -92,13 +92,13 @@ class Remote {
     else location.reload();
   }
 
-  async listen(on: boolean) {
+  async unmuteJam() {
     // Listening along plays here: the sound card is made in this click.
-    if (on && !(await player.soundCard())) return;
+    if (!(await player.soundCard())) return;
     try {
       // A refused stream is still a listening request. Drop it before retrying.
-      if (on && this.jam?.listening === "Refused") await ask("jam_listen", false);
-      await this.act(() => ask("jam_listen", on));
+      if (this.jam?.listening === "Refused") await ask("jam_listen", false);
+      await this.act(() => ask("jam_listen", true));
     } catch (e) {
       if (!(e instanceof rpc.Elsewhere)) ui.say(W.jamFailed(e, true));
     }

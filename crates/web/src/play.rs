@@ -487,7 +487,9 @@ impl Nori {
     }
 
     pub fn wheel_volume(&self, steps: i32) {
-        self.with(|h| h.set_volume(nori_core::stage::wheel_volume(h.volume(), steps)));
+        if let Some(level) = self.with(|h| h.volume()) {
+            self.volume(nori_core::stage::wheel_volume(level, steps));
+        }
     }
 
     pub fn seek(&self, ms: f64) {
@@ -609,6 +611,14 @@ impl Nori {
 
     /// Sets the volume of the device playing, 0 to 1.
     pub fn volume(&self, level: f32) {
+        // A guest's mute stops the local stream and keeps the last audible level for unmute.
+        // The speaker, slider, wheel and keyboard all come through here.
+        if level == 0.0 && self.guest() {
+            self.jam_listen(false);
+            self.live.said.lock().push(Said::Remote);
+            self.live.wake.call();
+            return;
+        }
         self.with(|h| h.set_volume(level));
     }
 

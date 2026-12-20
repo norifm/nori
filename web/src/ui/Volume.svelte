@@ -17,14 +17,12 @@
   /** The level before a mute. */
   let before = 1;
   function set(v: number) {
-    if (guest && v === 0) void remote.listen(false);
-    else void player.control("volume", v);
+    void player.control("volume", v);
   }
-  function toggle() {
-    // Muting a guest ends the local stream without changing the saved volume or pausing the host.
+  async function toggle() {
     if (watching) {
-      void remote.listen(true);
-      if (level === 0) set(before);
+      await remote.unmuteJam();
+      if (level === 0 && remote.jam?.listening === "Playing") set(before);
       return;
     }
     if (level > 0) {
