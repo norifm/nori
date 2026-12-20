@@ -1925,6 +1925,9 @@ impl ApplicationHandler<Wake> for Runner {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // Slint hides its layers after run_app returns. A redraw then would send to
+        // winit's closed X11 event loop. Stop drawing before the shutdown hooks run.
+        self.shared.occluded.set(true);
         // Gone at once: what is left to do (the queue kept, the audio stopped, the database written) shows
         // no window that stops answering, and an end that hangs is cut short.
         if let Some(window) = self.shared.window.borrow().as_ref() {
