@@ -79,14 +79,17 @@
   {/if}
 {/snippet}
 
-<Page section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
+<Page bind:find={filter} findLabel={W.filterArtists} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
   {#snippet head()}
-    <div class="head-bar">
-      {@render sortChip()}
-      {#if !ui.wide}{@render field()}{/if}
-    </div>
+    {#if scope}
+      <div class="head-bar">
+        {@render sortChip()}
+        {#if !ui.wide}{@render field()}{/if}
+      </div>
+    {/if}
   {/snippet}
-  {#if !shown.length}
+  {#if !scope && sort}<div class="bar list-bar">{@render sortChip()}</div>{/if}
+  {#if !shown.length && !ui.wide}
     <p class="empty"><Icon name="user" />{W.empty}</p>
   {:else if ui.wide}
     <div class="panes">
@@ -109,7 +112,7 @@
             <button class="plate" data-key-play aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
             <button class="plate" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
           {/if}
-          {@render field()}
+          {#if scope}{@render field()}{/if}
         </div>
         {#if chosen}
           <div class="caption">{caption}</div>
@@ -117,6 +120,8 @@
             <h2 class="shelf">{s.name}</h2>
             <Cards albums={s.albums} row />
           {/each}
+        {:else}
+          <p class="empty"><Icon name="user" />{filter.trim() ? W.nothingMatches(filter.trim()) : W.empty}</p>
         {/if}
       </section>
     </div>

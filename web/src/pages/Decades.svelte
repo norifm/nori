@@ -7,7 +7,6 @@
   import { href } from "../state/route.svelte";
   import type { Decade } from "../state/types";
   import { W } from "../words";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Lines from "../ui/Lines.svelte";
   import SortButton from "../ui/SortButton.svelte";
@@ -19,8 +18,7 @@
   const kept = found(() => page.data ?? [], (d) => [W.decade(d.start)], () => find);
 </script>
 
-<Page section="Decades" ready={!!page.data} error={page.error}>
-  {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
+<Page bind:find section="Decades" ready={!!page.data} error={page.error}>
   {#if page.data?.length}
     <div class="bar list-bar">
       <SortButton name="year" way={reversed ? "up" : "down"} orders={["year"]} labels={{ year: W.year }} choose={() => reversed = !reversed} />

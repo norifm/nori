@@ -10,7 +10,6 @@
   import { ui } from "../state/ui.svelte";
   import type { Directory, Folder } from "../state/types";
   import { W } from "../words";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import { motion, still } from "../ui/motion";
   import { fade } from "svelte/transition";
@@ -255,8 +254,7 @@
   });
 </script>
 
-<Page section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
-  {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
+<Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
   {#if page.data?.length}
     <div class="bar list-bar">
       <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />

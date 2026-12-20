@@ -57,13 +57,8 @@
   }
 </script>
 
-<Page section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
-  {#snippet head()}
-    <div class="tools">
-      {#if !scope}<button class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" />{W.shuffle}</button>{/if}
-      <label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterAlbums} aria-label={W.filterAlbums} bind:value={filter} /></label>
-    </div>
-  {/snippet}
+<Page bind:find={filter} findLabel={W.filterAlbums} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
+  {#snippet head()}{#if scope}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterAlbums} aria-label={W.filterAlbums} bind:value={filter} /></label>{/if}{/snippet}
   {#if sort}
     <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
@@ -72,6 +67,11 @@
           <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
             <Icon name="filter-list" />{W.filter}
           </button>
+          {#if !scope}
+            <div class="list-tools">
+              <button aria-label={W.shuffle} title={W.shuffle} class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
+            </div>
+          {/if}
           {#if favorites}
             <button class="chip on list-action active-filter" onclick={() => (favorites = false)}>
               <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
@@ -92,17 +92,7 @@
 </Page>
 
 <style>
-  .tools {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .tools .filter {
-    width: 226px;
-  }
-  @media (min-width: 720px) {
-    .bar {
-      margin-bottom: 22px;
-    }
+  .filter.search-field {
+    width: min(226px, 100%);
   }
 </style>
