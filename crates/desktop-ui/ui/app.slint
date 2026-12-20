@@ -10974,7 +10974,7 @@ export component AppWindow inherits Window {
 
     in property <[Shelf]> shelves;
     in property <bool> waiting-for-files;
-    property <bool> waiting-home: root.waiting-for-files && !root.offline-mode;
+    out property <bool> waiting-home: root.waiting-for-files && !root.offline-mode;
     property <bool> waiting-list: root.waiting-for-files && root.list-empty
         && (root.view == View.all || root.view == View.albums || root.view == View.artists
             || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
@@ -12819,7 +12819,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
+                            if !root.waiting-home && root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
                                 swing: root.slide-swing;

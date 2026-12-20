@@ -17096,8 +17096,9 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let (ui, _) = home_section(760.0, ShelfShape::Cards, Some(0));
+        let (ui, _) = home_section(760.0, ShelfShape::Cards, Some(1));
         ui.set_greeting(crate::words::listen_now().into());
+        ui.set_picks_loaded(false); // The profile opens before its owner comes online.
         let shown = || ElementHandle::find_by_element_type_name(&ui, "FilesWaitNote").any(|e| e.size().height > 0.0);
         for (page, name) in [(View::Home, "home"), (View::Favorites, "favorites")] {
             ui.set_view(page);
@@ -17105,6 +17106,11 @@ pub(crate) mod tests {
                 ui.set_waiting_for_files(wait);
                 settle_home();
                 assert_eq!(shown(), wait, "{name}");
+                if page == View::Home {
+                    let shelves = ElementHandle::find_by_element_type_name(&ui, "ShelfView").any(|e| e.size().height > 0.0);
+                    assert_eq!(shelves, !wait, "no empty For you shelf under the owner prompt");
+                    assert_eq!(crate::keyed::Keyed::of(&ui).is_some(), !wait, "the keys cannot open a hidden shelf");
+                }
                 if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
                     keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-wait-{name}-{state}"));
                 }
@@ -17117,6 +17123,7 @@ pub(crate) mod tests {
         ui.set_offline_mode(true);
         settle_home();
         assert!(!shown(), "offline Home reads only this device's downloads");
+        assert!(crate::keyed::Keyed::of(&ui).is_some(), "the keys can select downloads");
         ui.set_offline_mode(false);
         settle_home();
         assert!(shown(), "Home needs its owner again");
