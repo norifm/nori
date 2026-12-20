@@ -15766,7 +15766,9 @@ pub(crate) mod tests {
             assert!(mark.absolute_position().x + mark.size().width <= room - 8., "profile outside {room}");
             let narrow = bar.get_search_width();
             assert!(narrow >= 36.);
-            bar.invoke_focus_search();
+            // The collapsed field can be too short to give the text input any width.
+            let center = room - bar.get_search_end() - narrow / 2.;
+            press(bar.window(), center, 24., slint::platform::PointerEventButton::Left);
             settle();
             // Only the two 8 px insets, Close and its gap remain beside Find.
             assert!((bar.get_search_width() - (room - 54.)).abs() <= 0.5);
