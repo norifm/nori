@@ -1,19 +1,19 @@
 //! Paired indexes and detail pages. The original host reads still name what
 //! is wanted. A selection lets the owner divide a long result at row boundaries.
 
-use nori_remote::wire::{CatalogCursor, CatalogSelection, HostPage, HostRead};
+use nori_remote::wire::{CatalogCursor, CatalogSelection, HostPage, HostRead, OverviewOrder};
 
 use super::{nowhere, selected};
 use crate::client::{Client, NetResult};
 
 /// Keep one version for the whole read. An older owner ignores the selection and
 /// answers with a single ordinary page, which has no cursor.
-pub(super) async fn entries(client: &Client, request: HostRead, rows: &[i64]) -> NetResult<HostPage> {
+pub(super) async fn entries(client: &Client, request: HostRead, rows: &[i64], order: Option<OverviewOrder>) -> NetResult<HostPage> {
     'attempt: for _ in 0..2 {
         let mut after: Option<CatalogCursor> = None;
         let mut result = None;
         loop {
-            let selection = CatalogSelection::Entries { after, rows: rows.to_vec() };
+            let selection = CatalogSelection::Entries { after, rows: rows.to_vec(), order: order.clone() };
             let mut page = selected(client, request.clone(), Some(selection)).await?;
             let (count, next) = match (&request, &mut page) {
                 (HostRead::Artists, HostPage::Artists { artists, next }) => (artists.len(), next.take()),
@@ -66,12 +66,13 @@ fn append(first: &mut HostPage, page: HostPage) -> NetResult<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) async fn answer(client: &Client, request: HostRead, rows: Vec<i64>, after: Option<CatalogCursor>, limit: usize) -> NetResult<HostPage> {
+pub(super) async fn answer(client: &Client, request: HostRead, rows: Vec<i64>, order: Option<OverviewOrder>, after: Option<CatalogCursor>, limit: usize) -> NetResult<HostPage> {
     use crate::cache_policy::{Page, Read};
     use crate::providers::local::reads;
     use crate::{AlbumDetail, ArtistDetail};
     use base64::{engine::general_purpose::STANDARD, Engine};
 
+    if order.is_some() && !matches!(request, HostRead::Artists) { return Err(nowhere("library shelf")) }
     if matches!(request, HostRead::Playlists) {
         if rows.len() > super::PICKER_PAGE { return Err(nowhere("playlist selection")) }
         let Some(index) = reads::playlist_index(&client.core.db.lock(), &rows, after, limit)? else { return Ok(HostPage::CatalogChanged) };
@@ -88,7 +89,7 @@ pub(super) async fn answer(client: &Client, request: HostRead, rows: Vec<i64>, a
     };
     let start = after.map_or(0, |p| p.offset as usize);
     let end = start.saturating_add(limit);
-    let part = client.catalog_part(&read, |page, revision| {
+    let select = |page: &Page, revision| {
         if after.is_some_and(|p| p.revision != revision) { return None }
         let range = |n: usize| start.min(n)..end.min(n);
         let (part, count) = match page {
@@ -110,7 +111,15 @@ pub(super) async fn answer(client: &Client, request: HostRead, rows: Vec<i64>, a
         };
         let next = (end < count).then_some(CatalogCursor { offset: end as u32, revision });
         (start <= count).then_some((part, next))
-    }).await?;
+    };
+    let part = if let Some(order) = order {
+        let sort = crate::browse::LibrarySort::of_name(&order.sort).ok_or_else(|| nowhere("library order"))?;
+        let Some(Page::Artists { v }) = client.cached_or_fetched(Read::ArtistIndex).await? else { return Err(nowhere("artists")) };
+        let page = crate::overview::artist_shelf(v, sort, order.reversed, order.seed.unwrap_or_default());
+        select(&page, crate::cache_policy::page_digest(&page))
+    } else {
+        client.catalog_part(&read, select).await?
+    };
     let Some((part, cursor)) = part else { return Ok(HostPage::CatalogChanged) };
     // Only the chosen records go through the ordinary paired-page conversion.
     // It removes local paths and listening history and supplies opaque artwork IDs.

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
-use nori_remote::wire::{CatalogSelection, HostPage, HostRead, HostSource, HostWrite};
+use nori_remote::wire::{CatalogSelection, HostPage, HostRead, HostSource, HostWrite, OverviewOrder};
 use parking_lot::Mutex;
 
 use super::{nowhere, resolved_song, resolved_stream, sized, Answer, Provider, ProviderInfo, ResolveStream, SignInCopy, StreamParts};
@@ -192,6 +192,10 @@ pub const FAVORITES_PAGE: u32 = 500;
 /// The picker sends row numbers and gets one bit per row in each playlist.
 const PICKER_PAGE: usize = 1024;
 
+fn overview_order(sort: LibrarySort, reversed: bool, seed: u64) -> OverviewOrder {
+    OverviewOrder { sort: sort.name().into(), reversed, seed: (sort == LibrarySort::Random).then_some(seed) }
+}
+
 async fn selected(client: &Client, read: HostRead, selection: Option<CatalogSelection>) -> NetResult<HostPage> {
     let remote = client.core.remote.lock().upgrade().ok_or_else(|| nowhere("paired library"))?;
     remote.paired_page(client, read, selection).await
@@ -218,9 +222,7 @@ async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Opti
         // An older owner ignores the selection and sends its first ordinary page.
         // Keep paging in that case, so a shuffle still uses the entire library.
         let mut overview = match read {
-            Read::OverviewFavorites { sort, reversed, seed } => Some(CatalogSelection::Overview {
-                sort: sort.name().into(), reversed: *reversed, seed: (*sort == LibrarySort::Random).then_some(*seed),
-            }),
+            Read::OverviewFavorites { sort, reversed, seed } => Some(CatalogSelection::Overview(overview_order(*sort, *reversed, *seed))),
             _ => None,
         };
         while shelf.is_none_or(|size| albums.len() < size) {
@@ -273,6 +275,10 @@ async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Opti
 
 async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
     Ok(Some(match read {
+        Read::OverviewArtists { sort, reversed, seed } => {
+            let order = overview_order(*sort, *reversed, *seed);
+            page_of(read, catalog::entries(client, HostRead::Artists, &[], Some(order)).await?)?
+        }
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
             let mut songs = Vec::new();
             let mut after = None;
@@ -306,7 +312,7 @@ pub(crate) async fn playlist_matches(client: &Client, songs: &[Song]) -> NetResu
     let mut lists = Vec::new();
     if rows.is_empty() { return Ok(None) }
     for batch in rows.chunks(PICKER_PAGE) {
-        let page = catalog::entries(client, HostRead::Playlists, batch).await?;
+        let page = catalog::entries(client, HostRead::Playlists, batch, None).await?;
         let HostPage::Playlists { playlists, held, .. } = page else { return Err(nowhere("paired playlists")) };
         let Some(held) = held else { return Ok(None) };
         if held.len() != playlists.len() { return Err(nowhere("paired playlist selection")) }
@@ -323,7 +329,7 @@ pub(crate) async fn playlist_matches(client: &Client, songs: &[Song]) -> NetResu
 async fn guest_page(client: &Client, asked: HostRead) -> NetResult<HostPage> {
     if client.core.paired_files() {
         if matches!(asked, HostRead::Artists | HostRead::Genres | HostRead::Album { .. } | HostRead::Artist { .. } | HostRead::Playlists) {
-            return catalog::entries(client, asked, &[]).await;
+            return catalog::entries(client, asked, &[], None).await;
         }
         return selected(client, asked, None).await;
     }
@@ -619,9 +625,9 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
     let mut version = None;
     let mut edit = None;
     let (page, more, next) = match (read, selection) {
-        (read, Some(CatalogSelection::Entries { after, rows })) => return catalog::answer(client, read, rows, after, limit).await,
+        (read, Some(CatalogSelection::Entries { after, rows, order })) => return catalog::answer(client, read, rows, order, after, limit).await,
         // Older readers have no cursor and expect the complete list.
-        (HostRead::Playlists, None) => return catalog::answer(client, HostRead::Playlists, Vec::new(), None, usize::MAX).await,
+        (HostRead::Playlists, None) => return catalog::answer(client, HostRead::Playlists, Vec::new(), None, None, usize::MAX).await,
         (HostRead::Playlist { id }, Some(CatalogSelection::Playlist { after })) => {
             let (v, next) = reads::playlist_page(&client.core.db.lock(), id, after, limit)?.ok_or_else(|| nowhere("unchanged playlist"))?;
             (Page::PlaylistPage { v }, None, next)
@@ -650,7 +656,7 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
             tx.commit()?;
             (Page::StarredPage { v }, Some(more), None)
         }
-        (HostRead::Favorites { offset, .. }, Some(CatalogSelection::Overview { sort, reversed, seed })) => {
+        (HostRead::Favorites { offset, .. }, Some(CatalogSelection::Overview(OverviewOrder { sort, reversed, seed }))) => {
             let sort = LibrarySort::of_name(&sort).ok_or_else(|| nowhere("library order"))?;
             let mut db = client.core.db.lock();
             let tx = db.transaction()?;

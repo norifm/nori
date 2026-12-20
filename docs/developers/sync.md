@@ -554,9 +554,11 @@ Favorites and playlists stay beside the files. A paired device reads them on dem
 size never counts against the kept copy. The owner returns up to 500 items per page across
 songs, albums and artists, fewer for long tags. The Albums filter asks only for favorite albums.
 Library → All asks for at most 20 favorite songs and, in Favorites order, 20 favorite albums.
-The owner uses the reader's shuffle seed and the same sort keys visible to the reader. Its
-listening history stays private. The artist index already includes favorite marks. A partial
-answer never replaces the complete list of marks on the reading device.
+The artist shelf asks for 20 names when sorting by name, shuffling or when there are no
+artist plays on the reader. For an order that depends on local plays, the reader ranks the
+complete artist index itself. The owner uses the reader's shuffle seed and the same sort
+keys. Neither device sends its listening history. A partial answer never replaces the
+complete list of marks on the reading device.
 
 Artist, genre and playlist indexes travel in groups of up to 2,048 records. Albums, artist
 details and playlist contents use up to 500 records at a time. Long tags can shorten a page.

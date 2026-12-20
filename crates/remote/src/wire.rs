@@ -853,13 +853,8 @@ pub enum CatalogSelection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known: Option<u64>,
     },
-    /// Favorites visible on the All page. The seed is needed only for a shuffle.
-    Overview {
-        sort: String,
-        reversed: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        seed: Option<u64>,
-    },
+    /// Favorites visible on the All page.
+    Overview(OverviewOrder),
     /// Favorite albums for the grid, or just enough to fill a shelf.
     Albums {
         offset: u32,
@@ -875,7 +870,19 @@ pub enum CatalogSelection {
         after: Option<CatalogCursor>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rows: Vec<i64>,
+        /// Only the first shelf in this order, for the All page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<OverviewOrder>,
     },
+}
+
+/// An order the owner can apply without the reader's listening history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverviewOrder {
+    pub sort: String,
+    pub reversed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 }
 
 /// Continue in the same order. A different revision requires a fresh first page.
@@ -1051,7 +1058,7 @@ mod tests {
         let mut frame: GroupSaid = serde_json::from_str(read).unwrap();
         assert_eq!(serde_json::to_string(&frame).unwrap(), read);
         let GroupSaid::CatalogRead { select, .. } = &mut frame else { panic!() };
-        *select = Some(CatalogSelection::Entries { after: None, rows: vec![2] });
+        *select = Some(CatalogSelection::Entries { after: None, rows: vec![2], order: None });
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "camelCase")]
         enum Legacy { CatalogRead { id: u64, read: HostRead } }

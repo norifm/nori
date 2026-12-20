@@ -66,6 +66,8 @@ pub enum Read {
     StarredAlbums,
     /// The favorites visible on a paired library's All page, never the full list of marks.
     OverviewFavorites { sort: LibrarySort, reversed: bool, seed: u64 },
+    /// A paired library's artist shelf when plays on the reader cannot change the order.
+    OverviewArtists { sort: LibrarySort, reversed: bool, seed: u64 },
     GenreList,
     RadioList,
     /// With word cues and translations where the source has them.
@@ -195,7 +197,8 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         // shelves (page:albums/starred/) need to ask for a replacement row.
         Read::StarredAlbums => ("page:starred/albums".into(), BROWSE),
         // A shuffle seed changes on every opening. Never accumulate one page per seed.
-        Read::OverviewFavorites { sort: LibrarySort::Random, .. } => return None,
+        Read::OverviewFavorites { sort: LibrarySort::Random, .. } | Read::OverviewArtists { sort: LibrarySort::Random, .. } => return None,
+        Read::OverviewArtists { sort, reversed, .. } => (format!("page:starred/artists/{}/{reversed}", sort.name()), BROWSE),
         Read::OverviewFavorites { sort, reversed, .. } => (format!("page:starred/overview/{}/{reversed}", sort.name()), BROWSE),
         Read::GenreList => ("page:genres".into(), HOUR),
         Read::RadioList => ("page:radio".into(), HOUR),
@@ -287,7 +290,7 @@ impl Client {
                 (Starrable::Artist, true) => self.known_artist(&id).is_some(),
             };
             if shown && known {
-                if kind != Starrable::Artist { self.core.stale_kept("page:starred/overview/"); }
+                self.core.stale_kept(if kind == Starrable::Artist { "page:starred/artists/" } else { "page:starred/overview/" });
                 if kind == Starrable::Album { self.core.stale_kept("page:albums/starred/"); }
                 return Ok(());
             }
@@ -346,7 +349,7 @@ impl Client {
 pub(crate) fn empty(read: &Read) -> NetResult<Page> {
     Ok(match read {
         Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } | Read::StarredAlbums => Page::Albums { v: Vec::new() },
-        Read::ArtistIndex | Read::FolderIndex => Page::Artists { v: Vec::new() },
+        Read::ArtistIndex | Read::OverviewArtists { .. } | Read::FolderIndex => Page::Artists { v: Vec::new() },
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
         Read::ArtistAbout { .. } | Read::SimilarArtists { .. } => Page::About { v: ArtistInfo::default() },
@@ -377,7 +380,7 @@ fn digest(bytes: &[u8]) -> u64 {
 }
 
 /// What tells two kept pages apart.
-fn page_digest(page: &Page) -> u64 {
+pub(crate) fn page_digest(page: &Page) -> u64 {
     digest(format!("{page:?}").as_bytes())
 }
 
@@ -530,18 +533,24 @@ impl Client {
         Ok(())
     }
 
-    /// A complete paired list can also answer the grid and the All page. Copy
-    /// only what the screen needs, never a library of songs across the bindings.
-    fn held_favorites(&self, read: &Read) -> Option<Page> {
+    /// A complete paired list can also answer the grid and the All page.
+    /// Only the records shown on screen need to cross the bindings.
+    fn held_selection(&self, read: &Read) -> Option<Page> {
         use crate::overview::{ranked, Rank, OVERVIEW_SHELF};
         // A press may have shifted a shelf past the records present in this
         // answer. The grid can overlay presses because it has every album.
         if matches!(read, Read::OverviewFavorites { .. }) && *self.core.stars.lock() != Default::default() { return None }
         let key = self.kept_key(read);
         let held = self.core.kept.lock();
-        let full = held.get("page:starred")?;
+        let full = held.get(if matches!(read, Read::OverviewArtists { .. }) { "page:artists" } else { "page:starred" })?;
         if crate::db::now_ms() - full.at >= BROWSE || key.is_some_and(|(k, _)| held.get(&k).is_some_and(|p| p.at >= full.at)) {
             return None;
+        }
+        if let Read::OverviewArtists { sort, reversed, seed } = read {
+            let page = full.page.clone();
+            drop(held);
+            let Page::Artists { v } = self.overlaid(&Read::ArtistIndex, page) else { return None };
+            return Some(crate::overview::artist_shelf(v, *sort, *reversed, *seed));
         }
         let Page::StarredPage { v } = &full.page else { return None };
         match read {
@@ -864,8 +873,8 @@ impl Client {
         if matches!(read, Read::HomeFeed) {
             return self.home_stored();
         }
-        if matches!(read, Read::OverviewFavorites { .. } | Read::StarredAlbums) {
-            if let Some(page) = self.held_favorites(&read) {
+        if matches!(read, Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums) {
+            if let Some(page) = self.held_selection(&read) {
                 let digest = page_digest(&page);
                 return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
             }

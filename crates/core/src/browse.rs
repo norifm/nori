@@ -1017,6 +1017,10 @@ pub(crate) struct ArtistsPlayed {
 }
 
 impl ArtistsPlayed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.by_name.is_empty()
+    }
+
     /// `artist`'s latest play (epoch ms) and play count: by its id, or by its name where songs name it alone.
     pub(crate) fn of(&self, artist: &crate::Artist) -> (i64, u64) {
         self.by_id

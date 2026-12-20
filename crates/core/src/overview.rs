@@ -49,6 +49,11 @@ fn songs_listed(sort: LibrarySort) -> Option<(&'static str, bool)> {
     }
 }
 
+/// An artist shelf the owner and reader can both rank without any listening history.
+pub(crate) fn artist_shelf(artists: Vec<crate::Artist>, sort: LibrarySort, reversed: bool, seed: u64) -> Page {
+    Page::Artists { v: overview_artists(artists, Vec::new(), sort, reversed, seed, |_| (0, 0)) }
+}
+
 /// What the page asks of genres and decades in `sort`, as columns over their songs: the last listen and
 /// the plays, each zero where the order goes without it (both cost a look at every song's plays).
 fn measures(sort: LibrarySort) -> (String, String) {
@@ -85,7 +90,13 @@ impl Core {
             match s {
                 LibrarySection::Playlists => reads.push(Read::PlaylistList),
                 LibrarySection::Albums if !rules.indexed => reads.push(Read::AlbumList { kind: albums_listed(sort), size: OVERVIEW_SHELF as i32, offset: 0, genre: None }),
-                LibrarySection::Artists if !rules.indexed => reads.push(Read::ArtistIndex),
+                LibrarySection::Artists if !rules.indexed => {
+                    // When a play on this device can put any artist first, rank the
+                    // complete list here. Never send the listener's history to sort it.
+                    let by_name = matches!(sort, LibrarySort::ByName | LibrarySort::Random);
+                    let short = self.paired_files() && (by_name || self.recent(true).is_ok_and(|h| h.artists.is_empty()));
+                    reads.push(if short { Read::OverviewArtists { sort, reversed, seed } } else { Read::ArtistIndex });
+                }
                 LibrarySection::Genres if !rules.indexed => reads.push(Read::GenreList),
                 _ => {}
             }

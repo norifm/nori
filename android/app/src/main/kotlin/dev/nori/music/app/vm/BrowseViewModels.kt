@@ -784,7 +784,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun pagesOf(read: Read): Flow<Page?> = when (read) {
-        Read.StarredItems, is Read.OverviewFavorites -> nori.library.starsVersion
+        Read.StarredItems, is Read.OverviewFavorites, is Read.OverviewArtists -> nori.library.starsVersion
         Read.PlaylistList -> nori.library.playlistsVersion
         else -> flowOf(0)
     }.flatMapLatest {

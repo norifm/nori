@@ -1374,6 +1374,69 @@ fn a_paired_library_reads_just_the_favorites_shown_on_all() {
 }
 
 #[test]
+fn a_paired_library_ranks_the_artist_shelf_without_sharing_history() {
+    use nori_core::browse::{library_sorts, LibrarySort};
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::overview::{LibraryShelfItems, OVERVIEW_SHELF};
+    let (relay, desk, phone, _dir) = paired_lists();
+    let db = desk.core.session.db.get().unwrap();
+    let artists: Vec<_> = (0..501).map(|i| nori_core::Artist {
+        id: format!("r{i}"), name: format!("Band {}", i / 2), starred: i % 23 == 0, ..Default::default()
+    }).collect();
+    nori_core::db::index(&mut db.lock(), &artists, &[], &[]).unwrap();
+    let read = |r| phone.sim.run("paired artists", phone.client.read_now(r)).unwrap();
+    let index = read(PageRead::ArtistIndex);
+    let request = |sort, reversed| phone.core.library_overview_reads(sort, reversed, 73)
+        .into_iter().find(|r| matches!(r, PageRead::ArtistIndex | PageRead::OverviewArtists { .. })).unwrap();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let seen = frames.clone();
+    relay.sync.lose(move |payload| { seen.lock().push(payload.len()); false });
+    for sort in library_sorts() {
+        for reversed in [false, true] {
+            let short = read(request(sort, reversed));
+            let sizes = std::mem::take(&mut *frames.lock());
+            println!("All artists {sort:?} reversed={reversed}: {sizes:?}");
+            let Page::Artists { v } = &short else { panic!("no artists") };
+            assert_eq!(v.len(), OVERVIEW_SHELF);
+            assert!(sizes.len() == 2 && sizes[0] < 300 && sizes[1] < 2048);
+            let make = |page| phone.core.library_overview(vec![page], sort, reversed, 73).unwrap();
+            assert_eq!(make(short), make(index.clone()), "{sort:?} reversed={reversed}");
+        }
+    }
+    // A favorite removed here changes which twenty are visible.
+    let favorites = || {
+        let mut shown = None;
+        phone.sim.run("show favorites", phone.client.read_each(request(LibrarySort::Favorite, false), |page| shown = Some(page))).unwrap();
+        let Some(Page::Artists { v }) = shown else { panic!("no artists") };
+        v
+    };
+    let before = favorites();
+    let first = &before[0].id;
+    frames.lock().clear();
+    phone.sim.run("remove the first mark", phone.client.star(Starrable::Artist, first.clone(), false, Arc::new(NoMarks))).unwrap();
+    let after = favorites();
+    assert!(after.iter().all(|a| a.starred && &a.id != first));
+    assert_eq!(&after[..OVERVIEW_SHELF - 1], &before[1..]);
+    assert_eq!(frames.lock().len(), 4, "one change and one shelf read");
+    // With a recent play the phone alone knows who should lead the shelf.
+    let played = Song { id: "local-10".into(), title: "Test".into(), artist_id: Some("r500".into()),
+        played: Some("2026-03-16T00:01:05Z".into()), play_count: 7, ..Default::default() };
+    nori_core::db::index(&mut phone.core.session.db.get().unwrap().lock(), &[], &[], &[played]).unwrap();
+    assert!(matches!(request(LibrarySort::Recent, false), PageRead::ArtistIndex));
+    let shelves = phone.core.library_overview(vec![index], LibrarySort::Recent, false, 73).unwrap();
+    assert!(shelves.iter().any(|s| matches!(&s.items, LibraryShelfItems::Artists { v } if v[0].id == "r500")));
+    phone.sim.run("open Artists", phone.client.read_each(PageRead::ArtistIndex, |_| {})).unwrap();
+    frames.lock().clear();
+    for sort in [LibrarySort::ByName, LibrarySort::Random] {
+        let mut shown = None;
+        phone.sim.run("All after Artists", phone.client.read_each(request(sort, false), |page| shown = Some(page))).unwrap();
+        assert!(matches!(shown, Some(Page::Artists { v }) if v.len() == OVERVIEW_SHELF));
+    }
+    assert!(frames.lock().is_empty(), "the full index already has the visible artists");
+    relay.close();
+}
+
+#[test]
 fn a_paired_library_album_filter_never_asks_for_songs() {
     use nori_core::browse::{AlbumOrder, AlbumSort};
     use nori_core::cache_policy::Page;
