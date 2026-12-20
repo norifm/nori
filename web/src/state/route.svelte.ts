@@ -72,8 +72,10 @@ function keepNow() {
   if (!main) return;
   const focused = document.activeElement;
   const item = focused instanceof HTMLElement && main.contains(focused) ? [...main.querySelectorAll(ITEM)].indexOf(focused) : -1;
+  // The number of earlier rows in the DOM varies as a long list scrolls.
+  const song = item >= 0 ? focused?.closest<HTMLElement>(".songs[data-windowed] > li")?.dataset.at : undefined;
   try {
-    history.replaceState({ ...history.state, scroll: main.scrollTop, item }, "");
+    history.replaceState({ ...history.state, scroll: main.scrollTop, item, song: song === undefined ? undefined : Number(song) }, "");
   } catch {
     // A browser's cap on how often an entry changes: the next keeps it.
   }
@@ -87,14 +89,16 @@ addEventListener("keydown", keepPressed, { capture: true });
 
 /** Scrolls the page back to `scroll` and gives item `item` the focus again, once the page has drawn that far;
  * three seconds at most. */
-function restore(scroll: number, item: number) {
+function restore(scroll: number, item: number, song?: number) {
   let tries = 0;
   const again = () => {
     const main = document.getElementById("main");
     if (!main) return;
     main.scrollTop = scroll;
     const reached = Math.abs(main.scrollTop - scroll) < 2;
-    const el = item >= 0 ? main.querySelectorAll<HTMLElement>(ITEM)[item] : undefined;
+    const el = Number.isSafeInteger(song)
+      ? main.querySelector<HTMLElement>(`.songs li[data-at="${song}"] > .play`)
+      : item >= 0 ? main.querySelectorAll<HTMLElement>(ITEM)[item] : undefined;
     if (reached && (item < 0 || el)) return el?.focus({ preventScroll: true });
     if (tries++ < 60) setTimeout(again, 50);
   };
@@ -106,8 +110,8 @@ addEventListener("hashchange", () => {
   clearTimeout(keeping);
   keeping = undefined;
   route.read();
-  const kept = history.state as { scroll?: number; item?: number } | null;
-  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1);
+  const kept = history.state as { scroll?: number; item?: number; song?: number } | null;
+  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.song);
   scrollTo(0, 0);
   document.getElementById("main")?.scrollTo(0, 0);
 });

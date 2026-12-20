@@ -81,7 +81,10 @@ try {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport({ width: 1280, height: 800 });
-  page.on("pageerror", (e) => logs.push(`pageerror: ${e}`));
+  page.on("pageerror", (e) => {
+    failures.push(String(e));
+    logs.push(`pageerror: ${e.stack ?? e}`);
+  });
   page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && logs.push(`console: ${m.text()}`));
   await page.goto(url, { waitUntil: "load" });
   await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
