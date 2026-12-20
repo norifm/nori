@@ -234,8 +234,13 @@ def web_word_literals() -> set[str]:
     }
     in_w = text.find("export const W = localized({")
     body = text[in_w:] if in_w >= 0 else text
-    for m in re.finditer(r'(?::\s*)"((?:[^"\\]|\\.)*)"(?:\s*[,}])', body):
-        s = unescape_code_literal(m.group(1))
+    # The proxy also translates arrays of labels, e.g. settings page titles and EQ filters.
+    literal = r'"((?:[^"\\]|\\.)*)"'
+    values = re.findall(r':\s*' + literal + r'\s*[,}]', body)
+    for array in re.finditer(r':\s*\[(?:\s*' + literal + r'\s*,?)+\]', body):
+        values.extend(re.findall(literal, array.group()))
+    for value in values:
+        s = unescape_code_literal(value)
         if s and s not in skip and any(c.isalpha() for c in s) and not s.startswith("#") and not s.startswith("/"):
             # Skip icon names or internal identifiers (no spaces and all lowercase-hyphenated)
             if " " not in s and "-" in s and s == s.lower():

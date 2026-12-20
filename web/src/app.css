@@ -538,6 +538,8 @@ button.group-row:active:enabled {
 }
 
 .choices.fitted .chip {
+  --chip-inset: 5px;
+  border: 0;
   min-width: 0;
 }
 
@@ -654,6 +656,8 @@ dialog.card::backdrop {
 }
 
 dialog.card h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 19px;
   line-height: 26px;
   font-weight: 600;

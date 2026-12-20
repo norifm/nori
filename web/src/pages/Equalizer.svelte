@@ -24,6 +24,7 @@
   let extras = $state.raw<{ headphones: number; profiles: { name: string; outputs: string[] }[] }>({ headphones: 0, profiles: [] });
   let query = $state("");
   let hits = $state.raw<Hit[]>([]);
+  let searched = $state("");
   /** The AutoEQ list on its way, a curve being fetched, and the last one's word or failure. */
   let fetching = $state(false);
   let note = $state("");
@@ -40,6 +41,8 @@
     naming = false;
     profileName = "";
     query = "";
+    hits = [];
+    searched = "";
     note = "";
   }
   let profileName = $state("");
@@ -58,7 +61,11 @@
     const q = query;
     let gone = false;
     void ask<string>("autoeq_search", q).then(
-      (h) => !gone && (hits = JSON.parse(h)),
+      (h) => {
+        if (gone) return;
+        hits = JSON.parse(h);
+        searched = q;
+      },
       (e) => {
         if (gone) return;
         hits = [];
@@ -101,10 +108,11 @@
     const name = input.trim();
     if (!name || savingProfile) return;
     savingProfile = true;
+    note = "";
     try {
       await ask("sound_profile_save", name);
     } catch (e) {
-      ui.say(W.eq.saveFailed(failure(e).detail));
+      note = W.eq.saveFailed(failure(e).detail);
       return;
     } finally {
       savingProfile = false;
@@ -113,21 +121,26 @@
     try {
       extras = JSON.parse(await ask<string>("eq_extras"));
     } catch {
-      ui.say(W.eq.profilesRefreshFailed);
+      note = W.eq.profilesRefreshFailed;
     }
   }
-  /** Removing or using a profile says nothing when it fails, as on Android and the desktop: the page is read again. */
   async function removeProfile(name: string) {
-    await ask("sound_profile_delete", name).catch(() => {});
-    await load();
+    if (!(await ui.confirm(W.deleteConfirm(name), W.deleteLine, W.delete))) return;
+    note = "";
+    try {
+      await ask("sound_profile_delete", name);
+      extras = JSON.parse(await ask<string>("eq_extras"));
+    } catch (e) {
+      note = failure(e).detail || W.profilesUnsaved;
+    }
   }
   async function applyProfile(name: string) {
     try {
       eq = JSON.parse(await ask<string>("sound_profile_apply", name));
       dialog?.close();
       chosen = -1;
-    } catch {
-      await load();
+    } catch (e) {
+      note = failure(e).detail || W.pageFailed(e);
     }
   }
   $effect(() => {
@@ -240,7 +253,7 @@
 
 {#snippet navigator(label: string, count: number)}
   <button class="glyph quiet" aria-label={W.eq.previous} disabled={chosen <= 0} onclick={() => chosen--}><Icon name="nav-arrow-left" /></button>
-  <strong>{label}</strong>
+  <strong>{label} Hz</strong>
   <button class="glyph quiet" aria-label={W.eq.next} disabled={chosen >= count - 1} onclick={() => chosen++}><Icon name="nav-arrow-right" /></button>
 {/snippet}
 
@@ -250,6 +263,7 @@
     {#if eq}<input type="checkbox" class="switch" aria-label={W.equalizer} checked={eq.on} onchange={(e) => void set("eq", e.currentTarget.checked ? "true" : "false")} />{/if}
   {/snippet}
   {#if eq}
+    {@const preset = eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}
     <div class="group pickers">
       <button class="group-row" id="open-profiles" onclick={() => picker = "profiles"}><Icon name="sine-wave" /><span class="words">{W.eq.profiles}</span><Icon name="nav-arrow-right" /></button>
     </div>
@@ -260,7 +274,7 @@
         <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
         <button class="reset" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button>
         {#if eq.graphic}
-          <div class="chips-line wrap layouts">
+          <div class="chips-line layouts">
             {#each eq.layouts as n (n)}
               <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
             {/each}
@@ -268,9 +282,9 @@
         {/if}
       </div>
       <div class="preset-row">
-        <button class="preset" aria-haspopup="menu" onclick={choosePreset}>
+        <button class="preset" aria-haspopup="menu" aria-label={W.eq.presets + ", " + preset} title={preset} onclick={choosePreset}>
           <span>{W.eq.presets}</span>
-          <span class="clip">{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
+          <span class="clip">{preset}</span>
           <Icon name="nav-arrow-down" />
         </button>
         <button class="glyph quiet" id="open-headphones" title={W.eq.headphones} aria-label={W.eq.headphones} onclick={() => picker = "headphones"}><Icon name="headset" /></button>
@@ -299,7 +313,7 @@
           </svg>
           {#if held >= 0 && held < eq.bands.length}
             {@const b = eq.bands[held]}
-            <div class="bubble" style:left="{Math.max(4, Math.min(w - 130, xOf(b.x) - 55))}px">{eq.graphic ? b.label : b.freq}&ensp;{b.usesGain ? W.eq.db(b.value) : W.eq.kinds[b.kind]}</div>
+            <div class="bubble" style:left="{Math.max(4, Math.min(w - 130, xOf(b.x) - 55))}px">{b.freq} Hz&ensp;{b.usesGain ? W.eq.db(b.value) : W.eq.kinds[b.kind]}</div>
           {/if}
         {/if}
       </div>
@@ -307,7 +321,7 @@
       {#if eq.on && band && eq.graphic}
         <div class="editor">
           <div class="tools">
-            {@render navigator(band.label, eq.bands.length)}
+            {@render navigator(band.freq, eq.bands.length)}
             <span class="fill"></span>
             <button class="glyph quiet" aria-label={W.eq.lower} onclick={() => place(chosen, band.x, band.gain - 0.5)}><Icon name="minus-circle" /></button>
             <button class="glyph quiet" aria-label={W.eq.raise} onclick={() => place(chosen, band.x, band.gain + 0.5)}><Icon name="plus-circle" /></button>
@@ -323,10 +337,10 @@
             <button class="glyph quiet" aria-label={W.eq.remove} title={W.eq.remove} onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
           </div>
           <button class="group-row" onclick={chooseKind}>
-            <span class="words">{W.filter}</span><span>{W.eq.kinds[band.kind]}</span><Icon name="nav-arrow-down" />
+            <span class="words">{W.eq.filterType}</span><span class="selection">{W.eq.kinds[band.kind]}</span><Icon name="nav-arrow-down" />
           </button>
           <button class="group-row" onclick={chooseChannel}>
-            <span class="words">{W.eq.channel}</span><span>{W.eq.channels[band.channel]}</span><Icon name="nav-arrow-down" />
+            <span class="words">{W.eq.channel}</span><span class="selection">{W.eq.channels[band.channel]}</span><Icon name="nav-arrow-down" />
           </button>
           {@render level(W.eq.frequency, band.freq, band.x, [0, 1], 0.001, (v) => place(chosen, v, band.gain), "freq")}
           {#if band.usesGain}{@render level(W.eq.gain, band.value, band.gain, eq.ranges.gain, 0.5, (v) => place(chosen, band.x, v), "gain")}{/if}
@@ -338,11 +352,11 @@
     <div class="group-label">{W.eq.output}</div>
     <div class="group plate">
       <label class="group-row">
-        <span class="words"><span>{W.eq.preampAuto}</span></span>
+        <span class="words">{W.eq.preampAuto}</span>
+        {#if eq.auto}<span class="value">{W.eq.db(eq.preamp.toFixed(1))}</span>{/if}
         <input type="checkbox" class="switch" aria-label={W.eq.preampAuto} checked={eq.auto} onchange={(e) => void set("eqPreampDb", e.currentTarget.checked ? "auto" : String(eq!.preamp))} />
       </label>
-      {#if eq.auto}<p class="hint">{W.eq.preamp} {W.eq.db(eq.preamp.toFixed(1))}</p>
-      {:else}{@render level(W.eq.preamp, W.eq.db(eq.preamp.toFixed(1)), eq.preamp, eq.ranges.preamp, 0.5, (v) => void set("eqPreampDb", String(v)))}{/if}
+      {#if !eq.auto}{@render level(W.eq.preamp, W.eq.db(eq.preamp.toFixed(1)), eq.preamp, eq.ranges.preamp, 0.5, (v) => void set("eqPreampDb", String(v)))}{/if}
       {@render level(W.eq.balance, W.eq.balanceAt(eq.balance), eq.balance, eq.ranges.balance, 0.05, (v) => void set("balance", String(v)))}
       <label class="group-row"><span class="words">{W.eq.mono}</span><input type="checkbox" class="switch" aria-label={W.eq.mono} checked={eq.mono} onchange={(e) => void set("mono", e.currentTarget.checked ? "true" : "false")} /></label>
       <label class="group-row"><span class="words">{W.eq.limiter}</span><input type="checkbox" class="switch" aria-label={W.eq.limiter} checked={eq.limiter} onchange={(e) => void set("limiter", e.currentTarget.checked ? "true" : "false")} /></label>
@@ -356,9 +370,9 @@
           <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => dialog?.close()}><Icon name="xmark" /></button>
         </div>
         {#if picker === "headphones"}
-          <div class="choices" id="headphones">
+          <div class="picker-list" id="headphones">
             {#if !extras.headphones}
-              <div class="chips-line"><button class="chip list-action" disabled={fetching} onclick={() => void download()}>{fetching ? W.eq.autoeqDownloading : W.eq.autoeqDownload}</button></div>
+              <button class="chip list-action download" disabled={fetching} onclick={() => void download()}><Icon name="download" />{fetching ? W.eq.autoeqDownloading : W.eq.autoeqDownload}</button>
             {:else}
               <label class="field search-field"><Icon name="search" /><input type="search" placeholder={W.eq.autoeqSearch(extras.headphones)} aria-label={W.eq.autoeqSearch(extras.headphones)} bind:value={query}
                 onkeydown={(e) => {
@@ -368,18 +382,22 @@
                   }
                 }} /></label>
             {/if}
-            {#if note}<p class="note">{note}</p>{/if}
+            {#if note}<p class="note" role="status">{note}</p>{/if}
+            {#if !note && !fetching && query === searched && query.trim().length >= 2 && !hits.length}
+              <p class="empty">{W.nothingMatchesValues}</p>
+            {/if}
             {#each hits as h, i (h.name + h.source + i)}
               <button class="line" disabled={fetching} onclick={() => void pick(h)}><span>{h.name}</span><span class="sub">{W.eq.autoeqCaption(h)}</span></button>
             {/each}
             {#if extras.headphones}<p class="credit">{W.eq.autoeqCredit}</p>{/if}
           </div>
         {:else}
-          <div class="choices" id="sound-profiles">
+          <div class="picker-list" id="sound-profiles">
+            {#if note}<p class="note" role="alert">{note}</p>{/if}
             {#each extras.profiles as p, ki (keyAt(extras.profiles, ki, (p) => p.name))}
               <div class="profile">
                 <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
-                <button class="glyph quiet" aria-label={W.eq.removeProfile} title={W.eq.removeProfile} onclick={() => void removeProfile(p.name)}><Icon name="xmark" /></button>
+                <button class="glyph quiet" aria-label={W.eq.removeProfile(p.name)} title={W.eq.removeProfile(p.name)} onclick={() => void removeProfile(p.name)}><Icon name="trash" /></button>
               </div>
             {/each}
             {#if naming}
@@ -421,6 +439,7 @@
         onchange={(e) => void typed(key, e.currentTarget.value)}
       />
     {/key}
+    {#if key !== "q"}<span class="unit">{key === "freq" ? "Hz" : "dB"}</span>{/if}
   </label>
 {/snippet}
 
@@ -451,6 +470,28 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .plate .group-row {
+    padding-inline: 0;
+  }
+  .plate .group-row::after {
+    inset-inline: 0;
+  }
+  .editor .group-row .words {
+    flex: none;
+    max-width: 42%;
+  }
+  .editor .selection {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink2);
+    font-size: 14px;
+    text-align: end;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+  .editor .group-row > :global(.icon) {
+    flex: none;
   }
   .preset-row {
     display: flex;
@@ -505,6 +546,9 @@
   .layouts {
     width: 100%;
   }
+  .plate .chip {
+    border: 0;
+  }
   @container (max-width: 555px) {
     .layouts {
       justify-content: space-between;
@@ -514,10 +558,28 @@
       --chip-inset: 5px;
     }
   }
-  @container (max-width: 290px) {
+  @container (max-width: 320px) {
+    .plate .chips-line.wrap {
+      column-gap: 8px;
+    }
+    .plate .chip, .plate .reset {
+      --chip-inset: 3px;
+      font-size: 13px;
+    }
+    .plate .group-row {
+      gap: 8px;
+    }
+  }
+  @container (max-width: 285px) {
     .plate .chip, .plate .reset {
       --chip-inset: 2px;
-      font-size: 13px;
+      font-size: 12px;
+    }
+    .preset span:first-child {
+      display: none;
+    }
+    .preset .clip {
+      margin-inline-end: auto;
     }
   }
   .fill {
@@ -641,11 +703,17 @@
   }
   .typed {
     display: flex;
+    align-items: center;
+    gap: 5px;
     padding: 7px 10px;
     border-radius: 8px;
     background: var(--page);
     border: var(--hairline) solid var(--hair);
     cursor: text;
+  }
+  .typed .unit {
+    font-size: 12px;
+    color: var(--ink2);
   }
   .typed:focus-within {
     border-color: var(--accent);
@@ -665,7 +733,7 @@
   }
   .level {
     display: grid;
-    grid-template-columns: minmax(74px, 22%) minmax(0, 1fr) 94px;
+    grid-template-columns: minmax(112px, 22%) minmax(0, 1fr) 94px;
     align-items: center;
     gap: 12px;
     min-height: 32px;
@@ -695,7 +763,9 @@
     flex-direction: column;
     align-items: flex-start;
     width: 100%;
-    padding: 6px 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 10px 8px;
     border-radius: 8px;
     text-align: left;
     font-size: 13px;
@@ -727,18 +797,32 @@
     align-items: center;
     justify-content: space-between;
   }
-  .choices {
+  .picker-list {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     padding-bottom: 10px;
     gap: 8px;
   }
-  .choices > * {
+  .picker-list > * {
     flex-shrink: 0;
   }
-  .save-as {
-    align-self: flex-start;
+  .picker-list .search-field {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--surface);
+  }
+  .picker-list .note, .picker-head h2 {
+    overflow-wrap: anywhere;
+  }
+  .save-as, .download {
+    align-self: center;
+    max-width: 100%;
+    height: auto;
+    min-height: 40px;
+    white-space: normal;
+    gap: 8px;
   }
   .profile {
     display: flex;
@@ -746,13 +830,13 @@
     gap: 8px;
   }
   .profile .glyph {
-    width: 26px;
-    height: 26px;
+    width: 40px;
+    height: 40px;
     flex: none;
   }
   .profile .glyph :global(.icon) {
-    width: 12px;
-    height: 12px;
+    width: 18px;
+    height: 18px;
   }
   .save {
     display: flex;

@@ -34,7 +34,8 @@ groups should line up with one another. The text inside them should share a seco
   together. Size the active underline from the label. At narrow widths and just across a wrap,
   compare the first visible letter of each row and both ends of the underline against the text.
   Equal button bounds can still hide different padding.
-- Fit a row of choices on one line. If they don't fit, use a list or picker.
+- Keep short choices on one line when possible. For four choices that need two lines, use
+  two equal columns. Put long lists such as EQ presets in a picker.
 
 - Vertical gaps follow one rhythm per surface: the same gap between blocks, a smaller one between a
   label and what it names.

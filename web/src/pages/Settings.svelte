@@ -11,7 +11,6 @@
   // dragged onto a group goes into it, onto another profile makes a group of the two; let go between rows,
   // it goes where the core says they put it (`profile_slot`): into a folder, out of one, or among the listed. Plugins come
   // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
-  import FindField from "../ui/FindField.svelte";
   import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
@@ -45,6 +44,10 @@
     void route.visit;
     query = "";
   });
+  const eqWords = $derived([
+    W.equalizer, W.eq.graphic, W.eq.parametric, W.eq.headphones, "AutoEQ", W.eq.profiles, W.eq.presets,
+    W.eq.preampAuto, W.eq.balance, W.eq.mono, W.eq.limiter, W.eq.ceiling, W.eq.frequency, W.eq.gain, W.eq.filterType, W.eq.channel,
+  ]);
   const page = reading("settings", () => "settings", async () => {
     void rev;
     void ui.profilesRev;
@@ -62,11 +65,17 @@
     if (index) {
       for (const n of names) {
         const groups = n === name ? sections : JSON.parse(await ask<string>("settings_page", n)) as SettingsSection[];
-        const titles = groups.flatMap((s) => [W.sections[s.id] ?? s.id, ...shownRows(s).map(({ item }) => {
-          if (item.kind === "setting") return label(item.name);
-          if (item.kind === "link") return item.to === "home-rows" ? W.homeRowsPage : W.equalizer;
-          return item.kind === "action" ? W.clearLyrics : "";
-        })]);
+        const titles = groups.flatMap((s) => {
+          const rows = shownRows(s);
+          if (!rows.length) return [];
+          return [W.sections[s.id] ?? "", ...rows.flatMap(({ item }) => {
+            if (item.kind === "setting") return [label(item.name)];
+            if (item.kind === "link") return item.to === "home-rows" ? [W.homeRowsPage] : eqWords;
+            if (item.kind === "stored") return [W.storedHere];
+            return item.kind === "action" ? [W.clearLyrics] : [];
+          })];
+        });
+        if (n === "Look") titles.push(W.settingNames.language, W.settingNames.theme, W.season, W.seasonFollow);
         options.set(n, titles);
       }
     }
@@ -290,16 +299,22 @@
   }
 
   const shownRows = (s: SettingsSection) => s.rows.filter((r) => r.shown);
-  const label = (setting: string) => W.settingNames[setting] ?? setting;
-  const results = found(() => tabs, ([key, title]) => [title, W.settingsPages[key]?.[1] ?? "", ...(page.data?.options.get(key) ?? [])], () => query);
+  const label = (setting: string) => setting === "season" ? W.season : W.settingNames[setting] ?? setting;
+  // The familiar abbreviation and the full name work even when the editor has a localized title.
+  const term = $derived(/^(eq|equalizer)$/i.test(query.trim()) ? W.equalizer : query.trim());
+  const results = found(() => tabs, ([key, title]) => [title, W.settingsPages[key]?.[1] ?? "", ...(page.data?.options.get(key) ?? [])], () => term);
 </script>
 
 {#snippet matches()}
   <div class="group root">
     {#each results.rows as [key, title] (key)}
-      {@const detail = page.data?.options.get(key)?.find((word) => word.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) ?? W.settingsPages[key]?.[1]}
-      <a class="group-row" href={key === "Support" && !ui.wide ? href("support") : href("settings", key)} onclick={() => (query = "")}>
-        <Icon name={glyphs[key] ?? "settings"} /><span class="words">{title}{#if detail}<span class="sub">{detail}</span>{/if}</span><Icon name="nav-arrow-right" />
+      {@const detail = page.data?.options.get(key)?.find((word) => word.toLocaleLowerCase().includes(term.toLocaleLowerCase())) ?? W.settingsPages[key]?.[1]}
+      {@const editor = key === "Sound" && detail && eqWords.includes(detail)}
+      <a class="group-row" data-result={key} href={editor ? href("equalizer") : key === "Support" && !ui.wide ? href("support") : href("settings", key)} onclick={() => (query = "")}>
+        <Icon name={glyphs[key] ?? "settings"} /><span class="words">
+          {editor ? W.equalizer : title}
+          {#if detail}<span class="sub">{editor && detail === W.equalizer ? title : detail}</span>{/if}
+        </span><Icon name="nav-arrow-right" />
       </a>
     {:else}
       <p class="empty">{W.nothingMatches(query.trim())}</p>
@@ -317,27 +332,27 @@
   <!-- One block centered in the page, in the top bar's column: the title, the categories as a rail at its
        left on a wide window (the settings' column ending at its right) and as chips under the title
        otherwise. The rail's first row stands level with the column's first header. -->
-  <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
-    {#snippet head()}<FindField bind:value={query} label={W.find} />{/snippet}
-    {#if searching}{@render matches()}{:else}
+  <Page title={W.settings} narrow bind:find={query} ready={!!page.data} error={page.error}>
     <div class="framed">
+      {#if searching}
+        <div class="column">{@render matches()}</div>
+      {:else}
       {#snippet categories(horizontal = false)}
         {#each tabs as [n, label] (n)}
           <a class="tab" class:chip={horizontal} class:on={n === name} aria-current={n === name ? "page" : undefined} href={href("settings", n)} data-page={n}>{label}</a>
         {/each}
       {/snippet}
       <!-- Whichever shows is the chips [ and ] step (shortcuts.svelte.ts). -->
-      <div class="fold"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories(true)}</nav></div>
+      <div class="category-strip"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories(true)}</nav></div>
       <nav class="rail" aria-label={W.settings} data-key-chips>{@render categories()}</nav>
       <div class="column">
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
       </div>
+      {/if}
     </div>
-    {/if}
   </Page>
 {:else if !name}
-  <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
-    {#snippet head()}<FindField bind:value={query} label={W.find} />{/snippet}
+  <Page title={W.settings} narrow bind:find={query} ready={!!page.data} error={page.error}>
     {#if searching}{@render matches()}{:else}
     <div class="group root">
       <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.servers}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
@@ -425,7 +440,9 @@
   {#each drawn as sec (sec.id)}
     {@const rest = shownRows(sec)}
     {#if rest.length}
-      <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
+      {#if !(rest.length === 1 && (sec.id === "Equalizer" || sec.id === name))}
+        <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
+      {/if}
       <div class="group">
         {#each rest as r, i (i)}{@render row(r)}{/each}
       </div>
@@ -528,7 +545,7 @@
       grid-template-rows: 0fr auto;
       transition: grid-template-rows var(--slide);
     }
-    .fold {
+    .category-strip {
       overflow: hidden;
       visibility: hidden;
       opacity: 0;
@@ -554,7 +571,7 @@
       height: 36px;
       border-radius: 18px;
     }
-    .rail, .fold {
+    .rail, .category-strip {
       transition: opacity 120ms, visibility 120ms;
     }
   }
@@ -566,7 +583,7 @@
     :global(.docked) .framed {
       grid-template-rows: 1fr auto;
     }
-    :global(.docked) .fold {
+    :global(.docked) .category-strip {
       visibility: visible;
       opacity: 1;
     }
@@ -594,11 +611,16 @@
     background: var(--surface);
     border-color: var(--hair);
   }
-  .root {
-    margin: 10px -4px 0;
-  }
   .group {
     margin: 0 -4px;
+  }
+  .root {
+    margin-top: 10px;
+  }
+  [data-setting] .words, .root .words > span {
+    text-wrap: balance;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .under {
     padding-left: 34px;

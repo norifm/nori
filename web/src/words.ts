@@ -190,7 +190,7 @@ export const W = localized({
   noIndex: "No songs on this device yet. Settings, then Library and lists, then Update.",
   noFolders: "No folders",
   /** A decade by its first year: "1990s". */
-  decade: (start: number) => `${start}s`,
+  decade: (start: number) => tf("%1$ds", start),
   /** A folder's title: its name, or Folder when unnamed. */
   folderTitle: (name: string) => name.trim() || t("Folder"),
   /** A folder's list head (folders, songs and duration), each part only when present. */
@@ -643,12 +643,12 @@ export const W = localized({
   // Settings, by the core's pages (their title and what they hold), sections and setting names.
   settingsPages: {
     Playing: ["Playback", "Crossfade, Automix, queue"],
-    Sound: ["Sound", "Equalizer, volume, output"],
-    Look: ["Appearance", "Theme, colors, size"],
+    Sound: ["Sound", "Equalizer, effects, volume"],
+    Look: ["Appearance", "Season, theme, language"],
     Lyrics: ["Lyrics", "Display and sources"],
-    Library: ["Library", "Lists, search, history"],
+    Library: ["Library", "History, lookups, playlists"],
     Devices: ["Devices", "Remote control and jams"],
-    Data: ["Downloads and storage", "Quality, space"],
+    Data: ["Data and storage", "Stream quality, browser storage"],
     About: ["About", "Version, licenses"],
   } as Record<string, [string, string]>,
   // About, as Android's: what this is and what it is built out of; a click on the first row copies it all.
@@ -667,7 +667,7 @@ export const W = localized({
   aboutAutomix: "Beat and key analysis with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust",
   aboutUi: "Svelte 5 · covers fetched and kept by the browser",
   aboutReport: (title: string, build: string, lines: [string, string][], source: string) =>
-    [`${title} (${build})`, ...lines.map(([what, line]) => `${what}: ${line}`), ...(source ? [`Source: ${source.trimEnd()}`] : [])].join("\n"),
+    [`${title} (${build})`, ...lines.map(([what, line]) => `${what}: ${line}`), ...(source ? [`${t("Source")}: ${source.trimEnd()}`] : [])].join("\n"),
   openSource: "Open source",
   freeSoftware: "nori is free software",
   licenceLine: "AGPL-3.0 license · Copyright (c) 2026 norifm",
@@ -680,6 +680,7 @@ export const W = localized({
     Between: "Between songs",
     Autoplay: "Autoplay",
     Queue: "Queue",
+    Equalizer: "Equalizer",
     Effects: "Effects",
     Volume: "Volume",
     Display: "Display",
@@ -699,7 +700,7 @@ export const W = localized({
   storedHere: "Stored in this browser",
   storedParts: { lyrics: "Lyrics", index: "Library index" } as Record<string, string>,
   clearLyrics: "Lyrics",
-  clearLyricsLine: (size: string) => tf("%1$s found online. Looked up again when needed.", size),
+  clearLyricsLine: (size: string) => tf("%1$s from the web. Fetched again when needed.", size),
   clearedLyrics: "Cleared the lyrics found online",
   unsent: "Changes not sent",
   unsentLine: (waiting: number, dropped: number) =>
@@ -747,7 +748,7 @@ export const W = localized({
     motion: { FULL: "Full", REDUCED: "Reduced", EINK: "E-ink" },
   } as Record<string, Record<string, string>>,
   choice: (name: string, v: string) => {
-    if (name === "crossfadeSec") return v === "0" ? t("Off") : tf("%1$ss", v);
+    if (name === "crossfadeSec") return v === "0" ? t("Off") : tf("%1$s s", v);
     if (name === "wifi") {
       // A bit rate and format ("320:mp3"), none for the original.
       const [rate, format = ""] = v.split(":");
@@ -792,11 +793,13 @@ export const W = localized({
     presets: "Presets",
     custom: "Custom",
     headphones: "Headphones",
-    autoeqAbout: "AutoEQ measures headphones and publishes a correction curve for each. The list is one download of about 850 kB; after that, searching happens in this browser.",
     autoeqDownload: "Download the list",
     autoeqDownloading: "Downloading…",
     autoeqSearch: (n: number) => tf("Search %1$d headphones", n),
-    autoeqCaption: (e: { source: string; form: string; target: string }) => [e.source, e.form, e.target].filter(Boolean).join(" · "),
+    autoeqCaption: (e: { source: string; form: string; target: string }) => {
+      const form = e.form === "over-ear" ? t("over-ear") : e.form === "in-ear" ? t("in-ear") : e.form === "earbud" ? t("earbud") : e.form;
+      return [e.source, form, e.target].filter(Boolean).join(" · ");
+    },
     autoeqApplied: (name: string) => t("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", name),
     autoeqNoCurve: "AutoEQ has no curve for these headphones.",
     autoeqCredit: "Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.",
@@ -807,7 +810,7 @@ export const W = localized({
     profilesRefreshFailed: "Saved the sound profile. Couldn’t refresh the list.",
     autoeqFailed: (error: unknown) => `${t("Couldn’t load AutoEQ data.")} ${serverProblem(error) ?? t("Try again.")}`,
     save: "Save",
-    removeProfile: "Remove",
+    removeProfile: (name: string) => tf("Delete %1$s", name),
     preamp: "Pre-amp",
     preampAuto: "Auto pre-amp",
     output: "Output",
@@ -829,8 +832,9 @@ export const W = localized({
     hintGraphic: "Drag a point, or click it to set it exactly.",
     hintEmpty: "Click the curve to add a band.",
     hintParametric: "Drag a band to move it, click it to edit it, or click the curve to add one.",
-    channel: "Channel",
-    channels: ["Both sides", "Left", "Right"],
+    filterType: "Filter type",
+    channel: "Audio channel",
+    channels: ["Both sides", "Left only", "Right only"],
     kinds: ["Peak", "Low shelf", "High shelf", "Low pass", "High pass", "Band pass", "Notch", "All pass", "Low shelf (slope)", "High shelf (slope)"],
     presetNames: {
       Flat: "Flat",

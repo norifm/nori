@@ -2900,7 +2900,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_autoeq_pick, h, |a, i| a.autoeq_pick(i.max(0) as usize));
     on!(ui.on_eq_autoeq_download, h, |a| a.autoeq_download());
     on!(ui.on_eq_profile_apply, h, |a, i| a.profile_apply(i.max(0) as usize));
-    on!(ui.on_eq_profile_delete, h, |a, i| a.profile_delete(i.max(0) as usize));
+    on!(ui.on_eq_profile_delete, h, |a, name| a.profile_delete(&name));
     on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name));
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
@@ -2927,6 +2927,19 @@ impl App {
             ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
             ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
             ui.set_first_run_words(words::first_run());
+            // These captions normally change only when the queue or the lyrics change. Leave the
+            // queue entries, scroll position and current word alone when switching languages.
+            if let Some(q) = &self.queue {
+                ui.set_queue_next(words::queue_next(q.rows.next_songs, q.rows.next_seconds).into());
+            }
+            if let Some(lyrics) = &self.lyrics {
+                ui.set_lyrics_note(self.lyrics_caption(lyrics));
+                self.lyrics_sheet(false);
+            } else if ui.get_lyrics_waiting() {
+                ui.set_lyrics_note(crate::i18n_gen::tr("Looking for lyrics…").into());
+            } else if !ui.get_lyrics_note().is_empty() {
+                ui.set_lyrics_note(words::lyrics_failed().into());
+            }
             let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global()), self.caption.as_ref().map(|b| b.global())];
             for l10n in windows.into_iter().flatten() {
                 l10n.set_rev(l10n.get_rev().wrapping_add(1));
@@ -3825,6 +3838,7 @@ impl App {
         if matches!(self.download_location_change, Some(DownloadLocationChange::Choosing(_))) {
             self.download_location_change = None;
         }
+        self.autoeq_query.clear();
         self.ui().invoke_close_dialogs();
         self.compositor.close_menus();
         if self.plugged.dialog.is_some() {
@@ -6321,6 +6335,10 @@ impl App {
         self.on_session(|s| s.sleep_pick(c));
     }
 
+    fn lyrics_caption(&self, lyrics: &crate::lyrics::SongLyrics) -> SharedString {
+        if lyrics.is_empty() { words::no_lyrics_for_song().into() } else { lyrics.credit(&|id| self.plugin_name(id)).into() }
+    }
+
     /// Fills the lyrics' sheet from the lyrics shown, opening it when `open`.
     fn lyrics_sheet(&self, open: bool) {
         let Some(l) = &self.lyrics else { return };
@@ -6355,7 +6373,7 @@ impl App {
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
                 ui.set_lyrics_synced(l.synced());
-                ui.set_lyrics_note(if l.is_empty() { words::no_lyrics_for_song().into() } else { l.credit(&|id| self.plugin_name(id)).into() });
+                ui.set_lyrics_note(self.lyrics_caption(&l));
                 ui.set_lyrics_waiting(false);
                 self.lyrics = Some(l);
                 self.lyrics_sheet(false);
@@ -9877,6 +9895,7 @@ impl App {
         ui.set_eq_profiles(ModelRc::new(VecModel::from(lines)));
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
+            ui.set_eq_autoeq_empty(false);
             self.autoeq_hits = s.core.autoeq_for_output(self.output.clone(), 3);
             ui.set_eq_autoeq_for(words::autoeq_for(&self.output).into());
             self.show_autoeq_hits();
@@ -9892,10 +9911,13 @@ impl App {
     fn autoeq_search(&mut self, query: &str) {
         let Some(s) = &self.session else { return };
         self.autoeq_query = query.to_string();
+        self.ui().set_eq_autoeq_note("".into());
         if query.trim().is_empty() {
             return self.eq_extras();
         }
-        self.autoeq_hits = s.core.autoeq_browse(query.to_string()).hits;
+        let found = s.core.autoeq_browse(query.to_string());
+        self.ui().set_eq_autoeq_empty(!found.too_short && found.hits.is_empty());
+        self.autoeq_hits = found.hits;
         self.show_autoeq_hits();
     }
 
@@ -9903,6 +9925,9 @@ impl App {
     fn autoeq_pick(&mut self, i: usize) {
         let (Some(s), Some(entry)) = (&self.session, self.autoeq_hits.get(i).cloned()) else { return };
         let ui = self.ui();
+        if ui.get_eq_autoeq_busy() {
+            return;
+        }
         ui.set_eq_autoeq_busy(true);
         ui.set_eq_autoeq_note("".into());
         let (client, tx) = (s.client.clone(), self.tx.clone());
@@ -9916,7 +9941,12 @@ impl App {
     /// Fetches the AutoEQ list (asked for: on any network).
     fn autoeq_download(&mut self) {
         let Some(s) = &self.session else { return };
-        self.ui().set_eq_autoeq_busy(true);
+        let ui = self.ui();
+        if ui.get_eq_autoeq_busy() {
+            return;
+        }
+        ui.set_eq_autoeq_note("".into());
+        ui.set_eq_autoeq_busy(true);
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
             let done = nori_core::transport::block_on(client.autoeq_update(true, false)).map(|_| ()).map_err(|e| words::net_error(&e));
@@ -9926,7 +9956,11 @@ impl App {
 
     /// Makes saved profile `i`'s sound the one in use.
     fn profile_apply(&mut self, i: usize) {
-        let Some(sound) = self.profiles.get(i).and_then(|p| nori_core::settings::sound_from_json(p.json.clone())) else { return };
+        let Some(sound) = self.profiles.get(i).and_then(|p| nori_core::settings::sound_from_json(p.json.clone())) else {
+            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not apply the sound curve").into());
+            return;
+        };
+        self.ui().set_eq_profile_note("".into());
         let store = &self.root.app.settings;
         let Some(prefs) = store.current() else { return };
         let effect = store.put(prefs.with_sound(sound));
@@ -9941,14 +9975,22 @@ impl App {
             return;
         }
         if let Err(e) = s.core.profile_save_sound(name.to_string(), prefs.sound()) {
-            self.say(words::sound_error(&e), true);
+            self.ui().set_eq_profile_note(words::sound_error(&e).into());
+            return;
         }
+        self.ui().set_eq_profile_note("".into());
         self.settings_shown();
     }
 
-    fn profile_delete(&mut self, i: usize) {
-        let (Some(s), Some(p)) = (&self.session, self.profiles.get(i)) else { return };
-        let _ = s.core.profile_delete(p.name.clone());
+    // The list can be refreshed while the confirmation is open. Delete by the name we showed.
+    fn profile_delete(&mut self, name: &str) {
+        let Some(s) = &self.session else { return };
+        if let Err(e) = s.core.profile_delete(name.to_string()) {
+            nori_core::alog::info(&format!("deleting a sound profile: {e}"));
+            self.ui().set_eq_profile_note(crate::i18n_gen::tr("Could not save the profiles.").into());
+            return;
+        }
+        self.ui().set_eq_profile_note("".into());
         self.settings_shown();
     }
 
@@ -11673,6 +11715,42 @@ pub(crate) mod tests {
         assert!((0.0..300.0).contains(&mode.absolute_position().y));
         let layout = ElementHandle::find_by_accessible_label(ui, "5 bands").next().unwrap();
         assert!((mode.absolute_position().x - layout.absolute_position().x).abs() < 1.0);
+    }
+
+    #[test]
+    fn deleting_a_sound_profile_asks_and_keeps_the_name_when_the_list_changes() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        let shown = |names: &[&str]| {
+            let rows = names.iter().map(|name| crate::EqLine { title: (*name).into(), ..Default::default() }).collect::<Vec<_>>();
+            ui.set_eq_profiles(ModelRc::new(VecModel::from(rows)));
+            rig.settle();
+        };
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap();
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        let deleted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = deleted.clone();
+        ui.on_eq_profile_delete(move |name| heard.borrow_mut().push(name.to_string()));
+        ui.set_eq_panel(crate::EqPanel::Profiles);
+        ui.set_view(View::Equalizer);
+        shown(&["Studio", "Travel"]);
+        click("Delete Studio");
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(deleted.borrow().is_empty() && ui.get_dialog_open());
+        click("Delete Studio");
+        shown(&["Travel", "Studio"]);
+        click("Delete");
+        assert_eq!(*deleted.borrow(), ["Studio"]);
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open());
     }
 
     #[test]

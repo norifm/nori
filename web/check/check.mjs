@@ -1110,7 +1110,7 @@ if (!only || only.includes("topmark")) {
 }
 
 if (!only || only.includes("storage")) {
-  // Downloads and storage: the streaming quality, what this browser keeps and clearing the lyrics found online.
+  // Data and storage: the streaming quality, what this browser keeps and clearing the lyrics found online.
   await hash("#/settings/Data", "settings");
   await page.waitForSelector("[data-row=stored]");
   const has = await page.evaluate(() => ({
@@ -1119,7 +1119,7 @@ if (!only || only.includes("storage")) {
     clear: !!document.querySelector("[data-action=ClearLyrics]"),
   }));
   report.storage = has;
-  expect(has.quality && has.parts === 2 && has.clear, "Downloads and storage has the quality, what is kept and Clear");
+  expect(has.quality && has.parts === 2 && has.clear, "Data and storage has the quality, what is kept and Clear");
 }
 
 if (!only || only.includes("about")) {
@@ -1150,10 +1150,46 @@ if (!only || only.includes("language")) {
   // The language picked is the one the page speaks, and the core's plural rule comes with it: Polish
   // counts 22 as "few" and 112 as "many". System follows the browser's language again.
   await hash("#/settings/Look", "settings");
-  await page.click("[data-language=POLISH]");
+  await page.waitForSelector("[data-setting=language]");
+  await page.click("[data-setting=language]");
+  await pickInMenu("Polski");
   const polish = await page.waitForFunction(() => document.documentElement.lang === "pl", { timeout: 10000 }).then(() => true, () => false);
   const spoken = JSON.parse(await ask("language", "en-US"));
-  await page.click("[data-language=SYSTEM]");
+  await page.waitForFunction(() => document.querySelector(".tab[data-page=Look]")?.textContent === "Wygląd", { timeout: 10000 });
+  const find = ".page-head .find input";
+  const left = await page.$eval(find, (el) => el.getBoundingClientRect().left);
+  await page.type(find, "Odtwarzanie");
+  await page.waitForSelector("[data-result=Playing]", { timeout: 10000 });
+  expect(await page.$eval(find, (el, x) => Math.abs(el.getBoundingClientRect().left - x) <= 1, left), "searching settings leaves the field in place");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-setting=language]");
+  await page.type(find, "Balans");
+  await page.waitForSelector("[data-result=Sound][href*='equalizer']", { timeout: 10000 });
+  expect(await page.$eval("[data-result=Sound]", (e) => e.innerText.includes("Balans")), "translated EQ controls link to the editor");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-setting=language]");
+  for (const word of ["EQ", "Equalizer"]) {
+    await page.type(find, word);
+    await page.waitForFunction(() => document.querySelector("[data-result=Sound] .words")?.innerText.startsWith("EQ"), { timeout: 10000 });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-setting=language]");
+  }
+  await page.click(".rail .tab[data-page=Devices]");
+  await page.waitForSelector("[data-setting=remoteControl]");
+  expect(await page.$eval("[data-setting=remoteControl] .words", (e) => e.innerText.trim() === "Zdalne sterowanie i sesje Jam"), "the Polish setting explains what it controls");
+  await page.click(".rail .tab[data-page=Sound]");
+  await page.waitForSelector("[data-link=equalizer]");
+  expect(await page.$eval("[data-link=equalizer]", (e) => e.innerText.trim() === "EQ" && !e.closest(".page").innerText.includes("EQUALIZER")), "Polish Sound shows EQ without an English heading");
+  await page.click(".rail .tab[data-page=Playing]");
+  await page.waitForSelector("[data-setting=crossfadeSec]:enabled");
+  await page.click("[data-setting=crossfadeSec]");
+  await page.waitForSelector("dialog.menu .menu-item, .popover .popover-item");
+  expect(await page.$$eval("dialog.menu .menu-item, .popover .popover-item", (items) => items.some((e) => /^\d+ s$/.test(e.innerText.trim()))), "crossfade choices are durations in seconds");
+  await page.keyboard.press("Escape");
+  await page.click(".rail .tab[data-page=Look]");
+  await page.waitForSelector("[data-setting=language]");
+  await page.click("[data-setting=language]");
+  await pickInMenu("Systemowy");
   const back = await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10000 }).then(() => true, () => false);
   report.language = { polish, tag: spoken.tag, plurals: [1, 22, 112].map((n) => spoken.plurals[n]), back };
   expect(polish && spoken.tag === "pl" && report.language.plurals.join() === "one,few,many", "Polish picked is spoken, with the core's plural rule");
@@ -1191,13 +1227,22 @@ if (!only || only.includes("eq")) {
   await openProfiles();
   expect(!(await page.$("#sound-profiles input")), "the profile picker offers saved sounds before asking for a name");
   await page.click("#sound-profiles .save-as");
-  await page.type("#sound-profiles .save .field", "Check sound");
+  await page.type("#sound-profiles .save .field", "Check sound" + "StudioReference".repeat(4));
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);
   await listed(true);
   const saved = await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()));
   const at = saved.findIndex((x) => x.includes("Check sound"));
-  await (await page.$$("#sound-profiles .profile .glyph"))[at].click();
+  const remove = (await page.$$("#sound-profiles .profile .glyph"))[at];
+  await remove.click();
+  await page.waitForSelector("#confirm-yes");
+  expect(await page.$eval("#confirm h2", (h) => h.scrollWidth <= h.clientWidth), "the full sound name fits in the delete confirmation");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#confirm", { hidden: true });
+  await listed(true);
+  await remove.click();
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
   await listed(false);
   await dismissPicker();
   await page.click("#open-headphones");
@@ -1236,6 +1281,8 @@ if (!only || only.includes("eq")) {
   await page.waitForSelector("dialog.picker", { hidden: true });
   await openProfiles();
   await (await page.$$("#sound-profiles .profile .glyph"))[before].click();
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
   await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
   await dismissPicker();
   report.eq = { saved, headphones, clicked, said };

@@ -406,7 +406,7 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     val facets by vm.facets.collectAsStateWithLifecycle()
     var filterOpen by remember { mutableStateOf(false) }
     val sorts = remember { dev.nori.music.ffi.library.albumSorts() }
-    val names = remember { sorts.map(say::albumSort) }
+    val names = remember(say) { sorts.map(say::albumSort) }
     val rules = LocalRules.current
     val chips = filterChips(filter, favorites, say)
     val described = rules.indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
@@ -486,7 +486,7 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
     val load by vm.shelves.collectAsStateWithLifecycle()
     val order by vm.order.collectAsStateWithLifecycle()
     val chosen = order.order.toInt()
-    val names = remember(vm) { vm.sorts.map(say::librarySort) }
+    val names = remember(vm, say) { vm.sorts.map(say::librarySort) }
     ListBar(
         names, chosen, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.librarySortDirection(vm.sorts[chosen]), order.reversed),
         // The first shelf heading already supplies its own top gap.
@@ -513,7 +513,7 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
                     }
                     is LibraryShelfItems.Decades -> tileShelf(title, items.v, row.covers, vm, key, i == 0, more, { it.start.toInt() }) { d, mosaic, modifier ->
                         val nav = LocalNav.current
-                        GenreCard(remember(d.start) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier, mosaic)
+                        GenreCard(remember(d.start, say) { say.decade(d.start.toInt()) }, d.songCount, null, { nav.decade(d.start.toInt()) }, modifier, mosaic)
                     }
                 }
             }
@@ -539,7 +539,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(artists.firstOrNull()?.rowKey), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
                     ArtistCard(
-                        a.name, remember(a.albumCount) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), ARTIST_PRINT,
+                        a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), ARTIST_PRINT,
                         onClick = { nav.artist(a.id, a) }, modifier = itemMotion(), remote = a.isExternal,
                         onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source,
                     )
@@ -731,7 +731,7 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
                             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
                         Text(
-                            remember(row.size) { say.albums(row.size) }, Modifier.padding(start = 8.dp),
+                            remember(row.size, say) { say.albums(row.size) }, Modifier.padding(start = 8.dp),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                         )
                     }
@@ -758,7 +758,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
     val nav = LocalNav.current
     var filter by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.artistSorts() }
-    val names = remember { sorts.map(say::artistSort) }
+    val names = remember(say) { sorts.map(say::artistSort) }
     val header: @Composable () -> Unit = {
         ListBar(
             names, sorts.indexOf(sort).coerceAtLeast(0),
@@ -784,7 +784,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
                             Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
-                                a.albumCount?.let { n -> Text(remember(n) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                         Hairline(startIndent = Space.gutter + 60.dp, endIndent = Space.gutter)
@@ -821,7 +821,7 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
     val filtered = chips.isNotEmpty() || find.isNotBlank()
     Column {
         if (indexed) ListBar(
-            remember { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
+            remember(say) { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
             shuffle.takeIf { rules.account },
             metaOffered = rules.stars || described,
             metaChips = chips,
@@ -861,7 +861,7 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
                 else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
                 items(if (oldestFirst) decades.asReversed() else decades, key = { it.start.toInt() }) { d ->
                     val year = d.start.toInt()
-                    NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
+                    NavRow(remember(year, say) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
                 }
             }
         }
@@ -933,7 +933,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
             if (d.songs.size > 1) {
                 val sort = FolderSort.entries[order.order.toInt()]
                 ListBar(
-                    remember { FolderSort.entries.map { if (it == FolderSort.ORIGINAL) say.folderOrder else say.songSort(it.name) } },
+                    remember(say) { FolderSort.entries.map { if (it == FolderSort.ORIGINAL) say.folderOrder else say.songSort(it.name) } },
                     sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), order.reversed),
                     vm::pick, shuffle = null, find = find, onFind = { vm.find.value = it },
                 )
@@ -965,7 +965,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
     var linking by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.playlistSorts() }
-    val sortNames = remember { sorts.map(say::playlistSort) }
+    val sortNames = remember(say) { sorts.map(say::playlistSort) }
     var find by rememberSaveable { mutableStateOf("") }
     // A file holding several playlists (a Spotify data export) asks which one first.
     var fileLists by remember { mutableStateOf<List<dev.nori.music.ffi.library.ImportList>?>(null) }
@@ -978,7 +978,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         SheetTitle(say.playlistsInFile)
         androidx.compose.foundation.lazy.LazyColumn {
             items(fileLists.orEmpty()) { list ->
-                NavRow(remember(list) { say.importName(list) }, { fileLists = null; nav.playlistImport(dev.nori.music.data.ImportSource.Of(list)) }, subtitle = say.songs(list.songs.size), chevron = true)
+                NavRow(remember(list, say) { say.importName(list) }, { fileLists = null; nav.playlistImport(dev.nori.music.data.ImportSource.Of(list)) }, subtitle = say.songs(list.songs.size), chevron = true)
             }
         }
     }
@@ -1024,7 +1024,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         @Composable
         fun PlaylistRow(p: dev.nori.music.ffi.model.Playlist, showOwner: Boolean) {
             val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
-            val subtitle = remember(p.owner, p.songCount, p.duration, showOwner) {
+            val subtitle = remember(p.owner, p.songCount, p.duration, showOwner, say) {
                 val caption = say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong())
                 val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
                 listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
@@ -1108,7 +1108,7 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val sorts = remember { dev.nori.music.ffi.library.genreSorts() }
-    val sortNames = remember { sorts.map(say::genreSort) }
+    val sortNames = remember(say) { sorts.map(say::genreSort) }
     var find by rememberSaveable { mutableStateOf("") }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
         val genres = found(all, find) { listOf(it.name) }
@@ -1221,7 +1221,7 @@ private fun Downloads(actions: ActionsViewModel) {
                 val playlists = library?.playlists.orEmpty()
                 if (active == null && playlists.isNotEmpty()) item(key = "head-playlists") { SectionTitle(say.playlists) }
                 items(playlists, key = { "pl-" + it.rowKey }) { p ->
-                    val subtitle = remember(p.songCount, p.duration) { say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong()).ifEmpty { null } }
+                    val subtitle = remember(p.songCount, p.duration, say) { say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong()).ifEmpty { null } }
                     NavRow(
                         p.name, { nav.downloadedPlaylist(p.id, p) },
                         subtitle = subtitle,
@@ -1251,7 +1251,7 @@ private fun Downloads(actions: ActionsViewModel) {
                             Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
-                                a.albumCount?.let { n -> Text(remember(n) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                         Hairline(startIndent = Space.gutter + 60.dp, endIndent = Space.gutter)

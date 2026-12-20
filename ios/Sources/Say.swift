@@ -634,8 +634,8 @@ enum Say {
     static var presets: String { L("Presets") }
     static var graphic: String { L("Graphic") }
     static var parametric: String { L("Parametric") }
-    static var bandFilter: String { L("Filter") }
-    static var bandChannel: String { L("Channel") }
+    static var bandFilter: String { L("Filter type") }
+    static var bandChannel: String { L("Audio channel") }
     static var removeBand: String { L("Remove the band") }
     static var narrower: String { L("Narrower") }
     static var wider: String { L("Wider") }
@@ -1061,7 +1061,6 @@ enum Say {
     static var forgetDevice: String { L("Forget this device") }
     static var headphonePresets: String { L("Headphone presets") }
     static var autoeqCurves: String { L("AutoEQ curves") }
-    static var autoeqAbout: String { L("AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod.") }
     static var downloadTheList: String { L("Download the list") }
     static var refreshList: String { L("Refresh list") }
     static var autoeqNoCurve: String { L("AutoEQ has no curve for that one, so it's left out of the list from now on.") }
@@ -1071,8 +1070,16 @@ enum Say {
     static func autoeqSearch(_ n: Int) -> String { LF("Search %lld headphones", n) }
     static func autoeqApplied(_ name: String) -> String { LF("Applied %@. The equalizer screen now holds that curve.", name) }
     /// Who measured it, the form and the target, whichever are known.
-    static func autoeqCaption(_ c: Curve) -> String { [c.source, c.form, c.target].filter { !$0.isEmpty }.joined(separator: " · ") }
-    static func autoeqShort(_ c: Curve) -> String { LF("%@ · %@", c.source, c.form) }
+    static func autoeqCaption(_ c: Curve) -> String {
+        let form: String
+        switch c.form {
+        case "over-ear": form = L("over-ear")
+        case "in-ear": form = L("in-ear")
+        case "earbud": form = L("earbud")
+        default: form = c.form
+        }
+        return [c.source, form, c.target].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     /// Where a device is plugged in, when worth saying, by `nori_ios_devices` port code.
     static func outputKind(port: Int) -> String? {

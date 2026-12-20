@@ -767,7 +767,7 @@ internal fun rowSwipe(action: SwipeAction, song: Song, actions: ActionsViewModel
     val act = SwipeActs.of(action, starred, rules.stars, rules.downloads) ?: return null
     val (sealed, seal) = Kanji.Sealed to Kanji.Seal
     // Made once per row and answer: a new one on every pass would make the row compose again with it.
-    return remember(act, song, actions) {
+    return remember(act, song, actions, say) {
         val label = say.rowSwipe(act)
         when (act) {
             dev.nori.music.ffi.library.RowSwipeAct.Queue -> RowSwipe(Iconoir.Playlist, label) { actions.enqueue(listOf(song)) }
@@ -973,7 +973,7 @@ fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: @Composabl
 
 /** One of the app's notes ([Note]), read once where it is shown. */
 @Composable
-fun noteText(note: Note): String = remember(note) { say.note(note) }
+fun noteText(note: Note): String = remember(note, say) { say.note(note) }
 
 /** Big, quiet type for an empty list, under the glyph of what is missing. */
 @Composable

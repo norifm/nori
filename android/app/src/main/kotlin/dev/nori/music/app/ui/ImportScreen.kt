@@ -43,7 +43,7 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     var reviewing by remember { mutableStateOf<Int?>(null) }
     var naming by remember { mutableStateOf(false) }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
-        val name = remember(review.list) { say.importName(review.list) }
+        val name = remember(review.list, say) { say.importName(review.list) }
         val chosen = review.chosen
         val missed = vm.source as? ImportSource.Missed
         Column {

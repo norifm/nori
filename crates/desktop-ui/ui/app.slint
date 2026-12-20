@@ -2188,6 +2188,7 @@ component Dialog inherits Rectangle {
     in property <string> title;
     // A page before the one it shows, which the arrow beside the title goes back to.
     in property <bool> back;
+    in property <bool> close-button;
     in property <length> sheet-width: 380px;
     // Where its middle stands in the window, over the page that opened it; negative: the window's middle.
     in property <length> middle: -1px;
@@ -2240,6 +2241,12 @@ component Dialog inherits Rectangle {
                         font-size: 17px;
                         font-weight: 600;
                         wrap: word-wrap;
+                    }
+                    if root.close-button: IconButton {
+                        accessible-label: L10n.t("Close");
+                        glyph: Icons.xmark;
+                        quiet: true;
+                        clicked => { root.dismissed(); }
                     }
                 }
                 @children
@@ -8927,7 +8934,7 @@ component TypedField inherits Rectangle {
     }
 }
 
-component LevelRow inherits HorizontalLayout {
+component LevelRow inherits Rectangle {
     in property <int> band;
     in property <string> label;
     in property <string> shown;
@@ -8940,10 +8947,18 @@ component LevelRow inherits HorizontalLayout {
     in property <string> unit;
     callback moved(float, bool);
     callback typed(string);
-    spacing: 12px;
-    height: 38px;
+    // Give translated labels and the number their own row when the slider would be too short.
+    property <bool> stacked: root.width < 380px && root.label != "";
+    property <length> number-width: root.typed-in ? 94px : root.shown != "" ? 80px : 0px;
+    property <length> title-width: root.label == "" ? 0px : root.stacked ? root.width - root.number-width - 12px : 112px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: root.stacked ? 66px : 38px;
     if root.label != "": Text {
-        width: min(94px, root.width * 0.26);
+        x: 0px;
+        y: 0px;
+        height: 38px;
+        width: root.title-width;
         font-size: 13px;
         overflow: elide;
         text: root.label;
@@ -8951,8 +8966,9 @@ component LevelRow inherits HorizontalLayout {
         vertical-alignment: center;
     }
     Bar {
-        y: (parent.height - self.height) / 2;
-        horizontal-stretch: 1;
+        x: root.stacked || root.title-width == 0px ? 0px : root.title-width + 12px;
+        y: root.stacked ? 38px : (parent.height - self.height) / 2;
+        width: parent.width - self.x - (root.stacked || root.number-width == 0px ? 0px : root.number-width + 12px);
         thin: 4px;
         thick: 6px;
         fill: Theme.accent;
@@ -8965,7 +8981,10 @@ component LevelRow inherits HorizontalLayout {
         done(v) => { root.moved(root.lo + v * (root.hi - root.lo), true); }
     }
     if root.shown != "" && !root.typed-in: Text {
-        width: 72px;
+        x: parent.width - self.width;
+        y: 0px;
+        height: 38px;
+        width: root.number-width;
         text: root.shown;
         color: Theme.dim;
         font-size: 12px;
@@ -8973,8 +8992,9 @@ component LevelRow inherits HorizontalLayout {
         vertical-alignment: center;
     }
     if root.typed-in: TypedField {
-        y: (parent.height - self.height) / 2;
-        width: 94px;
+        x: parent.width - self.width;
+        y: (38px - self.height) / 2;
+        width: root.number-width;
         unit: root.unit;
         band: root.band;
         label: root.label;
@@ -9318,7 +9338,7 @@ component EqualizerPage inherits Flickable {
                     border-width: 1px;
                     border-color: Theme.hairline;
                     bubble := Text {
-                        text: (root.graphic ? parent.h.label : parent.h.freq) + "  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
+                        text: parent.h.freq + " Hz  " + parent.h.value + (parent.h.uses-gain ? " dB" : "");
                         color: Theme.text;
                         font-size: 11px;
                     }
@@ -9350,7 +9370,7 @@ component EqualizerPage inherits Flickable {
                         clicked => { root.chosen -= 1; }
                     }
                     Text {
-                        text: L10n.t("Band") + " " + (root.chosen + 1) + "  ·  " + (root.graphic ? root.pick.label : root.pick.freq) + " Hz";
+                        text: L10n.t("Band") + " " + (root.chosen + 1) + "  ·  " + root.pick.freq + " Hz";
                         overflow: elide;
                         color: Theme.text;
                         font-weight: 600;
@@ -9414,7 +9434,7 @@ component EqualizerPage inherits Flickable {
                 spacing: 6px;
                 HorizontalLayout {
                     Text {
-                        text: L10n.t("Filter");
+                        text: L10n.t("Filter type");
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
@@ -9426,12 +9446,12 @@ component EqualizerPage inherits Flickable {
                 }
                 HorizontalLayout {
                     Text {
-                        text: L10n.t("Channel");
+                        text: L10n.t("Audio channel");
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
                     Chooser {
-                        options: [L10n.t("Both sides"), L10n.t("Left"), L10n.t("Right")];
+                        options: [L10n.t("Both sides"), L10n.t("Left only"), L10n.t("Right only")];
                         chosen: root.pick.channel;
                         picked(c) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, c, true); }
                     }
@@ -9522,93 +9542,136 @@ component EqualizerPage inherits Flickable {
     }
 }
 
+component SoundOption inherits Rectangle {
+    in property <EqLine> line;
+    in property <bool> enabled: true;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.line.title;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: max(40px, labels.preferred-height);
+    border-radius: 8px;
+    background: Theme.wash(touch.has-hover, touch.pressed, transparent);
+    labels := VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        alignment: center;
+        Text {
+            text: root.line.title;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if root.line.detail != "": Text {
+            text: root.line.detail;
+            color: Theme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component SoundPicker inherits Dialog {
     in property <bool> headphones;
     title: root.headphones ? L10n.t("Headphones") : L10n.t("Profiles");
-    property <bool> naming;
+    close-button: root.removing == "";
+    in-out property <bool> naming;
+    in-out property <string> removing;
+    in property <string> profile-note;
+    property <string> profile-name;
+    pure callback trimmed(string) -> string;
     function save() {
-        if self.profile-name != "" {
-            self.profile-save(self.profile-name);
-            self.profile-name = "";
-            self.naming = false;
+        let name = root.trimmed(self.profile-name);
+        if name != "" {
+            self.profile-save(name);
+            if root.profile-note == "" {
+                self.profile-name = "";
+                self.naming = false;
+            }
         }
     }
-    // Headphones: the AutoEQ list (none until fetched), searched; the last curve's word or a failure.
+
     in property <int> autoeq-count;
     in property <string> autoeq-search-words;
     in property <[EqLine]> autoeq-hits;
-    // Over the hits while nothing is searched: whose curves they may be (the output playing).
     in property <string> autoeq-for;
     in property <string> autoeq-note;
     in property <bool> autoeq-busy;
+    in property <bool> autoeq-empty;
     in property <[EqLine]> profiles;
     callback autoeq-search(string);
     callback autoeq-pick(int);
     callback autoeq-download();
     callback profile-apply(int);
-    callback profile-delete(int);
+    callback profile-delete(string);
     callback profile-save(string);
     property <string> autoeq-query;
-    property <string> profile-name;
-    Flickable {
+
+    if root.headphones && root.autoeq-count == 0: HorizontalLayout {
+        alignment: center;
+        Capsule {
+            text: root.autoeq-busy ? L10n.t("Downloading…") : L10n.t("Download the list");
+            icon: Icons.download;
+            size: 34px;
+            enabled: !root.autoeq-busy;
+            clicked => { root.autoeq-download(); }
+        }
+    }
+    // Keep the search field still while results change and within reach while scrolling.
+    if root.headphones && root.autoeq-count > 0: Field {
+        init => { self.take-focus(); }
+        icon: Icons.search;
+        placeholder: root.autoeq-search-words;
+        text <=> root.autoeq-query;
+        edited(t) => { root.autoeq-search(t); }
+    }
+    if root.headphones && root.autoeq-note != "": Text {
+        text: root.autoeq-note;
+        color: Theme.accent;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if !root.headphones && root.profile-note != "" && root.removing == "": Text {
+        text: root.profile-note;
+        color: Theme.danger;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.removing == "" && (root.headphones ? root.autoeq-count > 0 : root.profiles.length > 0): Flickable {
         content-width: self.width;
         content-height: choices.preferred-height;
-        height: min(choices.preferred-height, max(80px, root.height - 230px));
+        height: min(root.headphones ? 360px : choices.preferred-height, max(64px, root.height - 288px));
         choices := VerticalLayout {
             width: parent.width;
-            spacing: 8px;
+            spacing: 4px;
             if root.headphones: VerticalLayout {
-                spacing: 8px;
-                if root.autoeq-count == 0: HorizontalLayout {
-                    alignment: start;
-                    SmallButton {
-                        text: root.autoeq-busy ? L10n.t("Downloading…") : L10n.t("Download the list");
-                        enabled: !root.autoeq-busy;
-                        clicked => { root.autoeq-download(); }
-                    }
-                }
-                if root.autoeq-count > 0: Field {
-                    init => { self.take-focus(); }
-                    icon: Icons.search;
-                    placeholder: root.autoeq-search-words;
-                    text <=> root.autoeq-query;
-                    edited(t) => { root.autoeq-search(t); }
-                }
-                if root.autoeq-note != "": Text {
-                    text: root.autoeq-note;
-                    color: Theme.accent;
-                    font-size: 12px;
-                    wrap: word-wrap;
+                spacing: 6px;
+                if root.autoeq-empty: Text {
+                    text: L10n.t("Nothing matches");
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    height: 48px;
                 }
                 if root.autoeq-query == "" && root.autoeq-hits.length > 0: Text {
                     text: root.autoeq-for;
                     color: Theme.dim;
                     font-size: 12px;
+                    wrap: word-wrap;
                 }
-                for hit[i] in root.autoeq-hits: Rectangle {
-                    height: hit-lines.preferred-height + 12px;
-                    border-radius: 8px;
-                    background: Theme.wash(hit-touch.has-hover, hit-touch.pressed, transparent);
-                    hit-lines := VerticalLayout {
-                        padding-left: 8px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        Text {
-                            text: hit.title;
-                            color: Theme.text;
-                        }
-                        Text {
-                            text: hit.detail;
-                            color: Theme.dim;
-                            font-size: 11px;
-                        }
-                    }
-                    hit-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.autoeq-pick(i); }
-                    }
+                for hit[i] in root.autoeq-hits: SoundOption {
+                    line: hit;
+                    enabled: !root.autoeq-busy;
+                    clicked => { root.autoeq-pick(i); }
                 }
-                if root.autoeq-count > 0: Text {
+                Text {
                     text: L10n.t("Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.");
                     color: Theme.faint;
                     font-size: 11px;
@@ -9616,60 +9679,71 @@ component SoundPicker inherits Dialog {
                 }
             }
             if !root.headphones: VerticalLayout {
-                spacing: 8px;
+                spacing: 4px;
                 for p[i] in root.profiles: HorizontalLayout {
                     spacing: 8px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: profile-lines.preferred-height + 12px;
-                        border-radius: 8px;
-                        background: Theme.wash(profile-touch.has-hover, profile-touch.pressed, transparent);
-                        profile-lines := VerticalLayout {
-                            padding-left: 8px;
-                            padding-top: 6px;
-                            padding-bottom: 6px;
-                            alignment: center;
-                            Text {
-                                text: p.title;
-                                color: Theme.text;
-                            }
-                            if p.detail != "": Text {
-                                text: p.detail;
-                                color: Theme.dim;
-                                font-size: 11px;
-                            }
-                        }
-                        profile-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.profile-apply(i); }
-                        }
+                    SoundOption {
+                        line: p;
+                        clicked => { root.profile-apply(i); }
                     }
                     IconButton {
-                        accessible-label: L10n.t("Delete");
+                        accessible-label: L10n.f("Delete %1$s", p.title);
                         y: (parent.height - self.height) / 2;
-                        glyph: Icons.xmark;
+                        glyph: Icons.trash;
                         quiet: true;
-                        size: 26px;
-                        icon: 12px;
-                        clicked => { root.profile-delete(i); }
+                        size: 36px;
+                        icon: 17px;
+                        clicked => { root.removing = p.title; }
                     }
                 }
             }
         }
     }
-    if !root.naming: HorizontalLayout {
-        alignment: end;
+    if root.removing != "": VerticalLayout {
         spacing: 8px;
-        TextButton {
-            text: L10n.t("Close");
-            clicked => { root.dismissed(); }
+        Text {
+            text: L10n.f("Delete “%1$s”?", root.removing);
+            color: Theme.text;
+            wrap: word-wrap;
+            max-height: 120px;
+            overflow: elide;
         }
-        if !root.headphones: SmallButton {
+        Text {
+            text: L10n.t("This can’t be undone.");
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            SmallButton {
+                text: L10n.t("Cancel");
+                clicked => { root.removing = ""; }
+            }
+            Capsule {
+                accessible-role: button;
+                accessible-label: self.text;
+                text: L10n.t("Delete");
+                icon: Icons.trash;
+                ink: Theme.danger;
+                label: Theme.ground;
+                clicked => { root.profile-delete(root.removing); root.removing = ""; }
+            }
+        }
+    }
+    if !root.headphones && root.removing == "" && !root.naming: HorizontalLayout {
+        alignment: center;
+        Capsule {
+            accessible-role: button;
+            accessible-label: self.text;
             text: L10n.t("Save the sound as…");
+            icon: Icons.plus;
+            size: 34px;
             clicked => { root.naming = true; }
         }
     }
-    if root.naming: HorizontalLayout {
+    if root.naming && root.removing == "": HorizontalLayout {
         spacing: 8px;
         Field {
             init => { self.take-focus(); }
@@ -9680,7 +9754,7 @@ component SoundPicker inherits Dialog {
         SmallButton {
             y: (parent.height - self.height) / 2;
             text: L10n.t("Save");
-            enabled: root.profile-name != "";
+            enabled: root.trimmed(root.profile-name) != "";
             clicked => { root.save(); }
         }
     }
@@ -11538,12 +11612,14 @@ export component AppWindow inherits Window {
     in property <string> eq-autoeq-for;
     in property <string> eq-autoeq-note;
     in property <bool> eq-autoeq-busy;
+    in property <bool> eq-autoeq-empty;
+    in-out property <string> eq-profile-note;
     in property <[EqLine]> eq-profiles;
     callback eq-autoeq-search(string);
     callback eq-autoeq-pick(int);
     callback eq-autoeq-download();
     callback eq-profile-apply(int);
-    callback eq-profile-delete(int);
+    callback eq-profile-delete(string);
     callback eq-profile-save(string);
     callback setting-slid(string, float, bool);
     callback setting-typed(string, string);
@@ -11676,6 +11752,8 @@ export component AppWindow inherits Window {
     out property <bool> dialog-open: root.sound-picker-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
+        root.eq-picker = EqPanel.bands;
+        root.eq-profile-note = "";
         root.ask-open = false;
         root.analysis-open = false;
         root.download-location-open = false;
@@ -17525,8 +17603,13 @@ export component AppWindow inherits Window {
         if root.sound-picker-open: SoundPicker {
             headphones: root.eq-picker == EqPanel.headphones;
             dismissed => {
-                if self.headphones { root.eq-autoeq-search(""); }
-                root.eq-picker = EqPanel.bands;
+                if self.removing != "" {
+                    self.removing = "";
+                } else {
+                    if self.headphones { root.eq-autoeq-search(""); }
+                    root.eq-profile-note = "";
+                    root.eq-picker = EqPanel.bands;
+                }
             }
             autoeq-count: root.eq-autoeq-count;
             autoeq-search-words: root.eq-autoeq-search-words;
@@ -17534,12 +17617,18 @@ export component AppWindow inherits Window {
             autoeq-for: root.eq-autoeq-for;
             autoeq-note: root.eq-autoeq-note;
             autoeq-busy: root.eq-autoeq-busy;
+            autoeq-empty: root.eq-autoeq-empty;
             profiles: root.eq-profiles;
+            profile-note: root.eq-profile-note;
+            trimmed(s) => { root.trimmed(s) }
             autoeq-search(q) => { root.eq-autoeq-search(q); }
             autoeq-pick(i) => { root.eq-autoeq-pick(i); }
             autoeq-download => { root.eq-autoeq-download(); }
-            profile-apply(i) => { root.eq-profile-apply(i); root.eq-picker = EqPanel.bands; }
-            profile-delete(i) => { root.eq-profile-delete(i); }
+            profile-apply(i) => {
+                root.eq-profile-apply(i);
+                if root.eq-profile-note == "" { root.eq-picker = EqPanel.bands; }
+            }
+            profile-delete(name) => { root.eq-profile-delete(name); }
             profile-save(name) => { root.eq-profile-save(name); }
         }
         if root.device-open: Dialog {

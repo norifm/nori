@@ -416,7 +416,7 @@ fn section_title(id: SectionId) -> &'static str {
         Motion => tr("Motion"),
         Display => tr("Display"),
         Sources => tr("Sources"),
-        AskedOrder => tr("In the order they're asked"),
+        AskedOrder => tr("Source order"),
         Lists => tr("Songs in lists"),
         Search => tr("Search"),
         History => tr("Listening history"),
@@ -450,7 +450,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
         "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
-        "autoEqDownload" => (tr("Keep the AutoEQ list"), ""),
+        "autoEqDownload" => (tr("AutoEQ list updates"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
         "soundBypass" => (tr("No processing on this output"), ""),
         "closeKeepsPlaying" => (tr("Keep playing when closed"), ""),
@@ -489,7 +489,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
 fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
         ("crossfadeSec", "0") => tr("Off").into(),
-        ("crossfadeSec", v) => format!("{v} s"),
+        ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", "SPRING") => tr("Spring").into(),
         ("season", "SUMMER") => tr("Summer").into(),
@@ -662,7 +662,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
-                SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
+                SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
                 SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() },
                 SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
@@ -966,7 +966,7 @@ fn about(updates: Vec<(String, Vec<Row>)>) -> Vec<(String, Vec<Row>)> {
 pub fn about_report(source: Option<String>) -> String {
     let facts = words::about_facts(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions), std::env::consts::OS, std::env::consts::ARCH).report;
     match source {
-        Some(source) => format!("{facts}\nSource: {}", source.trim_end()),
+        Some(source) => format!("{facts}\n{}: {}", tr("Source"), source.trim_end()),
         None => facts,
     }
 }
@@ -1029,37 +1029,43 @@ pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i
     self::model(groups(p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
 }
 
+/// Keep editor shortcuts on the same card as matching switches, including when
+/// a localized name for "Equalizer" itself occurs in "AutoEQ".
+fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
+    let shortcuts: [(&str, &str, &[&str]); 5] = [
+        (EQUALIZER, tr("Bands"), &[tr("Frequency"), tr("Gain"), tr("Graphic"), tr("Parametric"), tr("Filter type"), tr("Audio channel")]),
+        ("eq-presets", tr("Presets"), &[]),
+        ("eq-headphones", tr("Headphones"), &["AutoEQ"]),
+        ("eq-profiles", tr("Profiles"), &[tr("Save")]),
+        ("eq-output", tr("Output"), &[tr("Auto pre-amp"), tr("Ceiling")]),
+    ];
+    shortcuts.into_iter().filter(|(_, title, terms)| find.keeps(&[title]) || find.keeps(terms)).map(|(key, title, _)| {
+        Row { kind: LINK, name: key.into(), title: title.into(), enabled: true, ..Default::default() }
+    }).collect()
+}
+
 /// Search complete sections so a dependent control always keeps its switch and context.
 pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
-    let find = nori_core::pages::Find::new(query.trim());
+    let query = query.trim();
+    let term = if query.eq_ignore_ascii_case("eq") || query.eq_ignore_ascii_case("equalizer") { tr("Equalizer") } else { query };
+    let find = nori_core::pages::Find::new(term);
     let mut matched = Vec::new();
     let mut related = Vec::new();
     for tab in tabs(&f.rules.settings) {
         let Tab::Page(page) = tab else { continue };
         let category = tab_name(tab);
-        if page == SettingsPage::Sound {
-            // The curve editor has its own pages outside the declarative settings rows.
-            let shortcuts = [
-                (EQUALIZER, tr("Bands"), vec![tr("Frequency"), tr("Gain"), tr("Graphic"), tr("Parametric"), tr("Filter"), tr("Channel")]),
-                ("eq-presets", tr("Presets"), Vec::new()),
-                ("eq-headphones", tr("Headphones"), vec!["AutoEQ"]),
-                ("eq-profiles", tr("Profiles"), vec![tr("Save")]),
-                ("eq-output", tr("Output"), vec![tr("Auto pre-amp"), tr("Ceiling")]),
-            ];
-            let links: Vec<Row> = shortcuts.into_iter().filter(|(_, title, terms)| find.keeps(&[title]) || find.keeps(terms)).map(|(key, title, _)| {
-                Row { kind: LINK, name: key.into(), title: title.into(), enabled: true, ..Default::default() }
-            }).collect();
-            if !links.is_empty() {
-                matched.push((format!("{category} · {}", tr("Equalizer")), links));
-            }
-        }
         for (section, mut rows) in groups(p, f, kinds, plugged, page, today) {
-            let direct = rows.iter().any(|r| find.keeps(&[&r.title]));
+            let mut direct = rows.iter().any(|r| find.keeps(&[&r.title]));
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
             let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
-                if !rows.iter().any(&matches) {
+                let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
+                    equalizer_shortcuts(&find)
+                } else {
+                    Vec::new()
+                };
+                if links.is_empty() && !rows.iter().any(&matches) {
                     continue;
                 }
                 if !rows.iter().any(|r| matches!(r.kind, NOTE | RANKED | HOME_ROW | SEASONS | SERVER) || r.name == "crossfadeSec") {
@@ -1069,6 +1075,11 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
                     }
                     let mut keep = include.into_iter();
                     rows.retain(|_| keep.next().unwrap_or(false));
+                }
+                if !links.is_empty() {
+                    direct = true;
+                    links.retain(|link| !rows.iter().any(|r| r.name == link.name));
+                    rows.splice(..0, links);
                 }
             }
             let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
@@ -1134,7 +1145,9 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
     let mut out = Vec::new();
     for (title, rows) in groups {
         let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
-        out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
+        if !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
+            out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
+        }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.
         let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE)).collect();
@@ -2342,7 +2355,16 @@ mod tests {
         let found = search("crossfade");
         assert!(found.iter().any(|r| r.name == "crossfadeSec"));
         assert!(found.iter().any(|r| r.name == "autoMix"));
-        assert!(search("pre-amp").iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Output))));
+        for query in ["EQ", "equalizer", "parametric", "presets"] {
+            assert!(search(query).iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Bands))));
+        }
+        for query in ["pre-amp", "balance", "mono", "limiter"] {
+            assert!(search(query).iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Output))));
+        }
+        let autoeq = search("AutoEQ");
+        assert!(autoeq.iter().any(|r| r.name == "eq-headphones"));
+        assert!(autoeq.iter().any(|r| r.name == "autoEqAuto"));
+        assert_eq!(autoeq.iter().filter(|r| r.kind == HEADING && r.title.contains("EQUALIZER")).count(), 1);
         let autoplay = search("autoplay");
         assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
         assert!(autoplay.iter().any(|r| r.name == "autoFill" && !r.nested));

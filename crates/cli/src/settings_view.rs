@@ -1428,7 +1428,7 @@ fn section_title(id: SectionId) -> &'static str {
         Motion => tr("Motion"),
         Display => tr("Display"),
         Sources => tr("Sources"),
-        AskedOrder => tr("In the order they're asked"),
+        AskedOrder => tr("Source order"),
         Lists => tr("Songs in lists"),
         Search => tr("Search"),
         History => tr("Listening history"),
@@ -1506,7 +1506,7 @@ fn key_input(id: &str, title: &str) -> Opened {
 fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
-        ("crossfadeSec", v) => off_or(v, &|v| format!("{v} s")),
+        ("crossfadeSec", v) => off_or(v, &|v| tr("%1$s s").replace("%1$s", v)),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", v) => season_tiles().iter().find(|t| t.2 == v).map_or(v, |t| t.0).into(),
         ("theme", "SYSTEM") => tr("System").into(),
@@ -1661,7 +1661,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 EqStatus::On => tr("On"),
                 EqStatus::Off => tr("Off"),
             };
-            Row::Link { title: tr("Equalizer and crossfeed").into(), status: status.into(), action: Act::Equalizer }
+            Row::Link { title: tr("Equalizer").into(), status: status.into(), action: Act::Equalizer }
         }
         RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
         RowItem::Link { to: SettingsLink::Downloads } => {
@@ -1688,7 +1688,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), Chore::DownloadLibrary),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
-                SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
+                SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
                 SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
