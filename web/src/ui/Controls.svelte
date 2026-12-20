@@ -6,7 +6,6 @@
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
-  import JamListen from "./JamListen.svelte";
 
   let { big = false, ends = true }: { big?: boolean; ends?: boolean } = $props();
   const n = $derived(player.now);
@@ -23,7 +22,7 @@
   });
 </script>
 
-<div class="controls" class:big>
+<div class="controls" class:big class:watching={!remote.can("playPause")}>
   {#if ends && !n?.jam && !remote.jam?.guest}
     <button class="glyph quiet side" class:on={n?.shuffle} title={W.shuffle} aria-label={W.shuffle} aria-pressed={!!n?.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
   {/if}
@@ -34,8 +33,6 @@
     <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
       {#if waiting}<span class="spin"></span>{:else}{#key playing}<span class="turn"><Icon name={playing ? "pause-solid" : "play-solid"} /></span>{/key}{/if}
     </button>
-  {:else}
-    <JamListen />
   {/if}
   {#if remote.can("skip")}
     <button class="glyph skip" title={W.next} aria-label={W.next} onclick={() => void player.control("next")}><Icon name="forward-solid" /></button>
@@ -52,6 +49,9 @@
     justify-content: center;
     gap: 6px;
     height: 40px;
+  }
+  .controls.watching {
+    display: none;
   }
   /* The player bar's, as the desktop's: the ends 34, skips 38 with 24 px glyphs, play 44 with 26. */
   .side {

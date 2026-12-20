@@ -13,7 +13,6 @@
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
-  import JamListen from "./JamListen.svelte";
   import OutputButton from "./OutputButton.svelte";
   import Seal from "./Seal.svelte";
   import Seek from "./Seek.svelte";
@@ -50,18 +49,13 @@
     <Controls />
     {#if s}<Seek inline times={!ui.full} />{/if}
   </div>
-  <div class="right" class:listening={remote.jam?.listening === "Playing"}>
+  <div class="right" class:guest={remote.jamAudio}>
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
     {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>
     {/each}
-    {#if remote.can("volume")}
-      <Volume mute />
-    {:else if remote.can("playPause")}
-      <!-- An admin can control the host while still watching. -->
-      <JamListen />
-    {/if}
+    {#if remote.can("volume") || remote.jamAudio}<Volume mute />{/if}
   </div>
 </footer>
 
@@ -198,7 +192,7 @@
   }
   /* A listener has room for local volume even with the queue open. */
   @container bar (max-width: 899px) {
-    .right:not(.listening) :global(.vol) {
+    .right:not(.guest) :global(.vol) {
       display: none;
     }
   }

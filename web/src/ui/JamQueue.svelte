@@ -1,6 +1,6 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
-  // The jam over the queue, as Android has it: a guest's jam (whose it is, Listen here, Leave, its own
+  // The jam over the queue, as Android has it: a guest's jam (whose it is, Leave, its own
   // requests waiting), or the requests to the jam this browser hosts. Hosting is in the devices pane.
   import { ask } from "../rpc";
   import { remote } from "../state/remote.svelte";
@@ -33,21 +33,15 @@
   <div class="jam-head" id="jam">
     <div class="line">
       <Icon name="community" />
-      <span class="name clip">{j.host ? W.jamOf(j.host) : W.jam}</span>
+      <div class="text">
+        <span class="name clip">{j.host ? W.jamOf(j.host) : W.jam}</span>
+        <span class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</span>
+      </div>
       <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
     </div>
-    <div class="line members">
-      <p class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</p>
-      {#if j.along || j.listening !== "Watching"}
-        <button class="pill small" id="jam-listen" onclick={() => void remote.listen(j.listening === "Watching")}>
-          <Icon name="computer" />{j.listening === "Playing" ? W.jamPlayingHere : W.jamListenHere}
-        </button>
-      {/if}
-    </div>
     {#if remote.nativeInvite}
-      <button class="text-action" id="jam-native" onclick={() => (location.href = remote.nativeInvite)}>{W.openInNori}</button>
+      <button class="pill small quiet" id="jam-native" onclick={() => (location.href = remote.nativeInvite)}>{W.openInNori}</button>
     {/if}
-    {#if j.listening === "Watching" && j.along}<p class="sub">{W.jamWatching}</p>{/if}
     {#if j.listening === "HostOff"}<p class="sub">{W.jamHostOff}</p>{/if}
     {#if j.listening === "Refused"}<p class="sub">{W.jamRefused}</p>{/if}
     {@render notes(j)}
@@ -84,7 +78,7 @@
   .jam-head {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--gap-tight);
     padding: 4px 8px 12px;
     border-bottom: 1px solid var(--hair);
     margin-bottom: 4px;
@@ -94,14 +88,17 @@
     align-items: center;
     gap: 8px;
   }
-  .members {
-    justify-content: space-between;
-    flex-wrap: wrap;
+  .glyph {
+    width: 40px;
+    height: 40px;
+  }
+  .glyph :global(.icon) {
+    width: 20px;
+    height: 20px;
   }
   .line .name {
-    flex: 1;
     font-size: 16px;
-    font-weight: 700;
+    font-weight: 600;
   }
   h4 {
     font-size: 13px;

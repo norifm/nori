@@ -95,7 +95,7 @@
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
       <div class="transport"><Controls big /></div>
-      {#if remote.can("volume")}<div class="volume"><Volume ends /></div>{/if}
+      {#if remote.can("volume") || remote.jamAudio}<div class="volume"><Volume ends /></div>{/if}
     </section>
     <div class="tabs"><PanelTabs current={pane} pick={(p) => (ui.pane = p)} /></div>
     <section class="side {pane}">{#if pane}<PaneView {pane} look="full" />{/if}</section>
@@ -139,7 +139,7 @@
       <div class="badges">
         {#if !n?.asks}<OutputButton named />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
-        {#if n?.jam}<span class="badge">{W.jam}</span>{/if}
+        {#if remote.jamAudio}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     </section>

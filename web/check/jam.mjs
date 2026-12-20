@@ -236,14 +236,15 @@ if (embedded || !only || only.includes("jam")) {
   // listening, and only the host or an admin can change what everyone hears.
   await guest.waitForSelector("#side #jam", { visible: true, timeout: 10000 });
   const control = (selector) => guest.$(selector).then(Boolean);
-  await guest.waitForSelector("#bar .listen-here", { visible: true });
-  expect(!(await control("#bar .controls .glyph, #bar .seek input, #bar .vol, #queue .play")), "a watcher sees no unusable player controls");
+  await guest.waitForSelector("#bar .jam-speaker", { visible: true });
+  expect(!(await control("#bar .controls .glyph, #bar .seek input, #bar .vol input, #queue .play")), "a watcher sees no unusable player controls");
+  expect((await json(guest, "jam")).listening === "Watching", "the guest starts muted");
   await ask(host, "jam_along", false);
-  await guest.waitForSelector("#bar .unavailable", { visible: true });
-  expect(!(await control("#bar .listen-here")), "watching offers no stream when the host turns listening off");
+  await until(guest, async () => !JSON.parse(await window.ask("jam")).along);
+  await guest.waitForSelector("#bar .jam-speaker", { hidden: true });
   await ask(host, "jam_along", true);
   await guest.setViewport({ width: 320, height: 685 });
-  await guest.waitForSelector(".mini .listen-here", { visible: true });
+  await guest.waitForSelector(".mini .jam-speaker", { visible: true });
   await guest.setViewport({ width: 1280, height: 800 });
   const guestId = (await json(guest, "jam")).you;
   await ask(host, "jam_promote", guestId, true);
@@ -271,17 +272,17 @@ if (embedded || !only || only.includes("jam")) {
   await guest.bringToFront();
   // The earlier Play On check has already played through this browser's sound card.
   const beforeListen = await heard(guest);
-  await guest.locator("#bar .listen-here").click();
+  await guest.locator("#bar .jam-speaker").click();
   await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
   await until(guest, async (start) => ((await window.nori.heard?.())?.seconds ?? 0) > start + 2, beforeListen, 30000).catch(() => {});
   const along = await guest.evaluate(() => window.nori.heard?.());
   report.along = { listening: (await json(guest, "jam")).listening, heardS: (along?.seconds ?? 0) - beforeListen, dry: along?.dry ?? null };
   expect(report.along.heardS > 2, "a guest listening along hears the jam");
-  await guest.waitForSelector("#bar .vol", { visible: true });
+  await guest.waitForSelector("#bar .vol input", { visible: true });
   expect((await control("#bar .controls .main")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
-  await pane(guest, "queue");
-  await guest.locator("#jam-listen").click();
-  await guest.waitForSelector("#bar .listen-here", { visible: true });
+  await guest.locator("#bar .jam-speaker").click();
+  await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Watching");
+  expect((await json(host, "now")).state === "Playing", "muting the guest leaves the host playing");
 
   // The host ends the jam; the guest leaves its guest profile.
   await ask(host, "jam_close");
