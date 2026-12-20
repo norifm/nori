@@ -16,6 +16,7 @@ const EXECUTOR_AHEAD_US: i64 = 1_000 * 3_600_000_000;
 /// What the client heard from sync.
 #[derive(Default)]
 struct Told {
+    on_here: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     synced: Mutex<Vec<ProfilesSynced>>,
     events: Mutex<Vec<SyncEvent>>,
     /// `changed` calls since last read.
@@ -48,6 +49,8 @@ impl Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
+        let on_here = self.on_here.lock().unwrap().take();
+        if let Some(f) = on_here { f(); }
         phone()
     }
     fn profiles(&self, synced: ProfilesSynced) {
@@ -834,6 +837,37 @@ fn exchange(from: &Device, to: &Device) {
         }
     }
     panic!("the exchange never ended");
+}
+
+#[test]
+fn overlapping_lan_replies_do_not_turn_the_old_name_into_a_new_edit() {
+    let hub = Hub::new(NOW);
+    let phone = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let desk = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&phone, &desk);
+    hub.wall(true);
+    phone.net.drop_all();
+    desk.net.drop_all();
+    settle(&[&phone, &desk]);
+    let reply = |name| {
+        phone.rename(name);
+        settle(&[&phone, &desk]);
+        phone.syncing.direct_heard(vec![desk.syncing.direct_hello().unwrap()])
+    };
+    let first = reply("Music");
+    let second = reply("Records");
+    // While the first request gets the client's capabilities, the next one finishes.
+    let reading = desk.syncing.clone();
+    *desk.told.on_here.lock().unwrap() = Some(Box::new(move || {
+        reading.direct_heard(second);
+    }));
+    let response = desk.syncing.direct_heard(first);
+    phone.syncing.direct_heard(response);
+    assert_eq!(phone.names(), ["Records"], "no echo of the old name to the editor");
+    assert_eq!(desk.names(), ["Records"]);
+    settle(&[&phone, &desk]);
+    exchange(&desk, &phone);
+    assert_eq!(phone.names(), ["Records"]);
 }
 
 #[test]

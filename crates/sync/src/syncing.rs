@@ -1422,8 +1422,7 @@ impl Syncing {
 
     /// Profiles that may be one, for the user to merge.
     pub fn offers(&self) -> Vec<MergeOffer> {
-        let servers = self.servers();
-        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.offers(&servers)).unwrap_or_default()
+        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.offers(&self.servers())).unwrap_or_default()
     }
 
     /// Makes the two profiles of `offer` one on every device: the one in use stays, else the first.
@@ -1896,12 +1895,14 @@ impl Syncing {
     /// followed it); what to say back to it. Profile sync takes it as it takes what comes through the
     /// server, so the group's devices on one network sync without the server too.
     pub fn direct_heard(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-        let (servers, here) = (self.servers(), self.client.here());
+        let here = self.client.here();
         let mut tells = Vec::new();
         let answer = self.with(|s, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
             let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return Vec::new() };
-            let (out, answer) = p.session.direct(&p.link, payloads, &servers, &here, unix_ms);
+            // Another LAN reply or relay update may have landed while waiting for the
+            // session lock. An earlier snapshot would make the old name a fresh local edit.
+            let (out, answer) = p.session.direct(&p.link, payloads, &s.servers(), &here, unix_ms);
             s.outcome(out, &mut tells);
             answer
         });
