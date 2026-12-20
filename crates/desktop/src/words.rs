@@ -184,9 +184,6 @@ pub const MUSICBRAINZ: &str = "MusicBrainz";
 pub fn restart() -> &'static str {
     tr("Restart")
 }
-pub fn move_up() -> &'static str {
-    tr("Move up")
-}
 
 /// A category of plugins, as its page is called.
 pub fn category(c: nori_plugins::Category) -> &'static str {
@@ -196,9 +193,6 @@ pub fn category(c: nori_plugins::Category) -> &'static str {
         nori_plugins::Category::Playback => tr("Playback"),
         nori_plugins::Category::Other => tr("More"),
     }
-}
-pub fn move_down() -> &'static str {
-    tr("Move down")
 }
 pub fn remove() -> &'static str {
     tr("Remove")
