@@ -3462,6 +3462,30 @@ component SlimScrollBar inherits Rectangle {
     }
 }
 
+component LyricScroll inherits Flickable {
+    in property <bool> waiting;
+    in property <int> active;
+    in property <duration> glide;
+    property <int> last-line: -1;
+    property <bool> tracking;
+    // Initial placement and subsequent wrapping of that line must agree, even on a slow frame.
+    public function follow(line: int, offset: length) {
+        if !self.waiting && self.visible {
+            if self.last-line >= 0 && self.last-line != line { self.tracking = true; }
+            self.last-line = line;
+        }
+        self.content-y = offset;
+    }
+    changed visible => {
+        if !self.visible { self.tracking = false; self.last-line = -1; }
+    }
+    changed waiting => {
+        if self.waiting { self.tracking = false; self.last-line = -1; }
+        else if root.active < 0 { self.content-y = 0; }
+    }
+    animate content-y { duration: root.glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
+}
+
 // A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
 // fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
 component Remembered inherits Flickable {
@@ -15974,7 +15998,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
-                if root.shown-panel == Panel.lyrics && root.lyrics-lines.length > 0: lyric-flick := Flickable {
+                if root.shown-panel == Panel.lyrics && root.lyrics-lines.length > 0: lyric-flick := LyricScroll {
                     // A song's lyrics fade in, and out while the next song's are looked for: the last song's
                     // words stay until then, so a change of song never jumps.
                     property <bool> came;
@@ -15989,20 +16013,9 @@ export component AppWindow inherits Window {
                     property <length> end;
                     content-height: max(sung.preferred-height, self.end + self.height * 2 / 3);
                     // Place the first active line without animating across the preceding verses.
-                    property <bool> waiting: root.lyrics-waiting;
-                    property <bool> tracking;
-                    Timer {
-                        running: parent.visible && !parent.waiting && !parent.tracking && root.lyrics-active >= 0;
-                        interval: 32ms;
-                        triggered => { parent.tracking = true; }
-                    }
-                    changed visible => { if !self.visible { self.tracking = false; } }
-                    changed waiting => {
-                        if self.waiting { self.tracking = false; } else if root.lyrics-active < 0 {
-                            self.content-y = 0;
-                        }
-                    }
-                    animate content-y { duration: root.lyric-glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
+                    waiting: root.lyrics-waiting;
+                    active: root.lyrics-active;
+                    glide: root.lyric-glide;
                     // The line being sung rests a third of the way down, as on Android: the words start there and can
                     // run on until the last line is there too, clear of the fades at either edge.
                     sung := VerticalLayout {
@@ -16036,19 +16049,19 @@ export component AppWindow inherits Window {
                             changed lit => {
                                 self.level = self.lit ? 1 : 0;
                                 if self.lit {
-                                    lyric-flick.content-y = -max(0, self.y - lyric-flick.height / 3);
+                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
                                 }
                             }
                             init => {
                                 self.level = self.lit ? 1 : 0;
                                 if self.lit {
-                                    lyric-flick.content-y = -max(0, self.y - lyric-flick.height / 3);
+                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
                                 }
                             }
                             // Laid out after init when the panel opens, and again when a resize wraps the lines.
                             changed y => {
                                 if self.lit {
-                                    lyric-flick.content-y = -max(0, self.y - lyric-flick.height / 3);
+                                    lyric-flick.follow(i, -max(0, self.y - lyric-flick.height / 3));
                                 }
                             }
                             // As Now Playing's: gone over the last 48 px before either edge, unsung lines the ink at 36 %.
@@ -16782,23 +16795,13 @@ export component AppWindow inherits Window {
             }
             // Kept inside the part the compositor blurs (clear of the pills above and below). Always there, so
             // the window can say where the line sung is; its lines only while shown.
-            full-lyrics := Flickable {
+            full-lyrics := LyricScroll {
                 visible: root.full-player && root.full-panel == Panel.lyrics && root.lyrics-lines.length > 0;
                 opacity: root.lyrics-waiting ? 0 : 1;
                 animate opacity { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
-                property <bool> waiting: root.lyrics-waiting;
-                property <bool> tracking;
-                Timer {
-                    running: parent.visible && !parent.waiting && !parent.tracking && root.lyrics-active >= 0;
-                    interval: 32ms;
-                    triggered => { parent.tracking = true; }
-                }
-                changed visible => { if !self.visible { self.tracking = false; } }
-                changed waiting => {
-                    if self.waiting { self.tracking = false; } else if root.lyrics-active < 0 {
-                        self.content-y = 0;
-                    }
-                }
+                waiting: root.lyrics-waiting;
+                active: root.lyrics-active;
+                glide: root.lyric-glide;
                 flicked => { root.full-lyrics-browsed = true; }
                 x: full-screen.panel-x;
                 width: root.stacked-player ? root.width - 48px : root.width / 2 - 140px;
@@ -16806,7 +16809,6 @@ export component AppWindow inherits Window {
                 height: root.stacked-player ? full-screen.panel-height : root.height - 48px - 56px;
                 content-width: self.width;
                 content-height: full-sung.preferred-height;
-                animate content-y { duration: root.lyric-glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
                 full-sung := VerticalLayout {
                     width: parent.width;
                     padding-top: root.full-lyric-top - full-lyrics.y;
@@ -16824,7 +16826,7 @@ export component AppWindow inherits Window {
                         property <float> level;
                         animate level { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
                         function aim() {
-                            full-lyrics.content-y = -(self.y - full-sung.padding-top);
+                            full-lyrics.follow(i, -(self.y - full-sung.padding-top));
                             root.full-lyric-h = self.height;
                         }
                         // A line sung or aimed at takes the lyrics back from a hand's scroll; the first line,
@@ -17705,7 +17707,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     IconButton {
-                        accessible-label: L10n.t("Earlier");
+                        accessible-label: L10n.t("Later");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.minus;
                         icon: 18px;
@@ -17721,7 +17723,7 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                     IconButton {
-                        accessible-label: L10n.t("Later");
+                        accessible-label: L10n.t("Earlier");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.plus;
                         icon: 18px;

@@ -13056,6 +13056,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn opening_lyrics_mid_song_places_the_active_line_before_gliding() {
+        let ui = testing_window();
+        ui.set_lyrics_synced(true);
+        ui.set_lyric_glide(nori_look::lyrics::GLIDE_MS.into());
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((0..30).map(|i| crate::SungLine { text: format!("Verse {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        for active in [16, 23] {
+            ui.set_lyrics_active(active);
+            ui.set_full_player(true);
+            let line = || middle(&ui, &format!("Verse {active}")).unwrap().1;
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                slint::platform::update_timers_and_animations();
+                ui.window().take_snapshot().unwrap();
+            }
+            let opened = line();
+            settled(&ui);
+            assert!((opened - line()).abs() < 1., "line {active} moved from {opened} to {}", line());
+            ui.set_full_player(false);
+            settled(&ui);
+        }
+    }
+
+    #[test]
     fn lyrics_glide_to_the_next_line() {
         let ui = testing_window();
         ui.set_lyrics_synced(true);
