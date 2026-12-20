@@ -1201,6 +1201,57 @@ fn a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device() {
     relay.close();
 }
 
+/// The first page fits and the second would hit the outgoing frame limit. A
+/// response timeout must not replay the first page or abandon the whole list.
+#[test]
+fn a_paired_library_resumes_at_the_next_page_after_a_busy_minute() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    for (busy_owner, leaves) in [(true, false), (false, false), (true, true)] {
+        let (relay, desk, phone, _dir) = paired_lists();
+        let db = desk.core.session.db.get().unwrap();
+        let songs = (0..nori_core::providers::FAVORITES_PAGE + 2).map(|i| Song {
+            id: format!("local-{}", 10 + i), title: format!("Favorite {i:04}"), starred: true, ..Default::default()
+        }).collect::<Vec<_>>();
+        nori_core::db::index(&mut db.lock(), &[], &[], &songs).unwrap();
+        relay.sim.pass(Duration::from_secs(65));
+        let busy = if busy_owner { &desk } else { &phone };
+        let group = &busy.group.as_ref().unwrap().0;
+        let local = busy.core.session.settings.with_prefs(|p| p.active_server_id.clone()).unwrap();
+        // Send 231 unrelated frames. The hub advertises 240, with eight left for controls.
+        relay.sync.lose(|_| true);
+        for _ in 0..231 {
+            assert!(group.remote_say(&local, None, serde_json::Value::Null));
+        }
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let seen = frames.clone();
+        let now = relay.sim.clone();
+        relay.sync.lose(move |payload| { seen.lock().push((now.now_us(), payload.len())); false });
+        let start = relay.sim.now_us();
+        let read = phone.client.read_now(PageRead::StarredItems);
+        if leaves {
+            let stop = async {
+                relay.sim.sleep(Duration::from_secs(5)).await;
+                desk.remote.clone().serve(false);
+            };
+            let (page, _) = phone.sim.run("owner left", futures_util::future::join(read, stop));
+            assert!(page.is_err());
+            assert!(relay.sim.now_us() - start < 6_000_000, "stop waiting as soon as the owner leaves");
+            relay.close();
+            continue;
+        }
+        let page = phone.sim.run("resume favorites", read).unwrap();
+        let Page::StarredPage { v } = page else { panic!("no favorites") };
+        assert!(v.songs.iter().map(|s| &s.id).eq(songs.iter().map(|s| &s.id)));
+        let frames = frames.lock();
+        assert_eq!(frames.len(), if busy_owner { 6 } else { 4 }, "owner busy {busy_owner}: {frames:?}");
+        assert_eq!(frames.iter().filter(|(_, bytes)| *bytes > 1024).count(), 1, "read the full page just once");
+        assert!(frames[1].0 - start < 1_000_000);
+        assert!((60_000_000..=63_000_000).contains(&(frames.last().unwrap().0 - start)), "{frames:?}");
+        drop(frames);
+        relay.close();
+    }
+}
+
 /// A removal on the first page moves the first item of the second page onto it.
 /// Joining the two answers by offset would keep the removed song and skip another.
 #[test]

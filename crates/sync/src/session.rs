@@ -403,7 +403,9 @@ impl Session {
     /// Remote control's `message` for synced profile `profile`, to device `to` (its group id) or every
     /// other one; false when `to` is not in the room. Two clients over one app's data are one device of
     /// the group: each of its connections hears what is for it.
-    pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: Value) -> bool {
+    pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: Value,
+        defer: impl Fn(usize, usize) -> Option<Value>,
+    ) -> bool {
         let said = Said::Remote { profile: profile.into(), message };
         let Some(device) = to else {
             self.say(relay, To::Everyone, &said);
@@ -411,7 +413,20 @@ impl Session {
         };
         let there: Vec<Member> = self.members.iter().filter(|(_, c)| c.device == device).map(|(m, _)| *m).collect();
         for member in &there {
-            self.say(relay, To::Member(*member), &said);
+            let to = To::Member(*member);
+            let Some(plain) = self.encoded(to, &said) else { continue };
+            // Only here do we know the compressed length and the number of sealed parts.
+            // Account for the nonce, tag, frame header and, if split, each part's header.
+            let (frames, overhead) = if plain.len() <= PART_BYTES + PART_HEAD {
+                (1, 24 + 16 + 3)
+            } else {
+                (plain.len().div_ceil(PART_BYTES), 24 + 16 + 3 + PART_HEAD)
+            };
+            if let Some(message) = defer(frames, plain.len() + frames * overhead) {
+                self.say(relay, to, &Said::Remote { profile: profile.into(), message });
+            } else {
+                self.send_encoded(relay, to, &plain);
+            }
         }
         !there.is_empty()
     }
@@ -516,9 +531,13 @@ impl Session {
 
     /// Sends `said`; larger than the server passes, in parts.
     fn say(&self, relay: &dyn Relay, to: To, said: &Said) {
+        if let Some(plain) = self.encoded(to, said) { self.send_encoded(relay, to, &plain); }
+    }
+
+    fn encoded(&self, to: To, said: &Said) -> Option<Vec<u8>> {
         // A broadcast has no history. A later arrival gets the current state at introduction.
         if to == To::Everyone && self.peers.is_empty() {
-            return;
+            return None;
         }
         let live = if to == To::Member(DIRECT) {
             None
@@ -526,19 +545,19 @@ impl Session {
             let target = match to {
                 To::Everyone => None,
                 To::Member(_) if matches!(said, Said::Challenge { .. }) => None,
-                To::Member(member) => {
-                    let Some(sender) = self.peers.get(&member).and_then(Peer::sender) else { return };
-                    Some(sender)
-                }
+                To::Member(member) => Some(self.peers.get(&member).and_then(Peer::sender)?),
             };
             let sequence = self.sequence.get() + 1;
             self.sequence.set(sequence);
             Some(Live { sender: self.connection, target, sequence })
         };
-        let plain = live.as_ref().and_then(|l| self.compact(to, said, l)).unwrap_or_else(|| self.plain(said, live));
+        Some(live.as_ref().and_then(|l| self.compact(to, said, l)).unwrap_or_else(|| self.plain(said, live)))
+    }
+
+    fn send_encoded(&self, relay: &dyn Relay, to: To, plain: &[u8]) {
         let (key, room) = (&self.group().key, self.room());
         if plain.len() <= PART_BYTES + PART_HEAD {
-            return relay.send(&room, to, key.seal(Sealed::Message, &plain));
+            return relay.send(&room, to, key.seal(Sealed::Message, plain));
         }
         let (id, count) = (random::<8>(), plain.len().div_ceil(PART_BYTES) as u16);
         for (index, piece) in plain.chunks(PART_BYTES).enumerate() {

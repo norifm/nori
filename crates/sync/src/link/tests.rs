@@ -59,6 +59,33 @@ fn opened(asked: &[Asked]) -> SocketId {
 }
 
 #[test]
+fn the_catalog_uses_the_welcome_limits_and_starts_fresh_on_reconnect() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.send(&room, To::Everyone, vec![0; 780]);
+    let first = opened(&sockets.take());
+    let Down::Welcome(mut custom) = Down::decode(&welcome(1, vec![2])).unwrap() else { unreachable!() };
+    custom.bytes_per_minute = 1_000;
+    custom.messages_per_minute = 10;
+    let welcome = Down::Welcome(custom).encode();
+    link.frame(first, &welcome);
+    assert_eq!(link.page_wait(&room, 0, 1, 120), Some(62_000), "the queued send includes its header");
+    assert_eq!(link.page_wait(&room, 0, 1, 119), None);
+    link.ask_time(&room);
+    assert_eq!(link.page_wait(&room, 0, 1, 119), Some(62_000));
+    link.ended(first, Ended::Dropped);
+    link.at(link.due_at().unwrap());
+    link.tick();
+    let next = opened(&sockets.take());
+    assert_ne!(first, next);
+    link.frame(next, &welcome);
+    assert_eq!(link.page_wait(&room, link.now(), 1, 120), None);
+    for _ in 0..9 { link.get_copy(&room); }
+    assert!(link.page_wait(&room, link.now(), 1, 120).is_some());
+}
+
+#[test]
 fn a_room_is_a_socket_of_its_own_and_what_is_sent_before_its_welcome_waits_for_it() {
     let (link, sockets) = link();
     let room = room();

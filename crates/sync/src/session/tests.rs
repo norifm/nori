@@ -558,7 +558,7 @@ fn a_control_message_is_for_one_connection_and_runs_once() {
     pair(&mut mac, &mut ipad, NOW);
     settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
     let send = |mac: &Device, to: &Device| {
-        assert!(mac.session().remote_say(&mac.link, Some(&to.session().group().device), "a", serde_json::json!("next")));
+        assert!(mac.session().remote_say(&mac.link, Some(&to.session().group().device), "a", serde_json::json!("next"), |_, _| None));
         let [message]: [Heard; 1] = to.link.heard().try_into().expect("one command");
         message
     };

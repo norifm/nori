@@ -679,6 +679,9 @@ enum Out {
     /// Who this device is, to one device in the group's room (its group id), or every one with this
     /// profile open.
     Group { to: Option<String>, said: Box<GroupSaid> },
+    /// A selected read may span several of the relay's one-minute windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    Catalog { to: String, id: u64, page: Box<wire::HostPage> },
     /// A GET to a LAN jam's host (leaving it).
     Get(String),
     /// Said (sealed) in the jam's room, to the member the server numbered so or everyone.
@@ -3253,6 +3256,14 @@ impl Outward {
                 self.say(to, &said);
                 return;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Catalog { to, id, page } => {
+                if let Some(group) = &self.group {
+                    let answer = |page| serde_json::to_value(GroupSaid::CatalogPage { id, page: Some(page) }).expect("a catalog page serializes");
+                    group.remote_page(&self.profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                }
+                return;
+            }
             Out::Get(url) => (url, None, SEND_TIMEOUT_MS, None),
             Out::Send(Link::Group(device), outgoing) => {
                 self.say_event(device, &outgoing);
@@ -5108,6 +5119,7 @@ impl Remote {
                 i.published = Some((state, self.now()));
             }
         }
+        self.library_ready.notify();
         match now {
             InRoom::Left => self.out(Out::Group { to: None, said: Box::new(GroupSaid::Gone { id: self.id.clone(), instance: self.instance }) }),
             InRoom::Dropped => {}
@@ -5283,6 +5295,7 @@ impl Remote {
             i.routes.retain(|_, d| d != device);
             i.catalogs.left(device);
         }
+        self.library_ready.notify();
         self.end_away();
         self.follow_active();
         self.shown.changed();

@@ -5,6 +5,8 @@
 //! hands in what the sockets say and calls [`Link::tick`] at [`Link::due_at`], and sends keep-alives
 //! when [`Link::ping_at`] says so.
 
+mod budget;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -92,6 +94,7 @@ struct Probe {
 
 struct Room {
     can_retire: bool,
+    budget: Option<budget::Budget>,
     kind: RoomKind,
     socket: SocketId,
     state: RoomState,
@@ -111,6 +114,15 @@ struct Room {
 }
 
 impl Room {
+    fn send(&mut self, frame: Queued, now: i64, unix_us: i64) -> Do {
+        let bytes = match frame {
+            Queued::Frame(f) => f,
+            Queued::Time => time_request(&mut self.time_requests, unix_us),
+        };
+        if let Some(budget) = &mut self.budget { budget.sent(now, bytes.len()); }
+        Do::Send(self.socket, bytes)
+    }
+
     fn ping_at(&self) -> i64 {
         // Sending on a dead route can keep succeeding locally for minutes.
         self.probe.as_ref().map_or_else(|| (self.active_us + PING_AFTER_US).min(self.heard_us + 2 * PING_AFTER_US), |p| p.due_us)
@@ -224,6 +236,13 @@ impl Link {
     /// Where `room`'s connection stands; None when it was not joined.
     pub fn room(&self, room: &RoomName) -> Option<RoomState> {
         self.state.lock().expect("not poisoned").rooms.get(room).map(|r| r.state)
+    }
+
+    /// Milliseconds before another catalog transfer fits this connection's allowance.
+    pub(crate) fn page_wait(&self, room: &RoomName, now: i64, frames: usize, bytes: usize) -> Option<u32> {
+        let state = self.state.lock().expect("not poisoned");
+        let r = state.rooms.get(room).filter(|r| r.state == RoomState::Open)?;
+        r.budget.as_ref()?.wait_ms(now, frames, bytes)
     }
 
     /// Legacy relays still carry sync and jams. Never simulate removal on one.
@@ -383,10 +402,10 @@ impl Link {
                     r.failures = 0;
                     r.welcomed_us = Some(now);
                     r.members = w.members.iter().copied().collect();
-                    todo.extend(r.queued.take().into_iter().flatten().map(|q| match q {
-                        Queued::Frame(f) => Do::Send(id, f),
-                        Queued::Time => Do::Send(id, time_request(&mut r.time_requests, now + unix_offset)),
-                    }));
+                    r.budget = (r.kind == RoomKind::Group).then(|| budget::Budget::new(w.messages_per_minute, w.bytes_per_minute));
+                    for frame in r.queued.take().into_iter().flatten() {
+                        todo.push(r.send(frame, now, now + unix_offset));
+                    }
                     Heard::Joined { room: name, me: Member(w.you.into()), members: w.members.into_iter().map(|m| Member(m.into())).collect() }
                 }
                 Down::Joined(m) => {
@@ -541,10 +560,7 @@ impl State {
             return;
         }
         r.active_us = now;
-        todo.push(Do::Send(r.socket, match frame {
-            Queued::Frame(f) => f,
-            Queued::Time => time_request(&mut r.time_requests, unix_us),
-        }));
+        todo.push(r.send(frame, now, unix_us));
     }
 }
 
@@ -566,7 +582,7 @@ impl Relay for Link {
         self.run(|s, now, todo| {
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state: RoomState::Opening, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, probe_wait_us: PROBE_MAX_US })
             {
                 todo.push(Do::Close(old.socket));
             }

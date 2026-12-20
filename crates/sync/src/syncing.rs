@@ -1783,11 +1783,31 @@ impl Syncing {
     /// remote's last word goes after it was detached, and after the profile stopped syncing, as the
     /// identity it was in the room with.
     pub fn remote_say(&self, local: &str, to: Option<String>, message: serde_json::Value) -> bool {
-        self.with(|_, inner, _| {
+        self.remote_message(local, to, message, None)
+    }
+
+    /// A page of a long library read can wait. If it would exhaust this socket's
+    /// allowance, send the reader a small reply telling it when to ask again.
+    pub fn remote_page(&self, local: &str, to: String, message: serde_json::Value, wait: impl Fn(u32) -> serde_json::Value) -> bool {
+        self.remote_message(local, Some(to), message, Some(&wait))
+    }
+
+    /// The reader has a frame limit too. Leave room for an ordinary page request.
+    pub fn page_wait_ms(&self) -> Option<u32> {
+        let inner = self.inner();
+        let p = inner.running.as_ref()?.paired.as_ref()?;
+        p.link.page_wait(&p.session.room(), Syncing::now(&inner), 1, 512)
+    }
+
+    fn remote_message(&self, local: &str, to: Option<String>, message: serde_json::Value, wait: Option<&dyn Fn(u32) -> serde_json::Value>) -> bool {
+        self.with(|_, inner, now| {
             let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else { return false };
             let left_as = inner.remote.as_ref().filter(|a| a.local == local).and_then(|a| a.left_as.clone());
             let Some(profile) = p.session.sync_id(local).map(str::to_string).or(left_as) else { return false };
-            p.session.remote_say(&p.link, to.as_deref(), &profile, message)
+            p.session.remote_say(&p.link, to.as_deref(), &profile, message, |frames, bytes| {
+                let wait = wait?;
+                p.link.page_wait(&p.session.room(), now, frames, bytes).map(wait)
+            })
         })
     }
 

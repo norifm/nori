@@ -163,12 +163,16 @@ impl Remote {
         }
         let me = self.clone();
         self.spawn(async move {
+            let selected = select.is_some();
             let page = catalog_reply(&owner, read, select, |p| {
                 (serde_json::to_vec(&p).ok()?.len() <= MAX_CATALOG).then(|| Box::new(p))
             }).await;
             let mut i = me.inner.lock();
             if i.catalogs.serving.remove(&request) && i.serving && !i.stopped && i.catalogs.offered.contains(&member) {
-                me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
+                match page {
+                    Some(page) if selected => me.out(Out::Catalog { to: device, id, page }),
+                    page => me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) }),
+                }
             }
         });
     }
@@ -219,8 +223,29 @@ impl Remote {
         }
     }
 
-    async fn relay_page(&self, member: Option<String>, read: HostRead, select: Option<CatalogSelection>) -> Option<HostPage> {
-        self.relay_ask(member, true, |id, member| GroupSaid::CatalogRead { id, member, read: read.clone(), select: select.clone() }).await
+    async fn relay_page(&self, member: Option<String>, read: HostRead, selection: Option<CatalogSelection>) -> Option<HostPage> {
+        let owner = self.inner.lock().catalogs.owner(&member)?.clone();
+        let ask = |id, member| GroupSaid::CatalogRead { id, member, read: read.clone(), select: selection.clone() };
+        // A read can fill either socket's allowance. Wait outside the reply timeout
+        // and keep the same offsets. Never replay a write or wait on a departed owner.
+        let mut pause = None;
+        for _ in 0..3 {
+            let local = selection.as_ref().and_then(|_| self.group.as_ref()?.page_wait_ms());
+            if let Some(ms) = pause.max(local) {
+                let left = self.library_ready.until(|| {
+                    let i = self.inner.lock();
+                    i.stopped || i.catalogs.owner(&member) != Some(&owner)
+                });
+                let delay = self.tasks.sleep(Duration::from_millis(ms as u64));
+                if let Either::Left(_) = select(Box::pin(left), delay).await { return None }
+            }
+            match self.relay_ask(member.clone(), true, ask).await? {
+                HostPage::Wait { ms } if selection.is_some() && (1..=62_000).contains(&ms) => pause = Some(ms),
+                HostPage::Wait { .. } => return None,
+                page => return Some(page),
+            }
+        }
+        None
     }
 
     /// Asks the device that holds `member`'s library through the group room, `again` once after three

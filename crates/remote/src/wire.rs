@@ -964,6 +964,9 @@ pub enum HostPage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<FavoritesEdit>,
     },
+    /// A selected page would exceed the connection's allowance. Ask for the same
+    /// page after this delay. Never returned for a write or a legacy request.
+    Wait { ms: u32 },
     /// A conditional read matched the complete list the reader already has.
     Unchanged,
     Playlists {

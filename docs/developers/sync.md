@@ -557,6 +557,12 @@ Playlist pages keep repeated entries in order. An edit between pages invalidates
 the reader cannot combine two versions. The picker sends selected row numbers and gets one bit
 per selection per playlist. An older owner can still answer the original read without a selection.
 
+On a long read, either device can approach the relay's per-connection frame or byte limit.
+Each uses the limits in its welcome and counts binary sends on that socket, leaving room
+for controls. If the next compressed page would take the owner over budget, it returns a
+short wait time. The reader resumes at the same offsets. This applies only to selected
+reads over the relay. The owner queues no data and runs no timer for a waiting reader.
+
 When rechecking a complete favorites list, the reader sends the version it still has in memory.
 An unchanged list gets a short confirmation. For a small edit the owner sends only the changed
 range in each category. It remembers one change and at most 16,384 row fingerprints per open

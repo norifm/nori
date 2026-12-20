@@ -378,7 +378,7 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
 /// The page `read` asked for, from the host's answer.
 fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
     Ok(match (read, page) {
-        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Unchanged) => return Err(nowhere("library page")),
+        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Wait { .. } | HostPage::Unchanged) => return Err(nowhere("library page")),
         (_, HostPage::Favorites { songs, albums, artists, .. }) => Page::StarredPage { v: crate::Starred::new(artists, albums, songs) },
         (_, HostPage::Playlists { playlists, .. }) => Page::Playlists { v: playlists },
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
@@ -523,7 +523,7 @@ pub(crate) fn host_song(s: Song) -> Song {
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Unchanged => return false,
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Wait { .. } | HostPage::Unchanged => return false,
         HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Favorites { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
