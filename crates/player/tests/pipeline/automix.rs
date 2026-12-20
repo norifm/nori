@@ -204,6 +204,65 @@ fn shown_run(p: &mut Player, step_ms: i64) -> Vec<usize> {
     run
 }
 
+/// At phone buffer depths the player can already be holding B for
+/// the next mix while the speakers are still playing A into B.
+#[test]
+fn a_queued_transition_cannot_take_over_the_audible_one() {
+    for capacity_us in [18_000_000, 24_000_000, 45_000_000] {
+        check_queued_transition(capacity_us);
+    }
+}
+
+fn queued_transitions(capacity_us: i64) -> Player {
+    let tracks = ["a", "b", "c"].map(|id| Track::new(id, Audio::pcm(8_000, 1, &vec![2000; 30 * 8000])));
+    let mut p = Player::with_prefs(tracks.into(), TransitionPrefs { auto_mix: true, auto_mix_max_s: 10, ..prefs_off() });
+    p.measure_on_move = false;
+    p.sink.capacity_us = capacity_us;
+    p.play_from(0);
+    p
+}
+
+#[test]
+fn releasing_a_mix_keeps_the_song_and_time_that_were_heard() {
+    for (ms, song) in [(12_000, 0), (23_000, 0), (27_000, 1), (32_000, 1), (43_000, 1), (47_000, 2)] {
+        let mut p = queued_transitions(24_000_000);
+        p.run_for(ms);
+        p.pause();
+        let heard = p.sink.heard_frames as i64 / 8;
+        let (i, at) = p.release().unwrap();
+        assert_eq!(i, song, "released at {heard} ms");
+        assert!(at.abs_diff(heard - song as i64 * 20_000) < 10, "released at {heard} ms, resumes at {at} ms on {i}");
+    }
+}
+
+fn check_queued_transition(capacity_us: i64) {
+    let mut p = queued_transitions(capacity_us);
+    for _ in 0..600 {
+        p.run_for(100);
+        let at = p.sink.heard_frames as i64 / 8;
+        if at.abs_diff(25_000) < 100 || at.abs_diff(45_000) < 100 {
+            continue;
+        }
+        let seen = p.bar();
+        let want = usize::from(at > 25_000) + usize::from(at > 45_000);
+        assert_eq!(seen.index.or(p.current()), Some(want), "at {at} ms: {:?} {:?}", p.heard(), p.app.log);
+        assert!((seen.ms - (at - want as i64 * 20_000)).abs() < 100, "at {at} ms: {seen:?} {:?}", p.heard());
+        if at % 10_000 > 100 && at % 10_000 < 9900 {
+            let mix = match at {
+                20_000..30_000 => Some(0),
+                40_000..50_000 => Some(1),
+                _ => None,
+            };
+            assert_eq!(p.mix_from(), mix, "at {at} ms: {:?}", p.heard());
+            if let Some(from) = mix {
+                assert!(p.mix_position_ms().unwrap().abs_diff(at - from as i64 * 20_000) < 100);
+            }
+        }
+    }
+    assert!(p.run_to_end(12_000), "{}", p.words());
+    assert!(p.sink.gaps.is_empty());
+}
+
 #[test]
 fn page_changes_once_per_song() {
     // The engine lets the mix go once the whole of it has been heard, and the player moves on to the

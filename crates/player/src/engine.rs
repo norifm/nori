@@ -481,6 +481,51 @@ struct Shift {
     until_us: i64,
 }
 
+/// Both song clocks at the fader crossover, relative to the start of the mix.
+/// The output counts incoming song time, including the silent lead-in.
+#[derive(Clone, Copy, Default)]
+struct Takeover {
+    incoming_us: i64,
+    outgoing_us: i64,
+}
+
+impl Takeover {
+    fn out_at(self, elapsed: i64, pace: f32) -> i64 {
+        if elapsed < 0 {
+            elapsed
+        } else if elapsed < self.incoming_us {
+            // Interpolate to the crossover. A tempo bend can move both clocks.
+            (elapsed as f64 * self.outgoing_us as f64 / self.incoming_us as f64) as i64
+        } else {
+            // HeardTracker follows the new song from this point at its own rate.
+            self.outgoing_us + ((elapsed - self.incoming_us) as f64 / pace.max(0.01) as f64) as i64
+        }
+    }
+}
+
+/// On a deep output we can start holding B for B → C while A → B is still in the
+/// speaker queue. Its clock belongs to the output, independent of the next hold.
+struct BufferedMix {
+    start_us: i64,
+    takeover: Takeover,
+    end_us: i64,
+    out_us: i64,
+    heard: Heard,
+    span: Option<MixSpan>,
+}
+
+impl BufferedMix {
+    fn update(&mut self, at: i64, now_ms: i64) {
+        let h = &mut self.heard;
+        let elapsed = at - self.start_us;
+        h.at_ms = now_ms;
+        h.id = h.from;
+        h.mixing = elapsed >= 0;
+        h.until_us = h.audible_us;
+        h.us = self.out_us + self.takeover.out_at(elapsed, h.next_rate);
+    }
+}
+
 /// A format announced by decode-ahead, armed once its buffers flow.
 struct Staged {
     id: Option<StreamId>,
@@ -505,10 +550,7 @@ struct Flight {
     held_from_us: Option<i64>,
     /// The held stream.
     held_id: Option<StreamId>,
-    /// Time from the mix becoming audible to the incoming song becoming the louder (`mixer::crossover_ms`
-    /// less how late the hold began), and the outgoing song time played by then.
-    takeover_us: i64,
-    takeover_out_us: i64,
+    takeover: Takeover,
     /// The output's clock at the last [`TransitionEngine::position_us`].
     clock_us: Option<i64>,
     /// The output's clock jumps to the incoming song's time when the first mixed chunk is offered.
@@ -616,6 +658,7 @@ pub struct TransitionEngine {
     pool: Vec<Vec<u8>>,
 
     heard: Heard,
+    buffered: VecDeque<BufferedMix>,
     /// Where the plans come from.
     pub plans: Plans,
 }
@@ -684,12 +727,13 @@ impl TransitionEngine {
             queue: VecDeque::new(),
             pool: Vec::new(),
             heard: Heard { until_us: i64::MAX, audible_us: i64::MAX, next_rate: 1.0, ..Default::default() },
+            buffered: VecDeque::new(),
             plans: Plans::Own,
         }
     }
 
     pub fn heard(&self) -> &Heard {
-        &self.heard
+        self.buffered.front().map_or(&self.heard, |mix| &mix.heard)
     }
 
     /// After a jump, ask for the new stream's ending as soon as its queue window is known.
@@ -719,6 +763,9 @@ impl TransitionEngine {
     /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
     /// for a gapless ending, nor while its plan awaits an analysis (a fallback made meanwhile plays unshown).
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
+        if let Some(mix) = self.buffered.iter().find(|mix| mix.heard.from == Some(serial)) {
+            return mix.span;
+        }
         let plan = match self.flight.plan_for.as_ref() {
             Some(p) if p.serial == serial => self.plan(),
             _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
@@ -1133,7 +1180,7 @@ impl TransitionEngine {
         }
         let held_from = pts_us + (before / fb) as i64 * 1_000_000 / out.rate as i64 + mix_phase.unwrap_or(0);
         self.flight.held_from_us = Some(held_from);
-        self.heard.audible_us = held_from - self.held_offset_us + self.flight.takeover_out_us;
+        self.heard.audible_us = held_from - self.held_offset_us + self.flight.takeover.outgoing_us;
         let runway = down.position_us(false).map(|at| held_from - at);
         host.log(&match runway {
             None => "holding the ending, no sound still in the sink".to_string(),
@@ -1218,6 +1265,7 @@ impl TransitionEngine {
     /// between two buffers can starve the output).
     fn prepare(&mut self, p: &Plan) {
         let Some(out) = self.out else { return };
+        self.buffered.reserve(1);
         let bytes = out.bytes(p.tail_us());
         if bytes > 0 && self.tail.len() < bytes {
             self.tail.resize(bytes, 0);
@@ -1280,13 +1328,25 @@ impl TransitionEngine {
 
     /// Holds the ending from now (`at_ms`), `late_us` into the transition.
     fn begin_hold(&mut self, p: &Plan, out: Format, late_us: i64, before: Before, at_ms: i64) {
+        if let (Some(start_us), Some(end_us), Some(held)) =
+            (self.flight.mix_from_us.take(), self.flight.mixed_end_us.take(), self.flight.held_from_us)
+        {
+            self.buffered.push_back(BufferedMix {
+                start_us,
+                takeover: self.flight.takeover,
+                end_us,
+                out_us: held - self.held_offset_us,
+                heard: self.heard,
+                span: self.heard.from.and_then(|serial| self.mix_out(serial)),
+            });
+        }
+        self.flight.shift = None;
         self.flight.release = None;
         self.flight.peaks = None;
         self.flight.held_id = self.playing_id.clone().or_else(|| self.current_id.clone());
         self.held_offset_us = self.offset_us;
         self.held_gain = self.gain.min(1.0);
         self.held_song = self.song.clone();
-        self.heard.next_rate = if p.stretching() { p.tempo_ratio() } else { 1.0 };
         self.take_over(p, late_us);
         self.heard.from = self.flight.held_id.as_ref().map(|h| h.serial);
         self.heard.audible_us = i64::MAX;
@@ -1302,10 +1362,15 @@ impl TransitionEngine {
     /// louder, not where the fade begins.
     fn take_over(&mut self, p: &Plan, late_us: i64) {
         let late = late_us.clamp(0, p.duration_us());
-        self.flight.takeover_us = (crate::automix::mixer::crossover_ms(&p.mixer) * 1000 - late).max(0);
-        let (late_ms, at_ms) = (late as f64 / 1000.0, (late + self.flight.takeover_us) as f64 / 1000.0);
+        let at = (crate::automix::mixer::crossover_ms(&p.mixer) * 1000).max(late);
+        let (late_ms, at_ms) = (late as f64 / 1000.0, at as f64 / 1000.0);
         let (m, us) = (&p.mixer, |ms: f64| (ms * 1000.0).round() as i64);
-        self.flight.takeover_out_us = us(m.out_song_ms(at_ms) - m.out_song_ms(late_ms));
+        let lead = (m.in_delay_ms * 1000 - late).clamp(0, at - late);
+        self.flight.takeover = Takeover {
+            incoming_us: lead + us(m.in_played_ms(at_ms) - m.in_played_ms(late_ms)),
+            outgoing_us: us(m.out_song_ms(at_ms) - m.out_song_ms(late_ms)),
+        };
+        self.heard.next_rate = if p.stretching() { m.in_ratio_at(at_ms) as f32 } else { 1.0 };
         self.heard.next_from_us = p.in_skip_us() + us(m.in_song_ms(at_ms));
     }
 
@@ -1418,7 +1483,7 @@ impl TransitionEngine {
                 if late != h.late_us || squeezed {
                     self.take_over(&p, late);
                     if let Some(from) = self.flight.held_from_us {
-                        self.heard.audible_us = from - self.held_offset_us + self.flight.takeover_out_us;
+                        self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
                     }
                 }
                 let m = self.ensure_mixer(out);
@@ -2112,9 +2177,13 @@ impl TransitionEngine {
             Phase::Mix { .. } => host.log("transition abandoned in Mix"),
             Phase::Pass => {}
         }
-        self.heard.from = None;
-        self.flight.phase = Phase::Pass;
-        self.flight.held_from_us = None;
+        // Decoding the last song can finish while the output is still
+        // playing a completed mix. Only an interrupted mix loses its cue.
+        if self.flight.phase != Phase::Pass {
+            self.heard.from = None;
+            self.flight.held_from_us = None;
+            self.flight.phase = Phase::Pass;
+        }
         self.flight.mix_source_id = None;
         // The next buffer of the song flowing does not hold again.
         self.flight.ending = Ending::LetGo;
@@ -2229,6 +2298,11 @@ impl TransitionEngine {
                 // looking, the next offer is measured again.
                 let jump = before.zip(down.position_us(false)).map(|(b, a)| a - b).filter(|j| j.abs() > 50_000);
                 if let Some(j) = jump {
+                    // The output retimes even the audio already queued ahead of this chunk.
+                    for mix in &mut self.buffered {
+                        mix.start_us += j;
+                        mix.end_us += j;
+                    }
                     self.flight.shift = Some(Shift { us: j, until_us: c.pts_us });
                 }
                 if jump.is_some() || taken {
@@ -2265,28 +2339,23 @@ impl TransitionEngine {
             self.flight.shift = None;
         }
         let ear = at - self.flight.shift.map_or(0, |s| s.us);
-        let was_heard = self.heard.id.is_some();
-        // While the mix plays but before takeover, the audible song is still the outgoing one: mix
-        // start plus time since, where the clock runs at the incoming song's tempo (`pace`).
-        let pace = self.heard.next_rate.max(0.01) as f64;
+        let before = *self.heard();
+        // Until takeover, show the outgoing side even when the clock is already on the incoming one.
         let incoming_from = self.flight.mix_from_us.filter(|&from| self.flight.shift.is_none() && self.flight.held_from_us.is_some() && at >= from);
-        let taking_over = incoming_from.is_some_and(|from| at < from + (self.flight.takeover_us as f64 * pace) as i64);
+        let taking_over = incoming_from.is_some_and(|from| at < from + self.flight.takeover.incoming_us);
         match &self.flight.held_id {
             Some(id) if self.reported > ear + 20_000 || taking_over => {
                 let start = self.flight.held_from_us.map(|from| from - self.held_offset_us);
                 // Never read the incoming song's clock as the outgoing song's position.
                 self.heard.us = match (start, incoming_from) {
-                    (Some(start), Some(from)) => start + ((at - from) as f64 / pace) as i64,
+                    (Some(start), Some(from)) => start + self.flight.takeover.out_at(at - from, self.heard.next_rate),
                     _ => ear - self.held_offset_us,
                 };
-                self.heard.until_us = start.map_or(i64::MAX, |start| start + self.flight.takeover_out_us);
+                self.heard.until_us = start.map_or(i64::MAX, |start| start + self.flight.takeover.outgoing_us);
                 self.heard.at_ms = host.now_ms();
                 self.heard.id = Some(id.serial);
             }
             _ => self.heard.id = None,
-        }
-        if self.heard.id.is_some() != was_heard {
-            host.heard_changed();
         }
         // Caught up: later clock wobbles must not revive the held song.
         if self.heard.id.is_none() && self.flight.phase == Phase::Pass && self.flight.shift.is_none() {
@@ -2299,9 +2368,15 @@ impl TransitionEngine {
                 self.heard.from = None;
             }
         }
-        let mixing = self.flight.mix_from_us.is_some_and(|from| at >= from);
-        if mixing != self.heard.mixing {
-            self.heard.mixing = mixing;
+        self.heard.mixing = self.flight.mix_from_us.is_some_and(|from| at >= from);
+        while self.buffered.front().is_some_and(|mix| at >= mix.end_us) {
+            self.buffered.pop_front();
+        }
+        if let Some(mix) = self.buffered.front_mut() {
+            mix.update(at, host.now_ms());
+        }
+        let after = self.heard();
+        if before.id != after.id || before.mixing != after.mixing || (after.mixing && before.from != after.from) {
             host.heard_changed();
         }
         Some(self.reported)
@@ -2309,15 +2384,14 @@ impl TransitionEngine {
 
     /// The outgoing side's position while the transition is audible.
     pub(crate) fn mix_position_us(&self) -> Option<i64> {
+        if let Some(mix) = self.buffered.front() {
+            return mix.heard.mixing.then_some(mix.heard.us);
+        }
         if !self.heard.mixing {
             return None;
         }
         let start = self.flight.held_from_us? - self.held_offset_us;
-        Some(
-            start
-                + ((self.flight.clock_us? - self.flight.mix_from_us?) as f64
-                    / self.heard.next_rate.max(0.01) as f64) as i64,
-        )
+        Some(start + self.flight.takeover.out_at(self.flight.clock_us? - self.flight.mix_from_us?, self.heard.next_rate))
     }
 
     /// Output time from the last [`TransitionEngine::position_us`] until what is heard changes: a mix's
@@ -2325,8 +2399,12 @@ impl TransitionEngine {
     /// held ending caught up.
     pub fn until_heard_changes_us(&self, song_only: bool) -> Option<i64> {
         let at = self.flight.clock_us?;
-        let pace = self.heard.next_rate.max(0.01) as f64;
-        let takeover = self.flight.mix_from_us.map(|from| from + (self.flight.takeover_us as f64 * pace) as i64);
+        if let Some(mix) = self.buffered.front() {
+            // Re-evaluate the next hold as soon as this one leaves the output.
+            return [(!song_only).then_some(mix.start_us), Some(mix.start_us + mix.takeover.incoming_us), Some(mix.end_us)]
+                .into_iter().flatten().filter(|&t| t > at).min().map(|t| t - at);
+        }
+        let takeover = self.flight.mix_from_us.map(|from| from + self.flight.takeover.incoming_us);
         let shift = self.flight.shift;
         let caught_up = self.heard.id.map(|_| self.reported - 20_000 + shift.map_or(0, |s| s.us));
         let more = [self.flight.mix_from_us, self.flight.mixed_end_us, shift.map(|s| s.until_us), caught_up].into_iter().filter(|_| !song_only);
@@ -2343,7 +2421,7 @@ impl TransitionEngine {
         if let Some(id) = self.flight.held_id.as_ref() {
             let start = from - self.held_offset_us;
             self.heard.us = start;
-            self.heard.until_us = start + self.flight.takeover_out_us;
+            self.heard.until_us = start + self.flight.takeover.outgoing_us;
             self.heard.at_ms = host.now_ms();
             if self.heard.id != Some(id.serial) {
                 self.heard.id = Some(id.serial);
@@ -2379,6 +2457,7 @@ impl TransitionEngine {
         self.drum_input.data.clear();
         self.reported = i64::MIN;
         self.stretch_pace = 1.0;
+        self.buffered.clear();
         self.heard.from = None;
         if self.heard.mixing {
             self.heard.mixing = false;
@@ -3779,6 +3858,31 @@ mod tests {
         assert_eq!(heard.us, 500_000);
         // The fade starts at 1 s and crosses over at its middle.
         assert!((heard.until_us - 2_000_000).abs() <= 23, "the ear leaves a where b becomes the louder, to the frame: {}", heard.until_us);
+    }
+
+    #[test]
+    fn a_tempo_bend_hands_over_at_the_incoming_songs_actual_position() {
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        let mut p = fade("b", 1_000_000);
+        p.mixer.tempo_ratio = 0.92;
+        p.mixer.bend = Some(crate::types::Bend { start_ms: 0, end_ms: 1_000 });
+        let crossing = crate::automix::mixer::crossover_ms(&p.mixer) as f64;
+        let played = (p.mixer.in_song_ms(crossing) * 1000.0).round() as i64;
+        h.plans.insert("a".into(), p.clone());
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, &tone(4000, 3.2), 0);
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+        feed(&mut e, &mut d, &mut h, &tone(-4000, 4.0), 3_200_000);
+        let handoff = e.flight.mix_from_us.unwrap() + played;
+        d.position = Some(handoff - 1_000);
+        e.position_us(&mut d, &mut h, false);
+        assert_eq!(e.until_heard_changes_us(true), Some(1_000));
+        assert_eq!(e.heard().id, Some(b'a' as u64));
+        assert!(e.heard().us.abs_diff(e.heard().until_us) < 2_000);
+        d.position = Some(handoff);
+        e.position_us(&mut d, &mut h, false);
+        assert_eq!(e.heard().id, None);
     }
 
     #[test]

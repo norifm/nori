@@ -1073,6 +1073,67 @@ fn mixed_song_said_on_time() {
     }
 }
 
+/// The device and the ring can hold more than one transition. A car or
+/// notification still needs the boundary at the speakers with the screen off.
+#[test]
+fn short_songs_are_announced_at_the_audible_handoff() {
+    let sample = music(15.0, 61);
+    for screen in [false, true] {
+        let files = ["a", "b", "c"].map(|id| (id.to_string(), wav(&sample), 15_000));
+        let mut app = sim::App::new();
+        app.prefs = TransitionPrefs { auto_mix: true, auto_mix_max_s: 5, ..prefs_off() };
+        let rig = Rig::build(files.into(), app, Settings { auto_mix: true, ..Settings::default() }, Extra { hold_ms: Some(7000), ..Extra::default() });
+        if screen {
+            rig.engine.position_updates(Some(Duration::from_millis(250)));
+        }
+        rig.engine.play_at(0, 0);
+        for (next, at) in [("b", 12_500), ("c", 22_500)] {
+            assert!(rig.wait_for(30, |r| r.events.lock().iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == next))));
+            let heard = (rig.heard.lock().len() / 2) as i64 * 1000 / RATE as i64;
+            assert!(heard.abs_diff(at) < 60, "screen {screen}, {next} at {heard} ms, expected {at}");
+        }
+    }
+}
+
+fn long_dj_run_up() -> Rig {
+    let files = [("a", 61), ("b", 62)].map(|(id, seed)| (id.to_string(), wav(&music(46.0, seed)), 46_000));
+    let mut app = sim::App::new();
+    app.prefs = TransitionPrefs { auto_mix: true, style: nori_player::types::MixStyle::Dj, auto_mix_max_s: 36, max_tempo_change_pct: 10.0, keep_albums: false, ..prefs_off() };
+    app.analyses.insert("a".into(), measured("a", 100.0, 46_000));
+    app.analyses.insert("b".into(), measured("b", 120.0, 46_000));
+    let rig = Rig::build(files.into(), app, Settings { auto_mix: true, ..Settings::default() }, Extra { hold_ms: Some(11_500), ..Extra::default() });
+    rig.engine.position_updates(Some(Duration::from_millis(250)));
+    rig.engine.play_at(0, 0);
+    rig
+}
+
+/// A long tempo change starts on the outgoing deck alone. The read position
+/// stands still while the speakers catch up with the held ending.
+#[test]
+fn a_long_dj_run_up_is_not_a_stall() {
+    let rig = long_dj_run_up();
+    assert!(rig.wait_for(100, Rig::ended));
+    let events = rig.events.lock();
+    assert!(events.iter().any(|e| matches!(e, Event::MixOut(Some(span)) if span.length_ms > 25_000)));
+    if let Some(error) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
+        panic!("{error:?}");
+    }
+    assert_eq!(rig.waits(), 0);
+}
+
+#[test]
+fn a_stalled_output_restarts_at_the_audible_place_during_a_hold() {
+    let rig = long_dj_run_up();
+    assert!(rig.wait_for(30, |r| r.heard.lock().len() >= RATE as usize * 2 * 13));
+    rig.card.lock().playing = false;
+    assert!(rig.wait_for(40, |r| r.opened.load(Ordering::Relaxed) > 1));
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= RATE as usize * 2 * 14));
+    assert_eq!(rig.engine.status().index, Some(0));
+    let played = (rig.heard.lock().len() / 2) as i64 * 1000 / RATE as i64;
+    let at = heard_in(&rig, &Placed::new(&music(46.0, 61))).expect("the outgoing song resumed");
+    assert!(at.abs_diff(played) <= 2, "heard {played} ms of music, now at {at} ms");
+}
+
 /// Once the next song is said, the status names it and runs on from where it is heard, until the next
 /// wake and past it: a seek bar drawn from it never shows the song before's place. Gapless, in a
 /// crossfade and in an AutoMix, at its natural end and on a skip.
