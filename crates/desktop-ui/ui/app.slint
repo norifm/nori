@@ -1297,13 +1297,15 @@ component WheelArea inherits TouchArea {
 component Hint inherits Rectangle {
     in property <string> label;
     width: label == "" ? 0px : min(260px, words.preferred-width + 20px);
-    height: label == "" ? 0px : 30px;
+    height: label == "" ? 0px : clamp(words.preferred-height + 14px, 30px, 94px);
     background: Theme.text;
     border-radius: 8px;
     words := Text {
         x: 10px;
         width: max(0px, parent.width - 20px);
         text: parent.label;
+        wrap: word-wrap;
+        vertical-alignment: center;
         font-size: 12px;
         color: Theme.ground;
         overflow: elide;
@@ -1435,7 +1437,8 @@ component TabButton inherits Rectangle {
     // How far its name is shown, and its rim: both slide as the room for them comes and goes.
     property <float> naming: root.named || (root.current && !root.tight) ? 1 : 0;
     animate naming { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
-    property <length> rim: root.tight ? 8px : 12px;
+    in property <bool> dense;
+    property <length> rim: root.dense ? 4px : root.tight ? 8px : 12px;
     animate rim { duration: Motion.reduced ? 0ms : Sidebar.slide; easing: Sidebar.curve; }
     row := HorizontalLayout {
         padding-left: root.rim;
@@ -1586,6 +1589,10 @@ component NoiseButton inherits Rectangle {
 // firm spring); a seal that changes by itself is drawn, not stamped. Taking a like off is immediate.
 component Seal inherits Rectangle {
     in property <bool> liked;
+    accessible-role: button;
+    accessible-label: root.liked ? L10n.t("Remove from favorites") : L10n.t("Add to favorites");
+    accessible-action-default => { root.clicked(); }
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <length> size: 26px;
     // The outline's ink while not liked.
     in property <color> muted: Theme.text;
@@ -3055,6 +3062,7 @@ component CardView inherits Moving {
             }
         }
         play-touch := TouchArea {
+            Tooltip { Hint { label: L10n.t("Play"); } }
             mouse-cursor: pointer;
             enabled: parent.opacity > 0.5;
             clicked => { root.play(); }
@@ -3101,6 +3109,7 @@ component RollingCount inherits Rectangle {
 
 // Underline the selected choice.
 component Chip inherits Rectangle {
+    Tooltip { Hint { label: root.text; } }
     in property <string> count;
     in property <string> text;
     in property <bool> lit;
@@ -3156,7 +3165,63 @@ component SectionTab inherits Chip {
     accessible-action-default => { self.clicked(); }
 }
 
-component LibraryTab inherits SectionTab {
+// Horizontal tabs can outgrow their page when a window narrows or a translated count changes.
+// Keep the selected tab in view on resize, but allow scrolling away from it to choose another.
+component TabStrip inherits Flickable {
+    in property <length> gap: 4px;
+    property <length> active-left;
+    property <length> active-width;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 34px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    interactive: self.content-width > self.width;
+
+    function follow() {
+        let start = -root.active-left;
+        let end = max(start, start + root.width - root.active-width);
+        root.content-x = clamp(clamp(root.content-x, start, end), root.width - root.content-width, 0px);
+    }
+    public function reveal(left: length, span: length) {
+        root.active-left = left;
+        root.active-width = span;
+        root.follow();
+    }
+    changed width => { root.follow(); }
+    changed content-width => { root.follow(); }
+
+    // Let a mouse wheel traverse the row. At either end, let the page scroll again.
+    TouchArea {
+        width: root.content-width;
+        scroll-event(e) => {
+            let next = clamp(root.content-x + e.delta-y, root.width - root.content-width, 0px);
+            if !root.interactive || e.delta-y == 0 || next == root.content-x { return reject; }
+            root.content-x = next;
+            accept
+        }
+    }
+    row := HorizontalLayout {
+        y: 0px;
+        height: root.height;
+        spacing: root.gap;
+        alignment: start;
+        @children
+    }
+    if root.content-x < 0px: Rectangle {
+        x: -root.content-x;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
+    }
+    if root.content-x + root.content-width > root.width: Rectangle {
+        x: root.width - root.content-x - self.width;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
+    }
+}
+
+component ScrollingTab inherits SectionTab {
     callback reveal(length, length);
     function follow() {
         if self.lit { self.reveal(self.x, self.width); }
@@ -3870,6 +3935,7 @@ component FolderTreeLine inherits Rectangle {
                             height: 13px;
                         }
                         fold-touch := TouchArea {
+                            Tooltip { Hint { label: fold-touch.accessible-label; } }
                             mouse-cursor: pointer;
                             accessible-role: button;
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
@@ -5072,6 +5138,7 @@ component TopResult inherits ResultFace {
                     }
                 }
                 play-touch := TouchArea {
+                    Tooltip { Hint { label: L10n.t("Play"); } }
                     mouse-cursor: pointer;
                     clicked => { root.play(); }
                 }
@@ -5514,13 +5581,18 @@ component PlayerControls inherits Rectangle {
     // The song playing's menu, which opens in the main window, at `x` in the pill.
     callback song-menu(length);
 
-    // The pill's width, which decides what it can show.
+    // The compositor gives us the destination immediately. Start revealing controls then,
+    // but lay out the cover and transport at this frame's width throughout the slide.
     in property <length> room;
     property <int> dragged: -1;
     property <int> shown-ms: root.dragged >= 0 ? root.dragged : root.position-ms;
     // The room for the three parts: the pill less its padding and the gaps between them.
-    property <length> fill: root.room - 18px - 24px;
-    property <length> transport-most: clamp(root.room * 0.34, 260px, 420px);
+    property <length> insets: 18px + 24px;
+    property <length> fill: root.width - root.insets;
+    pure function transport-at(w: length) -> length {
+        return clamp(w * 0.34, 260px, 420px);
+    }
+    property <length> transport-most: root.transport-at(root.width);
     // The transport's buttons, which the seek bar under them never gets narrower than.
     property <length> transport-least: 216px;
     property <length> cover-w: 52px;
@@ -5542,10 +5614,11 @@ component PlayerControls inherits Rectangle {
     // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
     // the buttons their room.
     property <length> even-side: (root.fill - root.transport-most) / 2;
-    property <bool> panels-shown: root.fill - root.cover-w - root.transport-least >= root.right-base + root.panels-w;
+    property <length> target-fill: root.room - root.insets;
+    property <bool> panels-shown: root.target-fill - root.cover-w - root.transport-least >= root.right-base + root.panels-w;
     property <length> right-least: root.right-base + (root.panels-shown ? root.panels-w : root.panel-w);
-    property <bool> volume-shown: !root.guest && root.even-side >= root.right-least + root.volume-w;
-    property <length> right-need: root.right-least + (root.volume-shown ? root.volume-w : 0);
+    property <bool> volume-shown: !root.guest && (root.target-fill - root.transport-at(root.room)) / 2 >= root.right-least + root.volume-w;
+    property <length> right-need: root.right-base + root.panel-w + (root.panels-w - root.panel-w) * panels.amount + root.volume-w * volume-slot.amount;
     property <bool> even: root.even-side >= root.right-need;
     property <length> right-w: root.even ? root.even-side : root.right-need;
     property <bool> worded: root.fill - root.transport-most - root.right-w >= root.cover-w + root.words-least;
@@ -5781,8 +5854,6 @@ component PlayerControls inherits Rectangle {
                 height: 34px;
                 liked: root.now-starred;
                 muted: Theme.idle-icon;
-                accessible-role: button;
-                accessible-label: L10n.t("Favorite");
                 clicked => { root.star(); }
             }
             // The devices, lyrics, the queue and the volume come and go with the pill's room, sliding rather than
@@ -5816,7 +5887,7 @@ component PlayerControls inherits Rectangle {
                     clicked => { root.set-inspector(root.inspector == Panel.devices ? Panel.none : Panel.devices); }
                 }
             }
-            Reveal {
+            panels := Reveal {
                 shown: root.panels-shown;
                 full: 34px;
                 IconButton {
@@ -5846,7 +5917,7 @@ component PlayerControls inherits Rectangle {
                     clicked => { root.set-inspector(root.inspector == Panel.queue ? Panel.none : Panel.queue); }
                 }
             }
-            Reveal {
+            volume-slot := Reveal {
                 shown: root.volume-shown;
                 full: 34px + 2px + 84px;
                 IconButton {
@@ -6955,8 +7026,8 @@ component QueueView inherits Rectangle {
             padding-top: 6px;
             padding-bottom: 8px;
             for q in root.settings-left: QueueModePill {
-                horizontal-stretch: 1;
-                width: min(116px, (pills.width - 2 * root.action-size - 3 * pills.spacing) / 2);
+                // Size to the translated label. Neither the selection nor the playing state changes it.
+                horizontal-stretch: 0;
                 item: q;
                 row-end: pills.absolute-position.x + pills.width - pills.padding-right;
                 glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
@@ -7852,6 +7923,7 @@ component ProfileCircle inherits Rectangle {
         pop.show();
     }
     ta := TouchArea {
+        Tooltip { Hint { label: root.pickable ? L10n.t("Choose picture") : ""; } }
         enabled: root.pickable;
         mouse-cursor: pointer;
         clicked => { root.open-picker(); }
@@ -10326,6 +10398,7 @@ component PageActions inherits HorizontalLayout {
             }
         }
         pt := TouchArea {
+            Tooltip { Hint { label: root.pausing ? L10n.t("Pause") : L10n.t("Play"); } }
             enabled: root.on;
             mouse-cursor: pointer;
             clicked => { root.play(false); }
@@ -10731,8 +10804,29 @@ component TitleStrip inherits TouchArea {
     double-clicked => { root.zoom(); }
 }
 
+component WorkRing inherits Rectangle {
+    in property <WorkCard> work;
+    property <length> radius: self.width / 2 - (self.width < 40px ? 4px : 6px);
+    Icon {
+        width: 18px;
+        height: 18px;
+        glyph: root.work.kind == 1 ? Icons.quote-message : root.work.kind == 2 ? Icons.dashboard-speed : Icons.download;
+        colour: Theme.text;
+    }
+    for dot in 40: Rectangle {
+        x: root.width / 2 - 1px + root.radius * sin(dot * 9deg);
+        y: root.height / 2 - 1px - root.radius * cos(dot * 9deg);
+        width: 2px;
+        height: 2px;
+        border-radius: 1px;
+        background: dot * 25 * max(1, root.work.stages) < root.work.stage * 1000 + root.work.permille ? Theme.accent : Theme.chosen;
+    }
+}
+
 // The top pill's content: Back, Home, Library and Favorites; the search on the right, then the settings and profile.
 component TopContent inherits Rectangle {
+    in property <bool> show-work;
+    in property <WorkCard> work;
     in property <View> view;
     // The tab lit: the view shown, or for a page the tab it was opened from (app.rs `PageTrail::lit`).
     in property <View> tab;
@@ -10758,6 +10852,8 @@ component TopContent inherits Rectangle {
     in property <length> room;
     property <bool> named: root.room >= 820px;
     property <bool> tight: root.room < 560px;
+    // In a narrow window only Close needs to stay beside an active search.
+    property <bool> writing: root.room < 464px && (input.has-focus || root.previewing);
     property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.downloads || root.tabs.history;
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // A narrow field can use the full pill width for its preview.
@@ -10779,7 +10875,7 @@ component TopContent inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 2px;
-        IconButton {
+        if !root.writing: IconButton {
             y: (parent.height - self.height) / 2;
             glyph: Icons.arrow-left;
             size: 36px;
@@ -10790,35 +10886,59 @@ component TopContent inherits Rectangle {
             accessible-enabled: self.enabled;
             clicked => { root.back(); }
         }
-        TabButton {
+        if !root.writing: TabButton {
             y: (parent.height - self.height) / 2;
             text: L10n.t("Home");
             icon: Icons.home-simple;
             named: root.named;
             tight: root.tight;
+            dense: root.show-work && root.room < 330px;
             current: root.tab == View.home || root.tab == View.shelf;
             clicked => { root.go(View.home); }
         }
-        if root.has-library: TabButton {
+        if !root.writing && root.has-library: TabButton {
             y: (parent.height - self.height) / 2;
             text: L10n.t("Library");
             icon: Icons.album-list;
             named: root.named;
             tight: root.tight;
+            dense: root.show-work && root.room < 330px;
             current: root.library-tab;
             clicked => { root.open-library(); }
         }
-        if root.tabs.favorites: TabButton {
+        if !root.writing && root.tabs.favorites: TabButton {
             y: (parent.height - self.height) / 2;
             text: L10n.t("Favorites");
             icon: Icons.seal-outline;
             named: root.named;
             tight: root.tight;
+            dense: root.show-work && root.room < 330px;
             current: root.tab == View.favorites;
             clicked => { root.go(View.favorites); }
         }
-        Rectangle {
+        if !root.writing: Rectangle {
             horizontal-stretch: 1;
+        }
+        if root.show-work && !root.writing: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: Theme.wash(progress.has-hover, progress.pressed, transparent);
+            accessible-role: button;
+            accessible-label: L10n.t("Downloads");
+            accessible-value: root.work.title + " · " + root.work.line;
+            accessible-action-default => { root.go(View.downloads); }
+            Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
+            WorkRing {
+                width: parent.width;
+                height: parent.height;
+                work: root.work;
+            }
+            progress := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.go(View.downloads); }
+            }
         }
         // The search field, a filled capsule 6 px in from the pill (its corner the pill's less that). It widens
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
@@ -10829,7 +10949,8 @@ component TopContent inherits Rectangle {
             y: (parent.height - self.height) / 2;
             min-width: 36px;
             preferred-width: self.wanted;
-            max-width: self.wanted;
+            max-width: root.writing ? root.room : self.wanted;
+            horizontal-stretch: root.writing ? 1 : 0;
             height: 36px;
             border-radius: 18px;
             clip: true;
@@ -10838,56 +10959,68 @@ component TopContent inherits Rectangle {
             border-width: 1px;
             // While the server is asked, the outline quiets so the light running along it reads (`sweep`).
             border-color: input.has-focus || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 12px;
-                spacing: 7px;
-                Icon {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.search;
-                    colour: input.has-focus || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
-                    width: 18px;
-                    height: 18px;
-                }
-                Rectangle {
-                    FocusScope {
-                        capture-key-pressed(e) => {
-                            if e.text == Key.UpArrow || e.text == Key.DownArrow {
-                                root.search-step(e.text == Key.UpArrow ? -1 : 1);
-                                return accept;
-                            }
-                            if root.view == View.search && (e.text == Key.Tab || e.text == Key.Backtab) {
-                                root.search-chip-step(e.text == Key.Backtab || e.modifiers.shift ? -1 : 1);
-                                return accept;
-                            }
-                            reject
+            // Try the longer prompt, then the short name, then a centered search icon.
+            property <bool> icon-only: !input.has-focus && root.search-text == "" && self.width < 47px + short-prompt.preferred-width;
+            Tooltip { Hint { label: field.icon-only ? L10n.t("Search") : ""; } }
+            Icon {
+                x: field.icon-only ? (parent.width - self.width) / 2 : 10px;
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.search;
+                colour: input.has-focus || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
+                width: 18px;
+                height: 18px;
+            }
+            Rectangle {
+                x: 35px;
+                width: max(0px, parent.width - self.x - 12px);
+                height: parent.height;
+                clip: true;
+                FocusScope {
+                    capture-key-pressed(e) => {
+                        if e.text == Key.UpArrow || e.text == Key.DownArrow {
+                            root.search-step(e.text == Key.UpArrow ? -1 : 1);
+                            return accept;
                         }
-                        key-pressed(e) => {
-                            if e.text == Key.Escape {
-                                root.search-escaped();
-                                return accept;
-                            }
-                            reject
+                        if root.view == View.search && (e.text == Key.Tab || e.text == Key.Backtab) {
+                            root.search-chip-step(e.text == Key.Backtab || e.modifiers.shift ? -1 : 1);
+                            return accept;
                         }
-                        input := TextInput {
-                            width: 100%;
-                            height: 100%;
-                            text <=> root.search-text;
-                            color: Theme.text;
-                            vertical-alignment: center;
-                            single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.4);
-                            edited => { root.search-edited(self.text); }
-                            accepted => { root.search-accepted(); }
-                            changed has-focus => { root.typing(self.has-focus); }
-                        }
+                        reject
                     }
-                    if root.search-text == "": Text {
-                        x: 0;
-                        text: input.has-focus ? L10n.t("Artists, albums and songs") : L10n.t("Search");
-                        color: input.has-focus ? Theme.faint : Theme.dim;
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            root.search-escaped();
+                            return accept;
+                        }
+                        reject
+                    }
+                    input := TextInput {
+                        accessible-label: L10n.t("Search");
+                        width: 100%;
+                        height: 100%;
+                        text <=> root.search-text;
+                        color: Theme.text;
                         vertical-alignment: center;
+                        single-line: true;
+                        selection-background-color: Theme.accent.with-alpha(0.4);
+                        edited => { root.search-edited(self.text); }
+                        accepted => { root.search-accepted(); }
+                        changed has-focus => { root.typing(self.has-focus); }
                     }
+                }
+                examples := Text {
+                    x: 0;
+                    visible: root.search-text == "" && input.has-focus && self.preferred-width <= parent.width;
+                    text: L10n.t("Artists, albums and songs");
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                }
+                short-prompt := Text {
+                    x: 0;
+                    visible: root.search-text == "" && !field.icon-only && !examples.visible;
+                    text: L10n.t("Search");
+                    color: input.has-focus ? Theme.faint : Theme.dim;
+                    vertical-alignment: center;
                 }
             }
             // The server is still being asked: a soft light runs along the capsule's lower outline, through both
@@ -10929,7 +11062,14 @@ component TopContent inherits Rectangle {
                 }
             }
         }
-        IconButton {
+        if root.writing: IconButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            accessible-label: L10n.t("Close");
+            size: 36px;
+            clicked => { root.search-escaped(); }
+        }
+        if !root.writing: IconButton {
             y: (parent.height - self.height) / 2;
             glyph: Icons.settings;
             accessible-label: L10n.t("Settings");
@@ -10938,7 +11078,7 @@ component TopContent inherits Rectangle {
             size: 36px;
             clicked => { root.go(View.settings); }
         }
-        Rectangle {
+        if !root.writing: Rectangle {
             y: (parent.height - self.height) / 2;
             width: 36px;
             height: 36px;
@@ -11939,6 +12079,8 @@ export component AppWindow inherits Window {
     // What the downloads are doing, while they do something.
     in property <WorkCard> work;
     in property <bool> working;
+    property <length> work-beside: Chrome.player-x - 24px;
+    out property <bool> work-in-bar: root.working && root.work-beside < 48px;
     // Those the signed-in account may act as, under their kind's heading; listed when there are several.
     in property <[IdentityLine]> signin-identities;
     in property <string> signin-identities-title;
@@ -12755,29 +12897,12 @@ export component AppWindow inherits Window {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
                                 padding-bottom: 18px;
-                                filters := Flickable {
-                                    height: 34px;
-                                    content-width: max(self.width, home-choices.preferred-width);
-                                    content-height: self.height;
-                                    interactive: home-choices.preferred-width > self.width;
-                                    home-choices := HorizontalLayout {
-                                        height: 34px;
-                                        spacing: 4px;
-                                        alignment: start;
-                                        for label[i] in root.home-filters: SectionTab {
-                                            text: label;
-                                            lit: i == root.home-filter;
-                                            function reveal() {
-                                                if self.lit {
-                                                    filters.content-x = clamp(filters.content-x, -self.x, max(-self.x, filters.width - self.x - self.width));
-                                                }
-                                            }
-                                            init => { self.reveal(); }
-                                            changed lit => { self.reveal(); }
-                                            changed x => { self.reveal(); }
-                                            changed width => { self.reveal(); }
-                                            clicked => { root.home-filter-picked(i); }
-                                        }
+                                filters := TabStrip {
+                                    for label[i] in root.home-filters: ScrollingTab {
+                                        reveal(left, span) => { filters.reveal(left, span); }
+                                        text: label;
+                                        lit: i == root.home-filter;
+                                        clicked => { root.home-filter-picked(i); }
                                     }
                                 }
                             }
@@ -13170,14 +13295,15 @@ export component AppWindow inherits Window {
                                 }
                                 if root.search-chips.length > 0: HorizontalLayout {
                                     padding-bottom: 24px;
-                                    spacing: 8px;
-                                    for c[i] in root.search-chips: SectionTab {
-                                        text: c.label;
-                                        count: c.count;
-                                        lit: i == root.search-chip;
-                                        clicked => { root.search-chip-picked(i); }
+                                    search-tabs := TabStrip {
+                                        for c[i] in root.search-chips: ScrollingTab {
+                                            reveal(left, span) => { search-tabs.reveal(left, span); }
+                                            text: c.label;
+                                            count: c.count;
+                                            lit: i == root.search-chip;
+                                            clicked => { root.search-chip-picked(i); }
+                                        }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if root.search-note != "": HorizontalLayout {
                                     padding-bottom: 16px;
@@ -14851,15 +14977,16 @@ export component AppWindow inherits Window {
                         }
                         if root.downloads-chips.length > 0: HorizontalLayout {
                             opacity: waiting.answer;
-                            padding-left: root.page-gutter;
-                            padding-right: root.page-gutter;
+                            padding-left: root.page-gutter - 8px;
+                            padding-right: root.page-gutter - 8px;
                             padding-bottom: 20px;
-                            spacing: 8px;
-                            alignment: start;
-                            for c[i] in root.downloads-chips: SectionTab {
-                                text: c;
-                                lit: i == root.downloads-chip;
-                                clicked => { root.downloads-chip-picked(i); }
+                            download-tabs := TabStrip {
+                                for c[i] in root.downloads-chips: ScrollingTab {
+                                    reveal(left, span) => { download-tabs.reveal(left, span); }
+                                    text: c;
+                                    lit: i == root.downloads-chip;
+                                    clicked => { root.downloads-chip-picked(i); }
+                                }
                             }
                         }
                     }
@@ -15874,12 +16001,12 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.scope-shown: HorizontalLayout {
+                if root.scope-shown: scope-tabs := TabStrip {
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
-                    height: 34px;
-                    alignment: start;
-                    for v[i] in root.scope-views: SectionTab {
+                    width: parent.width - 2 * self.x;
+                    for v[i] in root.scope-views: ScrollingTab {
+                        reveal(left, span) => { scope-tabs.reveal(left, span); }
                         text: v.label;
                         count: v.count;
                         lit: i == root.scope-view;
@@ -15954,131 +16081,95 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library && !root.scope-shown: sections := Flickable {
+                if root.in-library && !root.scope-shown: sections := TabStrip {
                     property <bool> compact: self.width < 740px;
-                    function reveal(left: length, span: length) {
-                        self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
-                    }
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * self.x;
-                    height: 34px;
-                    content-width: max(self.width, library-chips.preferred-width);
-                    content-height: self.height;
-                    interactive: library-chips.preferred-width > self.width;
-                    // A mouse's wheel turns them too, where they run past a narrow page.
-                    TouchArea {
-                        width: sections.content-width;
-                        scroll-event(e) => {
-                            if !sections.interactive || e.delta-y == 0 {
-                                return reject;
-                            }
-                            sections.content-x = clamp(sections.content-x + e.delta-y, sections.width - sections.content-width, 0px);
-                            accept
-                        }
+                    gap: self.compact ? 2px : 6px;
+                    if root.library-tabs.all: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("All");
+                        lit: root.view == View.all;
+                        clicked => { root.go(View.all); }
                     }
-                    library-chips := HorizontalLayout {
-                        y: 0;
-                        height: 34px;
-                        spacing: sections.compact ? 2px : 6px;
-                        alignment: start;
-                        if root.library-tabs.all: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("All");
-                            lit: root.view == View.all;
-                            clicked => { root.go(View.all); }
-                        }
-                        if root.library-tabs.albums: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Albums");
-                            lit: root.view == View.albums;
-                            clicked => { root.go(View.albums); }
-                        }
-                        if root.library-tabs.artists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Artists");
-                            lit: root.view == View.artists;
-                            clicked => { root.go(View.artists); }
-                        }
-                        if root.library-tabs.songs: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Songs");
-                            lit: root.view == View.songs;
-                            clicked => { root.go(View.songs); }
-                        }
-                        if root.library-tabs.playlists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Playlists");
-                            lit: root.view == View.playlists;
-                            clicked => { root.go(View.playlists); }
-                        }
-                        if root.library-tabs.genres: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Genres");
-                            lit: root.view == View.genres;
-                            clicked => { root.go(View.genres); }
-                        }
-                        if root.library-tabs.decades: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Decades");
-                            lit: root.view == View.decades;
-                            clicked => { root.go(View.decades); }
-                        }
-                        if root.library-tabs.folders: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Folders");
-                            lit: root.view == View.folders;
-                            clicked => { root.go(View.folders); }
-                        }
+                    if root.library-tabs.albums: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Albums");
+                        lit: root.view == View.albums;
+                        clicked => { root.go(View.albums); }
+                    }
+                    if root.library-tabs.artists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Artists");
+                        lit: root.view == View.artists;
+                        clicked => { root.go(View.artists); }
+                    }
+                    if root.library-tabs.songs: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Songs");
+                        lit: root.view == View.songs;
+                        clicked => { root.go(View.songs); }
+                    }
+                    if root.library-tabs.playlists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Playlists");
+                        lit: root.view == View.playlists;
+                        clicked => { root.go(View.playlists); }
+                    }
+                    if root.library-tabs.genres: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Genres");
+                        lit: root.view == View.genres;
+                        clicked => { root.go(View.genres); }
+                    }
+                    if root.library-tabs.decades: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Decades");
+                        lit: root.view == View.decades;
+                        clicked => { root.go(View.decades); }
+                    }
+                    if root.library-tabs.folders: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Folders");
+                        lit: root.view == View.folders;
+                        clicked => { root.go(View.folders); }
                     }
                 }
             }
 
-            // What the downloads are doing, in the window's corner beside the player pill (above it where the
-            // pill leaves too little room): the song in flight and its cover, what is left, and a bar of the
-            // stages (the bytes, then the work on the songs). A click opens Downloads; its × stops them all.
-            property <length> work-beside: Chrome.player-x - 24px;
-            if root.working: work-card := Glass {
+            // Use the space beside the player for progress. With no space, the top bar takes the ring
+            // so the download never covers a song or intercepts clicks in the list.
+            if root.working && !root.work-in-bar: work-card := Glass {
                 property <Pane> pane: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height, radius: self.radius };
                 init => { OverPage.work = self.pane; }
                 changed pane => { OverPage.work = self.pane; }
-                property <bool> compact: work-beside < 240px;
-                property <bool> beside: work-beside >= 48px;
-                x: self.beside ? 12px : Chrome.player-x;
-                y: self.beside ? parent.height - 12px - (self.height + 64px) / 2 : parent.height - Chrome.bottom-room - self.height - 4px;
-                width: self.compact ? 48px : min(340px, work-beside);
+                property <bool> compact: root.work-beside < 240px;
+                x: 12px;
+                y: parent.height - 12px - (self.height + 64px) / 2;
+                width: self.compact ? 48px : min(340px, root.work-beside);
                 height: self.compact ? 48px : 64px;
                 radius: self.compact ? 24px : 18px;
                 accessible-role: progress-indicator;
                 accessible-label: root.work.title;
                 accessible-value: root.work.line;
+                Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.go(View.downloads); }
                 }
-                if work-card.compact: Rectangle {
-                    Icon {
-                        width: 18px;
-                        height: 18px;
-                        glyph: root.work.kind == 1 ? Icons.quote-message : root.work.kind == 2 ? Icons.dashboard-speed : Icons.download;
-                        colour: Theme.text;
-                    }
-                    for dot in 40: Rectangle {
-                        x: 23px + 18px * sin(dot * 9deg);
-                        y: 23px - 18px * cos(dot * 9deg);
-                        width: 2px;
-                        height: 2px;
-                        border-radius: 1px;
-                        background: dot * 25 * max(1, root.work.stages) < root.work.stage * 1000 + root.work.permille ? Theme.accent : Theme.chosen;
-                    }
+                if work-card.compact: WorkRing {
+                    width: parent.width;
+                    height: parent.height;
+                    work: root.work;
                 }
                 if !work-card.compact: HorizontalLayout {
                     padding: 10px;
@@ -19737,7 +19828,7 @@ export component PlayerBar inherits Window {
     controls := PlayerControls {
         width: parent.width;
         height: parent.height;
-        room: parent.width;
+        room: root.room;
         has-song: root.has-song;
         now-title: root.now-title;
         now-artist: root.now-artist;
@@ -19791,6 +19882,8 @@ export component PlayerBar inherits Window {
 
 // The top pill as a window of its own, laid over the blurred page by the compositor (compositor.rs).
 export component TopBar inherits Window {
+    in property <bool> show-work;
+    in property <WorkCard> work;
     title: "nori";
     no-frame: true;
     preferred-width: 900px;
@@ -19845,6 +19938,8 @@ export component TopBar inherits Window {
         zoom => { root.zoom-window(); }
     }
     content := TopContent {
+        show-work: root.show-work;
+        work: root.work;
         width: parent.width;
         height: parent.height;
         room: root.room;

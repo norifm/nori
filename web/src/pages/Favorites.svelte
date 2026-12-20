@@ -3,7 +3,7 @@
   import { ui } from "../state/ui.svelte";
   import { read } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { reading, seals } from "../state/library.svelte";
+  import { reading } from "../state/library.svelte";
   import type { Album, Artist, Playlist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
@@ -14,10 +14,7 @@
   const page = reading(
     "favorites",
     () => ({ kind: "starred" }),
-    (asked) => {
-      void seals.rev;
-      return read<{ artists: Artist[]; albums: Album[]; playlists?: Playlist[]; songs: Song[] }>(asked);
-    },
+    (asked) => read<{ artists: Artist[]; albums: Album[]; playlists?: Playlist[]; songs: Song[] }>(asked),
   );
   const d = $derived(page.data);
   let find = $state("");

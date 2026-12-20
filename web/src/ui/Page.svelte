@@ -71,7 +71,7 @@
       {#if finding}
         {@render findControl()}
       {:else}
-        <h1>{heading}</h1>
+        <h1><span>{heading}</span></h1>
         <div class="head-end">
           {#if section && places.length}
             <div class="places">
@@ -188,6 +188,12 @@
   h1 {
     font-size: 34px;
     line-height: 42px;
+  }
+  /* Literata sits low in its line box. Center the letters on the controls without
+     changing the header height when Find opens or the title wraps. */
+  h1 > span {
+    position: relative;
+    bottom: 0.11em;
   }
   .library-rows {
     margin-bottom: 4px;

@@ -178,7 +178,12 @@
   <!-- One row of controls, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
   <div class="modes" data-menu-row>
     {#each modes as q (q.name)}
-      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label="{W.settingNames[q.name] ?? q.name}: {W.choice(q.name, q.value)}" onclick={(e) => choose(e, q)}><Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} /><span class="clip">{q.name === "autoMix" ? (W.settingNames[q.name] ?? q.name) : W.autoplay}</span></button>
+      {@const name = W.settingNames[q.name] ?? q.name}
+      {@const hint = `${name}: ${W.choice(q.name, q.value)}`}
+      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label={hint} title={hint} onclick={(e) => choose(e, q)}>
+        <Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} />
+        <span class="clip">{q.name === "autoMix" ? name : W.autoplay}</span>
+      </button>
     {/each}
     {#if !guest}
       <button class="mode" class:on={!!n?.shuffle} aria-pressed={!!n?.shuffle} aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
@@ -259,8 +264,7 @@
   /* The queue's head: where what plays next comes from, Clear and the glyph that keeps it as a playlist, in
      the quiet ink, as the desktop's. */
   /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
-   * The ring sits 7px inside its 32px button (6px around the glyph, then 1.25 of its 24 units), so the
-   * button reaches 3px past the edge; Clear's words come as close to the ring. */
+   * Center Repeat under +. Their hit areas reach 3px past the edge so the ring sits 4px in. */
   .follow :global(.icon) {
     width: 16px;
     height: 16px;
@@ -272,9 +276,6 @@
   .keep {
     margin-right: -3px;
   }
-  .clear + .keep {
-    margin-left: 0;
-  }
   .from {
     flex: 1;
     min-width: 0;
@@ -283,9 +284,11 @@
     color: var(--ink2);
   }
   .clear {
+    flex: none;
     min-height: 32px;
-    width: 64px;
-    padding: 0;
+    min-width: 64px;
+    padding: 0 10px;
+    white-space: nowrap;
     border-radius: 999px;
     color: var(--ink2);
     font-size: 13px;
@@ -342,11 +345,11 @@
     padding: 0;
     flex: 1;
     width: auto;
-    min-width: 0;
+    /* Leave room for the translated label before sharing the remaining space. */
+    min-width: max-content;
   }
   .mode.on {
     color: var(--accent);
-    font-weight: 700;
   }
   .mode.on:not(.wide) :global(.icon) {
     transform: scale(1.1);
@@ -562,9 +565,6 @@
       height: 26px;
       margin-right: 0;
     }
-    .clear + .keep {
-      margin-left: 0;
-    }
     .modes {
       gap: 6px;
       padding: 2px 0 8px 7px;
@@ -592,7 +592,6 @@
     }
     .clear {
       min-height: 28px;
-      padding: 0 10px;
     }
     .head {
       padding: 10px 7px 4px;
