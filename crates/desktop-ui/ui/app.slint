@@ -3123,7 +3123,63 @@ component SectionTab inherits Chip {
     accessible-action-default => { self.clicked(); }
 }
 
-component LibraryTab inherits SectionTab {
+// Horizontal tabs can outgrow their page when a window narrows or a translated count changes.
+// Keep the selected tab in view on resize, but allow scrolling away from it to choose another.
+component TabStrip inherits Flickable {
+    in property <length> gap: 4px;
+    property <length> active-left;
+    property <length> active-width;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 34px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    interactive: self.content-width > self.width;
+
+    function follow() {
+        let start = -root.active-left;
+        let end = max(start, start + root.width - root.active-width);
+        root.content-x = clamp(clamp(root.content-x, start, end), root.width - root.content-width, 0px);
+    }
+    public function reveal(left: length, span: length) {
+        root.active-left = left;
+        root.active-width = span;
+        root.follow();
+    }
+    changed width => { root.follow(); }
+    changed content-width => { root.follow(); }
+
+    // Let a mouse wheel traverse the row. At either end, let the page scroll again.
+    TouchArea {
+        width: root.content-width;
+        scroll-event(e) => {
+            let next = clamp(root.content-x + e.delta-y, root.width - root.content-width, 0px);
+            if !root.interactive || e.delta-y == 0 || next == root.content-x { return reject; }
+            root.content-x = next;
+            accept
+        }
+    }
+    row := HorizontalLayout {
+        y: 0px;
+        height: root.height;
+        spacing: root.gap;
+        alignment: start;
+        @children
+    }
+    if root.content-x < 0px: Rectangle {
+        x: -root.content-x;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
+    }
+    if root.content-x + root.content-width > root.width: Rectangle {
+        x: root.width - root.content-x - self.width;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
+    }
+}
+
+component ScrollingTab inherits SectionTab {
     callback reveal(length, length);
     function follow() {
         if self.lit { self.reveal(self.x, self.width); }
@@ -12701,29 +12757,12 @@ export component AppWindow inherits Window {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
                                 padding-bottom: 18px;
-                                filters := Flickable {
-                                    height: 34px;
-                                    content-width: max(self.width, home-choices.preferred-width);
-                                    content-height: self.height;
-                                    interactive: home-choices.preferred-width > self.width;
-                                    home-choices := HorizontalLayout {
-                                        height: 34px;
-                                        spacing: 4px;
-                                        alignment: start;
-                                        for label[i] in root.home-filters: SectionTab {
-                                            text: label;
-                                            lit: i == root.home-filter;
-                                            function reveal() {
-                                                if self.lit {
-                                                    filters.content-x = clamp(filters.content-x, -self.x, max(-self.x, filters.width - self.x - self.width));
-                                                }
-                                            }
-                                            init => { self.reveal(); }
-                                            changed lit => { self.reveal(); }
-                                            changed x => { self.reveal(); }
-                                            changed width => { self.reveal(); }
-                                            clicked => { root.home-filter-picked(i); }
-                                        }
+                                filters := TabStrip {
+                                    for label[i] in root.home-filters: ScrollingTab {
+                                        reveal(left, span) => { filters.reveal(left, span); }
+                                        text: label;
+                                        lit: i == root.home-filter;
+                                        clicked => { root.home-filter-picked(i); }
                                     }
                                 }
                             }
@@ -13116,14 +13155,15 @@ export component AppWindow inherits Window {
                                 }
                                 if root.search-chips.length > 0: HorizontalLayout {
                                     padding-bottom: 24px;
-                                    spacing: 8px;
-                                    for c[i] in root.search-chips: SectionTab {
-                                        text: c.label;
-                                        count: c.count;
-                                        lit: i == root.search-chip;
-                                        clicked => { root.search-chip-picked(i); }
+                                    search-tabs := TabStrip {
+                                        for c[i] in root.search-chips: ScrollingTab {
+                                            reveal(left, span) => { search-tabs.reveal(left, span); }
+                                            text: c.label;
+                                            count: c.count;
+                                            lit: i == root.search-chip;
+                                            clicked => { root.search-chip-picked(i); }
+                                        }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if root.search-note != "": HorizontalLayout {
                                     padding-bottom: 16px;
@@ -14797,15 +14837,16 @@ export component AppWindow inherits Window {
                         }
                         if root.downloads-chips.length > 0: HorizontalLayout {
                             opacity: waiting.answer;
-                            padding-left: root.page-gutter;
-                            padding-right: root.page-gutter;
+                            padding-left: root.page-gutter - 8px;
+                            padding-right: root.page-gutter - 8px;
                             padding-bottom: 20px;
-                            spacing: 8px;
-                            alignment: start;
-                            for c[i] in root.downloads-chips: SectionTab {
-                                text: c;
-                                lit: i == root.downloads-chip;
-                                clicked => { root.downloads-chip-picked(i); }
+                            download-tabs := TabStrip {
+                                for c[i] in root.downloads-chips: ScrollingTab {
+                                    reveal(left, span) => { download-tabs.reveal(left, span); }
+                                    text: c;
+                                    lit: i == root.downloads-chip;
+                                    clicked => { root.downloads-chip-picked(i); }
+                                }
                             }
                         }
                     }
@@ -15799,12 +15840,12 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.scope-shown: HorizontalLayout {
+                if root.scope-shown: scope-tabs := TabStrip {
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
-                    height: 34px;
-                    alignment: start;
-                    for v[i] in root.scope-views: SectionTab {
+                    width: parent.width - 2 * self.x;
+                    for v[i] in root.scope-views: ScrollingTab {
+                        reveal(left, span) => { scope-tabs.reveal(left, span); }
                         text: v.label;
                         count: v.count;
                         lit: i == root.scope-view;
@@ -15879,90 +15920,67 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library && !root.scope-shown: sections := Flickable {
+                if root.in-library && !root.scope-shown: sections := TabStrip {
                     property <bool> compact: self.width < 740px;
-                    function reveal(left: length, span: length) {
-                        self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
-                    }
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * self.x;
-                    height: 34px;
-                    content-width: max(self.width, library-chips.preferred-width);
-                    content-height: self.height;
-                    interactive: library-chips.preferred-width > self.width;
-                    // A mouse's wheel turns them too, where they run past a narrow page.
-                    TouchArea {
-                        width: sections.content-width;
-                        scroll-event(e) => {
-                            if !sections.interactive || e.delta-y == 0 {
-                                return reject;
-                            }
-                            sections.content-x = clamp(sections.content-x + e.delta-y, sections.width - sections.content-width, 0px);
-                            accept
-                        }
+                    gap: self.compact ? 2px : 6px;
+                    if root.library-tabs.all: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("All");
+                        lit: root.view == View.all;
+                        clicked => { root.go(View.all); }
                     }
-                    library-chips := HorizontalLayout {
-                        y: 0;
-                        height: 34px;
-                        spacing: sections.compact ? 2px : 6px;
-                        alignment: start;
-                        if root.library-tabs.all: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("All");
-                            lit: root.view == View.all;
-                            clicked => { root.go(View.all); }
-                        }
-                        if root.library-tabs.albums: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Albums");
-                            lit: root.view == View.albums;
-                            clicked => { root.go(View.albums); }
-                        }
-                        if root.library-tabs.artists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Artists");
-                            lit: root.view == View.artists;
-                            clicked => { root.go(View.artists); }
-                        }
-                        if root.library-tabs.songs: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Songs");
-                            lit: root.view == View.songs;
-                            clicked => { root.go(View.songs); }
-                        }
-                        if root.library-tabs.playlists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Playlists");
-                            lit: root.view == View.playlists;
-                            clicked => { root.go(View.playlists); }
-                        }
-                        if root.library-tabs.genres: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Genres");
-                            lit: root.view == View.genres;
-                            clicked => { root.go(View.genres); }
-                        }
-                        if root.library-tabs.decades: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Decades");
-                            lit: root.view == View.decades;
-                            clicked => { root.go(View.decades); }
-                        }
-                        if root.library-tabs.folders: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Folders");
-                            lit: root.view == View.folders;
-                            clicked => { root.go(View.folders); }
-                        }
+                    if root.library-tabs.albums: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Albums");
+                        lit: root.view == View.albums;
+                        clicked => { root.go(View.albums); }
+                    }
+                    if root.library-tabs.artists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Artists");
+                        lit: root.view == View.artists;
+                        clicked => { root.go(View.artists); }
+                    }
+                    if root.library-tabs.songs: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Songs");
+                        lit: root.view == View.songs;
+                        clicked => { root.go(View.songs); }
+                    }
+                    if root.library-tabs.playlists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Playlists");
+                        lit: root.view == View.playlists;
+                        clicked => { root.go(View.playlists); }
+                    }
+                    if root.library-tabs.genres: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Genres");
+                        lit: root.view == View.genres;
+                        clicked => { root.go(View.genres); }
+                    }
+                    if root.library-tabs.decades: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Decades");
+                        lit: root.view == View.decades;
+                        clicked => { root.go(View.decades); }
+                    }
+                    if root.library-tabs.folders: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Folders");
+                        lit: root.view == View.folders;
+                        clicked => { root.go(View.folders); }
                     }
                 }
             }

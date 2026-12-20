@@ -34,6 +34,10 @@ groups should line up with one another. The text inside them should share a seco
 
 - Vertical gaps follow one rhythm per surface: the same gap between blocks, a smaller one between a
   label and what it names.
+- Center the visible title on its buttons and search field. Check a rendered line with and without
+  descenders, since Literata sits low even when the layout boxes share a center.
+- Select the last tab, narrow the window, then widen it again. Keep the selected label and
+  underline visible after each resize. Check that the mouse wheel can still reach the first tab.
 - A glyph at a row's end sits at the row's end and is centered on the row vertically, whatever the length
   of the title.
 - Nested corners are concentric: the outer radius is the inner radius plus the inset between them.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { revealTab } from "../ui/revealTab";
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found). All shows the top result with the best
@@ -136,7 +137,7 @@
     {@const t = v.layout.top}
     {@const c = t && top(v, t)}
     {#if v.kinds.length}
-      <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
+      <div class="chips" id="search-kinds" use:revealTab={v.kind} role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
         {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small class="roll">{#key `${v[k].length}${v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}`}<span in:rise out:lift>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</span>{/key}</small></button>{/each}
       </div>
