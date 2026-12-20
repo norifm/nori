@@ -139,11 +139,14 @@ pub(crate) fn doors(hosts: &[String], port: u16) -> Vec<String> {
     hosts.iter().filter_map(|h| h.parse::<std::net::Ipv4Addr>().ok()).map(|ip| SocketAddr::from((ip, port)).to_string()).collect()
 }
 
+/// The same code announces under the same name, even on devices with identical display names.
+pub(crate) fn pair_name(link: &str) -> String {
+    format!("nori-pair-{}", &b64(&digest(&[b"nori pair name", link.as_bytes()]))[..12])
+}
+
 /// The announcement of code `link`, its door at `port`.
 pub(crate) fn announcement(link: &str, port: u16) -> NearbyAnnouncement {
-    // The instance's name, from its code: the same code announces under the same name.
-    let name = format!("nori-pair-{}", &b64(&digest(&[b"nori pair name", link.as_bytes()]))[..12]);
-    NearbyAnnouncement { name, port, txt: chunks(link) }
+    NearbyAnnouncement { name: pair_name(link), port, txt: chunks(link) }
 }
 
 /// The announcement of the jam `host` hosts, invite `link`.

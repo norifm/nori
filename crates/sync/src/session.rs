@@ -276,7 +276,12 @@ impl Parts {
 impl Session {
     /// The group `store` keeps; None on a device that never paired, which then does nothing at all.
     pub fn open(store: Arc<Settings>) -> Option<Session> {
-        let kept = Kept::load(&store)?;
+        Self::open_with(store, |_| {})
+    }
+
+    pub(crate) fn open_with(store: Arc<Settings>, reconcile: impl FnOnce(&mut Kept)) -> Option<Session> {
+        let mut kept = Kept::load(&store).filter(|k| !k.unpaired)?;
+        reconcile(&mut kept);
         // Persist an upgraded installation's seed before another device can pin its key.
         kept.save(&store);
         Some(Session::with(kept, store, false))
@@ -375,6 +380,10 @@ impl Session {
     /// sync off asks whether to remove it there.
     pub fn synced(&self, local: &str) -> bool {
         self.kept.book.synced(local)
+    }
+
+    pub(crate) fn libraries_elsewhere(&self) -> Vec<String> {
+        self.kept.book.libraries_elsewhere()
     }
 
     pub fn offers(&self, servers: &[SavedServer]) -> Vec<MergeOffer> {
@@ -507,6 +516,10 @@ impl Session {
 
     /// Sends `said`; larger than the server passes, in parts.
     fn say(&self, relay: &dyn Relay, to: To, said: &Said) {
+        // A broadcast has no history. A later arrival gets the current state at introduction.
+        if to == To::Everyone && self.peers.is_empty() {
+            return;
+        }
         let live = if to == To::Member(DIRECT) {
             None
         } else {
@@ -564,11 +577,6 @@ impl Session {
         (out, direct.answer())
     }
 
-    /// Tells every member `changes`: paired devices are trusted alike.
-    fn tell(&self, relay: &dyn Relay, changes: &Changes) {
-        self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false });
-    }
-
     /// Saves the kept copy in place of the one this device last knew; unread, it is read first, and the
     /// answer's merge saves. Too large, it is not saved, and the event says so once.
     fn put_copy(&mut self, relay: &dyn Relay) -> Option<SyncEvent> {
@@ -597,8 +605,12 @@ impl Session {
         if changes.is_empty() {
             return Vec::new();
         }
-        relay.probe(&self.room());
-        self.tell(relay, changes);
+        if self.keeps_copy() || !self.peers.is_empty() {
+            relay.probe(&self.room());
+        }
+        if !self.peers.is_empty() {
+            self.say(relay, To::Everyone, &Said::Profiles { changes: changes.clone(), keep: self.group().keep.clone(), whole: false });
+        }
         let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
         self.save();
         events

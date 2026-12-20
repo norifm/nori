@@ -31,11 +31,12 @@ use crate::room::{Heard, Refusal, Relay, RoomKind};
 use crate::session::{Elsewhere, Open, Outcome, RemoteHeard, Session, SyncEvent};
 use crate::short::{Seeking, ShortCode, Sought};
 
-/// What a client does with what sync brings. Calls come on any thread, never while sync holds its
-/// state, so they may call back.
+/// What a client does with what sync brings. Notifications come on any thread, after sync
+/// releases its state, so they may call back.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait SyncClient: Send + Sync {
     /// The profiles this device plays, whose sign-ins it lets go, and its installed plugins.
+    /// This query also runs while sync holds its state and must not call back into sync.
     fn here(&self) -> Here;
     /// Sync changed the saved profiles, which the settings now keep: the plugins they need may have
     /// changed too ([`Syncing::needed_plugins`]).
@@ -151,8 +152,10 @@ fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredPrefs, Profi
     let kept = servers.iter().any(|s| s.id == prefs.active_server_id);
     let active_server_id = if kept { prefs.active_server_id.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
     let after = StoredPrefs { servers, active_server_id, ..prefs.clone() };
+    // An open group also holds its members' connections, including their sign-ins.
+    let unchanged = |id: &String| prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
     let active = match (prefs.active_server(), after.active_server()) {
-        (Some(b), Some(a)) if b.id == a.id && b == a => ActiveProfile::Same,
+        (Some(b), Some(a)) if b == a && (!a.is_group() || a.members.iter().all(unchanged)) => ActiveProfile::Same,
         (Some(b), Some(a)) if b.id == a.id => ActiveProfile::Edited,
         (None, None) => ActiveProfile::Same,
         _ => ActiveProfile::Switched,
@@ -340,6 +343,9 @@ struct Inner {
 struct NearbyState {
     /// The code announced.
     announced: Option<String>,
+    /// An mDNS answer can arrive after switching from displaying a code to typing one.
+    /// Keep the withdrawn service name, never the old pairing link.
+    withdrawn: Option<String>,
     /// This device's pairing door is open: while it joins a group.
     door: bool,
     /// A pairing screen is open here.
@@ -611,7 +617,13 @@ impl Syncing {
     /// The session the settings keep, connected if the device holds its connection now.
     fn open_session(&self, inner: &mut Inner, now: i64) {
         let Some(running) = inner.running.as_mut() else { return };
-        let Some(session) = Session::open(self.settings.clone()) else { return };
+        // No watcher ran while sync was off. Reconcile before advertising our version to peers,
+        // even when there is no kept copy to bring the two sides together.
+        let session = Session::open_with(self.settings.clone(), |kept| {
+            let here = self.client.here();
+            self.settings.with_prefs(|p| kept.book.notice(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+        });
+        let Some(session) = session else { return };
         running.paired = Some(self.paired(session, running, &inner.presence, now));
     }
 
@@ -822,6 +834,7 @@ impl Syncing {
             tells.push(Tell::PairDoor(hook.clone(), true));
         }
         if wanted != n.announced {
+            if let Some(old) = &n.announced { n.withdrawn = Some(nearby::pair_name(old)); }
             n.announced = wanted.clone();
             tells.push(Tell::ShowCode(hook.clone(), wanted));
         }
@@ -842,7 +855,7 @@ impl Syncing {
         let Some(running) = running.as_mut() else { return };
         let unix_ms = (now + running.unix_offset) / 1000;
         let mut here = None;
-        loop {
+        'pump: loop {
             let mut any = false;
             if let Some(paired) = running.paired.as_mut() {
                 for h in paired.link.heard() {
@@ -862,7 +875,12 @@ impl Syncing {
                     if out.switch.is_some() {
                         paired.session.following();
                     }
+                    let removed = out.events.iter().any(|e| matches!(e, SyncEvent::Unpaired { .. }));
                     self.outcome(out, tells);
+                    if removed {
+                        running.paired = None;
+                        continue 'pump;
+                    }
                 }
                 // A phone paused in the background lets go of a connection that dropped.
                 let dropped = matches!(paired.link.room(&paired.session.room()), Some(RoomState::Waiting { .. }));
@@ -1048,7 +1066,10 @@ impl Syncing {
         let step = match running.paired.as_mut() {
             Some(own) => admitting.admit(relay, &mut own.session, &self.servers(), &self.client.here(), unix_ms),
             None => match admitting.admit_first(relay, *keep_copy, self.settings.clone(), &self.servers(), &self.client.here(), unix_ms) {
-                Ok(session) => {
+                Ok((session, changed)) => {
+                    if let Some(servers) = changed {
+                        self.keep(servers, tells);
+                    }
                     running.paired = Some(self.paired(session, running, presence, now));
                     Some(AdmitStep::Sent)
                 }
@@ -1150,7 +1171,7 @@ impl Syncing {
         self.with(|s, inner, now| {
             // A group just made is written on the settings' own thread: the session held here says paired
             // before the database does.
-            let wanted = s.sync_on() && (paired(&s.settings) || inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()));
+            let wanted = s.sync_on() && (inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()) || paired(&s.settings));
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner),
@@ -1321,6 +1342,19 @@ impl Syncing {
                 p.session.reset(&p.link);
             }
         });
+    }
+
+    /// Local file profiles whose music lives on another device. They stay that way even
+    /// while disconnected, with sync off, or after the group removes this device.
+    pub fn libraries_elsewhere(&self) -> Vec<String> {
+        let inner = self.inner();
+        if let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) {
+            return p.session.libraries_elsewhere();
+        }
+        if !self.settings.with_prefs(|p| p.servers.iter().any(|s| s.kind == nori_settings::settings::ServerKind::Local)).unwrap_or(false) {
+            return Vec::new();
+        }
+        crate::group::Kept::load(&self.settings).map(|k| k.book.libraries_elsewhere()).unwrap_or_default()
     }
 
     /// Whether saved profile `local` syncs: removing it removes it from every paired device.
@@ -1573,8 +1607,11 @@ impl Syncing {
             let n = &mut inner.nearby;
             match service {
                 NearbyService::Pairing => {
-                    let Some((link, device)) = nearby::code(&txt).and_then(|link| Some((link.clone(), crate::pairing::code_name(&link)?))).filter(|_| n.looking) else { return };
+                    if !n.looking { return }
+                    let Some(link) = nearby::code(&txt) else { return };
                     n.found.retain(|(d, _)| d.service != name);
+                    if n.announced.as_ref() == Some(&link) || n.withdrawn.as_ref().is_some_and(|id| *id == nearby::pair_name(&link)) { return }
+                    let Some(device) = crate::pairing::code_name(&link) else { return };
                     n.found.push((NearbyDevice { service: name, name: device, link }, nearby::doors(&hosts, port)));
                 }
                 NearbyService::Jam => {
@@ -1907,7 +1944,12 @@ impl Syncing {
         for t in tells {
             match t {
                 Tell::Profiles(p) => self.client.profiles(p),
-                Tell::Event(e) => self.client.event(e),
+                Tell::Event(e) => {
+                    // After removal the session is gone. Make the saved notice visible to a client
+                    // that reads it immediately, outside the sync lock.
+                    if matches!(e, SyncEvent::Unpaired { .. }) { self.settings.writer.flush(); }
+                    self.client.event(e);
+                }
                 Tell::Changed => self.client.changed(),
                 Tell::PairDoor(lan, open) => self.pair_door(&lan, open),
                 Tell::ShowCode(lan, code) => self.show_code(&lan, code),

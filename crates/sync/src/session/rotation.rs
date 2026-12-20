@@ -116,6 +116,7 @@ impl Session {
             // never continue to advertise or accept the former group's LAN key.
             // The user of this device is told: it would otherwise only stop syncing.
             let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
+            self.kept.unpaired = true;
             group.unpaired_by = Some(name.clone());
             out.events.push(SyncEvent::Unpaired { name });
             group.key = GroupKey::new();
@@ -134,7 +135,7 @@ impl Session {
         self.on_server = OnServer::Unknown;
         self.too_large = false;
         self.save();
-        self.connect(relay);
+        if !self.kept.unpaired { self.connect(relay); }
         out
     }
 }

@@ -160,6 +160,19 @@ impl Record {
     }
 }
 
+/// A group that contained both profiles keeps the merged one at their first position.
+fn merge_member<T: Clone + PartialEq>(members: &mut Vec<T>, drop: &T, keep: &T) {
+    if !members.contains(drop) { return }
+    let mut found = false;
+    members.retain_mut(|id| {
+        if id != drop && id != keep { return true }
+        if found { return false }
+        id.clone_from(keep);
+        found = true;
+        true
+    });
+}
+
 /// Whether `a` and `b` are one profile: the same kind, server address and user, or the same account.
 fn same(a: &SavedServer, a_account: Option<&str>, b: &SavedServer, b_account: Option<&str>) -> bool {
     let at_server = !a.url.trim().is_empty() && address(&a.url) == address(&b.url) && a.user == b.user;
@@ -205,6 +218,26 @@ impl Book {
     fn set_aside(&mut self, other: Shared) {
         self.aside.retain(|s| s.id != other.id);
         self.aside.push(other);
+    }
+
+    /// A removed device can bring the profiles it still has to a new pairing. A deletion while
+    /// unpaired is local, and removals from the former group do not travel to the next one.
+    pub(crate) fn rejoining(mut self, servers: &mut [SavedServer]) -> Self {
+        let (kept, gone): (Vec<_>, Vec<_>) = self.records.into_iter().partition(|r| servers.iter().any(|s| s.id == r.local));
+        self.records = kept;
+        // Deleting a profile also removes it from every local group. Keep its old place by
+        // sync ID, as for a member that has yet to arrive. A peer can still have that source.
+        for group in servers.iter_mut().filter(|s| s.is_group() && !s.sync_off) {
+            let Some(before) = self.record(&group.id).and_then(|r| r.shared.profile.get("members")).and_then(Value::as_array) else { continue };
+            for (at, id) in before.iter().enumerate() {
+                let Some(id) = id.as_str() else { continue };
+                if gone.iter().any(|r| r.shared.id == id) && !group.members.iter().any(|m| m == id) {
+                    group.members.insert(at.min(group.members.len()), id.into());
+                }
+            }
+        }
+        self.removed.clear();
+        self
     }
 
     /// Takes this device's changes to `servers` into the book, each with a new stamp: a profile added,
@@ -280,10 +313,10 @@ impl Book {
     }
 
     /// Takes the profiles of the device that let this one, `by`, into its group into `servers`: a profile
-    /// on both is one under that device's sync identity. Whether `servers` changed.
-    pub(crate) fn welcomed(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) -> bool {
+    /// on both is one under that device's sync identity.
+    pub(crate) fn welcomed(&mut self, theirs: Changes, servers: &mut Vec<SavedServer>, here: &Here, by: &str, now_ms: i64) {
         self.notice(servers, here, by, now_ms);
-        self.take_as(theirs, servers, here, now_ms, true).0
+        self.take_as(theirs, servers, here, now_ms, true);
     }
 
     /// [`Book::take`]; with `adopt`, a profile here that is one of theirs takes their sync identity.
@@ -344,8 +377,40 @@ impl Book {
         if at.is_some_and(|at| self.records[at].shared.knows(&m.stamp)) {
             return false;
         }
+        // Merges can arrive in either order. Keep each redirect one hop from its final
+        // profile, including for a group that still names the first of several old ids.
+        let mut marker = m.clone();
+        if let Some(into) = &mut marker.into {
+            if let Some(target) = self.removed.iter().find(|r| r.id == *into).and_then(|r| r.into.as_ref()) {
+                into.clone_from(target);
+            }
+            if *into == m.id { return false }
+            for older in self.removed.iter_mut().filter(|r| r.into.as_ref() == Some(&m.id)) {
+                older.into = Some(into.clone());
+            }
+        }
+        let m = &marker;
         self.mark(m.clone());
-        let Some(at) = at else { return false };
+        // A group that arrived before its sources also remembers the new id on the wire,
+        // so no device mistakes a merge for a fresh edit of the group.
+        if let Some(into) = &m.into {
+            let (drop, keep) = (Value::from(m.id.clone()), Value::from(into.clone()));
+            for record in &mut self.records {
+                if let Some(Value::Array(members)) = record.shared.profile.get_mut("members") {
+                    merge_member(members, &drop, &keep);
+                }
+            }
+        }
+        let Some(at) = at else {
+            let Some(into) = &m.into else { return false };
+            let keep = self.records.iter().find(|r| r.shared.id == *into).map_or(into, |r| &r.local);
+            let mut changed = false;
+            for group in servers.iter_mut().filter(|s| s.members.contains(&m.id)) {
+                merge_member(&mut group.members, &m.id, keep);
+                changed = true;
+            }
+            return changed;
+        };
         let gone = self.records.remove(at);
         let unknown = gone.shared.stamp != Stamp::default() && !m.base.contains(&gone.shared.stamp);
         if unknown && m.into.is_none() {
@@ -356,7 +421,7 @@ impl Book {
             servers.retain(|s| s.id != gone.local);
             return true;
         };
-        match self.records.iter().position(|r| &r.shared.id == into && !r.off) {
+        let (drop, keep) = match self.records.iter().position(|r| &r.shared.id == into && !r.off) {
             // Both are here: one goes, and the profile the user added on this device stays as the merged
             // one, with its downloads and history.
             Some(t) if self.records[t].from_sync && !gone.from_sync => {
@@ -370,15 +435,25 @@ impl Book {
                 let dropped = std::mem::replace(&mut kept.local, gone.local);
                 kept.from_sync = false;
                 kept.verified = gone.verified;
-                servers.retain(|s| s.id != dropped);
                 let made = servers.iter().find(|s| s.id == kept.local).and_then(|s| on_device(&kept.shared, s, notices));
                 if let (Some(made), Some(s)) = (made, servers.iter_mut().find(|s| s.id == kept.local)) {
                     *s = made;
                 }
+                (dropped, &kept.local)
             }
-            Some(_) => servers.retain(|s| s.id != gone.local),
+            Some(t) => (gone.local, &self.records[t].local),
             // The merged one has not arrived: this profile waits as it, behind every change to it.
-            None => self.records.push(Record { shared: Shared { id: into.clone(), stamp: Stamp::default(), base: Vec::new(), ..gone.shared }, ..gone }),
+            None => {
+                for group in servers.iter_mut() {
+                    merge_member(&mut group.members, into, &gone.local);
+                }
+                self.records.push(Record { shared: Shared { id: into.clone(), stamp: Stamp::default(), base: Vec::new(), ..gone.shared }, ..gone });
+                return true;
+            }
+        };
+        servers.retain(|s| s.id != drop);
+        for group in servers {
+            merge_member(&mut group.members, &drop, keep);
         }
         true
     }
@@ -504,6 +579,12 @@ impl Book {
 
     /// A group's members named by this device's ids; one that has not arrived keeps its sync id.
     fn members_in(&self, server: &mut SavedServer) {
+        // A concurrent edit can still name a source from before a merge.
+        for marker in &self.removed {
+            if let Some(into) = &marker.into {
+                merge_member(&mut server.members, &marker.id, into);
+            }
+        }
         for m in &mut server.members {
             if let Some(r) = self.records.iter().find(|r| r.shared.id == *m) {
                 m.clone_from(&r.local);
@@ -517,6 +598,10 @@ impl Book {
 
     pub(crate) fn imported(&self, local: &str) -> bool {
         self.records.iter().any(|r| r.local == local && r.from_sync)
+    }
+
+    pub(crate) fn libraries_elsewhere(&self) -> Vec<String> {
+        self.records.iter().filter(|r| r.from_sync && r.shared.kind() == ServerKind::Local).map(|r| r.local.clone()).collect()
     }
 
     /// Whether profile `local` syncs: removing it or turning its sync off reaches the other devices.
@@ -566,6 +651,7 @@ impl Book {
     /// Merges profile `drop` into `keep` on every device: `keep`'s settings win, and each device keeps
     /// the profile its user added there.
     pub(crate) fn merge(&mut self, keep: &str, drop: &str, servers: &mut Vec<SavedServer>, by: &str, now_ms: i64) -> Changes {
+        if keep == drop { return Changes::default() }
         let (Some(k), Some(d)) = (self.record(keep).cloned(), self.record(drop).cloned()) else { return Changes::default() };
         let mut out = Changes::default();
         let stamp = self.next(by);

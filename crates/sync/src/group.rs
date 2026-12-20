@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +128,9 @@ pub(crate) fn new_device_id() -> String {
 /// The group and the profile sync, kept together.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
+    /// After removal keep the local profile identities and notice, with no group to contact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpaired: bool,
     pub group: Group,
     pub book: Book,
     /// An opt-out observed before the device that made it could send its choice.
@@ -141,7 +145,16 @@ pub(crate) struct Kept {
 impl Kept {
     /// The group kept in `settings`' database; None on a device that never paired.
     pub(crate) fn load(settings: &Settings) -> Option<Kept> {
-        serde_json::from_str(&settings.app_value(KEPT)?).ok()
+        let mut kept: Kept = serde_json::from_str(&settings.app_value(KEPT)?).ok()?;
+        // Older copies used only the pending notice to record a removal. Dismissing it
+        // must not open a new group when the app next starts.
+        kept.unpaired |= kept.group.unpaired_by.is_some();
+        Some(kept)
+    }
+
+    /// Re-pairing still needs to know which local libraries belong to a different device.
+    pub(crate) fn previous_book(settings: &Settings, servers: &mut [SavedServer]) -> Book {
+        Self::load(settings).filter(|k| k.unpaired).map(|k| k.book.rejoining(servers)).unwrap_or_default()
     }
 
     pub(crate) fn save(&self, settings: &Settings) {
@@ -157,7 +170,7 @@ pub fn imported_files(settings: &Settings, local: &str) -> bool {
 
 /// Whether this device belongs to a group.
 pub fn paired(settings: &Settings) -> bool {
-    settings.app_value(KEPT).is_some()
+    Kept::load(settings).is_some_and(|k| !k.unpaired)
 }
 
 /// What Reset pairing does, for its confirmation and the screen after it.

@@ -324,6 +324,69 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
 }
 
 #[test]
+fn edits_while_sync_is_off_reach_a_peer_without_a_kept_copy() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    desk.syncing.keep_copy(false);
+    settle(&[&desk, &phone]);
+    assert!(!phone.syncing.keeps_copy() && phone.paired());
+    phone.set_sync(false);
+    settle(&[&desk, &phone]);
+    phone.rename("Away");
+    settle(&[&desk, &phone]);
+    assert_eq!(desk.names(), ["Home"]);
+    phone.set_sync(true);
+    settle(&[&desk, &phone]);
+    assert_eq!(desk.names(), ["Away"]);
+}
+
+#[test]
+fn a_group_sends_only_what_the_copy_and_connected_peers_need() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    let both = [&desk, &phone];
+    let count = |get: fn(&Net) -> &AtomicUsize| both.iter().map(|d| get(&d.net).load(Ordering::Relaxed)).sum::<usize>();
+    let frames = || count(|net| &net.sent);
+    let probes = || count(|net| &net.pings);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    let paired = (count(|net| &net.opened), frames());
+    phone.set_sync(false);
+    settle(&both);
+    let before = frames();
+    desk.rename("Just here");
+    settle(&both);
+    let copy = frames() - before;
+    desk.syncing.keep_copy(false);
+    settle(&both);
+    let before = (frames(), probes());
+    desk.rename("Away");
+    settle(&both);
+    let alone = (frames() - before.0, probes() - before.1);
+    phone.set_sync(true);
+    settle(&both);
+    assert_eq!(phone.names(), ["Away"]);
+    assert!(phone.paired());
+    phone.set_sync(false);
+    settle(&both);
+    let before = frames();
+    phone.set_sync(true);
+    settle(&both);
+    let reconnect = frames() - before;
+    let before = (frames(), probes());
+    for _ in 0..72 {
+        for d in both { d.tasks.pass(50 * S); }
+        settle(&both);
+    }
+    let idle = (frames() - before.0, probes() - before.1);
+    println!("pair (opens, frames) {paired:?}, solo edit with copy {copy}, without (frames, probes) {alone:?}, unchanged reconnect {reconnect}, idle hour (frames, probes) {idle:?}");
+    assert_eq!((copy, alone, idle.0), (1, (0, 0), 0));
+}
+
+#[test]
 fn a_device_not_paired_or_with_sync_off_opens_nothing() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Phone, vec![navidrome("a", "https://music.example")]);
@@ -490,6 +553,14 @@ fn what_sync_brings_keeps_the_profile_in_use_unless_it_went() {
     assert_eq!(told, ProfilesSynced { removed: vec!["b".into()], active: ActiveProfile::Same });
     let (after, told) = synced(&prefs("a"), vec![]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("", ActiveProfile::Switched), "none left");
+
+    let mut group = prefs("g");
+    group.servers.push(SavedServer { id: "g".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() });
+    let mut servers = group.servers.clone();
+    servers[1].password = "unrelated".into();
+    assert_eq!(synced(&group, servers.clone()).1.active, ActiveProfile::Same);
+    servers[0].password = "new".into();
+    assert_eq!(synced(&group, servers).1.active, ActiveProfile::Edited, "the open group still uses a's old sign-in");
 }
 
 /// What remote control heard in the group room.
@@ -745,6 +816,25 @@ fn with_mdns(d: &Device) -> Arc<Mdns> {
 /// `d`'s mDNS found what another device announced as `service`, at its loopback address.
 fn found(d: &Device, service: NearbyService, what: &crate::nearby::NearbyAnnouncement) {
     d.syncing.nearby_found(service, what.name.clone(), what.txt.clone(), vec!["127.0.0.1".into(), "fe80::1".into()], what.port);
+}
+
+#[test]
+fn switching_from_show_to_type_does_not_list_this_devices_own_code() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![]);
+    let other = Device::new(&hub, Reach::Computer, vec![]);
+    let (here, there) = (with_mdns(&desk), with_mdns(&other));
+    desk.syncing.pair_look(true);
+    for device in [&desk, &other] { device.syncing.pair_show("Desktop".into()); }
+    settle(&[&desk, &other]);
+    let mine = here.announced().unwrap();
+    found(&desk, NearbyService::Pairing, &mine);
+    assert!(desk.syncing.nearby().is_empty());
+    desk.syncing.pair_cancel();
+    // Discovery can finish after the code has been withdrawn.
+    found(&desk, NearbyService::Pairing, &mine);
+    found(&desk, NearbyService::Pairing, &there.announced().unwrap());
+    assert_eq!(desk.syncing.nearby().into_iter().map(|d| d.service).collect::<Vec<_>>(), [there.announced().unwrap().name]);
 }
 
 #[test]
@@ -1068,16 +1158,62 @@ fn remove_device_rekeys_both_running_sessions_over_the_wire() {
     let mac = Device::new(&hub, Reach::Computer, vec![]);
     pair(&pixel, &mac);
     let target = mac.syncing.devices()[0].device.clone();
+    let opens = pixel.net.opened.load(Ordering::Relaxed);
     assert!(mac.syncing.remove_device(target.clone()));
     settle(&[&pixel, &mac]);
     assert!(mac.syncing.devices().is_empty() && pixel.syncing.devices().is_empty());
     let unpaired = |d: &Device| d.told.events.lock().unwrap().iter().filter(|e| **e == SyncEvent::Unpaired { name: "MacBook".into() }).count();
     assert_eq!((unpaired(&pixel), unpaired(&mac)), (1, 0), "the device removed is told who removed it");
     assert!(!mac.syncing.remove_device(target));
+    assert_eq!(pixel.syncing.state(), SyncState::Idle);
+    assert!(!pixel.paired());
+    assert_eq!(pixel.net.open_sockets(), 0);
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed), opens, "an unpaired device needs no new room");
     mac.rename("Private");
     settle(&[&pixel, &mac]);
     assert_eq!(pixel.names(), ["Home"]);
     assert_eq!(mac.names(), ["Private"]);
+}
+
+#[test]
+fn deleting_a_profile_while_unpaired_cannot_remove_it_from_the_group_on_rejoining() {
+    let hub = Hub::new(NOW);
+    let music = navidrome("a", "https://music.example");
+    let files = SavedServer { kind: nori_settings::settings::ServerKind::Local, id: "f".into(), name: "Files".into(), ..Default::default() };
+    let mix = SavedServer { kind: nori_settings::settings::ServerKind::Group, id: "g".into(), name: "Mix".into(), members: vec![music.id.clone(), files.id.clone()], ..Default::default() };
+    let desk = Device::new(&hub, Reach::Computer, vec![music, files, mix]);
+    let phone = Device::new(&hub, Reach::Phone, vec![]);
+    phone.syncing.foreground(true);
+    pair(&desk, &phone);
+    for shows_code in [true, false] {
+        let target = desk.syncing.devices().into_iter().find(|d| d.online).unwrap().device;
+        assert!(desk.syncing.remove_device(target));
+        settle(&[&desk, &phone]);
+        assert!(!phone.paired());
+        phone.syncing.unpaired_seen();
+        let saved = phone.settings.current().unwrap().servers;
+        let files = saved.iter().find(|s| s.name == "Files").unwrap().id.clone();
+        assert_eq!(phone.syncing.libraries_elsewhere(), [files.as_str()]);
+        let home = saved.iter().find(|s| s.name == "Home").unwrap().id.clone();
+        phone.settings.profile_remove(home).unwrap().unwrap();
+        assert_eq!(phone.names(), ["Files", "Mix"]);
+        phone.syncing.settings_changed();
+        settle(&[&desk, &phone]);
+        desk.told.events.lock().unwrap().clear();
+        phone.told.events.lock().unwrap().clear();
+        if shows_code { pair(&desk, &phone); } else { pair(&phone, &desk); }
+        assert_eq!(desk.names(), ["Home", "Files", "Mix"]);
+        assert_eq!(phone.names(), ["Files", "Mix", "Home"]);
+        for device in [&desk, &phone] {
+            let saved = device.settings.current().unwrap().servers;
+            let mix = saved.iter().find(|s| s.name == "Mix").unwrap().clone();
+            let members = nori_settings::settings::group_members(saved, mix);
+            assert_eq!(members.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Home", "Files"]);
+        }
+        assert!(phone.paired() && crate::imported_files(&phone.settings, &files));
+        assert_eq!(phone.syncing.libraries_elsewhere(), [files.as_str()]);
+        assert!(desk.syncing.libraries_elsewhere().is_empty());
+    }
 }
 
 #[test]
@@ -1088,13 +1224,15 @@ fn the_unpaired_notice_stands_until_closed_through_restarts_and_pairing_again_cl
     let unpair_pixel = || {
         pixel.told.events.lock().unwrap().clear();
         pair(&pixel, &mac);
+        assert_eq!(pixel.syncing.state(), SyncState::Connected);
+        assert!(pixel.syncing.keeps_copy() && pixel.paired());
         assert_eq!(pixel.syncing.unpaired_by(), None, "paired again: the notice went");
         let target = mac.syncing.devices()[0].device.clone();
         assert!(mac.syncing.remove_device(target));
         settle(&[&pixel, &mac]);
         assert_eq!((pixel.syncing.unpaired_by(), mac.syncing.unpaired_by()), (Some("MacBook".into()), None));
     };
-    // Sync off reads it from the database; on again starts a session from it, as a restart does.
+    // Turning sync on reads the saved group, as a restart does.
     let restart = |on_between: bool| {
         pixel.set_sync(false);
         settle(&[&pixel, &mac]);
@@ -1105,7 +1243,15 @@ fn the_unpaired_notice_stands_until_closed_through_restarts_and_pairing_again_cl
         settle(&[&pixel, &mac]);
     };
     unpair_pixel();
+    // Upgrade an earlier copy which recorded the removal only in its pending notice.
+    let mut old: serde_json::Value = serde_json::from_str(&pixel.settings.app_value("syncGroup").unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("unpaired");
+    pixel.settings.keep_app_value("syncGroup", old.to_string());
+    pixel.settings.writer.flush();
+    let opened = pixel.net.opened.load(Ordering::Relaxed);
     restart(true);
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed), opened);
+    assert_eq!(pixel.syncing.state(), SyncState::Idle);
     assert_eq!(pixel.syncing.unpaired_by(), Some("MacBook".into()), "it stands until closed");
     // Pairing again clears it without closing it.
     unpair_pixel();
@@ -1113,6 +1259,8 @@ fn the_unpaired_notice_stands_until_closed_through_restarts_and_pairing_again_cl
     assert_eq!(pixel.syncing.unpaired_by(), None);
     restart(false);
     assert_eq!(pixel.syncing.unpaired_by(), None, "closed stays closed");
+    assert_eq!(pixel.syncing.state(), SyncState::Idle);
+    assert!(!pixel.paired());
     // Closed while sync is off, too.
     unpair_pixel();
     pixel.set_sync(false);

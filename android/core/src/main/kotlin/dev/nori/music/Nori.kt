@@ -562,9 +562,13 @@ class Nori private constructor(private val context: Context) {
         when (synced.active) {
             dev.nori.music.ffi.sync.ActiveProfile.SAME -> {}
             dev.nori.music.ffi.sync.ActiveProfile.EDITED -> settings.value.server?.let { p ->
-                http.configure(p)
-                opened?.takeIf { it.key == p.id }?.client?.setProfile(p.net())
-                library.onServerChanged()
+                // A group's sources and their transports are built when it opens.
+                if (p.kind == dev.nori.music.ffi.settings.ServerKind.Group) activate(p)
+                else {
+                    http.configure(p)
+                    opened?.takeIf { it.key == p.id }?.client?.setProfile(p.net())
+                    library.onServerChanged()
+                }
             }
             dev.nori.music.ffi.sync.ActiveProfile.SWITCHED -> {
                 player.clear()

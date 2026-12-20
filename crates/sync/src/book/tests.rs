@@ -283,6 +283,53 @@ fn a_profile_nori_cannot_tell_is_offered_for_merging() {
 }
 
 #[test]
+fn merging_profiles_keeps_their_groups_playable_on_both_devices() {
+    let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
+    let mut b = Device::new("b", vec![named("Public", "https://music.example")]);
+    a.meet(&mut b);
+    let group = |name: &str, members| SavedServer { id: name.into(), name: name.into(), kind: ServerKind::Group, members, ..Default::default() };
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    b.servers.push(group("Inside", vec![drop.clone()]));
+    b.servers.push(group("Outside", vec![keep.clone()]));
+    b.servers.push(group("Both", vec![drop.clone(), keep.clone()]));
+    let groups = b.say();
+    a.hear(groups.clone());
+    let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
+    a.hear(merged.clone());
+    let mut c = Device::new("c", vec![]);
+    c.hear(b.book.state());
+    let mut late = Device::new("late", vec![]);
+    late.hear(merged);
+    late.hear(groups);
+    for device in [&mut a, &mut b, &mut c, &mut late] {
+        for name in ["Inside", "Outside", "Both"] {
+            assert_eq!(device.get(name).members, [device.get("Public").id.clone()], "{name} on {}", device.by);
+        }
+        assert!(device.say().is_empty(), "a merge should not prompt a fresh edit on {}", device.by);
+    }
+}
+
+#[test]
+fn a_late_group_follows_two_merges_received_in_reverse() {
+    let mut a = Device::new("a", vec![
+        named("Home", "http://192.168.1.5:4533"), named("Public", "https://music.example"), named("Work", "https://other.example"),
+        SavedServer { id: "g".into(), name: "Group".into(), kind: ServerKind::Group, members: vec!["id-Home".into()], ..Default::default() },
+    ]);
+    let first = a.say();
+    let mut b = Device::new("b", vec![]);
+    let (groups, rest) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+    b.hear(Changes { profiles: rest, removed: vec![] });
+    let one = a.book.merge("id-Public", "id-Home", &mut a.servers, "a", 5000);
+    let two = a.book.merge("id-Work", "id-Public", &mut a.servers, "a", 6000);
+    b.hear(two);
+    b.hear(one);
+    b.hear(Changes { profiles: groups, removed: vec![] });
+    assert_eq!(b.get("Group").members, [b.get("Work").id.clone()]);
+    assert_eq!(b.names(), ["Group", "Work"]);
+    assert!(b.say().is_empty());
+}
+
+#[test]
 fn a_newer_nori_s_parts_of_a_profile_travel_unchanged() {
     let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
     a.meet(&mut b);

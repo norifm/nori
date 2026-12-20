@@ -139,13 +139,16 @@ pub(crate) fn pair(old: &mut Device, new: &mut Device, now_ms: i64) -> Confirmat
     assert!(meeting.joining.accept(&new.link));
     let (_, admits) = meeting.run(old.session.as_ref(), &old.servers);
     assert_eq!(admits, [AdmitStep::Accepted]);
-    let first = old.session.is_none();
     match old.session.as_mut() {
         Some(own) => assert_eq!(meeting.admitting.admit(&old.link, own, &old.servers, &old.here, now_ms), Some(AdmitStep::Sent)),
-        None => old.session = Some(meeting.admitting.admit_first(&old.link, true, old.store.clone(), &old.servers, &old.here, now_ms).expect("the new device waits")),
-    }
-    if first {
-        old.session.as_ref().unwrap().connect(&old.link);
+        None => {
+            let (session, changed) = meeting.admitting.admit_first(&old.link, true, old.store.clone(), &old.servers, &old.here, now_ms).expect("the new device waits");
+            if let Some(servers) = changed {
+                old.servers = servers;
+            }
+            session.connect(&old.link);
+            old.session = Some(session);
+        }
     }
     let welcomed = new.link.heard().into_iter().find_map(|h| match meeting.joining.heard(&new.link, h, Duration::ZERO) {
         Some(JoinStep::Paired(w)) => Some(w),
