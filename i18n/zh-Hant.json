@@ -2973,6 +2973,9 @@
     "That code didn’t match. The other device now shows a new one.": "配對碼不符。另一台裝置現已顯示新的配對碼。",
     "This device has no camera. Type the code instead.": "此裝置沒有相機。請輸入配對碼。",
     "Type or paste a code": "輸入或貼上配對碼",
-    "nori can’t use the camera. Type the code instead.": "nori 無法使用相機。請輸入配對碼。"
+    "nori can’t use the camera. Type the code instead.": "nori 無法使用相機。請輸入配對碼。",
+    "Offline mode": "離線模式",
+    "Offline mode: downloads only": "離線模式：僅限已下載",
+    "Turn off": "關閉"
   }
 }

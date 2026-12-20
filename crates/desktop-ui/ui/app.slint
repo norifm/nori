@@ -8583,6 +8583,9 @@ component SettingLine inherits VerticalLayout {
 // first, then the account's other devices with what each plays, the one playing ticked. A click moves the
 // music there; this player then shows and controls it. Under them the jam.
 component DevicesView inherits Rectangle {
+    in property <bool> offline-mode;
+    in property <string> offline-label;
+    callback offline-changed(bool);
     in property <[DeviceRow]> devices;
     in property <bool> can-pair;
     // The devices plugins control (Android's card: the headphones, their noise modes, the way on to their
@@ -8739,6 +8742,29 @@ component DevicesView inherits Rectangle {
                     title: L10n.t("Join a Jam…");
                     line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
+                }
+                // This computer's Home from its downloads alone (`Client::offline_mode_offered`): offered once
+                // something is downloaded, and while it is on.
+                if root.offline-label != "": PanelRule {}
+                if root.offline-label != "": HorizontalLayout {
+                    height: 44px;
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.offline-label;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        on: root.offline-mode;
+                        toggled(value) => { root.offline-changed(value); }
+                    }
                 }
             }
             // A controlled device's settings, or the plugins' rows that show here too, joined as one group.
@@ -10911,6 +10937,12 @@ export component AppWindow inherits Window {
     // 0 home, 1 search, 2 albums, 3 artists, 4 playlists, 5 songs, 6 a page (album, artist, playlist), 7 login.
     in-out property <View> view: View.home;
     in property <string> greeting;
+    in property <bool> offline-mode;
+    in property <string> offline-label;
+    in property <string> offline-status;
+    in property <string> offline-off;
+    // The devices panel offers offline mode (`Client::offline_mode_offered`).
+    in property <bool> offline-offered;
     in property <[string]> home-filters;
     in property <int> home-filter;
     callback home-filter-picked(int);
@@ -10942,6 +10974,7 @@ export component AppWindow inherits Window {
 
     in property <[Shelf]> shelves;
     in property <bool> waiting-for-files;
+    property <bool> waiting-home: root.waiting-for-files && !root.offline-mode;
     property <bool> waiting-list: root.waiting-for-files && root.list-empty
         && (root.view == View.all || root.view == View.albums || root.view == View.artists
             || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
@@ -12617,9 +12650,37 @@ export component AppWindow inherits Window {
                                 title: root.greeting;
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
-                                padding-bottom: root.home-filters.length > 0 ? 12px : 22px;
+                                padding-bottom: root.home-filters.length > 0 || root.offline-mode ? 12px : 22px;
                             }
-                            if root.waiting-for-files: HorizontalLayout {
+                            // Offline mode on: what Home holds, and Turn off where it is seen (Android's
+                            // OfflineStrip). The button's own 10 px brings its word to the far gutter.
+                            if root.offline-mode: HorizontalLayout {
+                                padding-left: home.gutter;
+                                padding-right: home.gutter - 10px;
+                                padding-bottom: 18px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        glyph: Icons.cloud-xmark;
+                                        colour: Theme.dim;
+                                        width: 16px;
+                                        height: 16px;
+                                    }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.offline-status;
+                                    color: Theme.dim;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                TextButton {
+                                    text: root.offline-off;
+                                    clicked => { root.setting-toggled("offlineMode", false); }
+                                }
+                            }
+                            if root.waiting-home: HorizontalLayout {
                                 padding-top: 40px;
                                 alignment: center;
                                 FilesWaitNote {
@@ -12799,7 +12860,7 @@ export component AppWindow inherits Window {
                                         home-scroll.reveal(self.y, self.height, Chrome.top-room);
                                     }
                                 }
-                                if !root.waiting-for-files && (!shelf.loaded || shelf.cards.length > 0): section := ShelfView {
+                                if !root.waiting-home && (!shelf.loaded || shelf.cards.length > 0): section := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
                                     swing: root.slide-swing;
@@ -15672,7 +15733,7 @@ export component AppWindow inherits Window {
                     title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
-                if !root.waiting-list && !(root.waiting-for-files && root.view == View.home) && root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
+                if !root.waiting-list && !(root.waiting-home && root.view == View.home) && root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
                     text: root.failed;
                     color: Theme.dim;
@@ -16188,6 +16249,9 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.shown-panel == Panel.devices: DevicesView {
+                    offline-label: root.offline-offered ? root.offline-label : "";
+                    offline-mode: root.offline-mode;
+                    offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                     y: sheet.content-y;
                     height: parent.height - sheet.content-y;
                     foot: sheet.foot;
@@ -16992,6 +17056,9 @@ export component AppWindow inherits Window {
                 picked(p) => { root.full-panel = p; }
             }
             if full-screen.visible && root.full-panel == Panel.devices: DevicesView {
+                offline-label: root.offline-offered ? root.offline-label : "";
+                offline-mode: root.offline-mode;
+                offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                 x: full-screen.panel-x - 16px;
                 width: parent.width - self.x - 60px;
                 y: 64px;

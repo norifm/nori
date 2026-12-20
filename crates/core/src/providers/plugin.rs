@@ -667,12 +667,19 @@ impl ResolveStream for Resolver {
 /// have none.
 impl nori_plugins::Media for Client {
     fn stream_url(&self, id: &str) -> Option<String> {
-        let url = self.core.provider().stream(self, id.to_string(), StreamQuality::default()).url;
+        let key = crate::ItemKey::from_text(id);
+        let url = self.in_song_source(&key, |c| c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url)?;
         url.starts_with("http").then_some(url)
     }
 
     fn cover_url(&self, id: &str, size: u32) -> Option<String> {
         self.core.cover_address(id.to_string(), size).filter(|url| url.starts_with("http"))
+    }
+
+    /// A local profile's song, from its file here.
+    fn file(&self, id: &str) -> Option<Box<dyn nori_plugins::SongBytes>> {
+        let file = self.source_file(&crate::ItemKey::from_text(id))?.open().ok()?;
+        Some(Box::new(file))
     }
 }
 

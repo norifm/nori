@@ -930,6 +930,39 @@ fn a_playlist_write_refreshes_the_shelf_and_search_left_open() {
 }
 
 #[test]
+fn offline_mode_from_devices_and_back_from_home() {
+    let mut a = app();
+    a.devices.show_offline = true;
+    a.go(View::Home);
+    let shelf = |title: &str| Some(Shelf {
+        row: Some(nori_core::settings::HomeRow::Newest), title: "Recently added".into(),
+        items: vec![Item::Album(album("1", title))],
+    });
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![shelf("Server album")]))));
+    dump("online-home", &draw(&mut a, 114, 28));
+    key(&mut a, KeyCode::Char('C'));
+    assert_eq!(a.panel, Panel::Devices);
+    dump("online-devices", &draw(&mut a, 114, 28));
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.contains(&Cmd::Setting("offlineMode".into(), "true".into())));
+    let mut prefs = a.prefs.clone();
+    prefs.offline_mode = true;
+    a.prefs_changed(prefs.clone(), prefs);
+    dump("offline-devices", &draw(&mut a, 114, 28));
+    key(&mut a, KeyCode::Esc);
+    assert!(!draw(&mut a, 114, 28).contains("Server album"));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![shelf("Downloaded album")]))));
+    let shown = draw(&mut a, 114, 28);
+    dump("offline-home", &shown);
+    assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
+    a.files_changed(true);
+    let shown = draw(&mut a, 114, 28);
+    assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.contains(&Cmd::Setting("offlineMode".into(), "false".into())));
+}
+
+#[test]
 fn home_shelves() {
     let mut a = app();
     a.go(View::Home);

@@ -53,6 +53,7 @@
     <string name="settings_auto_fill_basis_era">Ten sam okres</string>
     <string name="settings_auto_fill_remote">Dodawaj utwory zdalne</string>
     <string name="settings_similar_listenbrainz">Podobna muzyka z ListenBrainz</string>
+    <string name="settings_offline_mode">Tryb offline</string>
     <string name="settings_bridge_offline">Bez sieci odtwarzaj pobrane</string>
     <string name="settings_play_on_bluetooth">Graj po połączeniu Bluetooth</string>
     <string name="settings_section_equalizer">Korektor</string>

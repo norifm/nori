@@ -519,6 +519,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")),
         "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
+        "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
         "playOnBluetooth" => (tr("Play when Bluetooth connects"), tr("Headphones, a speaker or a car: the queue goes on where it stopped")),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),

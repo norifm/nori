@@ -546,6 +546,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The plugins whose rows show on the devices sheet too: with any, the output button opens that sheet. */
     val pluginDevices = nori.plugins.deviceCards
 
+    /** Whether this phone holds finished downloads: the devices sheet then offers offline mode. */
+    val hasDownloads: StateFlow<Boolean> = nori.downloads.state.map { it.doneCount > 0 }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, nori.downloads.state.value.doneCount > 0)
+
     /** A plugin's cast while one runs: the devices sheet lists its device. */
     val pluginCast = nori.plugins.cast
 

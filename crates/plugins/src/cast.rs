@@ -20,7 +20,17 @@ pub trait Media: Send + Sync {
     /// Song `id`'s stream at its own quality.
     fn stream_url(&self, id: &str) -> Option<String>;
     fn cover_url(&self, id: &str, size: u32) -> Option<String>;
+    /// Song `id`'s file on this device, opened, when it plays from one (a local profile's song): nori
+    /// serves it to the device itself.
+    fn file(&self, _id: &str) -> Option<Box<dyn SongBytes>> {
+        None
+    }
 }
+
+/// A song file's bytes, read from anywhere in it.
+pub trait SongBytes: std::io::Read + std::io::Seek + Send {}
+
+impl<T: std::io::Read + std::io::Seek + Send> SongBytes for T {}
 
 /// Where nori's music plays while a plugin casts it.
 pub enum Card {

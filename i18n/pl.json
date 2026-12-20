@@ -3129,6 +3129,9 @@
     "That code didn’t match. The other device now shows a new one.": "Ten kod nie pasuje. Drugie urządzenie pokazuje teraz nowy.",
     "This device has no camera. Type the code instead.": "To urządzenie nie ma aparatu. Wpisz kod.",
     "Type or paste a code": "Wpisz lub wklej kod",
-    "nori can’t use the camera. Type the code instead.": "nori nie może użyć aparatu. Wpisz kod."
+    "nori can’t use the camera. Type the code instead.": "nori nie może użyć aparatu. Wpisz kod.",
+    "Offline mode": "Tryb offline",
+    "Offline mode: downloads only": "Tryb offline: tylko pobrane",
+    "Turn off": "Wyłącz"
   }
 }

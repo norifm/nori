@@ -902,6 +902,10 @@ pub struct StoredPrefs {
     pub similar_listenbrainz: bool,
     #[setting("bridgeOffline", FLAG, default = false, show = K::Switch)]
     pub bridge_offline: bool,
+    /// Home shows only what this device downloaded and asks the server nothing (nori-core home.rs). A
+    /// device's own choice, for a phone on little data or none.
+    #[setting("offlineMode", FLAG, default = false, show = K::Switch)]
+    pub offline_mode: bool,
     /// A Bluetooth audio device connecting plays the queue left here (Android's receiver, the desktop's
     /// Bluetooth watch; off, neither listens).
     #[setting("playOnBluetooth", FLAG, default = false, show = K::Switch)]
@@ -1062,8 +1066,9 @@ pub struct StoredPrefs {
     #[setting("castDevices", FLAG, default = true, show = K::Switch)]
     pub cast_devices: bool,
     /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
-    /// sound: the phone does almost no work, without the equalizer and AutoMix.
-    #[setting("castOriginal", FLAG, default = false, show = K::Switch)]
+    /// sound: the phone does almost no work, without the equalizer and AutoMix. On by default: the device
+    /// then shows the song, its cover and its timeline, and pauses and seeks at once.
+    #[setting("castOriginal", FLAG, default = true, show = K::Switch)]
     pub cast_original: bool,
     /// Pairing and profile sync through a sync server; off, nothing connects to one.
     #[setting("sync", FLAG, default = true, hidden)]

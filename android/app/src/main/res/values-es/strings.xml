@@ -53,6 +53,7 @@
     <string name="settings_auto_fill_basis_era">La misma época</string>
     <string name="settings_auto_fill_remote">Incluir canciones remotas</string>
     <string name="settings_similar_listenbrainz">Música similar de ListenBrainz</string>
+    <string name="settings_offline_mode">Modo sin conexión</string>
     <string name="settings_bridge_offline">Sin conexión, usar descargas</string>
     <string name="settings_play_on_bluetooth">Reproducir al conectar Bluetooth</string>
     <string name="settings_section_equalizer">Ecualizador</string>

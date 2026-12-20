@@ -388,6 +388,8 @@
 "Offers a matching AutoEQ curve when one is known" = "已知匹配的 AutoEQ 曲线时提示使用";
 "Offline" = "离线";
 "Offline index: %@" = "离线索引：%@";
+"Offline mode" = "离线模式";
+"Offline mode: downloads only" = "离线模式：仅限已下载";
 "On" = "开启";
 "On another device" = "在另一台设备上";
 "One per line, as Name: value." = "每行一个，格式为“名称: 值”。";
@@ -662,6 +664,7 @@
 "Try Again" = "重试";
 "Tuesdays" = "周二";
 "Tune the sound for these headphones?" = "为这款耳机调校音效？";
+"Turn off" = "关闭";
 "Turn on Use a sync server to pair." = "请开启“使用同步服务器”以进行配对。";
 "Type or paste a code" = "输入或粘贴配对码";
 "US Dollar" = "美元";

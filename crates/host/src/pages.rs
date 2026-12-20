@@ -391,6 +391,17 @@ impl Handle {
                     .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
                     .map_err(PageFailed::Stored),
             ),
+            // Offline mode's rows are the downloads, in the shelves' orders and pages.
+            PageAsk::HomeRow { row, offset } if self.client.offline_mode() => each(match self.client.home_row_downloaded(row, offset) {
+                Ok(None) => Err(PageFailed::Nothing),
+                Ok(Some(ShelfItems::Albums { v })) => Ok(PageGot::Albums(v)),
+                Ok(Some(ShelfItems::Playlists { v })) => Ok(PageGot::Playlists(v)),
+                Ok(Some(ShelfItems::Songs { v })) => {
+                    let exhausted = !home_row_page(row, offset).is_some_and(|shelf| home_row_more(shelf, v.len() as u32));
+                    Ok(PageGot::Songs { songs: v, exhausted })
+                }
+                Err(e) => Err(PageFailed::Net(e)),
+            }),
             PageAsk::HomeRow { row, offset } => match home_row_page(row, offset).map(|s| (s.clone(), s)) {
                 // Nothing past `offset`: the row is all here.
                 None => each(Err(PageFailed::Nothing)),
@@ -442,10 +453,25 @@ impl Handle {
 /// [`Handle::read_home`] on the calling thread.
 fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
     let core = client.core();
+    // A server refresh started before the switch must not replace the downloaded shelves.
+    let offline = client.offline_mode();
+    let deliver = |part| {
+        if client.offline_mode() == offline {
+            each(part);
+        }
+    };
+    let each = &deliver;
     let kept = match client.home_kept(rows.clone(), mixes) {
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
+    // Offline mode's Home is the downloads, whole as kept: nothing follows from the server.
+    if offline {
+        if mixes {
+            each(Ok(HomePart::Mixes(Vec::new())));
+        }
+        return each(Ok(HomePart::Shelves(HomeShelves { rows: kept.shelves, places: kept.places, ..Default::default() })));
+    }
     let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default() };
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
@@ -492,6 +518,9 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         return;
     }
     for (at, shelf) in shelves.iter().enumerate() {
+        if client.offline_mode() {
+            return;
+        }
         let Some(read) = shelf_read(shelf) else { continue };
         let (page, r) = match block_on(client.read_refreshed(read)) {
             Ok(page) => (page, Ok(())),
@@ -514,7 +543,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         home.places = woven;
         each(Ok(HomePart::Shelves(home.clone())));
     }
-    if mixes && client.mixes_anywhere() {
+    if mixes && !client.offline_mode() && client.mixes_anywhere() {
         match client.mix_favourites_stored() {
             Ok(f) if f.fresh => {}
             stored => {

@@ -3025,6 +3025,9 @@
     "That code didn’t match. The other device now shows a new one.": "Ese código no coincide. El otro dispositivo ahora muestra uno nuevo.",
     "This device has no camera. Type the code instead.": "Este dispositivo no tiene cámara. Escribe el código.",
     "Type or paste a code": "Escribir o pegar un código",
-    "nori can’t use the camera. Type the code instead.": "nori no puede usar la cámara. Escribe el código."
+    "nori can’t use the camera. Type the code instead.": "nori no puede usar la cámara. Escribe el código.",
+    "Offline mode": "Modo sin conexión",
+    "Offline mode: downloads only": "Sin conexión: solo descargas",
+    "Turn off": "Desactivar"
   }
 }

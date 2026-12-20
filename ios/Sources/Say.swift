@@ -429,6 +429,7 @@ enum Say {
                 ("autoFillBasis", L("Chosen by")),
                 ("autoFillRemote", L("Include remote songs")),
                 ("similarListenBrainz", L("Similar music from ListenBrainz")),
+                ("offlineMode", offlineMode),
             ]),
             (L("When something goes wrong"), [
                 ("bridgeOffline", L("Play downloads when offline")),
@@ -1039,6 +1040,9 @@ enum Say {
     // Jams, from the desktop's words.rs (jam_*).
     static var jamGuest: String { L("Jam") }
     static var joinJam: String { L("Join a Jam") }
+    static var offlineMode: String { L("Offline mode") }
+    static var homeOffline: String { L("Offline mode: downloads only") }
+    static var turnOff: String { L("Turn off") }
     static var joinJamHow: String { L("Paste the invite link the host sent you.") }
     static var inviteLink: String { L("Invite link") }
     static var pasteInviteLink: String { L("Paste an invite link") }

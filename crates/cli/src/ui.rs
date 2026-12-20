@@ -484,6 +484,8 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         return match app.panel {
             Panel::Queue => h::QUEUE,
             Panel::Lyrics => h::LYRICS,
+            // Offline mode's row is switched, not played on.
+            Panel::Devices if app.devices.rows().get(app.devices.sel.at) == Some(&DeviceRow::Offline) => h::DEVICE_SWITCH,
             Panel::Devices => h::DEVICES,
             Panel::Playing => h::PLAYING,
         };
@@ -539,7 +541,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if !app.pages.is_empty() {
         return page(f, inner, app, t, focused);
     }
-    if app.devices.waiting_for_files && app.view.needs_library() {
+    if app.devices.waiting_for_files && app.view.needs_library(app.home.offline) {
         let title = if app.view == View::Home { crate::text::listen_now() } else { app.view.name() };
         let body = heading(f, inner, title, tr("On another device"), t);
         return empty(f, body, t, tr("Open this profile on the device with your music. Keep sync and remote control on for both devices."));
@@ -729,6 +731,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let tags = Tags::of(prefs, &settings.own.kinds);
     let h = &*home;
     let row = |i: usize, w: usize| match lines[i] {
+        HomeLine::Offline => Line::from(Span::styled(format!("{} · {}", tr("Offline mode: downloads only"), tr("Turn off")), t.current())),
         HomeLine::Filters => {
             let label = h.selected.as_ref().map_or_else(|| tr("All"), |f| f.label.as_str());
             let mark = if h.selected.is_some() && h.filtered.is_none() { "…" } else { " ▾" };
@@ -2079,6 +2082,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let listeners = d.listeners().len();
     let mut sel = d.sel;
     list(f, body, &mut sel, rows.len(), ListRef::Devices, hits, t, focused, &|i, w| match rows[i] {
+        DeviceRow::Offline => Line::from(vec![tick(app.effective.offline_mode), name(tr("Offline mode"), app.effective.offline_mode)]),
         DeviceRow::Here => {
             Line::from(vec![tick(here), name(crate::text::this_computer(), here)])
         }

@@ -388,6 +388,8 @@
 "Offers a matching AutoEQ curve when one is known" = "Ofrece una curva de AutoEQ que encaje cuando se conoce";
 "Offline" = "Sin conexión";
 "Offline index: %@" = "Índice sin conexión: %@";
+"Offline mode" = "Modo sin conexión";
+"Offline mode: downloads only" = "Sin conexión: solo descargas";
 "On" = "Activado";
 "On another device" = "En otro dispositivo";
 "One per line, as Name: value." = "Una por línea, como Nombre: valor.";
@@ -662,6 +664,7 @@
 "Try Again" = "Reintentar";
 "Tuesdays" = "los martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
+"Turn off" = "Desactivar";
 "Turn on Use a sync server to pair." = "Activa Usar un servidor de sincronización para vincular.";
 "Type or paste a code" = "Escribir o pegar un código";
 "US Dollar" = "Dólar estadounidense";

@@ -18,7 +18,9 @@ class PageController: TablePage {
     private var more = false
     private var waitingForFiles = false
     private static let libraryPages: Set<Int32> = [NORI_PAGE_HOME, NORI_PAGE_LIBRARY, NORI_PAGE_STARRED, NORI_PAGE_ALBUMS, NORI_PAGE_ARTISTS, NORI_PAGE_PLAYLISTS, NORI_PAGE_SONGS, NORI_PAGE_GENRES]
-    private var needsFiles: Bool { PageController.libraryPages.contains(kind) && nori_ios_waiting_for_files() != 0 }
+    private var needsFiles: Bool {
+        PageController.libraryPages.contains(kind) && !(kind == NORI_PAGE_HOME && SettingsPage.offline) && nori_ios_waiting_for_files() != 0
+    }
     private let empty = EmptyState(title: "", detail: "")
     /// The colors the page wears: the theme's, or under a hero the season's paper dyed with its cover.
     private(set) var look = Theme.page
