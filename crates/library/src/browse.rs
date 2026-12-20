@@ -1147,9 +1147,9 @@ impl Default for ProfileRules {
     }
 }
 
-const SETTINGS_PARTS: [SettingsPart; 11] = {
+const SETTINGS_PARTS: [SettingsPart; 12] = {
     use SettingsPart::*;
-    [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Streaming, Downloads, Storage, About]
+    [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Streaming, Downloads, Storage, About]
 };
 
 /// The rules of a jam `guest`'s profile, or of an account's.
@@ -1157,7 +1157,7 @@ const SETTINGS_PARTS: [SettingsPart; 11] = {
 pub fn profile_rules(guest: bool) -> ProfileRules {
     use LibrarySection::*;
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
-    let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Downloads];
+    let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Devices, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
     ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, share_pages: !guest }
 }

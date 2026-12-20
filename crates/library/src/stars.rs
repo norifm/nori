@@ -48,6 +48,22 @@ impl Marks {
         self.of(kind).get(id).copied()
     }
 
+    /// Update just the marks already made here from a paired library's complete favorites.
+    pub fn follow(&mut self, fresh: &Starred) {
+        for on in self.songs.values_mut().chain(self.albums.values_mut()).chain(self.artists.values_mut()) {
+            *on = false;
+        }
+        for song in &fresh.songs {
+            if let Some(on) = self.songs.get_mut(&song.id) { *on = true; }
+        }
+        for album in &fresh.albums {
+            if let Some(on) = self.albums.get_mut(&album.id) { *on = true; }
+        }
+        for artist in &fresh.artists {
+            if let Some(on) = self.artists.get_mut(&artist.id) { *on = true; }
+        }
+    }
+
     /// The server refused the press that marked `pressed`: the mark from before comes back, unless a
     /// later press changed it.
     pub fn restore(&mut self, kind: Starrable, id: String, pressed: bool, previous: Option<bool>) {

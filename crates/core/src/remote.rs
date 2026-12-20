@@ -3704,26 +3704,34 @@ impl Remote {
     /// Likes this account made on another device: this session's marks in the source each is kept in,
     /// and the cached pages they touch stale. A mark of a source the profile does not have is passed over.
     fn marked(&self, marks: Vec<wire::LibraryMark>) {
-        if marks.is_empty() {
-            return;
-        }
+        let mut changed = false;
         for mark in marks {
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
-            let _ = kept.star_moved(mark.kind);
+            // Older peers also announced playlist favorites kept only on their device.
+            if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
+            let paired = kept.core.paired_files().then(|| (mark.id.clone(), mark.on));
             kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
+            let _ = kept.star_moved(mark.kind, paired);
+            changed = true;
         }
-        self.shown.marks_changed();
+        if changed { self.shown.marks_changed(); }
     }
 
     /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
     /// marks.
     pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey) {
-        // Its queue's hearts are in its state.
-        self.publish();
+        // Only songs in the published queue window can change a heart in that state.
+        // An unrelated like should not rebuild the queue or send a clock correction.
+        if kind == crate::client::Starrable::Song && self.inner.lock().published.as_ref().is_some_and(|(state, _)| {
+            state.entries.iter().any(|e| e.id == key.id && e.source == key.source)
+        }) {
+            self.publish();
+        }
         if !self.client.core.session.settings.with_effective(|p| p.remote_control).unwrap_or(false) {
             return;
         }
         let Ok(kept) = self.client.in_source(&key.source) else { return };
+        if kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&key.id) { return }
         let Some(on) = kept.core.stars.lock().get(kind, &key.id) else { return };
         let (command, peers) = {
             let mut i = self.inner.lock();
@@ -4086,6 +4094,7 @@ impl Remote {
                 n.in_answer(a);
             }
             let mut commands = Vec::new();
+            let mut returned = Vec::new();
             let (from, base, first) = {
                 let mut i = self.inner.lock();
                 // A picker can close and reopen while the previous poll is on the wire.
@@ -4110,6 +4119,13 @@ impl Remote {
                 if let Some(m) = a.rooms.into_iter().flat_map(|r| r.members).next() {
                     if m.state != p.member.state {
                         p.received = received;
+                        if let Some(library) = m.state.as_ref().filter(|s| !s.library.is_empty() && p.member.state.as_ref().is_none_or(|old| old.library.is_empty())) {
+                            if library.library_sources.is_empty() {
+                                returned.push(None);
+                            } else {
+                                returned.extend(library.library_sources.iter().cloned().map(Some));
+                            }
+                        }
                     }
                     played = p.member.state.iter().chain(&m.state).any(|s| s.playing);
                     p.member.state = m.state;
@@ -4120,8 +4136,10 @@ impl Remote {
                     i.heard_playing.insert(from.clone(), received);
                 }
                 commands.extend(a.events.into_iter().filter_map(|e| heard(&mut i, &from, e.body, received)));
+                returned.retain(|source| i.catalogs.owner(source).is_none());
                 (from, base, first)
             };
+            self.catalogs_returned(&returned);
             self.library_ready.notify();
             if first {
                 self.sync_through(base.clone());
@@ -4941,6 +4959,8 @@ impl Remote {
             source: Some(speaker(&self.client).core.kind().id().to_string()),
             sources: Vec::new(),
             library: i.library.clone(),
+            library_max: None,
+            library_sources: Vec::new(),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
         };
@@ -4993,7 +5013,7 @@ impl Remote {
                 if let Some(h) = i.hosted().filter(|h| h.jam.room == "lan-jam") {
                     d.jam_outside(h.jam.knocking().iter().map(|m| m.id.clone()).collect());
                 }
-                d.publish(state.clone());
+                d.publish(i.catalogs.at_door(state.clone()));
             }
             if let Some(far) = far {
                 let said = GroupSaid::Here { member: Box::new(Member { state: Some(state.clone()), ..self.member() }), ask: false, instance: self.instance, catalogs: i.catalogs.offered.clone() };
@@ -5009,7 +5029,8 @@ impl Remote {
         self.shown.changed();
     }
 
-    fn published_state(&self, state: DeviceState) -> DeviceState {
+    fn published_state(&self, mut state: DeviceState) -> DeviceState {
+        state.library_max = (!state.library.is_empty()).then_some(lan::LIBRARY_REQUEST_MAX as u32);
         match self.naming() {
             Some(n) => n.out_state(state),
             None => state,
@@ -5036,7 +5057,7 @@ impl Remote {
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
                 let state = DeviceState { library: i.library.clone(), ..state.clone() };
-                door.publish(self.published_state(state));
+                door.publish(i.catalogs.at_door(self.published_state(state)));
             }
             announce
         };
@@ -5162,12 +5183,13 @@ impl Remote {
         let mut answer = false;
         let mut switched = None;
         let mut again = Vec::new();
+        let mut returned = Vec::new();
         {
             let mut i = self.inner.lock();
             match said {
-                GroupSaid::CatalogRead { id, member, read } => {
+                GroupSaid::CatalogRead { id, member, read, select } => {
                     drop(i);
-                    return self.serve_catalog(device, id, member, read);
+                    return self.serve_catalog(device, id, member, read, select);
                 }
                 GroupSaid::CatalogWrite { id, member, write } => {
                     drop(i);
@@ -5185,7 +5207,7 @@ impl Remote {
                     }
                     // A device asked to open this profile opened it in time: what waited for it goes on.
                     switched = i.switching.take_if(|s| s.id == member.id).filter(|s| received - s.at <= SWITCH_WAIT_US);
-                    i.catalogs.announce(&device, catalogs);
+                    returned = i.catalogs.announce(&device, catalogs);
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
                     // Read while it still counts as away: what waited for it was kept for this.
                     if new {
@@ -5203,7 +5225,7 @@ impl Remote {
                     if member.state.is_some() {
                         i.group.push(*member);
                     }
-                    // Asked, or a device this one's state did not reach: it may have gone to nobody.
+                    // The other profile can open after ready() and miss our initial state.
                     answer = ask || new && i.serving;
                 }
                 GroupSaid::Gone { id, instance } => {
@@ -5225,6 +5247,7 @@ impl Remote {
                 }
             }
         }
+        self.catalogs_returned(&returned);
         self.library_ready.notify();
         if answer {
             self.say_here(Some(device), false);
@@ -5536,7 +5559,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, outputs, lyrics } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, library_max, library_sources, outputs, lyrics } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -5562,6 +5585,8 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *handed_to == now.handed_to
         && *obeyed == now.obeyed
         && *library == now.library
+        && *library_max == now.library_max
+        && *library_sources == now.library_sources
         && *sources == now.sources
         && *source == now.source
         && *outputs == now.outputs
@@ -5788,6 +5813,29 @@ mod tests {
     }
 
     #[test]
+    fn a_library_on_the_previous_network_is_unavailable_as_soon_as_the_relay_route_goes() {
+        let (mut client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        Arc::get_mut(&mut client).unwrap().nets = || vec![lan::Net { ip: [10, 0, 0, 2].into(), prefix: 24 }];
+        let remote = Remote::new(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+        {
+            let mut i = remote.inner.lock();
+            i.group.push(Member {
+                id: "desk".into(),
+                state: Some(wire::DeviceState { library: vec!["192.168.1.3:1234".into()], ..Default::default() }),
+                ..Default::default()
+            });
+            i.routes.insert("desk".into(), "holder".into());
+            i.catalogs.announce("holder", vec![None]);
+        }
+        assert!(remote.library_available(&None), "the relay still reaches the owner");
+        remote.group_left("holder", false);
+        assert!(!remote.library_available(&None), "a remembered address on the old Wi-Fi cannot answer");
+        remote.inner.lock().group[0].state.as_mut().unwrap().library = vec!["10.0.0.3:1234".into()];
+        assert!(remote.library_available(&None), "a local route can work without the relay");
+        remote.stop();
+    }
+
+    #[test]
     fn a_guest_whose_songs_are_refused_stops_listening_until_it_asks_again() {
         let remote = guest();
         remote.clone().cannot_listen();
@@ -5907,8 +5955,19 @@ mod tests {
         *laptop.out.lock() = Some(Outbox(sends.clone()));
         let member = Member { id: "phone".into(), name: "phone".into(), kind: DeviceKind::Phone, state: None };
         laptop.inner.lock().peers.push(Peer { clock: ClockSync::default(), library_marks: true, service: "phone".into(), bases: vec!["http://phone.test".into()], failed: 0, member, received: 0, since: None, poller: None, lost: false });
+        laptop.publish();
+        // The relay clock changed since the last state. Liking a song outside
+        // the queue must not send the whole window just to update that clock.
+        let seq = {
+            let mut i = laptop.inner.lock();
+            i.published.as_mut().unwrap().0.sync_us = Some(0);
+            i.seq
+        };
         g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Song, "1".into(), true);
         laptop.sync_mark(crate::client::Starrable::Song, ItemKey { source: Some("a".into()), id: "1".into() });
+        // The account can't save a playlist seal. It belongs to this device alone.
+        g.core.source("a").unwrap().core.stars.lock().insert(crate::client::Starrable::Playlist, "p".into(), true);
+        laptop.sync_mark(crate::client::Starrable::Playlist, ItemKey { source: Some("a".into()), id: "p".into() });
         let told: Vec<Op> = sends.queue.lock().waiting.drain(..).filter_map(|o| match o {
             Out::Send(_, out) => match out.body {
                 Some(Body::Command { op, .. }) => Some(*op),
@@ -5916,8 +5975,11 @@ mod tests {
             },
             _ => None,
         }).collect();
+        assert_eq!(laptop.inner.lock().seq, seq);
         let [Op::LibraryMarks { marks }] = &told[..] else { panic!("one like told: {told:?}") };
         assert_eq!((marks[0].id.as_str(), marks[0].on, marks[0].source.as_deref()), ("1", true, None));
+        laptop.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Playlist, id: "p".into(), on: false, source: Some("a".into()) }]);
+        assert_eq!(g.core.source("a").unwrap().core.stars.lock().get(crate::client::Starrable::Playlist, "p"), Some(true));
     }
 
     /// A group's speaking member's songs go out as the account's other devices' own, and theirs come in as

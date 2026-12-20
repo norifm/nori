@@ -111,6 +111,9 @@ pub const SERVICE: &str = "_nori._tcp";
 /// The room a door's answers name.
 pub const ROOM: &str = "lan";
 
+/// A paired library request, including the base64 envelope around a batch of playlist edits.
+pub const LIBRARY_REQUEST_MAX: usize = 64 * 1024;
+
 fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
     if key.len() > 64 {

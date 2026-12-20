@@ -157,7 +157,7 @@ fn rules() -> ProfileRules {
         indexed: true,
         rescans: true,
         sections: vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders],
-        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Storage, About],
+        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Storage, About],
         remote: true,
         measures: true,
         stars: true,
@@ -404,8 +404,17 @@ mod tests {
         assert_eq!(choices.iter().find(|item| item.playlist.id == p.id).unwrap().holds, 1);
         assert!(block(c.write(Write::AddToPlaylist { id: p.id.clone(), song_ids: vec![up.id.clone(), "ext-missing".into()] })).is_err());
         assert_eq!(titles(&detail(&c, &p).songs), ["Up", "Down"]);
+        // A legacy reader still gets the entire playlist. A cursor may only continue
+        // through the original version, even if the offset is valid after an edit.
+        use nori_remote::wire::{CatalogSelection, HostPage, HostRead};
+        let page = |selection| block(super::super::hosted::answer_catalog(&c, HostRead::Playlist { id: p.id.clone() }, selection, 1));
+        let HostPage::Playlist { songs, next: None, .. } = page(None).unwrap() else { panic!("expected the whole list") };
+        assert_eq!(titles(&songs), ["Up", "Down"]);
+        let HostPage::Playlist { songs, next: Some(cursor), .. } = page(Some(CatalogSelection::Playlist { after: None })).unwrap() else { panic!("expected a cursor") };
+        assert_eq!(titles(&songs), ["Up"]);
         let change = |p: &crate::Playlist, change| block(c.clone().playlist_change(p.clone(), change)).unwrap();
         change(&p, PlaylistChange::Add { songs: vec![up.clone()] });
+        assert!(page(Some(CatalogSelection::Playlist { after: Some(cursor) })).is_err());
         change(&p, PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone(), up.id.clone()], from: 0, to: 1 });
         assert_eq!(titles(&detail(&c, &p).songs), ["Down", "Up", "Up"]);
         change(&p, PlaylistChange::Edit { songs: vec![down.id.clone(), up.id.clone(), up.id.clone()], index: 1, edit: crate::menus::PlaylistEdit::Remove });

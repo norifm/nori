@@ -336,7 +336,7 @@ fn serve(s: &Arc<Shared>, conn: TcpStream) {
         let Some((method, target, body, range)) = read_request(&mut reader) else { break };
         if target.split('?').next() == Some("/rest/noriRemote.library") {
             let handler = s.library.lock().clone();
-            let reply = handler.filter(|_| method == "POST" && body.len() <= 16 * 1024 && s.signed_with(&s.secret.lock(), &method, &target, &body))
+            let reply = handler.filter(|_| method == "POST" && body.len() <= super::LIBRARY_REQUEST_MAX && s.signed_with(&s.secret.lock(), &method, &target, &body))
                 .and_then(|read| read(&body))
                 .filter(|_| !s.closed.load(Ordering::Acquire) && s.signed_with(&s.secret.lock(), &method, &target, &body));
             let (status, bytes) = reply.map_or(("403 Forbidden", Vec::new()), |b| ("200 OK", b));

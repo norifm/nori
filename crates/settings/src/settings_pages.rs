@@ -32,7 +32,7 @@ pub enum SettingsPart {
     Playback,
     Sound,
     Lyrics,
-    /// The account's lists, playlists, search, history, scrobbling and remote control.
+    /// The account's lists, playlists, search, history and scrobbling.
     Library,
     /// Streaming quality.
     Streaming,
@@ -40,6 +40,8 @@ pub enum SettingsPart {
     /// The caches on this device.
     Storage,
     About,
+    /// Pairing and remote control, including for a library held on a paired device.
+    Devices,
 }
 
 /// A page of the settings, in the order the root lists them.
@@ -242,7 +244,7 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Sound => &[Sound],
         SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
-        SettingsPage::Library => &[Library],
+        SettingsPage::Library => &[Library, Devices],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
         SettingsPage::About => &[About],
     }
@@ -577,6 +579,7 @@ fn section_part(page: SettingsPage, id: SectionId) -> SettingsPart {
     match (page, id) {
         (SettingsPage::Servers, SectionId::Accounts) => Profiles,
         (SettingsPage::Servers, _) => ServerOptions,
+        (SettingsPage::Library, SectionId::Devices) => Devices,
         (SettingsPage::Data, SectionId::Downloads) => Downloads,
         (SettingsPage::Data, SectionId::Storage | SectionId::Backup) => Storage,
         (SettingsPage::Data, _) => Streaming,
@@ -619,9 +622,9 @@ mod tests {
     use crate::settings::SavedServer;
     use crate::settings_model::{state, Output, SettingKind};
 
-    const ALL_PARTS: [SettingsPart; 11] = {
+    const ALL_PARTS: [SettingsPart; 12] = {
         use SettingsPart::*;
-        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Streaming, Downloads, Storage, About]
+        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Streaming, Downloads, Storage, About]
     };
 
     fn facts() -> PageFacts {
@@ -826,8 +829,22 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_library_can_reach_its_devices_without_server_controls() {
+        let local = PageFacts { parts: vec![SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Devices], ..facts() };
+        let d = StoredPrefs::default();
+        for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
+            assert!(pages(client, &local.parts).contains(&SettingsPage::Library));
+            let sections = page(SettingsPage::Library, client, &d, &state(&d, Output::default()), &local);
+            assert_eq!(sections.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Devices]);
+            let rows = &sections[0].rows;
+            assert_eq!(rows[0].item, RowItem::Link { to: SettingsLink::YourDevices });
+            assert!(rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "remoteControl")));
+        }
+    }
+
+    #[test]
     fn a_guest_sees_only_this_devices_settings() {
-        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Downloads)).collect(), ..facts() };
+        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
         let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));

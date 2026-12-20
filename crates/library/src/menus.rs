@@ -2,7 +2,7 @@
 //! download entry offer; the client draws and words each action.
 
 use nori_model::model::ArtistRef;
-use nori_model::{is_provider_id, DownloadPhase, Keyed, OriginKind, PageOrigin, Playlist, Song};
+use nori_model::{is_provider_id, DownloadPhase, OriginKind, PageOrigin, Playlist, Song};
 use nori_settings::settings::SwipeAction;
 
 /// Something the song menu can do.
@@ -555,17 +555,17 @@ pub fn playlist_refusal(playlist: &Playlist, songs: &[Song]) -> Option<PlaylistR
 /// by its source and id. `held` is a playlist's songs, None when they could not be read: it is offered
 /// taking every song then.
 pub fn playlist_choices(playlists: Vec<(Playlist, Option<Vec<Song>>)>, songs: &[Song]) -> Vec<PlaylistChoice> {
-    let mut asked: Vec<&Song> = Vec::with_capacity(songs.len());
-    for s in songs {
-        if !asked.iter().any(|a| a.key() == s.key()) {
-            asked.push(s);
-        }
-    }
+    use std::collections::HashSet;
+    fn key(s: &Song) -> (Option<&str>, &str) { (s.source.as_deref(), &s.id) }
+    // A paired library returns matches for the whole selection at once. Compare ids
+    // without cloning either string or scanning the whole list again for each song.
+    let mut seen = HashSet::new();
+    let asked: Vec<_> = songs.iter().filter(|s| seen.insert(key(s))).collect();
     playlists
         .into_iter()
         .map(|(playlist, held)| {
-            let has = |s: &Song| held.as_ref().is_some_and(|h| h.iter().any(|x| x.key() == s.key()));
-            let adds: Vec<Song> = asked.iter().filter(|s| !has(s)).map(|s| (*s).clone()).collect();
+            let matches: HashSet<_> = held.iter().flatten().map(key).filter(|k| seen.contains(k)).collect();
+            let adds: Vec<Song> = asked.iter().filter(|s| !matches.contains(&key(s))).map(|s| (*s).clone()).collect();
             let holds = (asked.len() - adds.len()) as u32;
             let refused = playlist_refusal(&playlist, songs);
             PlaylistChoice { playlist, adds, holds, refused }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::{select, Either};
-use nori_remote::wire::{GroupSaid, HostPage, HostRead, HostWrite};
+use nori_remote::wire::{CatalogSelection, GroupSaid, HostPage, HostRead, HostWrite};
 use nori_time::Duration;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,8 @@ struct Request {
     reader: String,
     member: Option<String>,
     ask: Ask,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    select: Option<CatalogSelection>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,6 +42,20 @@ enum Ask {
 const MAX_CATALOG: usize = 512 << 10;
 const MAX_PENDING: usize = 16;
 
+/// Keep the normal page full. Long tags can exceed the byte limit before the row limit:
+/// retry locally with a smaller page. Never drop a song or truncate a legacy answer.
+#[cfg(not(target_arch = "wasm32"))]
+async fn catalog_reply<T>(owner: &Arc<Client>, read: HostRead, selection: Option<CatalogSelection>, fits: impl Fn(HostPage) -> Option<T>) -> Option<T> {
+    let paged = matches!(selection, Some(CatalogSelection::Favorites { .. } | CatalogSelection::Albums { .. } | CatalogSelection::Playlist { .. }));
+    let mut limit = crate::providers::FAVORITES_PAGE as usize;
+    loop {
+        let page = crate::providers::hosted::answer_catalog(owner, read.clone(), selection.clone(), limit).await.ok()?;
+        let answer = fits(page);
+        if answer.is_some() || !paged || limit == 1 { return answer }
+        limit /= 2;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Catalogs {
     pub(super) offered: Vec<Option<String>>,
@@ -50,13 +66,24 @@ pub(super) struct Catalogs {
 }
 
 impl Catalogs {
-    pub(super) fn announce(&mut self, device: &str, catalogs: Vec<Option<String>>) {
+    /// With the relay down, a reader still has to know which computer holds each group source.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn at_door(&self, mut state: nori_remote::wire::DeviceState) -> nori_remote::wire::DeviceState {
+        if !state.library.is_empty() {
+            state.library_sources = self.offered.iter().flatten().cloned().collect();
+        }
+        state
+    }
+
+    pub(super) fn announce(&mut self, device: &str, catalogs: Vec<Option<String>>) -> Vec<Option<String>> {
         if catalogs.is_empty() {
             self.owners.remove(device);
             self.pending.retain(|(owner, _), _| owner != device);
-        } else {
-            self.owners.insert(device.to_owned(), catalogs);
+            return Vec::new();
         }
+        let added = catalogs.iter().filter(|source| self.owner(source).is_none()).cloned().collect();
+        self.owners.insert(device.to_owned(), catalogs);
+        added
     }
 
     pub(super) fn left(&mut self, device: &str) {
@@ -73,7 +100,7 @@ impl Catalogs {
         self.serving.clear();
     }
 
-    fn owner(&self, member: &Option<String>) -> Option<&String> {
+    pub(super) fn owner(&self, member: &Option<String>) -> Option<&String> {
         self.owners.iter().find(|(_, members)| members.contains(member)).map(|(device, _)| device)
     }
 
@@ -93,6 +120,23 @@ impl Inner {
 }
 
 impl Remote {
+    /// A library can change while its owner is away. Keep the pages to paint immediately,
+    /// but check them on their next use. No background scan, disk write or request.
+    pub(super) fn catalogs_returned(&self, sources: &[Option<String>]) {
+        if sources.is_empty() { return }
+        if sources.contains(&None) {
+            self.client.core.recheck_files();
+        } else {
+            for (local, shared) in self.file_members() {
+                if sources.contains(&Some(shared)) {
+                    if let Some(client) = self.client.core.source(&local) {
+                        client.core.recheck_files();
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn offered_catalogs(&self) -> Vec<Option<String>> {
         if self.file_owner(None).is_some() && self.group.as_ref().is_some_and(|g| g.lan_secret(&self.profile).is_some()) {
@@ -104,7 +148,7 @@ impl Remote {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn serve_catalog(self: &Arc<Self>, device: String, id: u64, member: Option<String>, read: HostRead) {
+    pub(super) fn serve_catalog(self: &Arc<Self>, device: String, id: u64, member: Option<String>, read: HostRead, select: Option<CatalogSelection>) {
         // Only this profile's owned, indexed sources can answer. A hosted profile must
         // never forward a request back to another device or a music server.
         let Some(owner) = self.file_owner(member.as_deref()) else { return };
@@ -119,8 +163,9 @@ impl Remote {
         }
         let me = self.clone();
         self.spawn(async move {
-            let page = crate::providers::hosted::answer_read(&owner, read, true).await.ok()
-                .filter(|p| serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= MAX_CATALOG)).map(Box::new);
+            let page = catalog_reply(&owner, read, select, |p| {
+                (serde_json::to_vec(&p).ok()?.len() <= MAX_CATALOG).then(|| Box::new(p))
+            }).await;
             let mut i = me.inner.lock();
             if i.catalogs.serving.remove(&request) && i.serving && !i.stopped && i.catalogs.offered.contains(&member) {
                 me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
@@ -129,7 +174,7 @@ impl Remote {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn serve_catalog(&self, _: String, _: u64, _: Option<String>, _: HostRead) {}
+    pub(super) fn serve_catalog(&self, _: String, _: u64, _: Option<String>, _: HostRead, _: Option<CatalogSelection>) {}
 
     /// A paired device's change in a library this device holds, through the group room: taken as one made
     /// here, then answered.
@@ -174,8 +219,8 @@ impl Remote {
         }
     }
 
-    async fn relay_page(&self, member: Option<String>, read: HostRead) -> Option<HostPage> {
-        self.relay_ask(member, true, |id, member| GroupSaid::CatalogRead { id, member, read: read.clone() }).await
+    async fn relay_page(&self, member: Option<String>, read: HostRead, select: Option<CatalogSelection>) -> Option<HostPage> {
+        self.relay_ask(member, true, |id, member| GroupSaid::CatalogRead { id, member, read: read.clone(), select: select.clone() }).await
     }
 
     /// Asks the device that holds `member`'s library through the group room, `again` once after three
@@ -236,8 +281,7 @@ impl Remote {
                 self.client.core.source(&local)?
             }
         };
-        let local = client.core.kind() == crate::settings::ServerKind::Local && !client.core.provider.read().hosted;
-        local.then_some(client)
+        client.core.owns_local_files().then_some(client)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -249,14 +293,26 @@ impl Remote {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn share_files(self: &Arc<Self>, door: &lan::Door) {
         let weak = Arc::downgrade(self);
+        // A platform HTTP client may resend a POST internally. Keep only the recent write
+        // acknowledgments for this door. The same deliberate edit gets a fresh request id.
+        let writes = parking_lot::Mutex::new(std::collections::VecDeque::<([u8; 24], Vec<u8>)>::new());
         door.library(move |body| {
             let host = weak.upgrade()?;
             if !host.owns_files() || !host.inner.lock().serving { return None }
             let key = host.group.as_ref()?.library_key(&host.profile)?;
             let request = STANDARD.decode(body).ok()?;
-            let reply = key.answer(&request, |plain| {
+            let reply = key.answer(&request, |id, plain| {
                 let request: Request = serde_json::from_slice(plain).ok()?;
-                let response = host.read_files(&request)?;
+                let response = if matches!(request.ask, Ask::Write(_)) {
+                    let mut writes = writes.lock();
+                    if let Some((_, answer)) = writes.iter().find(|(seen, _)| *seen == id) { return Some(answer.clone()) }
+                    let answer = host.read_files(&request)?;
+                    if writes.len() == 256 { writes.pop_front(); }
+                    writes.push_back((id, answer.clone()));
+                    answer
+                } else {
+                    host.read_files(&request)?
+                };
                 host.note_file_route(&request.reader, request.member);
                 Some(response)
             })?;
@@ -272,11 +328,12 @@ impl Remote {
                 let taken = block_on(self.take_write(&owner, write.clone()));
                 serde_json::to_vec(&taken.then_some(HostPage::Written)).ok()
             }
-            Ask::Page(read) => {
-                let page = block_on(crate::providers::hosted::answer_read(&owner, read.clone(), true)).ok()?;
+            Ask::Page(read) => block_on(catalog_reply(&owner, read.clone(), request.select.clone(), |page| {
+                // A selection also opts into packed answers. Earlier readers need the original page.
+                if request.select.is_some() { return nori_sync::pack_state(&page) }
                 let bytes = serde_json::to_vec(&page).ok()?;
                 (bytes.len() <= MAX_PAGE).then_some(bytes)
-            }
+            })),
             Ask::Audio { id, from } => {
                 // A library id is never interpreted as a path or a stream address.
                 let file = owner.core.provider().file(&owner, id)?;
@@ -320,39 +377,61 @@ impl Remote {
         }
     }
 
-    fn libraries(&self) -> Vec<String> {
+    fn libraries(&self, member: &Option<String>, size: usize, once: bool) -> Vec<String> {
         let i = self.inner.lock();
         if i.stopped { return Vec::new() }
-        i.peers.iter().map(|p| &p.member).chain(&i.group).filter_map(|m| m.state.as_ref())
+        let owner = i.catalogs.owner(member);
+        i.peers.iter().map(|p| &p.member).chain(&i.group)
+            .filter(|m| {
+                let route = i.routes.get(&m.id);
+                // An unrelated door's refusal would stop a one-shot edit before it reached
+                // the known owner. Reads can try an unconfirmed door and move on.
+                if once && owner.is_some() { return route == owner }
+                if let Some(sources) = route.and_then(|d| i.catalogs.owners.get(d)) {
+                    return sources.contains(member);
+                }
+                match (member, m.state.as_ref()) {
+                    (Some(id), Some(s)) if s.library_max.is_some() => s.library_sources.contains(id),
+                    _ => true,
+                }
+            })
+            .filter_map(|m| m.state.as_ref())
+            // Only doors with a published limit recognize a repeated POST after a lost reply.
+            .filter(|s| s.library_max.map_or(!once && size <= 16 * 1024, |max| size <= max as usize))
             .flat_map(|s| s.library.iter().take(8)).take(16).cloned().collect()
     }
 
-    async fn read_library(&self, member: Option<String>, ask: Ask) -> Option<Vec<u8>> {
-        self.ask_library(member, ask, &mut false).await
-    }
-
-    /// [`Remote::read_library`]; `reached` is set when an ask may have reached a door without its answer
-    /// coming back (a timeout, an answer that does not read), so it may have been taken.
-    async fn ask_library(&self, member: Option<String>, ask: Ask, reached: &mut bool) -> Option<Vec<u8>> {
-        use crate::transport::{FailureKind, TransportError};
-        let group = self.group.as_ref()?;
-        let key = group.library_key(&self.profile)?;
-        let secret = group.lan_secret(&self.profile)?;
-        let request = key.request(&serde_json::to_vec(&Request { reader: self.id.clone(), member: member.clone(), ask }).ok()?);
-        let body = STANDARD.encode(&request);
+    /// A disconnected device can stay listed through a brief outage. Its old door
+    /// counts for both the screen and the request only on a network we still use.
+    fn library_addresses(&self, member: &Option<String>, size: usize, once: bool) -> Vec<std::net::SocketAddr> {
+        let doors = self.libraries(member, size, once);
+        if doors.is_empty() { return Vec::new() }
         let nets = (self.client.nets)();
-        let endpoints = self.libraries().into_iter().filter_map(|s| s.parse::<std::net::SocketAddr>().ok())
+        let endpoints = doors.into_iter().filter_map(|s| s.parse::<std::net::SocketAddr>().ok())
             .filter(|a| !a.ip().is_loopback() && !a.ip().is_unspecified() && !a.ip().is_multicast()
                 && nets.iter().any(|net| net.prefix > 0 && net.holds(a.ip())));
-        for address in lan::door_order(endpoints, &nets) {
+        lan::door_order(endpoints, &nets)
+    }
+
+    async fn read_library(&self, member: Option<String>, ask: Ask) -> Option<Vec<u8>> {
+        self.ask_library(member, ask, None).await.ok().flatten()
+    }
+
+    /// None means another route may be tried. An error stops both the LAN search and relay fallback.
+    async fn ask_library(&self, member: Option<String>, ask: Ask, select: Option<CatalogSelection>) -> NetResult<Option<Vec<u8>>> {
+        use crate::transport::NetError;
+        let Some(group) = self.group.as_ref() else { return Ok(None) };
+        let Some(key) = group.library_key(&self.profile) else { return Ok(None) };
+        let Some(secret) = group.lan_secret(&self.profile) else { return Ok(None) };
+        let once = matches!(&ask, Ask::Write(w) if !w.repeatable());
+        let request = key.request(&serde_json::to_vec(&Request { reader: self.id.clone(), member: member.clone(), ask, select }).map_err(|_| nowhere("paired library request"))?);
+        let body = STANDARD.encode(&request);
+        if body.len() > lan::LIBRARY_REQUEST_MAX { return Ok(None) }
+        for address in self.library_addresses(&member, body.len(), once) {
             let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", body.as_bytes(), self.tasks.unix_ms());
             let exchange = Exchange { url: format!("http://{address}{target}"), json: Some(body.clone()), timeout_ms: 5000, ..Default::default() };
             let sent = self.client.transport.send(exchange).await;
-            *reached |= match &sent {
-                Ok(r) => r.status == 200,
-                Err(TransportError::Failed { kind, .. }) => matches!(kind, FailureKind::Timeout | FailureKind::Interrupted),
-            };
-            if let Ok(r) = sent {
+            if let Ok(r) = &sent {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
                     if let Some(reply) = key.reply(&request, &r.body) {
                         let endpoint = address.to_string();
@@ -362,28 +441,41 @@ impl Remote {
                                 .find(|m| m.state.as_ref().is_some_and(|s| s.library.contains(&endpoint))).map(|m| m.id.clone())
                         };
                         if let Some(id) = owner { self.note_file_route(&id, member); }
-                        return Some(reply);
+                        return Ok(Some(reply));
                     }
                 }
             }
+            // After a lost or unreadable answer an edit may have committed. Removing the same index
+            // again would remove the next song. Only a failure before sending is safe to repeat.
+            if once && !sent.is_err_and(|e| NetError::from(e).nothing_sent()) {
+                return Err(nowhere("confirmation from the device sharing this library"));
+            }
         }
-        None
+        Ok(None)
     }
 
-    pub(crate) async fn paired_page(&self, client: &Client, read: HostRead) -> NetResult<HostPage> {
+    pub(crate) fn library_available(&self, member: &Option<String>) -> bool {
+        if self.inner.lock().catalogs.owner(member).is_some() { return true }
+        !self.library_addresses(member, 0, false).is_empty()
+    }
+
+    pub(crate) async fn paired_page(&self, client: &Client, read: HostRead, selection: Option<CatalogSelection>) -> NetResult<HostPage> {
         let member = self.file_member(client);
-        let available = || !self.libraries().is_empty() || self.inner.lock().catalogs.owner(&member).is_some();
+        let available = || self.library_available(&member);
         if !available() {
             let ready = self.library_ready.until(|| available() || self.inner.lock().stopped);
             let _ = select(Box::pin(ready), self.tasks.sleep(Duration::from_secs(4))).await;
         }
         // A stale Wi-Fi address should not hold up the whole screen on cellular.
-        let direct = self.read_library(member.clone(), Ask::Page(read.clone()));
+        let direct = self.ask_library(member.clone(), Ask::Page(read.clone()), selection.clone());
         let wait = if self.inner.lock().catalogs.owner(&member).is_some() { 900 } else { 5000 };
-        if let Either::Left((Some(bytes), _)) = select(Box::pin(direct), self.tasks.sleep(Duration::from_millis(wait))).await {
+        if let Either::Left((Ok(Some(bytes)), _)) = select(Box::pin(direct), self.tasks.sleep(Duration::from_millis(wait))).await {
+            if selection.is_some() && bytes.first() != Some(&b'{') {
+                return nori_sync::unpack_state(&bytes).ok_or_else(|| nowhere("paired library page"));
+            }
             return serde_json::from_slice(&bytes).map_err(|_| nowhere("paired library page"));
         }
-        self.relay_page(member, read).await.ok_or_else(|| nowhere("connected device sharing this library"))
+        self.relay_page(member, read, selection).await.ok_or_else(|| nowhere("connected device sharing this library"))
     }
 
     /// Sends `write` to the device that holds the library `client` reads: through its door when it has
@@ -391,11 +483,8 @@ impl Remote {
     pub(crate) async fn paired_write(&self, client: &Client, write: HostWrite) -> NetResult<()> {
         let member = self.file_member(client);
         let star = matches!(write, HostWrite::Star { .. });
-        let mut reached = false;
-        let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), &mut reached).await {
+        let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), None).await? {
             Some(bytes) => serde_json::from_slice::<Option<HostPage>>(&bytes).map_err(|_| nowhere("paired library answer"))?,
-            // It may have been taken: asked again it could be taken twice.
-            None if reached && !write.repeatable() => return Err(nowhere("connected device sharing this library")),
             None => {
                 let again = write.repeatable();
                 self.relay_ask(member, again, |id, member| GroupSaid::CatalogWrite { id, member, write: write.clone() }).await
@@ -488,4 +577,50 @@ impl Seek for Reading {
 impl MediaSource for Reading {
     fn is_seekable(&self) -> bool { true }
     fn byte_len(&self) -> Option<u64> { self.len }
+}
+
+#[cfg(test)]
+mod tests {
+    use nori_remote::wire::{DeviceState, Member};
+
+    #[test]
+    fn playlist_edits_only_use_a_door_that_can_take_them_once() {
+        let remote = super::super::tests::guest();
+        let source = Some("files".to_string());
+        let door = |id: &str, library_max| Member {
+            id: id.into(),
+            state: Some(DeviceState { library: vec![id.into()], library_max, ..Default::default() }),
+            ..Default::default()
+        };
+        {
+            let mut i = remote.inner.lock();
+            i.group.push(door("unconfirmed", Some(65536)));
+            i.group.push(door("desk", None));
+            i.routes.insert("desk".into(), "holder".into());
+            i.catalogs.announce("holder", vec![source.clone()]);
+        }
+        let edit = |bytes| remote.libraries(&source, bytes, true);
+        assert!(edit(20_000).is_empty(), "a different door must not intercept a large edit for the relay");
+        assert!(edit(500).is_empty(), "an old door could apply a retried POST twice");
+        assert!(remote.libraries(&source, 500, false).iter().any(|id| id == "desk"), "the old door can still serve reads");
+        remote.inner.lock().group[1] = door("desk", Some(65536));
+        assert_eq!(edit(20_000), ["desk"]);
+        // Only LAN discovery remains. The other library's door was discovered first.
+        {
+            let mut i = remote.inner.lock();
+            i.catalogs.disconnected();
+            i.routes.clear();
+            for mut member in std::mem::take(&mut i.group) {
+                let served = if member.id == "desk" { source.clone() } else { Some("other".into()) };
+                let catalogs = super::Catalogs { offered: vec![served], ..Default::default() };
+                member.state = Some(catalogs.at_door(member.state.unwrap()));
+                i.peers.push(super::super::Peer {
+                    service: member.id.clone(), member, bases: Vec::new(), failed: 0, since: Some(1),
+                    received: 0, lost: false, poller: None, library_marks: true, clock: Default::default(),
+                });
+            }
+        }
+        assert_eq!(edit(500), ["desk"], "the owner's LAN door alone can take the add");
+        remote.stop();
+    }
 }

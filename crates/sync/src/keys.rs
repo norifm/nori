@@ -192,10 +192,12 @@ impl LibraryKey {
         self.0.seal(Sealed::LibraryRequest, plain)
     }
 
-    pub fn answer(&self, request: &[u8], read: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    /// The request id lets the owner recognize a transport retry of the same authenticated edit.
+    pub fn answer(&self, request: &[u8], read: impl FnOnce([u8; 24], &[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
         let plain = self.0.open(Sealed::LibraryRequest, request)?;
+        let id = request.get(..24)?.try_into().ok()?;
         let mut reply = request[..24].to_vec();
-        reply.extend(read(&plain)?);
+        reply.extend(read(id, &plain)?);
         Some(self.0.seal(Sealed::LibraryReply, &reply))
     }
 
@@ -312,15 +314,15 @@ mod tests {
         let group = GroupKey::new();
         let library = LibraryKey::new(&group, "desktop");
         let read = library.request(b"song");
-        let reply = library.answer(&read, |request| (request == b"song").then(|| b"audio".to_vec())).unwrap();
+        let reply = library.answer(&read, |_, request| (request == b"song").then(|| b"audio".to_vec())).unwrap();
         assert_eq!(library.reply(&read, &reply).unwrap(), b"audio");
         assert!(library.reply(&library.request(b"song"), &reply).is_none());
         assert!(library.reply(&read, &read).is_none());
-        assert!(LibraryKey::new(&group, "other").answer(&read, |_| panic!()).is_none());
+        assert!(LibraryKey::new(&group, "other").answer(&read, |_, _| panic!()).is_none());
         assert!(LibraryKey::new(&GroupKey::new(), "desktop").reply(&read, &reply).is_none());
         let mut tampered = read;
         tampered[24] ^= 1;
-        assert!(library.answer(&tampered, |_| panic!()).is_none());
+        assert!(library.answer(&tampered, |_, _| panic!()).is_none());
     }
 
     #[test]

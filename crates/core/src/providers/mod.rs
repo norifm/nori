@@ -1173,9 +1173,14 @@ impl Core {
         *self.provider.write() = Installed { kind, provider, hosted: false };
     }
 
+    pub(crate) fn owns_local_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && !provider.hosted
+    }
+
     pub(crate) fn paired_files(&self) -> bool {
         let provider = self.provider.read();
-        provider.kind == ServerKind::Local && provider.hosted && !self.rules().asks
+        provider.kind == ServerKind::Local && provider.hosted && !self.rules.read().asks
     }
 
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
@@ -1201,7 +1206,7 @@ impl Core {
         let files = profile.kind == ServerKind::Local && nori_sync::imported_files(&self.session.settings, &profile.id);
         let provider = if lan.is_some() || room || files {
             *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
-            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), files, cover_scope: nori_remote::new_id() });
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), files, cover_scope: nori_remote::new_id(), likes: Default::default() });
             *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
             provider
         } else {
@@ -1211,6 +1216,16 @@ impl Core {
         };
         provider.configure(self, &profile)?;
         self.load_favorites_here()
+    }
+
+    /// The open profile reads another device's local files and no device is offering them.
+    /// Use the same announcements as a read, without a network probe.
+    pub fn waiting_for_files(&self) -> bool {
+        if !self.paired_files() {
+            return false;
+        }
+        let remote = self.remote.lock().upgrade();
+        !remote.is_some_and(|r| r.library_available(&None))
     }
 
     /// What the profile plays from.

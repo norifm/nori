@@ -264,7 +264,23 @@ impl Client {
 
     /// A heart of `kind` moved, here or on another device: the pages it touches are stale, and the
     /// library list whose membership it changes settles ([`crate::Core::settle_list`]).
-    pub(crate) fn star_moved(&self, kind: Starrable) -> crate::Result<()> {
+    pub(crate) fn star_moved(&self, kind: Starrable, paired_mark: Option<(String, bool)>) -> crate::Result<()> {
+        // A paired library confirmed this exact change. Our marks already update the
+        // cached pages on display. Only a short album shelf may need its next album.
+        if let Some((id, on)) = paired_mark {
+            let shown = self.core.stars.lock().get(kind, &id) == Some(on);
+            let known = match (kind, on) {
+                (Starrable::Playlist, _) => false,
+                (_, false) => true,
+                (Starrable::Song, true) => self.core.indexed_song(&id).is_some() || self.stored_song_of(&id).is_some(),
+                (Starrable::Album, true) => self.known_album(&id).is_some(),
+                (Starrable::Artist, true) => self.known_artist(&id).is_some(),
+            };
+            if shown && known {
+                if kind == Starrable::Album { self.core.cache_stale("page:albums/starred/")?; }
+                return Ok(());
+            }
+        }
         for prefix in self.star_pages(kind) {
             self.core.cache_stale(prefix)?;
         }
@@ -494,7 +510,9 @@ impl Client {
             Page::Found { v } => (v.artists.as_slice(), v.albums.as_slice(), v.songs.as_slice()),
             _ => none,
         };
-        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) {
+        // A local page was read from this very index. Writing it back can undo a
+        // change from a paired device between the SELECT and this point.
+        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) && !self.core.owns_local_files() {
             crate::db::index(&mut self.core.db.lock(), artists, albums, songs)?;
         }
         Ok(())
@@ -914,6 +932,9 @@ impl Client {
         }
         let Some((k, _)) = self.kept_key(&read) else { return self.read_now_own(read).await.map(Some) };
         let revision = self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed);
+        // The owner can undo a press and return exactly the last saved page.
+        // Compare this session's marks too, since the screen shows them over that page.
+        let marks = (stored_digest.is_some() && self.core.paired_files()).then(|| self.core.stars.lock().clone());
         let provider = self.core.provider();
         let folders = matches!(read, Read::FolderIndex);
         let answer = match parts {
@@ -951,7 +972,8 @@ impl Client {
                     self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
                 }
                 self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest }, revision);
-                (Some(digest) != stored_digest).then_some(page)
+                let changed = Some(digest) != stored_digest || marks.is_some_and(|before| before != *self.core.stars.lock());
+                changed.then_some(page)
             }
         };
         Ok(page.map(|p| self.overlaid(&read, p)))
@@ -971,6 +993,15 @@ impl crate::Core {
         )?
         .execute(rusqlite::params![SAVED, crate::db::now_ms() - SAVED_FOR, SAVED_PAGES])?;
         Ok(())
+    }
+
+    /// Paired pages are kept in memory. An older copy on disk already counts as stale.
+    pub(crate) fn recheck_files(&self) {
+        if !self.paired_files() { return }
+        let mut pages = self.kept.lock();
+        if pages.is_empty() { return }
+        pages.values_mut().for_each(|p| p.at = 0);
+        self.cache_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Drops the provider pages saved on disk and Home's, which were the account's.
@@ -1003,6 +1034,28 @@ mod tests {
 
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":3}]}}}"#;
     const GENRES2: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":1}]}}}"#;
+
+    #[test]
+    fn finishing_a_local_read_cannot_undo_a_like_from_another_device() {
+        use crate::client::{Starrable, Write};
+        use crate::settings::{SavedServer, ServerKind};
+        let (c, _) = setup();
+        let dir = nori_testdir::TempDir::new("like-during-list");
+        std::fs::write(dir.join("one.flac"), nori_local::testing::flac(440., &["TITLE=One"], None)).unwrap();
+        let kinds = crate::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        c.core.use_kinds(kinds);
+        c.core.configure_profile(SavedServer { id: c.core.id.clone(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() }).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 1);
+        let before = block(c.read_now(Read::Search { query: "One".into(), songs: 1, albums: 0, artists: 0 })).unwrap();
+        let Page::Found { v } = &before else { panic!("no catalog") };
+        let id = v.songs[0].id.clone();
+        block(c.write(Write::Star { kind: Starrable::Song, id: id.clone(), on: true })).unwrap();
+        // Another read had left the provider but had not yet reached Client::index.
+        c.index(&before, false).unwrap();
+        let Page::StarredPage { v } = block(c.read_now(Read::StarredItems)).unwrap() else { panic!("no favorites") };
+        assert_eq!(v.songs.iter().map(|s| &s.id).collect::<Vec<_>>(), [&id]);
+    }
 
     #[test]
     fn plugin_favorites_refresh_the_affected_library_list() {

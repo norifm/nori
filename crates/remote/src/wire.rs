@@ -123,7 +123,14 @@ pub enum GroupSaid {
         catalogs: Vec<Option<String>>,
     },
     /// A directed read on a paired profile. Audio has no representation here.
-    CatalogRead { id: u64, member: Option<String>, read: HostRead },
+    CatalogRead {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        read: HostRead,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<CatalogSelection>,
+    },
     /// A directed change on a paired profile, answered as a read ([`HostPage::Written`], or None when
     /// refused).
     CatalogWrite {
@@ -470,6 +477,13 @@ pub struct DeviceState {
     /// Native local library readers, reachable directly by paired devices on this network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library: Vec<String>,
+    /// Maximum POST body at a door that recognizes duplicate writes. Older doors accept 16 KiB
+    /// and can repeat a write if the transport resends a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library_max: Option<u32>,
+    /// Group sources served at this LAN door. The group room carries these separately in Here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_sources: Vec<String>,
     /// The speakers and such a plugin here can cast to; picked elsewhere, the music goes through here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<CastOutput>,
@@ -742,7 +756,7 @@ pub enum JamSaid {
     Key { to: String, epoch: u64, key: String },
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
-    Page { to: String, id: u64, page: Option<HostPage> },
+    Page { to: String, id: u64, page: Option<Box<HostPage>> },
     /// A large page's JSON follows as sealed bytes. Offsets are bytes from the start of this reply.
     PagePart { to: String, id: u64, offset: u32, last: bool },
     /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
@@ -820,11 +834,31 @@ pub enum HostRead {
     Artist { id: String },
     Playlist { id: String },
     Song { id: String },
-    /// A paired library's favorites, never a jam guest's: `count` songs from `offset`, newest first, with
-    /// the albums and artists on the first page.
+    /// A paired library's favorites. Without a selection the first page includes all albums and artists.
     Favorites { offset: u32, count: u32 },
     /// A paired library's playlists, never a jam guest's.
     Playlists,
+}
+
+/// An optional restriction on a paired catalog read. Older owners answer the original read, so
+/// the same request works over a direct connection and the relay without a capability exchange.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CatalogSelection {
+    /// Up to one page of favorites across all three kinds. The song offset is in the read.
+    Favorites { albums: u32, artists: u32 },
+    /// Just the shelf of favorite albums.
+    Albums { offset: u32, count: u32 },
+    /// A playlist in order, repeated entries included.
+    Playlist { after: Option<PlaylistCursor> },
+    /// Row numbers in the owner's local index, in selection order.
+    Held { rows: Vec<i64> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistCursor {
+    pub offset: u32,
+    pub revision: u64,
 }
 
 /// A change a paired device makes in a library another of the group's devices holds (its local files):
@@ -862,10 +896,24 @@ pub enum HostPage {
     Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
     Album { album: Box<nori_model::Album>, songs: Vec<Song> },
     Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
-    Playlist { playlist: nori_model::Playlist, songs: Vec<Song> },
+    Playlist {
+        playlist: nori_model::Playlist,
+        songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<PlaylistCursor>,
+    },
     Song { song: Option<Box<Song>> },
-    Favorites { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist> },
-    Playlists { playlists: Vec<nori_model::Playlist> },
+    Favorites {
+        songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
+    Playlists {
+        playlists: Vec<nori_model::Playlist>,
+        /// When asked, one bit per selection per playlist, in selection order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<Vec<String>>,
+    },
     /// The answer to a [`HostWrite`] the library's device took.
     Written,
 }
@@ -892,6 +940,22 @@ pub struct SourceParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selections_are_optional_for_older_paired_devices() {
+        let read = r#"{"t":"catalogRead","id":9,"read":"playlists"}"#;
+        let mut frame: GroupSaid = serde_json::from_str(read).unwrap();
+        assert_eq!(serde_json::to_string(&frame).unwrap(), read);
+        let GroupSaid::CatalogRead { select, .. } = &mut frame else { panic!() };
+        *select = Some(CatalogSelection::Held { rows: vec![2] });
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "camelCase")]
+        enum Legacy { CatalogRead { id: u64, read: HostRead } }
+        let Legacy::CatalogRead { id, read } = serde_json::from_value(serde_json::to_value(frame).unwrap()).unwrap();
+        assert_eq!((id, read), (9, HostRead::Playlists));
+        let page: HostPage = serde_json::from_str(r#"{"playlists":{"playlists":[]}}"#).unwrap();
+        assert_eq!(page, HostPage::Playlists { playlists: Vec::new(), held: None });
+    }
 
     #[test]
     fn frames_read_back() {
