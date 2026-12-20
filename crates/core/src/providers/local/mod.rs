@@ -4,6 +4,7 @@
 //! are the index's, so they follow a song that moved; playlist edits stay in the profile database.
 
 mod playlists;
+pub(crate) use playlists::edit_row;
 pub(crate) mod reads;
 mod scan;
 
@@ -440,6 +441,37 @@ mod tests {
         block(c.sync_library()).unwrap();
         assert_eq!(lists(&c).len(), 1);
         assert_eq!(std::fs::read(dir.join("lists/mix.m3u")).unwrap(), b"../Hits/01.flac\n");
+    }
+
+    #[test]
+    fn editing_visible_rows_preserves_missing_files_and_rejects_an_older_order() {
+        use crate::menus::PlaylistEdit;
+        use crate::sources::PlaylistChange;
+        let dir = TempDir::new("playlist-rows");
+        library(&dir);
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let up = song(&c, "Up");
+        let down = song(&c, "Down");
+        let missing = song(&c, "Opening");
+        let original = vec![up.id.clone(), missing.id.clone(), down.id.clone()];
+        block(c.clone().playlist_create("Trip".into(), vec![up.clone(), missing.clone(), down.clone()])).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let p = v.into_iter().find(|p| p.name == "Trip").unwrap();
+        let stored = || playlists::get(&c.core.db.lock(), &p.id).unwrap().unwrap().songs;
+        let change = |edit| block(c.clone().playlist_change(p.clone(), edit));
+
+        std::fs::remove_file(dir.join("Ann/First/01.flac")).unwrap();
+        block(c.sync_library()).unwrap();
+        let stale = change(PlaylistChange::Edit { songs: original.clone(), index: 1, edit: PlaylistEdit::Remove });
+        assert!(matches!(stale, Err(crate::transport::NetError::PlaylistChanged)));
+        assert_eq!(stored(), original);
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: p.id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Up", "Down"]);
+        change(PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone()], from: 0, to: 1 }).unwrap();
+        assert_eq!(stored(), [missing.id.clone(), down.id.clone(), up.id.clone()]);
+        change(PlaylistChange::Edit { songs: vec![down.id.clone(), up.id], index: 1, edit: PlaylistEdit::Remove }).unwrap();
+        assert_eq!(stored(), [missing.id, down.id]);
     }
 
     #[test]

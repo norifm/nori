@@ -475,7 +475,7 @@ pub fn playlist_edit_write(id: String, song_ids: Vec<String>, index: u32, edit: 
     let to = match edit {
         PlaylistEdit::Remove => return ((index as usize) < song_ids.len()).then_some(Write::RemoveFromPlaylist { id, index: index as i32 }),
         PlaylistEdit::MoveUp => index.checked_sub(1)?,
-        PlaylistEdit::MoveDown => index + 1,
+        PlaylistEdit::MoveDown => index.checked_add(1)?,
     };
     playlist_move_write(id, song_ids, index, to)
 }
@@ -1032,6 +1032,7 @@ mod tests {
         assert!(matches!(playlist_edit_write("p".into(), ids(), 2, PlaylistEdit::Remove), Some(Write::RemoveFromPlaylist { index: 2, .. })), "the row, not the first of its song");
         assert!(playlist_edit_write("p".into(), ids(), 0, PlaylistEdit::MoveUp).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 2, PlaylistEdit::MoveDown).is_none());
+        assert!(playlist_edit_write("p".into(), ids(), u32::MAX, PlaylistEdit::MoveDown).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 3, PlaylistEdit::Remove).is_none());
         assert_eq!(order(playlist_move_write("p".into(), vec!["a".into(), "b".into(), "c".into()], 0, 2)), ["b", "c", "a"], "a drag over two rows");
         assert!(playlist_move_write("p".into(), ids(), 1, 3).is_none());

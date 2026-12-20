@@ -891,6 +891,66 @@ pub enum PlaylistChange {
     Delete,
 }
 
+impl PlaylistChange {
+    fn row(&self) -> Option<nori_remote::wire::PlaylistRow> {
+        use crate::menus::PlaylistEdit;
+        use nori_remote::wire::PlaylistRow;
+        let (songs, from, to) = match self {
+            Self::Edit { songs, index, edit } => (songs, *index, match edit {
+                PlaylistEdit::Remove => None,
+                PlaylistEdit::MoveUp => Some(index.checked_sub(1)?),
+                PlaylistEdit::MoveDown => Some(index.checked_add(1)?),
+            }),
+            Self::Move { songs, from, to } => (songs, *from, Some(*to)),
+            _ => return None,
+        };
+        Some(PlaylistRow { from, to, order: PlaylistRow::order(songs.iter().map(String::as_str)) })
+    }
+}
+
+impl Client {
+    /// Apply a local order check to both ends of a paired library. An older owner accepts
+    /// the original remove and replace requests only.
+    async fn edit_row(&self, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<bool> {
+        if self.core.owns_local_files() {
+            self.edit_local_row(id, row)?;
+        } else if self.core.paired_files() {
+            let remote = self.core.remote.lock().upgrade().ok_or_else(|| crate::providers::nowhere("paired library"))?;
+            let result = if remote.checks_rows(self) {
+                let write = nori_remote::wire::HostWrite::Row { id: id.into(), row };
+                remote.paired_write(self, write).await
+            } else {
+                // Older owners cannot check and edit in one transaction. At least refuse
+                // a change to an already outdated list before sending the legacy write.
+                let songs = self.playlist_songs_answered(id.into()).await?;
+                if nori_remote::wire::PlaylistRow::order(songs.iter().map(|s| s.id.as_str())) == row.order {
+                    return Ok(false);
+                }
+                Err(crate::transport::NetError::PlaylistChanged)
+            };
+            self.row_result(id, row, result)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn edit_local_row(&self, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<()> {
+        self.row_result(id, row, crate::providers::local::edit_row(self, id, row))
+    }
+
+    fn row_result(&self, id: &str, row: nori_remote::wire::PlaylistRow, result: NetResult<()>) -> NetResult<()> {
+        if result.is_err() {
+            // A conflict or a lost acknowledgement both leave the current order unknown.
+            if let Some(key) = self.playlist_key(id) { self.core.cache_stale(&key)?; }
+            self.core.cache_stale("page:playlists")?;
+        }
+        result?;
+        if let Some(key) = self.playlist_key(id) { self.core.playlist_updated(&key, false, Some(row))?; }
+        Ok(self.core.cache_stale("page:playlists")?)
+    }
+}
+
 /// What became of a change to a playlist.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -978,6 +1038,8 @@ impl Client {
             }?;
             return Ok(PlaylistChanged::Done { kept: Default::default() });
         }
+        let c = self.in_source(&playlist.source)?;
+        let row = if c.core.kind() == crate::settings::ServerKind::Local { change.row() } else { None };
         let write = match change {
             PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
             PlaylistChange::Edit { songs, index, edit } => match crate::menus::playlist_edit_write(id, songs, index, edit) {
@@ -991,8 +1053,11 @@ impl Client {
             PlaylistChange::Details { name, .. } => Write::RenamePlaylist { id, name },
             PlaylistChange::Delete => Write::DeletePlaylist { id },
         };
-        let c = self.in_source(&playlist.source)?;
-        c.write(write.clone()).await?;
+        let applied = match row {
+            Some(row) => c.edit_row(&playlist.id, row).await?,
+            None => false,
+        };
+        if !applied { c.write(write.clone()).await?; }
         // The write stands; a kept playlist not brought up to date now is at the next look.
         let kept = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await.unwrap_or_default();
         Ok(PlaylistChanged::Done { kept })

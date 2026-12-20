@@ -146,6 +146,36 @@ try {
     await page.reload({ waitUntil: "load" });
     check(await until(() => document.body.innerText.includes("Morning Light"), undefined, 60000), "the paired library also opens on a reload");
     check(JSON.parse(await ask("profiles")).picks, "the owner's library keeps profile management available");
+
+    // Leave the browser on an older order, then retry from the version the owner kept.
+    const openTour = async () => {
+      await page.evaluate(() => (location.hash = "#/playlists"));
+      const link = await page.waitForFunction(() => [...document.querySelectorAll('a[href^="#/playlist/"]')].find((a) => a.innerText.includes("Tour")));
+      await link.asElement().click();
+      await link.dispose();
+    };
+    const tourOrder = (order) => until((expected) => [...document.querySelectorAll(".songs li .title")].map((e) => e.textContent).join("|") === expected, order);
+    const removeNightDrive = async () => {
+      const row = await page.waitForFunction(() => [...document.querySelectorAll(".songs li")].find((li) => li.querySelector(".title")?.textContent === "Night Drive")?.querySelector("button.more"));
+      await row.asElement().click();
+      await row.dispose();
+      const remove = await page.waitForFunction(() => [...document.querySelectorAll('button[role="menuitem"]')].find((b) => b.textContent.trim() === "Remove from playlist"));
+      await remove.asElement().click();
+      await remove.dispose();
+    };
+    await openTour();
+    check(await tourOrder("Morning Light|Night Drive|Silver Rain"), "the browser opens the owner's three songs in playlist order");
+    check((await desk.ask("remove-row Tour 0")) === "removed Tour 0", "the computer removes Morning Light while the browser still shows it");
+    await removeNightDrive();
+    check(await until(() => document.body.innerText.includes("This playlist changed.")), "a stale position asks the listener to reopen the playlist");
+    check((await desk.ask("playlists")) === "playlists Tour:2", "Silver Rain was not deleted in place of Night Drive");
+    await shot("row-stale");
+    await openTour();
+    check(await tourOrder("Night Drive|Silver Rain"), "reopening the playlist shows the current order");
+    await removeNightDrive();
+    check((await tourOrder("Silver Rain")) && (await desk.ask("playlists")) === "playlists Tour:1", "retrying removes just Night Drive");
+    await shot("row-fresh");
+
     await openProfile("Home");
     await desk.ask("remove Rehearsals");
     check(await until(async () => JSON.parse(await window.ask("profiles")).list.length === 1), "switching profiles and removing the library still work");

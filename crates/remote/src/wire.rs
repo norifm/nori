@@ -131,8 +131,8 @@ pub enum GroupSaid {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         select: Option<CatalogSelection>,
     },
-    /// A directed change on a paired profile, answered as a read ([`HostPage::Written`], or None when
-    /// refused).
+    /// A directed change on a paired profile. A stale row gets [`HostPage::PlaylistChanged`],
+    /// a successful edit gets [`HostPage::Written`] and other refusals get None.
     CatalogWrite {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,8 +477,8 @@ pub struct DeviceState {
     /// Native local library readers, reachable directly by paired devices on this network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library: Vec<String>,
-    /// Maximum POST body at a door that recognizes duplicate writes. Older doors accept 16 KiB
-    /// and can repeat a write if the transport resends a request.
+    /// A library that checks row edits and recognizes repeated writes. The value is its
+    /// maximum POST body when reachable directly. Earlier doors accept 16 KiB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_max: Option<u32>,
     /// Group sources served at this LAN door. The group room carries these separately in Here.
@@ -861,6 +861,29 @@ pub struct PlaylistCursor {
     pub revision: u64,
 }
 
+/// Move one row to `to`, or remove it when absent. Check the visible order inside the
+/// write transaction so a stale position cannot select another song.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistRow {
+    pub from: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<u32>,
+    pub order: u64,
+}
+
+impl PlaylistRow {
+    /// A stable version of the ordered IDs across architectures and Rust releases.
+    pub fn order<'a>(ids: impl Iterator<Item = &'a str>) -> u64 {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for id in ids {
+            h.update((id.len() as u64).to_le_bytes());
+            h.update(id.as_bytes());
+        }
+        u64::from_le_bytes(h.finalize()[..8].try_into().expect("eight bytes"))
+    }
+}
+
 /// A change a paired device makes in a library another of the group's devices holds (its local files):
 /// that device keeps it, as it keeps the files. Ids are those its pages gave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -870,6 +893,7 @@ pub enum HostWrite {
     Create { name: String, songs: Vec<String> },
     Add { id: String, songs: Vec<String> },
     Remove { id: String, index: i32 },
+    Row { id: String, row: PlaylistRow },
     Rename { id: String, name: String },
     Replace { id: String, songs: Vec<String> },
     Delete { id: String },
@@ -878,7 +902,7 @@ pub enum HostWrite {
 impl HostWrite {
     /// Whether taking it twice changes nothing more: only those are asked again after no answer.
     pub fn repeatable(&self) -> bool {
-        !matches!(self, HostWrite::Create { .. } | HostWrite::Add { .. } | HostWrite::Remove { .. })
+        !matches!(self, HostWrite::Create { .. } | HostWrite::Add { .. } | HostWrite::Remove { .. } | HostWrite::Row { .. })
     }
 }
 
@@ -916,6 +940,8 @@ pub enum HostPage {
     },
     /// The answer to a [`HostWrite`] the library's device took.
     Written,
+    /// The requested row no longer refers to the order the user saw.
+    PlaylistChanged,
 }
 
 /// Where a song of a LAN jam streams from, as its host's provider resolved it (a door's

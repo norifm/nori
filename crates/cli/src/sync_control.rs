@@ -23,7 +23,7 @@ use nori_host::session::Session;
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
 add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
-enqueue <query>, like <query>, playlist <name> <query>, favorites, playlists, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
+enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output, pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
 local <name>, quit";
 
@@ -253,6 +253,10 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 }
                 _ => "playlist nothing".into(),
             },
+            ["remove-row", name, index] => match (session.as_ref(), index.parse::<u32>()) {
+                (Some(s), Ok(index)) if remove_row(s, name, index) => format!("removed {name} {index}"),
+                _ => "remove-row failed".into(),
+            },
             ["favorites"] => match session.as_ref().map(|s| crate::backend::block_on(s.client.read_now(nori_core::cache_policy::Read::StarredItems))) {
                 Some(Ok(nori_core::cache_policy::Page::StarredPage { v })) => format!("favorites {}", v.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>().join("|")),
                 Some(Err(e)) => format!("favorites failed: {e}"),
@@ -339,6 +343,22 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
     syncing.settings_changed();
     settings.writer.flush();
     Ok(())
+}
+
+/// Edit the same row a terminal user would see, with its current order.
+fn remove_row(s: &Session, name: &str, index: u32) -> bool {
+    use nori_core::cache_policy::{Page, Read};
+    use nori_core::menus::PlaylistEdit;
+    use nori_core::sources::{PlaylistChange, PlaylistChanged};
+    crate::backend::block_on(async {
+        let Ok(Page::Playlists { v }) = s.client.read_now(Read::PlaylistList).await else { return false };
+        let Some(list) = v.into_iter().find(|p| p.name == name) else { return false };
+        let Ok(Page::PlaylistPage { v }) = s.client.read_now(Read::PlaylistById { id: list.id.clone() }).await else { return false };
+        if index as usize >= v.songs.len() { return false }
+        let songs = v.songs.into_iter().map(|song| song.id).collect();
+        let change = PlaylistChange::Edit { songs, index, edit: PlaylistEdit::Remove };
+        matches!(s.client.clone().playlist_change(list, change).await, Ok(PlaylistChanged::Done { .. }))
+    })
 }
 
 /// The songs the server finds for `query`, as a search typed and answered there.

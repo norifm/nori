@@ -34,7 +34,7 @@ struct Request {
 enum Ask {
     Page(HostRead),
     Audio { id: String, from: u64 },
-    /// Answered with the page it wrote (`HostPage::Written`), or null when refused.
+    /// Answered with Written, PlaylistChanged for a stale position or null when refused.
     Write(HostWrite),
 }
 
@@ -189,7 +189,7 @@ impl Remote {
         }
         let me = self.clone();
         self.spawn(async move {
-            let page = me.take_write(&owner, write).await.then(|| Box::new(HostPage::Written));
+            let page = me.take_write(&owner, write).await.map(Box::new);
             let i = me.inner.lock();
             if i.serving && !i.stopped {
                 me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
@@ -200,21 +200,21 @@ impl Remote {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn serve_write(&self, _: String, _: u64, _: Option<String>, _: HostWrite) {}
 
-    /// Takes `write` in `owner`'s library, and shows what it changed on this device's screens; whether it
-    /// was taken.
+    /// Apply the change once and return the same acknowledgment over the door and the relay.
     #[cfg(not(target_arch = "wasm32"))]
-    async fn take_write(&self, owner: &Arc<Client>, write: HostWrite) -> bool {
+    async fn take_write(&self, owner: &Arc<Client>, write: HostWrite) -> Option<HostPage> {
         let star = matches!(write, HostWrite::Star { .. });
         match crate::providers::hosted::answer_write(owner, write).await {
             Ok(()) => {
                 if star {
                     self.shown.marks_changed();
                 }
-                true
+                Some(HostPage::Written)
             }
+            Err(crate::transport::NetError::PlaylistChanged) => Some(HostPage::PlaylistChanged),
             Err(e) => {
                 crate::alog::info(&format!("remote: a paired device's change was refused: {e}"));
-                false
+                None
             }
         }
     }
@@ -326,7 +326,7 @@ impl Remote {
         match &request.ask {
             Ask::Write(write) => {
                 let taken = block_on(self.take_write(&owner, write.clone()));
-                serde_json::to_vec(&taken.then_some(HostPage::Written)).ok()
+                serde_json::to_vec(&taken).ok()
             }
             Ask::Page(read) => block_on(catalog_reply(&owner, read.clone(), request.select.clone(), |page| {
                 // A selection also opts into packed answers. Earlier readers need the original page.
@@ -478,6 +478,15 @@ impl Remote {
         self.relay_page(member, read, selection).await.ok_or_else(|| nowhere("connected device sharing this library"))
     }
 
+    /// Earlier owners did not advertise their request limit. A LAN-only write already
+    /// requires this capability because an older door can apply a retried POST twice.
+    pub(crate) fn checks_rows(&self, client: &Client) -> bool {
+        let member = self.file_member(client);
+        let i = self.inner.lock();
+        let Some(owner) = i.catalogs.owner(&member) else { return true };
+        i.group.iter().any(|m| i.routes.get(&m.id) == Some(owner) && m.state.as_ref().is_some_and(|s| s.library_max.is_some()))
+    }
+
     /// Sends `write` to the device that holds the library `client` reads: through its door when it has
     /// one, else through the group room. A change taking it twice would alter (adding songs) goes once.
     pub(crate) async fn paired_write(&self, client: &Client, write: HostWrite) -> NetResult<()> {
@@ -492,6 +501,7 @@ impl Remote {
         };
         match answer {
             Some(HostPage::Written) => Ok(()),
+            Some(HostPage::PlaylistChanged) => Err(crate::transport::NetError::PlaylistChanged),
             _ if star => Err(nowhere("a favorite the library's device took")),
             _ => Err(crate::transport::NetError::PlaylistReadOnly),
         }

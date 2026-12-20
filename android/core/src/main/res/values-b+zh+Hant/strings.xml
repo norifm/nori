@@ -80,6 +80,7 @@
     <string name="error_database">資料庫：%1$s</string>
     <string name="error_smart_playlist">無法讀取此智慧播放清單的規則。</string>
     <string name="error_playlist_read_only">此播放清單對你的帳戶唯讀。</string>
+    <string name="error_playlist_changed">播放清單已變更。請重新開啟播放清單後再試。</string>
     <string name="error_no_filters">該預設中沒有濾波器</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">最近播放</string>

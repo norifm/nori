@@ -87,6 +87,7 @@
     <string name="error_database">base de datos: %1$s</string>
     <string name="error_smart_playlist">No se pueden leer las reglas de esta playlist inteligente.</string>
     <string name="error_playlist_read_only">Esta playlist es de solo lectura para tu cuenta.</string>
+    <string name="error_playlist_changed">Esta playlist cambió. Vuelve a abrirla e inténtalo de nuevo.</string>
     <string name="error_no_filters">ese preset no tenía filtros</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">Escuchado recientemente</string>

@@ -271,6 +271,8 @@ pub enum NetError {
     LocalScan { reason: String },
     /// The account cannot change an existing playlist.
     PlaylistReadOnly,
+    /// Another edit changed the order of the playlist since the page was read.
+    PlaylistChanged,
 }
 
 /// What a failed request to the server means for a change sent with it.
@@ -293,7 +295,7 @@ impl NetError {
             // Not signed in or not allowed (or a generic error) says nothing about the change: it waits
             // until the user signs in again.
             NetError::Api { code: 0 | 40..=44 | 50, .. } => Outcome::Later,
-            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly => Outcome::Refused,
+            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly | NetError::PlaylistChanged => Outcome::Refused,
             NetError::Transport { .. } => Outcome::Offline,
             NetError::Http { status } if (400..500).contains(status) && !matches!(status, 401 | 403 | 407 | 408 | 429) => Outcome::Refused,
             NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } | NetError::LocalScan { .. } => Outcome::Later,
@@ -314,6 +316,7 @@ impl fmt::Display for NetError {
             NetError::Http { status } => write!(f, "{}", HttpStatus(*status)),
             NetError::Api { reason, .. } => f.write_str(reason),
             NetError::PlaylistReadOnly => f.write_str("playlist write refused"),
+            NetError::PlaylistChanged => f.write_str("playlist order changed"),
             NetError::Parse { reason } => write!(f, "invalid server response: {reason}"),
             NetError::Db { reason } => write!(f, "database: {reason}"),
             NetError::LocalScan { reason } => write!(f, "local music scan: {reason}"),

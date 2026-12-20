@@ -470,6 +470,7 @@ def check_web(cli, server_binary, work, url, shots):
     try:
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
+        (work / "music" / "Tour.m3u").write_text("#EXTM3U\nMorning Light.wav\nNight Drive.wav\nSilver Rain.wav\n", encoding="utf-8")
         ran = subprocess.run(
             ["node", str(HERE.parent / "web/check/sync.mjs"), url, cli, f"http://127.0.0.1:{server.port}", *([shots] if shots else [])],
             env=dict(os.environ, NORI_CHECK_MUSIC=str(work / "music")), timeout=600,

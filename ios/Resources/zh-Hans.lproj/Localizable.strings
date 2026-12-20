@@ -637,6 +637,7 @@
 "This isn’t a .p12 certificate with its key." = "这不是包含密钥的 .p12 证书。";
 "This isn’t a nori pairing code." = "这不是 nori 配对码。";
 "This jam has ended" = "此 Jam 已结束";
+"This playlist changed. Reopen it and try again." = "歌单已更改。请重新打开歌单后再试。";
 "This playlist is read-only for your account." = "此歌单对你的账户只读。";
 "This profile" = "此档案";
 "This profile’s plugin isn’t installed here." = "此档案的插件未在此安装。";

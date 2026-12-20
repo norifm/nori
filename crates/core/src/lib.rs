@@ -758,6 +758,10 @@ impl Core {
 
     /// Invalidate just this playlist. Keep the edit time for sources without their own.
     pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
+        self.playlist_updated(key, deleted, None)
+    }
+
+    pub(crate) fn playlist_updated(&self, key: &str, deleted: bool, row: Option<nori_remote::wire::PlaylistRow>) -> Result<()> {
         let c = self.db.lock();
         let edit = format!("edited:{key}");
         if deleted {
@@ -766,10 +770,16 @@ impl Core {
             db::kv_put(&c, &edit, &db::now_ms().to_string())?;
         }
         c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
-        if let Some(kept) = self.kept.lock().get_mut(key) {
+        let mut pages = self.kept.lock();
+        let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if let Some(row) = row {
+            let Some(kept) = pages.remove(key) else { return Ok(()) };
+            drop(pages);
+            drop(c);
+            self.edit_kept_playlist(key, kept, row, revision)?;
+        } else if let Some(kept) = pages.get_mut(key) {
             kept.at = 0;
         }
-        self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

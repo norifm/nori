@@ -183,6 +183,14 @@ async fn selected(client: &Client, read: HostRead, selection: Option<CatalogSele
     remote.paired_page(client, read, selection).await
 }
 
+/// A paired playlist after gathering its pages or applying a confirmed row edit.
+pub(crate) fn playlist_detail(mut playlist: crate::Playlist, songs: Vec<Song>) -> PlaylistDetail {
+    playlist.cover_art = songs.iter().find_map(|s| s.cover_art.clone());
+    playlist.song_count = Some(songs.len() as u32);
+    playlist.duration = songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
+    PlaylistDetail::new(playlist, songs)
+}
+
 /// A paired library pages large lists. An older owner ignores the selection and sends its
 /// original answer: a whole playlist, or just songs paged, with albums and artists up front.
 async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
@@ -215,7 +223,7 @@ async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
             let mut songs = Vec::new();
             let mut after = None;
-            let mut playlist = loop {
+            let playlist = loop {
                 let page = selected(client, HostRead::Playlist { id: id.clone() }, Some(CatalogSelection::Playlist { after })).await?;
                 let HostPage::Playlist { playlist, songs: batch, next } = page else { return Err(nowhere("paired playlist")) };
                 if playlist.id != *id || next.is_some_and(|n| batch.is_empty() || n.offset == 0 || after.is_some_and(|a| a.offset >= n.offset || a.revision != n.revision)) {
@@ -226,10 +234,7 @@ async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
                 after = next;
             };
             if matches!(read, Read::PlaylistSongs { .. }) { return Ok(Some(Page::Songs { v: songs })) }
-            playlist.cover_art = songs.iter().find_map(|s| s.cover_art.clone());
-            playlist.song_count = Some(songs.len() as u32);
-            playlist.duration = songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
-            Page::PlaylistPage { v: PlaylistDetail::new(playlist, songs) }
+            Page::PlaylistPage { v: playlist_detail(playlist, songs) }
         }
         Read::PlaylistList => {
             let HostPage::Playlists { playlists, .. } = guest_page(client, HostRead::Playlists).await? else { return Err(nowhere("paired playlists")) };
@@ -340,7 +345,7 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
 /// The page `read` asked for, from the host's answer.
 fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
     Ok(match (read, page) {
-        (_, HostPage::Cover { .. } | HostPage::Written) => return Err(nowhere("library page")),
+        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged) => return Err(nowhere("library page")),
         (_, HostPage::Favorites { songs, albums, artists, .. }) => Page::StarredPage { v: crate::Starred::new(artists, albums, songs) },
         (_, HostPage::Playlists { playlists, .. }) => Page::Playlists { v: playlists },
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
@@ -485,7 +490,7 @@ pub(crate) fn host_song(s: Song) -> Song {
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written => return false,
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged => return false,
         HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Favorites { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
@@ -741,6 +746,7 @@ pub(crate) async fn answer_write(owner: &Arc<Client>, write: HostWrite) -> NetRe
         HostWrite::Create { name, songs: ids } => Write::CreatePlaylist { name, song_ids: songs(ids)? },
         HostWrite::Add { id, songs: ids } => Write::AddToPlaylist { id: own(id)?, song_ids: songs(ids)? },
         HostWrite::Remove { id, index } => Write::RemoveFromPlaylist { id: own(id)?, index },
+        HostWrite::Row { id, row } => return owner.edit_local_row(&own(id)?, row),
         HostWrite::Rename { id, name } => Write::RenamePlaylist { id: own(id)?, name },
         HostWrite::Replace { id, songs: ids } => Write::ReplacePlaylist { id: own(id)?, song_ids: songs(ids)? },
         HostWrite::Delete { id } => Write::DeletePlaylist { id: own(id)? },

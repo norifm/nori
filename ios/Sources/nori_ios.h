@@ -772,6 +772,7 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_KEPT 21
 #define NORI_ERROR_NO_FILTERS 19
 #define NORI_ERROR_PLAYLIST_READ_ONLY 20
+#define NORI_ERROR_PLAYLIST_CHANGED 22
 
 /// Jam join report codes (`NORI_REPORT_JAM_JOINED` flag).
 #define NORI_JAM_REQUEST 0

@@ -564,15 +564,23 @@ the largest request its LAN door accepts. In a group, each door names only the l
 it serves, so even without the relay the reader can choose the right computer before sending
 an edit. The reader sends larger batches through the group.
 
+Moving or removing a song sends its position and a short version of the displayed order.
+In the same transaction the owner checks the order and edits the matching entry, preserving
+repeated tracks and files temporarily missing from the index. If the order has changed, reopen
+the playlist before trying again. A confirmed edit also updates a matching open page.
+
 With an older owner, the reader can still use the LAN for reads and likes up to 16 KiB.
 Creating a playlist, adding songs and removing by index require the group connection until
-that owner upgrades. Once the owner could have received such a write,
-the reader waits for confirmation and never sends it down a second route.
+that owner upgrades. A current reader checks the order again before a legacy move or removal.
+Upgrade both devices to cover concurrent edits between that read and the write. Once the
+owner could have received a nonrepeatable write, the reader waits for confirmation and
+never sends it down a second route.
 A jam guest sees neither the private lists nor the owner's favorites.
 
 The paired-library tests in [remote.rs](../../crates/core/tests/remote.rs) count the sealed frames
 in both directions. A like takes about 200 bytes plus a 170-byte reply. Adding 1,000 songs takes
-about 3.9 KB. Opening 5,000 favorite songs takes ten requests and ten replies, about 388 KB in all.
+about 3.9 KB. Moving one song in a 1,052-song playlist takes about 420 bytes including the
+reply. Opening 5,000 favorite songs takes ten requests and ten replies, about 388 KB in all.
 
 Audio goes directly to the owning device in seekable 256 KiB blocks. The relay never carries
 audio, including on self-hosted servers. For a transfer, open the library on the receiving

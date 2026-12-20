@@ -637,6 +637,7 @@
 "This isn’t a .p12 certificate with its key." = "To nie jest certyfikat .p12 z kluczem.";
 "This isn’t a nori pairing code." = "To nie jest kod parowania nori.";
 "This jam has ended" = "Ten Jam się zakończył";
+"This playlist changed. Reopen it and try again." = "Playlista się zmieniła. Otwórz ją ponownie i spróbuj jeszcze raz.";
 "This playlist is read-only for your account." = "Ta playlista jest dla twojego konta tylko do odczytu.";
 "This profile" = "Ten profil";
 "This profile’s plugin isn’t installed here." = "Wtyczka tego profilu nie jest tu zainstalowana.";

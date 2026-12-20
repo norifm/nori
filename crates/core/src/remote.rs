@@ -5005,7 +5005,7 @@ impl Remote {
             i.seq += 1;
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
-            state = self.published_state(state);
+            state = self.published_state(&i, state);
             // Who reads the door is read first: telling the door answers their polls.
             let far = i.serving.then(|| i.out_of_reach());
             #[cfg(not(target_arch = "wasm32"))]
@@ -5029,8 +5029,8 @@ impl Remote {
         self.shown.changed();
     }
 
-    fn published_state(&self, mut state: DeviceState) -> DeviceState {
-        state.library_max = (!state.library.is_empty()).then_some(lan::LIBRARY_REQUEST_MAX as u32);
+    fn published_state(&self, i: &Inner, mut state: DeviceState) -> DeviceState {
+        state.library_max = (!i.catalogs.offered.is_empty()).then_some(lan::LIBRARY_REQUEST_MAX as u32);
         match self.naming() {
             Some(n) => n.out_state(state),
             None => state,
@@ -5041,7 +5041,7 @@ impl Remote {
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
         let i = self.inner.lock();
-        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
+        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(&i, DeviceState { library: i.library.clone(), ..s.clone() }));
         self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance, catalogs: i.catalogs.offered.clone() }) });
     }
 
@@ -5057,7 +5057,7 @@ impl Remote {
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
                 let state = DeviceState { library: i.library.clone(), ..state.clone() };
-                door.publish(i.catalogs.at_door(self.published_state(state)));
+                door.publish(i.catalogs.at_door(self.published_state(&i, state)));
             }
             announce
         };

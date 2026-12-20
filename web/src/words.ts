@@ -47,6 +47,7 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
         default: return e.detail || t("The Subsonic server rejected the request.");
       }
     case "playlistReadOnly": return t("This playlist is read-only for your account.");
+    case "playlistChanged": return t("This playlist changed. Reopen it and try again.");
     case "parse": return t("The server didn’t return a valid Subsonic response. Check the server address.");
     case "storage": return t("Couldn’t access the browser’s saved data.");
   }

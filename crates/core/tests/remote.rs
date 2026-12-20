@@ -936,6 +936,58 @@ fn a_playlist_edit_reaches_its_owner_once_with_only_lan_discovery() {
     relay.close();
 }
 
+/// A position in an open playlist can refer to a different song after an edit on the owner.
+#[test]
+fn a_paired_library_edits_only_the_playlist_order_the_reader_saw() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::client::Write as Change;
+    use nori_core::menus::PlaylistEdit;
+    use nori_core::sources::{PlaylistChange, PlaylistChanged};
+    let (relay, desk, phone, _dir) = paired_lists();
+    let Page::Found { v } = phone.sim.run("songs", phone.client.read_now(PageRead::Search { query: "test".into(), songs: 10, albums: 0, artists: 0 })).unwrap() else { panic!("no songs") };
+    let id = |title: &str| v.songs.iter().find(|s| s.title == title).unwrap().id.clone();
+    let before = vec![id("One"), id("Two"), id("Two"), id("Three")];
+    desk.sim.run("make a list", desk.client.write(Change::CreatePlaylist { name: "Road".into(), song_ids: before.clone() })).unwrap();
+    let Page::Playlists { v: lists } = phone.sim.run("the playlist", phone.client.read_now(PageRead::PlaylistList)).unwrap() else { panic!("no lists") };
+    let list = &lists[0];
+    let order = |d: &Device| {
+        let mut last = None;
+        let at = nori_core::sources::playlist_at(list);
+        d.sim.run("reopen the playlist", d.client.clone().read_each_playlist(list.id.clone(), at, |page| {
+            if let Page::PlaylistPage { v } = page { last = Some(v); }
+        })).unwrap();
+        let v = last.unwrap();
+        assert_eq!(v.playlist.song_count, Some(v.songs.len() as u32));
+        assert_eq!(v.playlist.duration, v.songs.iter().map(|s| s.duration).sum::<u32>());
+        v.songs.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    let change = |edit| phone.sim.run("edit the shown list", phone.client.clone().playlist_change(list.clone(), edit));
+    let remove = |songs| PlaylistChange::Edit { songs, index: 2, edit: PlaylistEdit::Remove };
+    let drag = |songs| PlaylistChange::Move { songs, from: 1, to: 2 };
+    let shown = order(&phone);
+    assert_eq!(shown, before);
+    desk.sim.run("take out One on the owner", desk.client.write(Change::RemoveFromPlaylist { id: list.id.clone(), index: 0 })).unwrap();
+
+    // Removing the second Two by its old position would now remove Three. Replacing the list
+    // to move a row would restore One. Check the relay and a local door.
+    let last = change(remove(shown.clone()));
+    assert_eq!(order(&desk), before[1..], "a stale removal deleted the wrong song");
+    assert!(matches!(last, Err(nori_core::transport::NetError::PlaylistChanged)));
+    *relay.doors_refuse.lock() = None;
+    let last = change(drag(shown));
+    assert_eq!(order(&desk), before[1..], "a stale reorder undid the owner's edit");
+    assert!(matches!(last, Err(nori_core::transport::NetError::PlaylistChanged)));
+
+    let fresh = order(&phone);
+    assert!(matches!(change(drag(fresh)), Ok(PlaylistChanged::Done { .. })));
+    assert_eq!(order(&desk), [id("Two"), id("Three"), id("Two")]);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    assert!(matches!(change(remove(order(&phone))), Ok(PlaylistChanged::Done { .. })));
+    assert_eq!(order(&desk), [id("Two"), id("Three")]);
+    assert_eq!(order(&phone), order(&desk));
+    relay.close();
+}
+
 /// A phone with its computer's local library open. Reach the computer over the relay first.
 fn paired_lists() -> (Arc<Relay>, Device, Device, nori_testdir::TempDir) {
     use nori_core::browse::LibrarySection;
@@ -1245,6 +1297,25 @@ fn a_paired_library_pages_all_three_kinds_of_favorites_and_just_the_shelf_reques
     }
     let Page::PlaylistPage { v: list } = desk.sim.run("all edits arrived once", desk.client.read_now(PageRead::PlaylistById { id: lists[0].id.clone() })).unwrap() else { panic!("no list") };
     assert_eq!(list.songs.len(), 1 + 1 + 50 + 1000);
+    let shown_list = || {
+        let mut last = None;
+        let at = nori_core::sources::playlist_at(&lists[0]);
+        phone.sim.run("show the list", phone.client.clone().read_each_playlist(lists[0].id.clone(), at, |page| {
+            if let Page::PlaylistPage { v } = page { last = Some(v); }
+        })).unwrap();
+        last.unwrap()
+    };
+    let shown = shown_list();
+    assert_eq!(shown.songs.len(), list.songs.len());
+    sent.lock().clear();
+    let change = nori_core::sources::PlaylistChange::Move { songs: shown.songs.iter().map(|s| s.id.clone()).collect(), from: 1051, to: 0 };
+    phone.sim.run("move a row", phone.client.clone().playlist_change(lists[0].clone(), change)).unwrap();
+    let after = shown_list();
+    assert_eq!(after.songs[0].id, list.songs[1051].id);
+    assert_eq!(after.songs[1].id, list.songs[0].id);
+    let moved = std::mem::take(&mut *sent.lock());
+    println!("moving one row in 1052 songs including refresh: {moved:?}");
+    assert!(moved.len() == 2 && moved[0] <= 300 && moved[1] <= 200);
     let choices = phone.sim.run("selecting a thousand", phone.client.clone().playlist_choices(records[..1000].to_vec())).unwrap();
     let picker = std::mem::take(&mut *sent.lock());
     println!("picker for 1000 songs: {picker:?}");

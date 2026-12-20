@@ -617,7 +617,7 @@ fun NetException.lift(): Exception = when (this) {
     is NetException.Api -> CoreException.Api(code, reason)
     is NetException.Parse -> CoreException.Parse(reason)
     is NetException.Db -> CoreException.Db(reason)
-    is NetException.LocalScan, is NetException.PlaylistReadOnly -> this
+    is NetException.LocalScan, is NetException.PlaylistReadOnly, is NetException.PlaylistChanged -> this
 }
 
 /** Runs a call into the core's client, turning its failures into the platform's exceptions. */

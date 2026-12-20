@@ -995,6 +995,25 @@ impl crate::Core {
         Ok(())
     }
 
+    /// A confirmed move or removal already tells the open page its new order. Only
+    /// apply it to the exact rows the user saw, preserving the original freshness window.
+    pub(crate) fn edit_kept_playlist(&self, key: &str, mut kept: Kept, row: nori_remote::wire::PlaylistRow, revision: u64) -> crate::Result<()> {
+        let Page::PlaylistPage { v } = &mut kept.page else { return Ok(()) };
+        let len = v.songs.len();
+        if v.filling || row.from as usize >= len || row.to.is_some_and(|n| n as usize >= len)
+            || nori_remote::wire::PlaylistRow::order(v.songs.iter().map(|s| s.id.as_str())) != row.order {
+            return Ok(());
+        }
+        let song = v.songs.remove(row.from as usize);
+        if let Some(to) = row.to { v.songs.insert(to as usize, song); }
+        *v = crate::providers::hosted::playlist_detail(v.playlist.clone(), std::mem::take(&mut v.songs));
+        let page = SavedPage::Playlist { playlist: v.playlist.clone(), songs: v.songs.clone() };
+        kept.digest = page_digest(&kept.page);
+        self.save_checked(key, Saved { digest: kept.digest, page }, revision)?;
+        self.keep_checked(key.into(), kept, revision);
+        Ok(())
+    }
+
     /// Paired pages are kept in memory. An older copy on disk already counts as stale.
     pub(crate) fn recheck_files(&self) {
         if !self.paired_files() { return }
