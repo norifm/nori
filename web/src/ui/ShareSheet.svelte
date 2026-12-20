@@ -5,6 +5,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { choices } from "./choices";
+  import { copyLink } from "./copyLink";
   import Cover from "./Cover.svelte";
 
   const LASTS = ["Day", "Week", "Month", "Year"];
@@ -16,6 +17,7 @@
   let inNori = $state(true);
   void ask<boolean>("share_in_nori").then((on) => (inNori = on));
   let busy = $state(false);
+  let made = $state<string>();
   // The dialog itself takes the first focus, so no choice opens looking pressed.
   $effect(() => {
     dialog?.showModal();
@@ -26,14 +28,17 @@
   async function share() {
     busy = true;
     try {
-      const link = await ask<string>("share", s.source ?? null, s.kind, s.id, s.title, lasts, downloads, inNori);
-      await navigator.clipboard.writeText(link).then(
-        () => ui.say(W.linkCopied),
-        () => ui.say(W.copyLinkFailed),
-      );
-      close();
+      // A retry only copies the same link. Asking the server again would create a second share.
+      const link = made ?? await ask<string>("share", s.source ?? null, s.kind, s.id, s.title, lasts, downloads, inNori);
+      if (await copyLink(link)) {
+        ui.say(W.linkCopied);
+        close();
+      } else {
+        made = link;
+      }
     } catch {
       ui.say(W.shareFailed);
+    } finally {
       busy = false;
     }
   }
@@ -48,24 +53,29 @@
       {#if s.line}<span class="sub clip">{s.line}</span>{/if}
     </span>
   </header>
-  <h3 class="group-label label">{W.shareLasts}</h3>
-  <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
-    {#each LASTS as l (l)}
-      <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}><span>{W.shareLastsChoice[l]}</span></button>
-    {/each}
-  </div>
-  <div class="group">
-    <label class="group-row">
-      <span class="words">{W.shareDownloads}</span>
-      <input type="checkbox" class="switch" id="share-downloads" bind:checked={downloads} />
-    </label>
-    <label class="group-row">
-      <span class="words">{W.openInNori}</span>
-      <input type="checkbox" class="switch" id="share-in-nori" bind:checked={inNori} />
-    </label>
-  </div>
+  {#if made}
+    <p role="status">{W.copyLinkFailed}</p>
+    <input class="field" readonly value={made} aria-label={W.copyLink} onfocus={(e) => e.currentTarget.select()} />
+  {:else}
+    <h3 class="group-label label">{W.shareLasts}</h3>
+    <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
+      {#each LASTS as l (l)}
+        <button type="button" class="chip" disabled={busy} class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}><span>{W.shareLastsChoice[l]}</span></button>
+      {/each}
+    </div>
+    <div class="group">
+      <label class="group-row">
+        <span class="words">{W.shareDownloads}</span>
+        <input type="checkbox" class="switch" id="share-downloads" disabled={busy} bind:checked={downloads} />
+      </label>
+      <label class="group-row">
+        <span class="words">{W.openInNori}</span>
+        <input type="checkbox" class="switch" id="share-in-nori" disabled={busy} bind:checked={inNori} />
+      </label>
+    </div>
+  {/if}
   <div class="end">
-    <button type="button" class="text-action" onclick={close}>{W.cancel}</button>
+    <button type="button" class="text-action" onclick={close}>{made ? W.close : W.cancel}</button>
     <button type="button" class="pill small" id="share-link" disabled={busy} onclick={() => void share()}>{W.copyLink}</button>
   </div>
 </dialog>

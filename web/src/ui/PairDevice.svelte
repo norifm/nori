@@ -9,6 +9,7 @@
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
@@ -27,10 +28,16 @@
     await sync.act("sync_cancel");
     launch?.(to);
   }
+  let opened = $state(false);
   let side = $state<"Show" | "Take">("Show");
   let link = $state("");
   let keep = $state(true);
-  let copied = $state(false);
+  let copy = $state<"ready" | "copied" | "manual">("ready");
+  let dialog = $state<HTMLDialogElement>();
+  $effect(() => {
+    dialog?.showModal();
+    dialog?.focus();
+  });
   /** The code shown last: it stays while the new device waits on after a key that did not fit. */
   let shown = $state<string | null>(null);
   /** The short code to type, shown with it; a new one comes after every attempt. */
@@ -40,9 +47,11 @@
   /** Opens on the side the core says, taking up a pairing under way. */
   async function open() {
     const now = await sync.read();
+    if (!launch && !sync.pairing) return;
     side = now.opens;
-    if (["Code", "Confirm", "Join", "Waiting", "Starting"].includes(now.pairing)) return;
-    await sync.act(side === "Show" ? "sync_code" : "sync_cancel");
+    if (!["Code", "Confirm", "Join", "Waiting", "Starting"].includes(now.pairing))
+      await sync.act(side === "Show" ? "sync_code" : "sync_cancel");
+    opened = true;
   }
   void open();
 
@@ -80,10 +89,22 @@
   });
   $effect(() => {
     const code = shown;
-    if (code) void ask<string>("qr", code).then((q) => (qr = JSON.parse(q)));
+    copy = "ready";
+    qr = null;
+    if (code) void ask<string>("qr", code).then((q) => {
+      if (shown === code) qr = JSON.parse(q);
+    });
   });
+  async function copyCode() {
+    const code = shown;
+    if (!code) return;
+    const ok = await copyLink(code);
+    if (shown === code) copy = ok ? "copied" : "manual";
+  }
   // Over: the new device says it is paired, the other hears the group's notice.
   $effect(() => {
+    // The last pairing's result stays in the core until open() starts the next one.
+    if (!opened) return;
     if (v?.pairing === "Paired") ui.say(W.syncPaired);
     if (v?.pairing === "Paired" || v?.pairing === "Sent") sync.pairing = false;
   });
@@ -99,14 +120,25 @@
   };
 </script>
 
-<svelte:window onpaste={pasted} onkeydown={(e) => e.key === "Escape" && close()} />
+<svelte:window onpaste={pasted} onkeydown={(e) => launch && e.key === "Escape" && close()} />
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" class:landing={!!launch} onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="sheet tinted" id="pair-device" role={launch ? "main" : "dialog"} aria-modal={launch ? undefined : true} aria-label={W.syncPair}>
+{#if launch}
+  <main class="scrim landing" aria-label={W.syncPair}>{@render sheet()}</main>
+{:else}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+  <dialog class="scrim" bind:this={dialog} tabindex="-1" aria-label={W.syncPair} onclose={close} onclick={(e) => e.target === dialog && close()}>
+    {@render sheet()}
+  </dialog>
+{/if}
+
+{#snippet sheet()}
+  <div class="sheet tinted" id="pair-sheet">
     <div class="body">
       {#if launch}<div class="brand">{@html wordmark}</div>{/if}
       <h2>{W.syncPair}</h2>
+      {#if !launch && side === "Show" && !["Join", "Confirm", "Waiting"].includes(v?.pairing ?? "")}
+        <button class="glyph quiet dismiss" aria-label={W.close} title={W.close} onclick={close}><Icon name="xmark" /></button>
+      {/if}
       {#if v?.pairing === "Confirm" && v.confirm}
         {@const c = v.confirm}
         <!-- A browser with no profile yet gives none: the question names only the device. -->
@@ -152,7 +184,11 @@
             {#if shownShort}<p class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</p>{/if}
             {#if waitsOn}<p class="error edge">{refused}</p>{/if}
             <p class="sub edge">{#if launch}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{shownShort ? W.syncCodeType : W.syncCodeLasts}</p>
-            <button class="pill" id="copy-link" onclick={() => void navigator.clipboard?.writeText(shown ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
+            {#if copy === "manual"}
+              <p class="sub" role="status">{W.copyLinkFailed}</p>
+              <input class="field" readonly value={shown} aria-label={W.syncLink} onfocus={(e) => e.currentTarget.select()} />
+            {/if}
+            <button class="pill" id="copy-link" onclick={copyCode}>{copy === "copied" ? W.copied : W.copyLink}</button>
           {:else if v?.pairing === "Refused"}
             <p class="error" id="pair-refused">{refused}</p>
             <button class="pill" id="new-code" onclick={() => ((shown = null), (shownShort = null), void sync.act("sync_code"))}><Icon name="refresh" />{W.syncNewCode}</button>
@@ -181,7 +217,7 @@
       {/if}
     </div>
   </div>
-</div>
+{/snippet}
 
 <style>
   .scrim.landing {
@@ -196,21 +232,35 @@
   .landing .qr { width: min(240px, 62vw, 37dvh); }
   .landing .sub { margin: var(--gap-tight) 0; }
   .landing .text-action { align-self: center; }
+  dialog.scrim {
+    max-width: none;
+    max-height: none;
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+  }
+  dialog.scrim::backdrop {
+    background: var(--scrim);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
   .scrim {
     position: fixed;
     inset: 0;
-    z-index: 70;
-    background: color-mix(in srgb, var(--page) 60%, transparent);
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: 64px 16px 0;
+    padding: min(64px, 8dvh) 16px 16px;
     overflow-y: auto;
   }
   .sheet {
     width: min(420px, 100%);
   }
   .body {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -221,7 +271,13 @@
     border: 1px solid var(--hair);
     color: var(--ink);
   }
+  .dismiss {
+    position: absolute;
+    top: 7px;
+    right: 6px;
+  }
   h2 {
+    margin: 0 32px;
     font: 700 17px/22px var(--font);
     text-align: center;
   }
@@ -248,8 +304,20 @@
   }
   .sides {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
-    gap: 8px;
+    gap: 0 8px;
+  }
+  .sides .chip {
+    max-width: 100%;
+    height: auto;
+    min-height: 40px;
+    padding-block: 10px;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .sides .chip.on::after {
+    top: calc(100% - 8px);
   }
   .qr {
     align-self: center;
@@ -301,7 +369,7 @@
     height: 18px;
     color: var(--ink2);
   }
-  input:not(.switch) {
+  .field input {
     all: unset;
     flex: 1;
     min-width: 0;

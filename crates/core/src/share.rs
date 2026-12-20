@@ -96,18 +96,28 @@ impl ShareKind {
 /// `address` when a browser may be sent there: an http or https address of a host, no longer than a link
 /// carries, and no link nori opens itself, which would make a share link join a jam or pair a device.
 fn public_address(address: &str) -> Option<String> {
-    let own = is_share_link(address) || nori_remote::is_invite(address) || nori_sync::is_pairing_code(address.into());
-    let web = !own && address.len() <= PUBLIC_MOST && !address.contains(|c: char| c.is_whitespace() || c.is_control());
-    let url = url::Url::parse(address).ok().filter(|_| web)?;
+    if address.len() > PUBLIC_MOST || address.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = url::Url::parse(address).ok()?;
+    if is_share_link(address) || nori_remote::is_invite(address) || nori_sync::is_pairing_code(address.into()) {
+        return None;
+    }
     (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())).then(|| address.to_string())
+}
+
+/// The part of a name the link can carry. A cut at a space must survive parsing the link again.
+fn link_name(name: &str) -> &str {
+    let name = name.trim();
+    name.char_indices().nth(NAME_MOST).map_or(name, |(end, _)| name[..end].trim_end())
 }
 
 impl Shared {
     /// What the link to `kind` `id` named `name` carries, `public` only when a browser may open it; None
     /// for an item a link cannot name (no id or name, or an id too long).
     pub fn new(kind: ShareKind, id: &str, name: &str, public: Option<&str>) -> Option<Shared> {
-        let name: String = name.trim().chars().take(NAME_MOST).collect();
-        (!id.is_empty() && id.len() <= ID_MOST && !name.is_empty()).then(|| Shared { kind, id: id.into(), name, public: public.and_then(public_address) })
+        let name = link_name(name);
+        (!id.is_empty() && id.len() <= ID_MOST && !name.is_empty()).then(|| Shared { kind, id: id.into(), name: name.into(), public: public.and_then(public_address) })
     }
 
     fn query(&self) -> String {
@@ -178,7 +188,7 @@ pub fn shared_elsewhere(link: &str) -> Option<SharedAt> {
 /// Whether a library's `name` is the one a link carries: links are retyped and libraries retagged, so
 /// case and the space around it do not count.
 fn same_name(name: &str, shared: &str) -> bool {
-    name.trim().to_lowercase() == shared.trim().to_lowercase()
+    link_name(name).to_lowercase() == shared.trim().to_lowercase()
 }
 
 impl Client {
@@ -384,6 +394,11 @@ mod tests {
 
         wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Road","entry":[]}}}"#);
         assert_eq!(at("nori://share?t=p&i=p1&n=Road"), here(ShareKind::Playlist, "p1", "Road"));
+
+        let name = format!("{} tour", "音".repeat(NAME_MOST - 1));
+        let long = Shared::new(ShareKind::Playlist, "p2", &name, None).unwrap();
+        wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","playlist":{"id":"p2","name":name,"entry":[]}}}).to_string());
+        assert_eq!(at(&long.app_link()), here(ShareKind::Playlist, "p2", &name));
 
         wire.answer(MISSING);
         assert_eq!(at("nori://share?t=a&i=al9&n=Hejira&u=https%3A%2F%2Fm.example%2Fs"), elsewhere("Hejira", Some("https://m.example/s")));

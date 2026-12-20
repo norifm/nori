@@ -8,12 +8,14 @@
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
   import PanelRow from "./PanelRow.svelte";
 
   const j = $derived(remote.jam);
   let inviting = $state(false);
   let copied = $state(false);
+  let invite = $state<HTMLInputElement>();
   let said = $state("");
   let qr = $state<{ size: number; dark: string } | null>(null);
   const guests = $derived(j?.members.filter((m) => m.role !== "Host") ?? []);
@@ -33,10 +35,26 @@
     await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs);
     starting = false;
   });
+  const inviteLink = $derived(inviting ? j?.link : null);
   $effect(() => {
-    const l = j?.link;
-    if (inviting && l) void ask<string>("qr", l).then((q) => (qr = JSON.parse(q)));
+    const link = inviteLink;
+    qr = null;
+    copied = false;
+    if (link) void ask<string>("qr", link).then((q) => {
+      if (inviteLink === link) qr = JSON.parse(q);
+    });
   });
+  async function copyInvite() {
+    const link = inviteLink;
+    if (!link) return;
+    const ok = await copyLink(link);
+    if (inviteLink !== link) return;
+    copied = ok;
+    if (!ok) {
+      invite?.select();
+      ui.say(W.copyLinkFailed);
+    }
+  }
   /** One square per dark module, as one path. */
   const path = (q: { size: number; dark: string }) => {
     let d = "";
@@ -67,8 +85,8 @@
     {/if}
     <p class="sub">{W.jamInviteHint}</p>
     <div class="invite">
-      <input class="field link" readonly value={j.link ?? ""} aria-label={W.jamLink} />
-      <button class="pill quiet" onclick={() => void navigator.clipboard.writeText(j.link ?? "").then(() => (copied = true), () => ui.say(W.copyLinkFailed))}>{copied ? W.copied : W.copyLink}</button>
+      <input class="field link" bind:this={invite} readonly value={j.link ?? ""} aria-label={W.jamLink} />
+      <button class="pill quiet" disabled={!j.link} onclick={copyInvite}>{copied ? W.copied : W.copyLink}</button>
     </div>
   {:else if j.hosting}
     <div class="line">
