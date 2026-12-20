@@ -298,7 +298,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     fun syncProfile(profile: SavedServer, on: Boolean, elsewhere: Boolean = false) {
         viewModelScope.launch {
             if (!on) sync.call { it.syncOff(profile.id, elsewhere) }
-            nori.settings.value.servers.firstOrNull { it.id == profile.id }?.let { nori.updateServer(it.copy(syncOff = !on)) }
+            nori.updateServer(profile.id) { it.copy(syncOff = !on) }
         }
     }
 

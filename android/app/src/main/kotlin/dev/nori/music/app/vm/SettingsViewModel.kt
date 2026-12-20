@@ -339,12 +339,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun apply(change: SettingChange) {
-        // The active server's own settings go through the server's update, which connects it again.
-        if (change.server) {
-            change.prefs.server?.let(nori::updateServer)
-            return
-        }
         took(change)
+        if (change.server) change.prefs.server?.let { nori.serverUpdated(it.id) }
     }
 
     private fun took(change: SettingChange) {
@@ -875,23 +871,21 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Saved profiles [onto] and [id], in no group, as a new group called [name] in [onto]'s place. */
     fun groupProfiles(onto: String, id: String, name: String) =
-        nori.sourcesChanged(dev.nori.music.ffi.settings.serversGrouped(prefs.value.serverList(), onto, id, name.trim()))
+        nori.sourcesChanged { list -> dev.nori.music.ffi.settings.serversGrouped(list, onto, id, name.trim()) }
 
     /** A new group called [name], an empty folder after the profiles. */
     fun newGroup(name: String) {
-        val list = prefs.value.serverList()
-        nori.sourcesChanged(list.copy(servers = list.servers + dev.nori.music.ffi.settings.groupNew(name, emptyList())))
+        val group = dev.nori.music.ffi.settings.groupNew(name, emptyList())
+        nori.sourcesChanged { list -> list.copy(servers = list.servers + group) }
     }
 
     private fun changeProfile(id: String, change: (SavedServer) -> SavedServer) {
-        val list = prefs.value.serverList()
-        nori.sourcesChanged(list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }))
+        nori.sourcesChanged { list -> list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }) }
     }
 
     /** The form open changes a saved profile ([dev.nori.music.ffi.AddEvent.Edit]) rather than adding one. */
     private var editingSaved = false
 
-    fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
 
     /** Where the profiles' own pictures are kept (`profile_picture`), the app's files. */
@@ -963,7 +957,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [profile] saved with [account] in place of its namesake, or added. */
     fun putScrobbler(profile: SavedServer, account: dev.nori.music.ffi.settings.SavedScrobbler) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerPut(profile, account))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobblerPut(it, account) }
 
     /**
      * Whether [profile] is told what plays itself, so its scrobbling list starts with it: the open
@@ -974,11 +968,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [profile] saved with its server told what plays, or not. */
     fun switchServerScrobble(profile: SavedServer, on: Boolean) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobbleSwitched(profile, on))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobbleSwitched(it, on) }
 
     /** [profile] saved without account [id]. */
     fun removeScrobbler(profile: SavedServer, id: String) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerRemoved(profile, id))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobblerRemoved(it, id) }
     fun renameProfile(profile: SavedServer, name: String) = nori.renameProfile(profile, name)
 
     /** Group [profile]'s items showing the member each comes from, or not. */

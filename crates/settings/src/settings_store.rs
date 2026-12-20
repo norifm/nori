@@ -520,6 +520,25 @@ impl Settings {
         self.with_store(|s| s.edit(|_| prefs)).unwrap_or(0)
     }
 
+    /// Applies a screen edit only if its saved profiles and selection are current. Sync may
+    /// already have changed them while the notification is waiting for the UI thread. On
+    /// None the client reads the current settings and reapplies just its edit.
+    ///
+    /// For an edit to the profiles themselves, pass the list shown before the edit in
+    /// `before`. Other edits already carry the unchanged list in `prefs`.
+    pub fn put_if_profiles(&self, prefs: StoredPrefs, before: Option<ServerList>) -> Option<u32> {
+        self.with_store(|s| {
+            let (servers, active) = match &before {
+                Some(list) => (&list.servers, &list.active_server_id),
+                None => (&prefs.servers, &prefs.active_server_id),
+            };
+            if *active != s.prefs.active_server_id || *servers != s.prefs.servers {
+                return None;
+            }
+            Some(s.edit(|_| prefs).unwrap_or(0))
+        })
+    }
+
     /// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`,
     /// removed with it ([`crate::settings::servers_profile_placed`]), written at once over the profiles in
     /// the database ([`Settings::profiles_change`]). None when it moves nowhere there: the profiles changed
@@ -1178,6 +1197,49 @@ mod tests {
             again.open(&path).unwrap();
             assert!(!again.moved_notice_due(), "shown once, even with {key} still present");
         }
+    }
+
+    #[test]
+    fn a_settings_screen_cannot_put_back_profiles_that_sync_changed() {
+        let dir = nori_testdir::TempDir::new("settings-screen-edit");
+        let settings = Settings::new();
+        settings.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let server = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
+        let list = |p: &StoredPrefs| ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() };
+        let shown = StoredPrefs { servers: vec![server("Home"), server("Office")], active_server_id: "Home".into(), ..settings.current().unwrap() };
+        settings.put(shown.clone());
+
+        // Sync changed the first profile. The main thread has yet to reload its screen.
+        let mut synced = shown.clone();
+        synced.servers[0].name = "Records".into();
+        settings.put(synced.clone());
+        let toggle = |p: &StoredPrefs| StoredPrefs { offline_mode: !p.offline_mode, ..p.clone() };
+        let stale = settings.put_if_profiles(toggle(&shown), None);
+        assert_eq!(settings.current().unwrap().servers[0].name, "Records");
+        assert_eq!(stale, None);
+        assert!(settings.put_if_profiles(toggle(&synced), None).is_some());
+        assert_eq!(settings.current().unwrap(), toggle(&synced));
+
+        // A profile edit supplies the list it started with. Reapplying it to the current
+        // list keeps both edits and never restores a profile another device removed.
+        let rename = |mut prefs: StoredPrefs| {
+            prefs.servers.last_mut().unwrap().name = "Studio".into();
+            prefs
+        };
+        assert_eq!(settings.put_if_profiles(rename(toggle(&shown)), Some(list(&shown))), None);
+        let fresh = settings.current().unwrap();
+        assert!(settings.put_if_profiles(rename(fresh.clone()), Some(list(&fresh))).is_some());
+        let now = settings.current().unwrap();
+        assert_eq!(now.servers.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Records", "Studio"]);
+        let switched = StoredPrefs { active_server_id: "Office".into(), ..now.clone() };
+        settings.put(switched.clone());
+        assert_eq!(settings.put_if_profiles(toggle(&now), None), None);
+        settings.profile_remove("Home".into()).unwrap().unwrap();
+        assert_eq!(settings.put_if_profiles(toggle(&switched), None), None);
+        let kept = settings.current().unwrap();
+        assert_eq!(kept.active_server_id, "Office");
+        assert_eq!(kept.servers.len(), 1);
+        assert_eq!(kept.servers[0].name, "Studio");
     }
 
     #[test]
