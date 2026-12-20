@@ -2108,9 +2108,9 @@ fn lyrics_focus(ui: &AppWindow) -> Option<Focus> {
         return None;
     }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
-    let x = size.width / 2.0;
+    let x = if ui.get_stacked_player() { 0.0 } else { size.width / 2.0 };
     // The sharp band sits where each line comes to rest.
-    Some(Focus { region: [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0], band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
+    Some(Focus { region: if ui.get_stacked_player() { [x, 64.0, size.width, ui.get_full_lyrics_height()] } else { [x, 48.0, size.width - x - 100.0, size.height - 48.0 - 56.0] }, band_top: ui.get_full_lyric_top() - 8.0, band_h: ui.get_full_lyric_h() + 16.0, pitch: 90.0, raised: Vec::new() })
 }
 
 /// Runs shortcut `action` (keys.rs), from a key or a macOS menu item. False where it does nothing now (a
@@ -8927,12 +8927,11 @@ impl App {
         ui.set_lyric_glide(now.glide_ms.into());
         ui.set_lyrics_active(now.active);
         ui.set_lyric_sweeping(now.sweeping);
-        let width = ui.window().size().to_logical(ui.window().scale_factor()).width;
         let mut pieces = |view, part, on: bool, size, w, lit| if on && now.sweeping { l.pieces(view, part, &now, size, w, lit) } else { Vec::new() };
         // Every line is drawn in the rows the sung pieces take, a hair narrower than the view so the
         // window's own wrapping never breaks them again. Backing vocals are lit to 70 %, as app.slint draws them.
         self.lyrics_side_w = ui.get_sheet_w();
-        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, width / 2.0 - 140.0 - 2.0);
+        let (side_w, full_w) = (self.lyrics_side_w - 44.0 - 2.0, ui.get_full_lyrics_width() - 2.0);
         renew(&self.pieces[0], pieces(0, Part::Lead, side, 22.0, side_w, 1.0));
         renew(&self.pieces[1], pieces(1, Part::Lead, full, 44.0, full_w, 1.0));
         renew(&self.backing_pieces[0], pieces(0, Part::Backing, side, 22.0, side_w, 0.7));
@@ -10276,6 +10275,8 @@ impl App {
         }
         self.advancing();
         if let Some(q) = queue {
+            let previous = (ui.get_shuffle() != q.view.shuffle && !ui.global::<Motion>().get_reduced())
+                .then(|| self.queue_rows.iter().enumerate().map(|(i, r)| (r.index, i as i32)).collect::<HashMap<_, _>>());
             ui.set_shuffle(q.view.shuffle);
             ui.set_repeat(q.view.repeat as i32);
             // Every song in play order, as Android's queue: those played (dimmed, above), the one playing, the rest.
@@ -10283,7 +10284,9 @@ impl App {
             let rows = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
                 let s = q.songs.get(i as usize)?;
                 let at = at as i32;
-                Some(SongRow { by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
+                // Bound travel to nearby rows even on a shuffle of thousands of entries.
+                let shift = previous.as_ref().and_then(|old| old.get(&(i as i32))).map_or(0, |old| (old - at).clamp(-3, 3));
+                Some(SongRow { shift, by: q.by.get(&s.id).cloned().unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
             }).collect();
             self.queue_shown(rows);
             let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());

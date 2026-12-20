@@ -1262,7 +1262,25 @@ component WheelArea inherits TouchArea {
     changed has-hover => { root.pending = 0px; }
 }
 
+component Hint inherits Rectangle {
+    in property <string> label;
+    width: label == "" ? 0px : min(260px, words.preferred-width + 20px);
+    height: label == "" ? 0px : 30px;
+    background: Theme.text;
+    border-radius: 8px;
+    words := Text {
+        x: 10px;
+        width: max(0px, parent.width - 20px);
+        text: parent.label;
+        font-size: 12px;
+        color: Theme.ground;
+        overflow: elide;
+    }
+}
+
 component IconButton inherits Rectangle {
+    accessible-role: button;
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <bool> lit;
     in property <bool> quiet;
@@ -1357,6 +1375,7 @@ component TextButton inherits Rectangle {
 
 // A tab of the top pill: its glyph and, when named, its name; the current one lit in the accent and bold.
 component TabButton inherits Rectangle {
+    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <Glyph> icon;
     in property <bool> current;
@@ -1415,6 +1434,7 @@ component TabButton inherits Rectangle {
 // Play and pause: the bare glyph, the two cross-fading by 180 ms with a scale from .8. While
 // the player waits, a spinner takes the glyph's place, but only after 300 ms.
 component PlayPause inherits Rectangle {
+    Tooltip { Hint { label: root.playing ? L10n.t("Pause") : L10n.t("Play"); } }
     in property <bool> playing;
     in property <bool> waiting;
     in property <length> size: 44px;
@@ -5446,6 +5466,8 @@ component PlayerControls inherits Rectangle {
     }
 
     HorizontalLayout {
+        x: 0px;
+        width: parent.width;
         padding-left: 6px;
         padding-right: 12px;
         spacing: 12px;
@@ -5552,6 +5574,7 @@ component PlayerControls inherits Rectangle {
                 if !root.guest: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.shuffle;
+                    accessible-label: L10n.t("Shuffle");
                     lit: root.shuffle;
                     quiet: true;
                     size: 34px;
@@ -5560,6 +5583,7 @@ component PlayerControls inherits Rectangle {
                 if root.can-skip: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.rewind-solid;
+                    accessible-label: L10n.t("Previous");
                     size: 38px;
                     icon: 24px;
                     clicked => { root.previous(); }
@@ -5573,6 +5597,7 @@ component PlayerControls inherits Rectangle {
                 if root.can-skip: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.forward-solid;
+                    accessible-label: L10n.t("Next song");
                     size: 38px;
                     icon: 24px;
                     clicked => { root.next(); }
@@ -5580,6 +5605,7 @@ component PlayerControls inherits Rectangle {
                 if !root.guest: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
+                    accessible-label: L10n.t("Repeat");
                     lit: root.repeat != 0;
                     quiet: true;
                     size: 34px;
@@ -6160,6 +6186,7 @@ component JamHeader inherits VerticalLayout {
         if !Jam.guest: IconButton {
             y: (parent.height - self.height) / 2;
             glyph: Icons.settings;
+            accessible-label: L10n.t("Settings");
             size: 28px;
             icon: 16px;
             ink: Theme.plate-ink;
@@ -6508,6 +6535,7 @@ component JamHeader inherits VerticalLayout {
 // The panels beside the song: with remote control on, the other devices; lyrics; the queue. The one showing
 // is lit. In the order of the player pill's buttons for them.
 component PanelTabs inherits HorizontalLayout {
+    in property <bool> compact;
     in property <Panel> current;
     in property <bool> devices;
     callback picked(Panel);
@@ -6515,21 +6543,24 @@ component PanelTabs inherits HorizontalLayout {
     if root.devices: TabButton {
         text: L10n.t("Devices");
         icon: Output.shown;
-        named: true;
+        named: !root.compact;
+        tight: root.compact;
         current: root.current == Panel.devices;
         clicked => { root.picked(Panel.devices); }
     }
     TabButton {
         text: L10n.t("Lyrics");
         icon: Icons.quote-message;
-        named: true;
+        named: !root.compact;
+        tight: root.compact;
         current: root.current == Panel.lyrics;
         clicked => { root.picked(Panel.lyrics); }
     }
     TabButton {
         text: L10n.t("Queue");
         icon: Icons.playlist;
-        named: true;
+        named: !root.compact;
+        tight: root.compact;
         current: root.current == Panel.queue;
         clicked => { root.picked(Panel.queue); }
     }
@@ -6636,6 +6667,7 @@ component ChoiceMenu inherits PopupWindow {
 
 // Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
+    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <string> label;
     in property <bool> on;
@@ -6656,15 +6688,15 @@ component QueuePill inherits Rectangle {
             Icon {
                 glyph: root.glyph;
                 colour: root.on ? Theme.accent : Theme.dim;
-                width: root.on ? 19px : 17px;
-                height: root.on ? 19px : 17px;
+                width: 18px;
+                height: 18px;
             }
         }
         if root.label != "": Text {
             text: root.label;
             color: root.on ? Theme.accent : Theme.dim;
             font-size: 12px;
-            font-weight: root.on ? 700 : 500;
+            font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -6798,12 +6830,18 @@ component QueueView inherits Rectangle {
         if root.from != "" || root.next != "" || root.clearable || root.keepable: HorizontalLayout {
             vertical-stretch: 0;
             // On the rows' edges: the words where a row's cover starts (7px in), the + glyph's ring where its
-            // buttons end (4px in). The ring sits 4px inside its 26px button (3px around the glyph, then 1.25 of
-            // its 24 units), so the button reaches the edge; Clear's words come as close to the ring.
+            // buttons end (4px in).
             padding-left: 7px;
             padding-right: 0;
             padding-bottom: 4px;
-            spacing: -4px;
+            spacing: 0px;
+            if root.repeat != 0: Icon {
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
+                colour: Theme.accent;
+            }
             Text {
                 horizontal-stretch: 1;
                 text: root.from != "" ? L10n.f("From %1$s", root.from) : root.next;
@@ -6815,9 +6853,9 @@ component QueueView inherits Rectangle {
             IconButton {
                 visible: root.away;
                 y: (parent.height - self.height) / 2;
-                size: 30px;
+                size: 26px;
                 icon: 16px;
-                glyph: root.current-top < 0px ? Icons.arrow-up : Icons.arrow-down;
+                glyph: Icons.music-note;
                 accessible-role: button;
                 accessible-label: L10n.t("Show current song");
                 clicked => {
@@ -6851,7 +6889,7 @@ component QueueView inherits Rectangle {
             padding-bottom: 8px;
             for q in root.settings-left: QueueModePill {
                 horizontal-stretch: 1;
-                max-width: 128px;
+                width: min(128px, (pills.width - 119px) / 2);
                 item: q;
                 row-end: pills.absolute-position.x + pills.width - pills.padding-right;
                 glyph: q.name == "autoMix" ? Icons.sine-wave : Icons.sparks;
@@ -6989,10 +7027,12 @@ component QueueView inherits Rectangle {
                         vertical-alignment: center;
                         opacity: root.edge(qrow.top + self.y, self.height);
                     }
-                    Rectangle {
+                    SlidingRow {
+                        song: s;
+                        step: 54px;
                         property <length> top-inset: qrow.caption-h;
                         animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
-                        y: self.top-inset + qrow.shift;
+                        y: self.top-inset + qrow.shift + self.dy;
                         height: 54px;
                         // Concentric with the cover: its 8 px corner and the 7 px around it.
                         border-radius: 15px;
@@ -10059,6 +10099,7 @@ component PageActions inherits HorizontalLayout {
     IconButton {
         y: (parent.height - self.height) / 2;
         glyph: Icons.shuffle;
+        accessible-label: L10n.t("Shuffle");
         lit: root.shuffle-lit;
         size: 48px;
         icon: 24px;
@@ -10699,6 +10740,7 @@ component TopContent inherits Rectangle {
         IconButton {
             y: (parent.height - self.height) / 2;
             glyph: Icons.settings;
+            accessible-label: L10n.t("Settings");
             lit: root.view == View.settings || root.view == View.equalizer || root.view == View.support || root.view == View.licences || root.view == View.home-rows;
             quiet: true;
             size: 36px;
@@ -10710,6 +10752,7 @@ component TopContent inherits Rectangle {
             height: 36px;
             border-radius: 18px;
             background: Theme.wash(mark.has-hover, mark.pressed, transparent);
+            Tooltip { Hint { label: L10n.t("Profiles"); } }
             PluginTile {
                 side: 28px;
                 round: true;
@@ -11175,7 +11218,10 @@ export component AppWindow inherits Window {
     out property <length> full-lyric-h: 60px;
     animate full-lyric-h { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
     // Lines pass through the sharp band. Scrolled by hand, every line is sharp.
-    out property <length> full-lyric-top: root.height * 0.36;
+    out property <bool> stacked-player: root.width < 820px;
+    out property <length> full-lyric-top: root.stacked-player ? 64px + full-screen.panel-height * 0.36 : root.height * 0.36;
+    out property <length> full-lyrics-width: full-lyrics.width;
+    out property <length> full-lyrics-height: full-lyrics.height;
     out property <bool> full-lyrics-browsed;
     // The page's area moved (the window was resized), or what the player window mirrors changed.
     callback page-moved();
@@ -13692,6 +13738,7 @@ export component AppWindow inherits Window {
                                 IconButton {
                                     y: (parent.height - self.height) / 2;
                                     glyph: Icons.shuffle;
+                                    accessible-label: L10n.t("Shuffle");
                                     ink: Theme.plate-ink;
                                     base: Theme.plate;
                                     size: 32px;
@@ -15727,11 +15774,12 @@ export component AppWindow inherits Window {
                 property <Pane> pane: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height, radius: self.radius };
                 init => { OverPage.work = self.pane; }
                 changed pane => { OverPage.work = self.pane; }
-                x: 12px;
+                property <bool> compact: work-beside < 240px;
+                x: self.compact ? Chrome.player-x : 12px;
                 y: work-beside >= 240px ? parent.height - 12px - self.height : parent.height - Chrome.bottom-room - self.height - 4px;
-                width: work-beside >= 240px ? min(340px, work-beside) : min(340px, parent.width - 24px);
-                height: 64px;
-                radius: 18px;
+                width: self.compact ? 48px : min(340px, work-beside);
+                height: self.compact ? 48px : 64px;
+                radius: self.compact ? 24px : 18px;
                 accessible-role: progress-indicator;
                 accessible-label: root.work.title;
                 accessible-value: root.work.line;
@@ -15739,7 +15787,23 @@ export component AppWindow inherits Window {
                     mouse-cursor: pointer;
                     clicked => { root.go(View.downloads); }
                 }
-                HorizontalLayout {
+                if work-card.compact: Rectangle {
+                    Icon {
+                        width: 18px;
+                        height: 18px;
+                        glyph: root.work.kind == 1 ? Icons.quote-message : root.work.kind == 2 ? Icons.dashboard-speed : Icons.download;
+                        colour: Theme.text;
+                    }
+                    for dot in 40: Rectangle {
+                        x: 23px + 18px * sin(dot * 9deg);
+                        y: 23px - 18px * cos(dot * 9deg);
+                        width: 2px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: dot * 25 * max(1, root.work.stages) < root.work.stage * 1000 + root.work.permille ? Theme.accent : Theme.chosen;
+                    }
+                }
+                if !work-card.compact: HorizontalLayout {
                     padding: 10px;
                     padding-left: work-card.width >= 320px ? 10px : 16px;
                     padding-right: 8px;
@@ -15885,14 +15949,21 @@ export component AppWindow inherits Window {
                     // as one row, and long lyrics stopped scrolling before their end.
                     property <length> end;
                     content-height: max(sung.preferred-height, self.end + self.height * 2 / 3);
-                    // A new song's lyrics start from their top, gliding there from where the last song's were.
+                    // Place the first active line without animating across the preceding verses.
                     property <bool> waiting: root.lyrics-waiting;
+                    property <bool> tracking;
+                    Timer {
+                        running: parent.visible && !parent.waiting && !parent.tracking && root.lyrics-active >= 0;
+                        interval: 32ms;
+                        triggered => { parent.tracking = true; }
+                    }
+                    changed visible => { if !self.visible { self.tracking = false; } }
                     changed waiting => {
-                        if !self.waiting {
+                        if self.waiting { self.tracking = false; } else if root.lyrics-active < 0 {
                             self.content-y = 0;
                         }
                     }
-                    animate content-y { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
+                    animate content-y { duration: root.lyric-glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
                     // The line being sung rests a third of the way down, as on Android: the words start there and can
                     // run on until the last line is there too, clear of the fades at either edge.
                     sung := VerticalLayout {
@@ -15968,17 +16039,25 @@ export component AppWindow inherits Window {
                                 if side-line.lit && root.lyric-sweeping && root.lyric-pieces-side.length > 0: Rectangle {
                                     width: 100%;
                                     height: 100%;
+                                    for p in root.lyric-pieces-side: Rectangle {
+                                        visible: !Motion.reduced && p.swell > 0;
+                                        x: p.x * 1px - 8px;
+                                        y: p.y * 1px - 6px;
+                                        width: p.w * 1px + 16px;
+                                        height: 42px;
+                                        background: @radial-gradient(circle, Theme.text.with-alpha(p.swell * 0.22), Theme.text.with-alpha(0));
+                                    }
                                     for p in root.lyric-pieces-side: Text {
                                         x: p.x * 1px;
-                                        y: p.y * 1px - p.lift * 2px;
+                                        y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 2px;
                                         width: p.w * 1px;
                                         text: p.text;
                                         wrap: no-wrap;
                                         font-size: 22px;
                                         font-weight: line.background ? 400 : 700;
                                         color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                        transform-scale-x: (1 + 0.04 * p.swell) * 100%;
-                                        transform-scale-y: (1 + 0.04 * p.swell) * 100%;
+                                        transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+                                        transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
                                     }
                                 }
                                 TouchArea {
@@ -16000,14 +16079,14 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     for p in root.lyric-backing-pieces-side: Text {
                                         x: p.x * 1px;
-                                        y: p.y * 1px - p.lift * 2px * 0.72;
+                                        y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 2px * 0.72;
                                         width: p.w * 1px;
                                         text: p.text;
                                         wrap: no-wrap;
                                         font-size: 22px * 0.72;
                                         color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                        transform-scale-x: (1 + 0.04 * p.swell) * 100%;
-                                        transform-scale-y: (1 + 0.04 * p.swell) * 100%;
+                                        transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+                                        transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
                                     }
                                 }
                             }
@@ -16359,7 +16438,8 @@ export component AppWindow inherits Window {
             }
             // Back stays at the left edge, below the window controls when present.
             property <length> toolbar-y: 12px;
-            property <length> panel-x: self.width / 2 + 29px;
+            property <length> panel-x: root.stacked-player ? 24px : self.width / 2 + 29px;
+            property <length> panel-height: max(0px, full-art.y - 80px);
             IconButton {
                 x: 16px;
                 y: root.traffic-lights ? full-strip.height + 4px : full-screen.toolbar-y;
@@ -16371,17 +16451,17 @@ export component AppWindow inherits Window {
             }
 
             // The cover and seek bar share a column at least as wide as the transport.
-            property <length> column: clamp(root.height - 366px, 248px, min(460px, root.width / 2 - 120px));
+            property <length> column: root.stacked-player ? min(root.width - 48px, 460px) : clamp(root.height - 366px, 248px, min(460px, root.width / 2 - 120px));
             property <length> art-rise: root.full-player ? 0px : 30px;
             animate art-rise { duration: Motion.reduced ? 0ms : 420ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
             full-art := VerticalLayout {
-                x: root.width / 4 - parent.column / 2;
+                x: (root.stacked-player ? root.width / 2 : root.width / 4) - parent.column / 2;
                 property <length> room: root.height - self.preferred-height;
-                y: clamp(parent.toolbar-y + 52px, self.room / 2, self.room - 16px) + parent.art-rise;
+                y: root.stacked-player ? self.room - 16px : clamp(parent.toolbar-y + 52px, self.room / 2, self.room - 16px) + parent.art-rise;
                 width: parent.column;
                 height: self.preferred-height;
                 spacing: 0;
-                Art {
+                if !root.stacked-player: Art {
                     width: parent.width;
                     height: self.width;
                     border-radius: 8px;
@@ -16390,11 +16470,17 @@ export component AppWindow inherits Window {
                         menu(x, y) => { root.song-menu-at(x, y); }
                     }
                 }
-                Rectangle {
+                if !root.stacked-player: Rectangle {
                     height: 26px;
                 }
                 HorizontalLayout {
                     spacing: 8px;
+                    if root.stacked-player: Art {
+                        width: 54px;
+                        height: 54px;
+                        border-radius: 8px;
+                        source: root.sleeved ? root.sleeve : root.art(root.now-art, 1, root.covers-rev);
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         HorizontalLayout {
@@ -16561,6 +16647,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.shuffle;
+                        accessible-label: L10n.t("Shuffle");
                         lit: root.shuffle;
                         quiet: true;
                         icon: 19px;
@@ -16570,6 +16657,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.rewind-solid;
+                        accessible-label: L10n.t("Previous");
                         ink: Theme.text;
                         size: 50px;
                         icon: 34px;
@@ -16586,6 +16674,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.forward-solid;
+                        accessible-label: L10n.t("Next song");
                         ink: Theme.text;
                         size: 50px;
                         icon: 34px;
@@ -16594,6 +16683,7 @@ export component AppWindow inherits Window {
                     IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
+                        accessible-label: L10n.t("Repeat");
                         lit: root.repeat != 0;
                         quiet: true;
                         icon: 19px;
@@ -16640,7 +16730,9 @@ export component AppWindow inherits Window {
             // The lyrics: big, the line sung at a fixed height and sharp, the rest soft and dim.
             if root.full-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
                 x: full-screen.panel-x;
-                width: root.width / 2 - 100px;
+                y: 64px;
+                height: root.stacked-player ? full-screen.panel-height : parent.height - 128px;
+                width: root.stacked-player ? root.width - 48px : root.width / 2 - 100px;
                 text: root.lyrics-note != "" ? root.lyrics-note : L10n.t("No lyrics for this song");
                 opacity: root.lyrics-note-shown;
                 animate opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
@@ -16652,23 +16744,30 @@ export component AppWindow inherits Window {
             // Kept inside the part the compositor blurs (clear of the pills above and below). Always there, so
             // the window can say where the line sung is; its lines only while shown.
             full-lyrics := Flickable {
-                visible: root.full-panel == Panel.lyrics && root.lyrics-lines.length > 0;
+                visible: root.full-player && root.full-panel == Panel.lyrics && root.lyrics-lines.length > 0;
                 opacity: root.lyrics-waiting ? 0 : 1;
                 animate opacity { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
                 property <bool> waiting: root.lyrics-waiting;
+                property <bool> tracking;
+                Timer {
+                    running: parent.visible && !parent.waiting && !parent.tracking && root.lyrics-active >= 0;
+                    interval: 32ms;
+                    triggered => { parent.tracking = true; }
+                }
+                changed visible => { if !self.visible { self.tracking = false; } }
                 changed waiting => {
-                    if !self.waiting {
+                    if self.waiting { self.tracking = false; } else if root.lyrics-active < 0 {
                         self.content-y = 0;
                     }
                 }
                 flicked => { root.full-lyrics-browsed = true; }
                 x: full-screen.panel-x;
-                width: root.width / 2 - 140px;
-                y: 48px;
-                height: root.height - 48px - 56px;
+                width: root.stacked-player ? root.width - 48px : root.width / 2 - 140px;
+                y: root.stacked-player ? 64px : 48px;
+                height: root.stacked-player ? full-screen.panel-height : root.height - 48px - 56px;
                 content-width: self.width;
                 content-height: full-sung.preferred-height;
-                animate content-y { duration: root.lyric-glide; enabled: !Motion.reduced; easing: Curves.lyric; }
+                animate content-y { duration: root.lyric-glide; enabled: self.tracking && !Motion.reduced; easing: Curves.lyric; }
                 full-sung := VerticalLayout {
                     width: parent.width;
                     padding-top: root.full-lyric-top - full-lyrics.y;
@@ -16742,17 +16841,25 @@ export component AppWindow inherits Window {
                             if full-line.lit && root.lyric-sweeping && root.lyric-pieces-full.length > 0: Rectangle {
                                 width: 100%;
                                 height: 100%;
+                                for p in root.lyric-pieces-full: Rectangle {
+                                    visible: !Motion.reduced && p.swell > 0;
+                                    x: p.x * 1px - 8px;
+                                    y: p.y * 1px - 6px;
+                                    width: p.w * 1px + 16px;
+                                    height: 72px;
+                                    background: @radial-gradient(circle, Theme.text.with-alpha(p.swell * 0.22), Theme.text.with-alpha(0));
+                                }
                                 for p in root.lyric-pieces-full: Text {
                                     x: p.x * 1px;
-                                    y: p.y * 1px - p.lift * 3px;
+                                    y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 3px;
                                     width: p.w * 1px;
                                     text: p.text;
                                     wrap: no-wrap;
                                     font-size: 44px;
                                     font-weight: line.background ? 400 : 700;
                                     color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                    transform-scale-x: (1 + 0.04 * p.swell) * 100%;
-                                    transform-scale-y: (1 + 0.04 * p.swell) * 100%;
+                                    transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+                                    transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
                                 }
                             }
                             TouchArea {
@@ -16774,14 +16881,14 @@ export component AppWindow inherits Window {
                                 height: 100%;
                                 for p in root.lyric-backing-pieces-full: Text {
                                     x: p.x * 1px;
-                                    y: p.y * 1px - p.lift * 3px * 0.72;
+                                    y: p.y * 1px - (Motion.reduced ? 0 : p.lift) * 3px * 0.72;
                                     width: p.w * 1px;
                                     text: p.text;
                                     wrap: no-wrap;
                                     font-size: 44px * 0.72;
                                     color: @linear-gradient(90deg, Theme.text.with-alpha(p.a0) 0%, Theme.text.with-alpha(p.aa) p.a * 100%, Theme.text.with-alpha(p.ab) p.b * 100%, Theme.text.with-alpha(p.a1) 100%);
-                                    transform-scale-x: (1 + 0.04 * p.swell) * 100%;
-                                    transform-scale-y: (1 + 0.04 * p.swell) * 100%;
+                                    transform-scale-x: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
+                                    transform-scale-y: Motion.reduced ? 100% : (1 + 0.04 * p.swell) * 100%;
                                 }
                             }
                         }
@@ -16790,9 +16897,9 @@ export component AppWindow inherits Window {
             }
             if full-screen.visible && root.full-panel == Panel.queue: QueueView {
                 x: full-screen.panel-x - 19px;
-                width: root.width / 2 - 70px;
+                width: root.stacked-player ? root.width - 10px : root.width / 2 - 70px;
                 y: 64px;
-                height: root.height - 64px - 70px;
+                height: root.stacked-player ? full-screen.panel-height : root.height - 64px - 70px;
                 queue: root.queue;
                 playing-row: root.queue-playing;
                 from: root.queue-from;
@@ -16820,7 +16927,8 @@ export component AppWindow inherits Window {
 
             // The panel's tabs, heading the right half: the devices, lyrics, the queue. One is always showing.
             PanelTabs {
-                x: full-screen.panel-x - 12px;
+                x: root.stacked-player ? (root.width - self.preferred-width) / 2 : full-screen.panel-x - 12px;
+                compact: root.width < 640px;
                 y: full-screen.toolbar-y;
                 current: root.full-panel;
                 devices: root.devices-on;
@@ -16831,9 +16939,9 @@ export component AppWindow inherits Window {
                 offline-mode: root.offline-mode;
                 offline-changed(value) => { root.setting-toggled("offlineMode", value); }
                 x: full-screen.panel-x - 16px;
-                width: parent.width - self.x - 60px;
+                width: parent.width - self.x - (root.stacked-player ? 8px : 60px);
                 y: 64px;
-                height: root.height - 64px - 40px;
+                height: root.stacked-player ? full-screen.panel-height : root.height - 64px - 40px;
                 devices: root.devices;
                 pairing-link: root.pairing-link;
                 paired: root.paired;
@@ -19321,7 +19429,7 @@ export component PlayerBar inherits Window {
     controls := PlayerControls {
         width: parent.width;
         height: parent.height;
-        room: root.room;
+        room: parent.width;
         has-song: root.has-song;
         now-title: root.now-title;
         now-artist: root.now-artist;
