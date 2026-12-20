@@ -1581,7 +1581,9 @@ fn equalizer_keeps_the_selected_control_in_sight() {
     }
 }
 
-/// Reset asks first when it would discard bands or a pre-amp set by hand, and does nothing with nothing to reset.
+/// Reset asks first when it would discard bands or a pre-amp set by hand, and does nothing with nothing to
+/// reset; saving asks before replacing a profile and keeps a blank name's sheet open; the profiles' list says
+/// when there are none and asks before deleting one. Escape goes back a step.
 #[test]
 fn equalizer_sheets() {
     use crate::settings_view::EqRow;
@@ -1589,7 +1591,8 @@ fn equalizer_sheets() {
     a.prefs.eq_enabled = true;
     a.prefs.eq_graphic[2] = 4.0;
     a.go(View::Equalizer);
-    a.eq_sel.at = crate::settings_view::eq_rows(&a.prefs).iter().position(|r| *r == EqRow::Reset).unwrap();
+    let at = |a: &App, row: EqRow| crate::settings_view::eq_rows(&a.prefs).iter().position(|r| *r == row).unwrap();
+    a.eq_sel.at = at(&a, EqRow::Reset);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, cmd, .. }) if title == "Reset the graphic equalizer?" && **cmd == Cmd::Sound(crate::app::SoundToolCmd::ResetBands)), "asked first");
     key(&mut a, KeyCode::Esc);
@@ -1602,6 +1605,54 @@ fn equalizer_sheets() {
     a.prefs.eq_preamp_db = Some(-3.0);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { .. })), "a manual pre-amp is asked about");
+    key(&mut a, KeyCode::Esc);
+
+    let studio = nori_core::SoundProfile { name: "Studio".into(), json: String::new(), outputs: vec!["USB: K3".into()] };
+    a.eq_sel.at = at(&a, EqRow::SaveAs);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, text, .. }) if title == "Save the sound as…" && text.is_empty()));
+    assert_eq!(a.cmds.last(), Some(&Cmd::SoundProfiles { open: false }), "the names are read again");
+    a.sound_profiles_read(vec![studio.clone()], false);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { .. })), "reading the names leaves the sheet");
+    key(&mut a, KeyCode::Char(' '));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == " "), "a blank name saves nothing");
+    key(&mut a, KeyCode::Backspace);
+    for c in "Studio ".chars() {
+        key(&mut a, KeyCode::Char(c));
+    }
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, lines, yes, cmd, .. }) if title == "Replace “Studio”?" && yes == "Replace" && lines[0] == "The current sound takes its place. It stays assigned to K3." && **cmd == Cmd::SaveSoundProfile("Studio".into())), "the trimmed name is asked about");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == "Studio") && !a.cmds.contains(&Cmd::SaveSoundProfile("Studio".into())), "Escape goes back to the name");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SaveSoundProfile("Studio".into())));
+    a.sound_profile_unsaved("Studio".into());
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == "Studio"), "a failed save keeps the name");
+    key(&mut a, KeyCode::Esc);
+    a.sound_profile_saved("Studio", vec![nori_core::SoundProfile { name: "Bright".into(), ..studio.clone() }, studio.clone()]);
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { sel, target: Target::SoundProfile, .. }) if sel.at == 1), "saved, the list shows it");
+    key(&mut a, KeyCode::Esc);
+
+    a.eq_sel.at = at(&a, EqRow::Profiles);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SoundProfiles { open: true }));
+    a.sound_profiles_read(Vec::new(), true);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("No saved profiles") && s.contains("Save the sound as…"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, .. }) if title == "Save the sound as…"), "Save as from the empty list");
+    key(&mut a, KeyCode::Esc);
+    a.sound_profiles_read(vec![studio], true);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("Studio  ·  Used on K3"), "the outputs it is used on: {s}");
+    key(&mut a, KeyCode::Char('d'));
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, lines, cmd, .. }) if title == "Delete “Studio”?" && lines[0] == "K3 will stop using it. This can’t be undone." && **cmd == Cmd::DeleteSoundProfile("Studio".into())), "asked first, with its outputs");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { target: Target::SoundProfile, .. })), "Escape goes back to the list");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::LoadSoundProfile("Studio".into())));
 }
 
 #[test]

@@ -1576,6 +1576,32 @@ impl Runner {
             }
             Cmd::Action(c) => s.action(c),
             Cmd::Curve => s.curve_answer(),
+            Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
+            Cmd::SaveSoundProfile(name) => {
+                let saved = self.root.app.settings.current().is_some_and(|p| s.client.core().profile_save_sound(name.clone(), p.sound()).is_ok());
+                if saved {
+                    app.sound_profile_saved(&name, s.client.core().profiles().unwrap_or_default());
+                } else {
+                    app.sound_profile_unsaved(name);
+                }
+            }
+            Cmd::LoadSoundProfile(name) => {
+                let profile = s.client.core().profiles().unwrap_or_default().into_iter().find(|p| p.name == name);
+                let store = &self.root.app.settings;
+                match (profile.and_then(|p| nori_core::settings::sound_from_json(p.json)), store.current()) {
+                    (Some(sound), Some(prefs)) => {
+                        let effect = store.put(prefs.with_sound(sound));
+                        sound_edited(s, app, Some(effect));
+                    }
+                    _ => app.say(crate::i18n_gen::tr("Could not apply the sound curve"), true),
+                }
+            }
+            Cmd::DeleteSoundProfile(name) => {
+                if s.client.core().profile_delete(name).is_err() {
+                    app.say(crate::text::profiles_unsaved(), true);
+                }
+                app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), true);
+            }
             Cmd::OpenLink(url) => nori_host::desktop::open_in_browser(&url),
             Cmd::OpenSignInLink(url) => {
                 let tx = self.tx.clone();

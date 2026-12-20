@@ -1918,6 +1918,10 @@ pub enum EqRow {
     /// How many graphic bands.
     Layout,
     Presets,
+    /// The saved sound profiles, to load or delete one.
+    Profiles,
+    /// The sound saved as a profile, named first.
+    SaveAs,
     AutoPreamp,
     Preamp,
     Band(usize),
@@ -1942,7 +1946,7 @@ pub enum EqGroup {
     Bands,
     /// Under the bands: the pre-amp they make room for.
     Preamp,
-    /// What is done now and then: a preset. Saved sound profiles join it.
+    /// What is done now and then: a preset, a saved profile, saving one.
     Actions,
     /// The output's own processing, whatever the equalizer does.
     Output,
@@ -1968,7 +1972,7 @@ pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
     if p.eq_preamp_db.is_some() {
         rows.push(EqRow::Preamp);
     }
-    rows.extend([EqRow::Presets, EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
+    rows.extend([EqRow::Presets, EqRow::Profiles, EqRow::SaveAs, EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
     if p.limiter {
         rows.push(EqRow::Ceiling);
     }
@@ -1987,6 +1991,8 @@ impl EqRow {
                 (numbers::iso_band(label, POINT), format!("{} dB", numbers::signed_db(p.eq_graphic.get(i).copied().unwrap_or(0.0), POINT)))
             }
             EqRow::Presets => (tr("Presets").into(), String::new()),
+            EqRow::Profiles => (tr("Profiles").into(), String::new()),
+            EqRow::SaveAs => (tr("Save the sound as…").into(), String::new()),
             // The level it plays at, automatic or not.
             EqRow::AutoPreamp => (tr("Auto pre-amp").into(), format!("{} dB", numbers::signed_db(nori_core::dsp::effective_preamp_db(p), POINT))),
             EqRow::Preamp => (tr("Pre-amp").into(), text::preamp(p.eq_preamp_db.unwrap_or(0.0), false)),
@@ -2019,7 +2025,7 @@ impl EqRow {
             EqRow::Mode | EqRow::Layout | EqRow::AddBand | EqRow::Reset => EqGroup::Bar,
             EqRow::Band(_) | EqRow::Slider(_) => EqGroup::Bands,
             EqRow::AutoPreamp | EqRow::Preamp => EqGroup::Preamp,
-            EqRow::Presets => EqGroup::Actions,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs => EqGroup::Actions,
             EqRow::Balance | EqRow::Mono | EqRow::Limiter | EqRow::Ceiling => EqGroup::Output,
         }
     }
@@ -2076,7 +2082,7 @@ impl EqRow {
 
     /// Whether a single click activates it.
     pub fn clicks(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
+        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
     }
 
     /// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp
@@ -2124,7 +2130,7 @@ impl EqRow {
             }
             EqRow::Balance => level(EqLevel::Balance, p.balance, (p.balance + d / 10.0).clamp(r.balance.min, r.balance.max)),
             EqRow::Ceiling => level(EqLevel::Limiter, p.limiter_threshold_db, (p.limiter_threshold_db + d).clamp(r.limiter.min, r.limiter.max)),
-            EqRow::Presets | EqRow::AddBand | EqRow::Reset => None,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AddBand | EqRow::Reset => None,
         }
     }
 

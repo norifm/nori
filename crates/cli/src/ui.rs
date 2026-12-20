@@ -3333,9 +3333,12 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         }
         Overlay::Picker { title, options, sel, target } => {
             let visible = crate::app::picker_visible_options(options, target);
-            let note = matches!(target, Target::MoveDownloads(_)).then(|| {
-                tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")
-            });
+            let note = match target {
+                Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
+                // The keys a saved profile answers to, where there are any.
+                Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
+                _ => None,
+            };
             let search_bar = match &*target {
                 Target::Playlist { query, searching, .. } => Some((query.as_str(), *searching)),
                 crate::app::Target::FilterValue { query, searching, .. } | crate::app::Target::Plugin { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
@@ -3349,7 +3352,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }).collect();
             let widest = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::filter_values().width() + 4);
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
-            let w = if note.is_some() { w.max(64) } else { w }.min(area.width);
+            // A long note gets a wide sheet; a short one fits on a line of its own.
+            let w = match (&*target, note) {
+                (Target::MoveDownloads(_), _) => w.max(64),
+                (_, Some(note)) => w.max(note.width() as u16 + 4),
+                _ => w,
+            }
+            .min(area.width);
             let rows = visible.len().max(1) as u16;
             let max_h = area.height.saturating_sub(4);
             let note_rows = note.map(|note| wrap(note, w.saturating_sub(4) as usize)).unwrap_or_default();
