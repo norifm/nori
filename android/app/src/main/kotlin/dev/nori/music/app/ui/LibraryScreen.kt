@@ -849,13 +849,19 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
 private fun Decades(vm: DecadesViewModel = viewModel()) {
     val load by vm.decades.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { decades ->
+    var find by rememberSaveable { mutableStateOf("") }
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
+        val decades = found(all, find) { listOf(say.decade(it.start.toInt())) }
         val scroll = rememberLazyListState()
-        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-            if (decades.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
-            items(decades, key = { it.start.toInt() }) { d ->
-                val year = d.start.toInt()
-                NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
+        Column {
+            if (all.isNotEmpty()) FindBar(find) { find = it }
+            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+                if (all.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
+                else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+                items(decades, key = { it.start.toInt() }) { d ->
+                    val year = d.start.toInt()
+                    NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
+                }
             }
         }
     }

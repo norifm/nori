@@ -3739,7 +3739,6 @@ impl App {
     /// it is read, as Android's pages do.
     fn open_card(&mut self, card: Card) {
         let Some(ask) = card_page(&card) else { return };
-
         self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
         self.known.push_back(card);
         if self.known.len() > KNOWN_CARDS {
@@ -17448,6 +17447,23 @@ pub(crate) mod tests {
             ui.set_inspector(Panel::None);
             settled(&ui);
         }
+    }
+
+    #[test]
+    fn editing_a_home_playlist_opens_its_named_dialog() {
+        let ui = shown_window(960.0, 720.0);
+        ui.set_view(View::Home);
+        ui.set_menu_editable(true);
+        ui.show().unwrap();
+        settled(&ui);
+        let card = Card { kind: 2, id: "p1".into(), title: "Road trip".into(), writable: true, ..Default::default() };
+        ui.invoke_card_menu_at(card, slint::Image::default(), 120., 150.);
+        settled(&ui);
+        click(&ui, "Edit playlist");
+        assert!(ui.get_rename_open());
+        assert_eq!(ui.get_rename_name(), "Road trip");
+        click(&ui, "Cancel");
+        assert!(!ui.get_rename_open());
     }
 
     #[test]
