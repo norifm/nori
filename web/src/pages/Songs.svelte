@@ -12,7 +12,6 @@
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
@@ -61,7 +60,6 @@
 </script>
 
 <Page bind:find section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.data} error={page.error}>
-  {#snippet head()}{#if scope}<FindField bind:value={find} label={W.find} />{/if}{/snippet}
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />

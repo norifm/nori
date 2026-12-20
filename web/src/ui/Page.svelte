@@ -10,6 +10,7 @@
   import { ui } from "../state/ui.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
+  import { revealTab } from "./revealTab";
   import FindField from "./FindField.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
@@ -23,10 +24,8 @@
   });
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
-  /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
-  const headBelow = $derived(!!section && !ui.wide);
   let expanded = $state(false);
-  const finding = $derived(headBelow && (expanded || !!find));
+  const finding = $derived(!ui.wide && (expanded || !!find));
   let field = $state<HTMLInputElement>();
   let trigger = $state<HTMLButtonElement>();
   async function toggleFind(open: boolean) {
@@ -36,22 +35,28 @@
     (open ? field : trigger)?.focus();
   }
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
-  let strip = $state<HTMLDivElement>();
-  $effect(() => {
-    if (!strip || !section || !chips.length) return;
-    // Keep a restored selection visible without scrolling the page underneath the header.
-    const active = strip.querySelector('[aria-selected="true"]');
-    if (!active) return;
-    const box = active.getBoundingClientRect();
-    const row = strip.getBoundingClientRect();
-    const gutter = parseFloat(getComputedStyle(strip).paddingInlineStart);
-    if (box.left < row.left + gutter) strip.scrollLeft += box.left - row.left - gutter;
-    else if (box.right > row.right - gutter) strip.scrollLeft += box.right - row.right + gutter;
-  });
 </script>
 
+{#snippet findControl()}
+  {#if find !== undefined}
+    {#if ui.wide}
+      <FindField bind:value={find} label={findLabel} />
+    {:else if finding}
+      <div class="finding">
+        <FindField bind:value={find} label={findLabel} bind:input={field} close={() => toggleFind(false)} />
+        <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
+      </div>
+    {:else}
+      <button class="glyph quiet find-button" bind:this={trigger} aria-label={findLabel} title={findLabel} onclick={() => toggleFind(true)}><Icon name="search" /></button>
+    {/if}
+  {/if}
+{/snippet}
+
 {#if inner}
-  <div class="section-head inner">{@render lead?.()}{@render head?.()}</div>
+  <div class="section-head">
+    {#if !finding}{@render lead?.()}{/if}
+    {@render findControl()}
+  </div>
   {@render body()}
 {:else}
 <div class="page" class:narrow>
@@ -62,24 +67,11 @@
     </div>
   {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if heading}
-    <header class="page-head" class:library-head={!!section && ui.wide}>
-      {#if !headBelow || !finding}<h1>{heading}</h1>{/if}
-      {#if section && finding}
-        <div class="finding">
-          <label class="field search-field find">
-            <Icon name="search" />
-            <input type="search" bind:this={field} bind:value={find} aria-label={findLabel} placeholder={findLabel}
-              onkeydown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void toggleFind(false);
-                }
-              }} />
-          </label>
-          <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
-        </div>
-      {:else if section || head}
+    <header class="page-head" class:library-head={!!section}>
+      {#if finding}
+        {@render findControl()}
+      {:else}
+        <h1>{heading}</h1>
         <div class="head-end">
           {#if section && places.length}
             <div class="places">
@@ -92,14 +84,8 @@
               {/each}
             </div>
           {/if}
-          {#if !headBelow}{@render head?.()}{/if}
-          {#if section && find !== undefined}
-            {#if ui.wide}
-              <FindField bind:value={find} label={findLabel} />
-            {:else}
-              <button class="glyph quiet find-button" bind:this={trigger} aria-label={findLabel} title={findLabel} onclick={() => toggleFind(true)}><Icon name="search" /></button>
-            {/if}
-          {/if}
+          {@render head?.()}
+          {@render findControl()}
         </div>
       {/if}
       {#if !ui.wide && hostConfig.navidromeUi && !finding}
@@ -109,12 +95,11 @@
   {/if}
   {#if section && sections.length}
     <div class="library-rows">
-      <div bind:this={strip} class="chips library-chips" role="tablist" aria-label={W.library}>
+      <div use:revealTab={section} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
       </div>
     </div>
   {/if}
-  {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
   {@render body()}
 </div>
 {/if}
@@ -174,17 +159,11 @@
     margin: 6px 0 18px;
     flex-wrap: wrap;
   }
-  .page-head .find {
-    flex: 1;
-    min-width: 0;
-  }
-  .section-head:empty {
-    display: none;
-  }
   .finding {
     display: flex;
     align-items: center;
     flex: 1;
+    min-width: 0;
     gap: 6px;
   }
   .head-end {
@@ -219,14 +198,10 @@
   }
   .section-head {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  /* The page's lead at the start, the list's controls at the end; on a narrow window, wrapped under it. */
-  .section-head.inner {
     justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
   }
   .library-chips {
     padding-block: 0;
@@ -255,6 +230,17 @@
     h1 {
       font-size: 31px;
       line-height: 40px;
+    }
+  }
+  @media (max-width: 379px) {
+    .library-head {
+      gap: 4px;
+    }
+    .library-head h1 {
+      font-size: 28px;
+    }
+    .library-head .head-end .glyph {
+      width: 40px;
     }
   }
   .page :global(h2.section) {

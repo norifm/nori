@@ -58,7 +58,6 @@
 </script>
 
 <Page bind:find={filter} findLabel={W.filterAlbums} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
-  {#snippet head()}{#if scope}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filterAlbums} aria-label={W.filterAlbums} bind:value={filter} /></label>{/if}{/snippet}
   {#if sort}
     <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
@@ -90,9 +89,3 @@
     <FilterDialog albums={true} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}
 </Page>
-
-<style>
-  .filter.search-field {
-    width: min(226px, 100%);
-  }
-</style>
