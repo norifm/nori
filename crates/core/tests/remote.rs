@@ -4801,8 +4801,8 @@ fn an_hour_of_listening_watched_stays_small() {
     let sent = std::mem::take(&mut *sent.lock());
     let total: usize = sent.iter().sum();
     println!("an hour watched: {} messages, {total} bytes sealed, the largest {}", sent.len(), sent.iter().max().unwrap_or(&0));
-    // A pause and a play each also tell the group whether this device plays, in a small note.
-    assert_eq!(sent.len(), 23, "19 songs, a pause and a play: {sent:?}");
+    // A pause and a play carry the playback flag with their state.
+    assert_eq!(sent.len(), 21, "19 songs, a pause and a play: {sent:?}");
     // 303,459 bytes, a state of 51 songs up to 15,079, before states left out their unset fields
     // (278,023) and were compressed (62,490).
     assert!(total <= 70_000 && sent.iter().all(|&n| n <= 3_500), "{total} bytes: {sent:?}");

@@ -794,7 +794,7 @@ impl Syncing {
     }
 
     /// Tells remote control where it stands when that changed: in the group room for its profile's
-    /// sync identity or no longer, and the LAN key. Entering, it learns the server's clock.
+    /// sync identity or no longer, and the LAN key. A shared room also learns the server's clock.
     fn tell_remote(inner: &mut Inner, tells: &mut Vec<Tell>, now: i64) {
         if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
             let open = inner.remote.as_ref().and_then(|a| Some(Open { playing: a.playing, profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
@@ -827,7 +827,7 @@ impl Syncing {
         };
         if let Some(now) = now {
             if let (Some(p), InRoom::Entered, None) = (open, now, inner.clock) {
-                p.link.ask_time(&p.session.room());
+                p.link.sample_group_clock(&p.session.room(), 1);
             }
             tells.push(Tell::Remote(a.room.clone(), ToRemote::InRoom(now)));
             a.left_as = if matches!(now, InRoom::Left | InRoom::Dropped) { a.in_room.take().map(|(id, _)| id) } else { None };
@@ -880,6 +880,11 @@ impl Syncing {
             if let Some(paired) = running.paired.as_mut() {
                 for h in paired.link.heard() {
                     any = true;
+                    if let Heard::Arrived { room, .. } = &h {
+                        if clock.is_none() && remote.as_ref().is_some_and(|a| a.in_room.is_some()) {
+                            paired.link.sample_group_clock(room, 1);
+                        }
+                    }
                     if let Heard::Time { room, ms, rtt_us } = &h {
                         if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
                             let slow_start = clock.is_none() && *rtt_us > FAST_CLOCK_US;
@@ -888,8 +893,7 @@ impl Syncing {
                                 // A burst sent together can put all three requests behind the same
                                 // slow packet. After a slow first trip, sample again and keep the best.
                                 if slow_start {
-                                    paired.link.ask_time(room);
-                                    paired.link.ask_time(room);
+                                    paired.link.sample_group_clock(room, 2);
                                 }
                                 tells.push(Tell::Remote(a.room.clone(), ToRemote::Clock));
                             }

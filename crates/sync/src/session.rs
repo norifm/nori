@@ -260,7 +260,7 @@ pub struct Session {
     new: bool,
     /// The profile open here for remote control, as the others are told.
     open: Option<Open>,
-    /// Deadline to tell the group about a play or pause if no broadcast carried it first.
+    /// Deadline to announce a play or pause if no other message reached the whole group.
     playing_at: Cell<Option<i64>>,
     /// Remember the profile across the gap between detaching one remote and opening the next.
     last_profile: Option<String>,
@@ -449,17 +449,23 @@ impl Session {
     pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: Value,
         defer: impl Fn(usize, usize) -> Option<Value>,
     ) -> bool {
-        let playing = if to.is_none() && self.playing_at.get().is_some() && self.shares_playing() {
+        // While every peer is still joining, none can read a broadcast. Each gets the
+        // latest state from RemoteRoom::ready after its introduction finishes.
+        if to.is_none() && self.members.is_empty() {
+            return true;
+        }
+        // A directed state at introduction can also reach the whole group.
+        let playing = if self.playing_at.get().is_some() && self.shares_playing(to) {
             self.open.as_ref().filter(|o| o.profile == profile).map(|o| o.playing)
         } else {
             None
         };
+        if playing.is_some() {
+            self.playing_at.set(None);
+        }
         let said = Said::Remote { profile: profile.into(), message, playing };
         let Some(device) = to else {
             self.say(relay, To::Everyone, &said);
-            if playing.is_some() {
-                self.playing_at.set(None);
-            }
             return true;
         };
         let there: Vec<Member> = self.members.iter().filter(|(_, c)| c.device == device).map(|(m, _)| *m).collect();
@@ -474,7 +480,7 @@ impl Session {
                 (plain.len().div_ceil(PART_BYTES), 24 + 16 + 3 + PART_HEAD)
             };
             if let Some(message) = defer(frames, plain.len() + frames * overhead) {
-                self.say(relay, to, &Said::Remote { profile: profile.into(), message, playing: None });
+                self.say(relay, to, &Said::Remote { profile: profile.into(), message, playing });
             } else {
                 self.send_encoded(relay, to, &plain);
             }
@@ -529,8 +535,9 @@ impl Session {
         self.last_profile = None;
     }
 
-    fn shares_playing(&self) -> bool {
-        !self.members.is_empty() && self.peers.len() == self.members.len() && self.members.values().all(|m| m.plays_on_broadcast)
+    fn shares_playing(&self, to: Option<&str>) -> bool {
+        !self.members.is_empty() && self.peers.len() == self.members.len()
+            && self.members.values().all(|m| m.plays_on_broadcast && to.is_none_or(|id| m.device == id))
     }
 
     pub(crate) fn playing_at(&self) -> Option<i64> {
@@ -560,7 +567,7 @@ impl Session {
         self.open = open;
         // The player normally queues its state in the same turn. A direct LAN send doesn't
         // reach the whole group, so fall back to a separate announcement within 50 ms.
-        if in_room && !attached && !due && only_playing && self.shares_playing() {
+        if in_room && !attached && !due && only_playing && self.shares_playing(None) {
             self.playing_at.set(Some(self.playing_at.get().unwrap_or(now + 50_000)));
         } else {
             self.playing_at.set(None);

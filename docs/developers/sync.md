@@ -505,7 +505,9 @@ then tells it, through `RemoteRoom`:
 | `keyed` | `lan_secret` changed |
 | `clock_changed` | The first time reply arrived or a faster reply improved the estimate |
 
-Entered, the remote says who it is (`GroupSaid::Here`) and asks the others. Renamed, it says so again
+When the remote enters, it announces itself (`GroupSaid::Here`) to peers that can already hear
+it and asks for their state. A peer still joining gets the current state from `ready`. If all peers
+are joining, the initial broadcast can be skipped. Renamed, the remote announces itself again
 and keeps the devices it heard: they hear it once their own identity changed too. Left, every device
 heard there is gone. Keyed, the LAN door admits and announces by the new key.
 
@@ -633,14 +635,16 @@ Remote control sends playback updates only when something changes.
 - The device that serves says `Here`, with its state, when more than time changed: a song, play or
   pause, a seek, the queue, the volume. That is one message a song while music plays on.
 - A device that watches says nothing. It runs the playhead on by the sync server's clock. Each device
-  asks for the server clock when it enters the room. If the first round trip exceeds 20 ms, it asks
+  asks for the server clock once it has another device in the room. A lone device waits for the
+  first peer to arrive without starting a timer. If the first round trip exceeds 20 ms, it asks
   twice more and uses the fastest reply (`Syncing::server_clock`). Waiting for that first reply keeps
   a single delayed packet from holding up all three samples. States carry the offset in
   `DeviceState::sync_us`. Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
-- Other profiles need to know whether a device is playing. When every peer supports it, a broadcast
-  carries this bit alongside the player state. Without a broadcast the device sends the update on
-  its own within 50 ms. An older peer gets the separate update immediately.
+- Other profiles need to know whether a device is playing. When every peer supports it, a message
+  reaching the whole group carries this bit alongside the player state. This includes a message
+  directed to the only other device. Otherwise the player sends the update separately within 50 ms.
+  An older peer gets the separate update immediately.
 
 A controller can reconnect halfway through a song and get a position from the start of the song.
 It uses the player's timestamp (`at_us`) and both clock offsets to show what the listener hears now.

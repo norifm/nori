@@ -122,6 +122,28 @@ fn a_room_is_a_socket_of_its_own_and_what_is_sent_before_its_welcome_waits_for_i
 }
 
 #[test]
+fn devices_joining_together_share_the_clock_request() {
+    let (link, sockets) = link();
+    let room = room();
+    link.join(&room, RoomKind::Group);
+    link.frame(0, &welcome(1, vec![]));
+    sockets.take();
+    for peer in [2, 3] {
+        link.frame(0, &Down::Joined(peer).encode());
+        link.sample_group_clock(&room, 1);
+    }
+    let sent = sockets.take();
+    assert!(matches!(&sent[..], [Asked::Send(0, frame)] if matches!(read_up(frame), Up::Time(_))));
+    for peer in [2, 3] {
+        link.frame(0, &Down::Left(peer).encode());
+    }
+    link.at(100_000);
+    link.frame(0, &Down::Time { t1: UNIX, t2: UNIX, t3: UNIX }.encode());
+    link.sample_group_clock(&room, 2);
+    assert!(sockets.take().is_empty(), "both devices left before the slow reply");
+}
+
+#[test]
 fn the_server_s_time_is_read_from_the_way_there_and_back() {
     let (link, sockets) = link();
     let room = room();

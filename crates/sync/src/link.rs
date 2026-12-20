@@ -488,6 +488,18 @@ impl Link {
         });
     }
 
+    /// Playback needs a shared clock only with another device in the room. More
+    /// arrivals during the first round trip can use the same sample.
+    pub(crate) fn sample_group_clock(&self, room: &RoomName, samples: u8) {
+        self.run(|s, now, todo| {
+            if s.rooms.get(room).is_some_and(|r| r.state == RoomState::Open && !r.members.is_empty() && r.time_requests.is_empty()) {
+                for _ in 0..samples {
+                    s.send(room, Queued::Time, now, now + self.unix_offset_us, todo);
+                }
+            }
+        });
+    }
+
     /// Sends `frame` to `room`, or keeps it for the room's welcome.
     fn queue(&self, room: &RoomName, frame: Queued) {
         let unix_offset = self.unix_offset_us;

@@ -754,6 +754,24 @@ fn remote_control_reaches_the_devices_with_the_same_synced_profile_open() {
 }
 
 #[test]
+fn the_group_clock_waits_for_a_second_device() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    phone.set_sync(false);
+    settle(&[&desk, &phone]);
+    let sent = desk.net.sent.load(Ordering::Relaxed);
+    let _player = attached(&desk, "a");
+    settle(&[&desk]);
+    assert_eq!(desk.net.sent.load(Ordering::Relaxed), sent, "no one to compare clocks with");
+    assert_eq!(desk.syncing.server_clock(), None);
+    phone.set_sync(true);
+    settle(&[&desk, &phone]);
+    assert!(desk.syncing.server_clock().is_some(), "the first peer starts sampling without a timer");
+}
+
+#[test]
 fn remote_control_leaves_the_room_with_its_connection_and_learns_the_clock_again() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -767,8 +785,19 @@ fn remote_control_leaves_the_room_with_its_connection_and_learns_the_clock_again
     // A connection that comes back by itself is told apart from a room left.
     assert_eq!((on_mac.take(), mac.syncing.server_clock()), (vec!["left".to_string(), "dropped".to_string()], None));
     mac.tasks.pass(5 * S);
+    // Let the Mac rejoin while the phone hasn't yet answered its challenge.
+    settle(&[&mac]);
+    assert_eq!(on_mac.take(), ["in"]);
+    let local = local(&mac, "https://music.example");
+    let sent = || mac.net.sent.load(Ordering::Relaxed);
+    let at = sent();
+    assert!(mac.syncing.remote_say(&local, None, serde_json::json!("initial state")));
+    assert_eq!(sent(), at, "no peer can read an early broadcast");
     settle(&[&pixel, &mac]);
-    assert_eq!(on_mac.take(), ["in", "ready"]);
+    assert_eq!(on_mac.take(), ["ready"]);
+    let at = sent();
+    assert!(mac.syncing.remote_say(&local, None, serde_json::json!("initial state")));
+    assert_eq!(sent(), at + 1, "one readable state");
     assert!(mac.syncing.server_clock().is_some());
     mac.set_sync(false);
     settle(&[&pixel, &mac]);
