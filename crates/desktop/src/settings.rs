@@ -1133,7 +1133,8 @@ fn model(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
 fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Today) -> Vec<SettingRow> {
     let mut out = Vec::new();
     for (title, rows) in groups {
-        out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), ..Default::default() });
+        let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
+        out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.
         let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE)).collect();

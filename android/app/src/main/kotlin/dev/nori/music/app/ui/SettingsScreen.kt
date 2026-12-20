@@ -613,6 +613,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // Once the page shows the core's answer to the drop, the drag is over: the order shown, or another
     // the core placed it in (the rows then glide there).
     drag?.let { d -> if (!d.active && (d.shown == order || order != d.from)) androidx.compose.runtime.SideEffect { drag = null } }
+    var showDetails by remember(section.title) { mutableStateOf(false) }
     var keying by remember { mutableStateOf<SettingRow.Ranked?>(null) }
     NoriDialog(keying, { keying = null }) { row -> KeyDialog(row, { keying = null }) { v -> vm.set(row.keyName, v); keying = null } }
     // Each row is drawn at its place in the order shown, gliding there, while it is laid out in the core's:
@@ -850,7 +851,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     ) {
                         Column(Modifier.weight(1f).padding(end = 14.dp)) {
                             Text(row.title, style = MaterialTheme.typography.bodyLarge, color = if (row.on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (showDetails) Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             // Under the words, in line with them: a key is set where the service is.
                             val keyLabel = when (row.keyButton) { KeyAction.CHANGE -> say.changeKey; KeyAction.ADD -> say.addKey; KeyAction.NONE -> null }
                             if (keyLabel != null) Text(
@@ -867,7 +868,20 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // The season picker stands on the page above the group's card.
     val (seasons, rows) = section.rows.partition { it is SettingRow.Seasons }
     seasons.forEachIndexed { at, row -> RowOf(at, row, divider = false) }
-    if (rows.isNotEmpty()) Section(section.title) {
+    if (rows.isEmpty()) return
+    if (rows.any { it is SettingRow.Ranked }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            GroupLabel(section.title, Modifier.weight(1f))
+            Row(
+                Modifier.padding(end = Space.gutter).clickable { showDetails = !showDetails }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(say.details, style = MaterialTheme.typography.labelLarge)
+                Icon(if (showDetails) Iconoir.NavArrowDown else Iconoir.NavArrowRight, null, Modifier.size(16.dp))
+            }
+        }
+    } else GroupLabel(section.title)
+    GroupCard {
         rows.forEachIndexed { at, row ->
             if (row in section.nested) {
                 Box(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }

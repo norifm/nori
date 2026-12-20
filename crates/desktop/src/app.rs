@@ -14818,15 +14818,22 @@ pub(crate) mod tests {
         };
         pass(1000);
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
-        // The first service's name; the rows below it stand 56 px apart.
+        let service = |n: usize| {
+            let model = ui.get_settings();
+            let name = model.iter().filter(|r| r.kind == crate::settings::RANKED).nth(n).unwrap().name;
+            let lines = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SettingLine").collect();
+            let row = line_named(model, lines, &name);
+            row.absolute_position().y + row.size().height / 2.
+        };
+        let (start, end) = (service(0), service(2));
         let at = |y: f32| slint::LogicalPosition::new(500.0, y);
-        ui.window().dispatch_event(PointerMoved { position: at(532.0) });
-        ui.window().dispatch_event(PointerPressed { position: at(532.0), button: Left });
-        for y in (532..=662).step_by(10) {
-            ui.window().dispatch_event(PointerMoved { position: at(y as f32) });
+        ui.window().dispatch_event(PointerMoved { position: at(start) });
+        ui.window().dispatch_event(PointerPressed { position: at(start), button: Left });
+        for i in 1..=12 {
+            ui.window().dispatch_event(PointerMoved { position: at(start + (end - start) * i as f32 / 12.) });
             pass(16);
         }
-        ui.window().dispatch_event(PointerReleased { position: at(662.0), button: Left });
+        ui.window().dispatch_event(PointerReleased { position: at(end), button: Left });
         let landed = pass(32);
         assert!(landed.as_slice() == pass(300).as_slice(), "lyrics rows still moving after the drop");
         assert_eq!(*moved.borrow(), [(6, "LYRICS_PLUS".to_string(), 2)]);

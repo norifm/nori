@@ -879,7 +879,9 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
             rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
             rows.extend(identities);
         }
-        sections.push(section(section_title(sec.id), rows));
+        if !rows.is_empty() {
+            sections.push(section(section_title(sec.id), rows));
+        }
     }
     sections
 }
@@ -2193,6 +2195,9 @@ mod tests {
             let pages = GROUPS.iter().map(|g| page(g.id, &prefs, &state, &facts, &Own::default(), DAY));
             pages.flat_map(|p| p.sections.into_iter().flat_map(|s| std::iter::once(s.title.clone()).chain(s.rows.iter().map(|r| row_words(r).0)).collect::<Vec<_>>())).collect()
         };
+        let ordinary = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let servers = page(Gid::Core(SettingsPage::Servers), &prefs, &state, &ordinary, &Own::default(), DAY);
+        assert!(servers.sections.iter().all(|section| !section.rows.is_empty()));
         let account = titles(nori_core::browse::profile_rules(false));
         let guest = titles(nori_core::browse::profile_rules(true));
         for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {
