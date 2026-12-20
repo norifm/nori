@@ -767,6 +767,19 @@ struct Open {
 }
 
 impl Open {
+    /// Count frames taken since the flush and those still on their way to the ear.
+    fn taken_and_held(&self, base: u64, output: &dyn AudioOutput) -> (u64, u64) {
+        let before = self.ring.read_at();
+        let mut delay = output.latency_us();
+        let taken = self.ring.read_at();
+        // A pull during the reading can add a period to the delay without it being
+        // in `before`. Read the delay again once, without waiting for the callback.
+        if taken != before {
+            delay = output.latency_us();
+        }
+        (taken.saturating_sub(base), delay * self.device.rate as u64 / 1_000_000)
+    }
+
     /// Flushed, the device not told yet. A fade asked for since a flush still untold waits for this one.
     fn flushed(&mut self) {
         let ramp = self.untold.take().and_then(|u| u.ramp);
@@ -876,8 +889,7 @@ impl RingTrack {
         if !o.lead {
             return None;
         }
-        let taken = o.ring.read_at().saturating_sub(self.base);
-        let held = self.output.latency_us() * o.device.rate as u64 / 1_000_000;
+        let (taken, held) = o.taken_and_held(self.base, self.output.as_ref());
         if held > taken {
             return Some(held - taken);
         }
@@ -1127,9 +1139,7 @@ impl RingTrack {
     /// The ring frame (since the flush) the device has played to, and the frames it holds past it.
     fn heard(&self) -> (u64, u64) {
         let Some(o) = self.open_card() else { return (0, 0) };
-        // Taken read first: a pull ending between the two readings shows the place behind, never ahead.
-        let taken = o.ring.read_at().saturating_sub(self.base);
-        let held = self.output.latency_us() * o.device.rate as u64 / 1_000_000;
+        let (taken, held) = o.taken_and_held(self.base, self.output.as_ref());
         (taken.saturating_sub(held), held.min(taken))
     }
 }
@@ -1579,6 +1589,33 @@ mod tests {
         assert_eq!(f.pull_i16(&mut out), 4);
         assert_eq!(out, [3, 4, 5, 6]);
         assert_eq!(t.played_media(), 12.0);
+    }
+
+    #[test]
+    fn a_pull_during_a_position_read_does_not_move_the_playhead_back() {
+        // The output pulls the second 24 ms period just as the engine asks for its delay.
+        struct PullOnRead(parking_lot::Mutex<Feed>);
+        impl AudioOutput for PullOnRead {
+            fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> { Ok(want) }
+            fn start(&mut self, _: Feed) -> Result<(), String> { unreachable!() }
+            fn pause(&mut self) {}
+            fn resume(&mut self) {}
+            fn close(&mut self) {}
+            fn latency_us(&self) -> u64 {
+                let mut feed = self.0.lock();
+                if feed.available() != 0 {
+                    assert_eq!(feed.pull_i16(&mut [0; 24]), 24);
+                }
+                24_000
+            }
+        }
+        let (mut t, mut f, _) = by_hand();
+        t.write(&pcm(&[1; 48]), 48.0);
+        t.play();
+        assert_eq!(f.pull_i16(&mut [0; 24]), 24);
+        t.output = Box::new(PullOnRead(parking_lot::Mutex::new(f)));
+        assert_eq!(t.played_media(), 24.0, "only the first period has played");
+        assert_eq!(t.played_media(), 24.0);
     }
 
     #[test]
