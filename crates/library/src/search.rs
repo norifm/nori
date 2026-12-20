@@ -547,8 +547,27 @@ pub fn search_layout(r: &SearchResult, query: &str) -> SearchLayout {
         (score, SearchItem { kind: SearchKind::Songs, at: 0 })
     });
     let mut best = |names: &mut dyn Iterator<Item = &str>| names.enumerate().map(|(i, n)| (q.answering(n), i)).max_by_key(|&(score, i)| (score, Reverse(i)));
+    // An octo-fiesta account with no known releases can be an exact name match.
+    // Keep it in Artists, but prefer a playable result unless a returned track credits it.
+    let unconfirmed = |a: &nori_model::Artist| is_provider_id(&a.id) && a.album_count.unwrap_or(0) == 0;
+    let mut credits = HashSet::new();
+    if r.artists.iter().any(unconfirmed) {
+        for s in &r.songs {
+            for id in s.artist_id.iter().chain(s.artists.iter().map(|credit| &credit.id)) {
+                credits.insert((&s.source, id));
+            }
+        }
+        credits.extend(r.albums.iter().filter_map(|album| Some((&album.source, album.artist_id.as_ref()?))));
+    }
+    let mut artists = r.artists.iter().map(|a| {
+        if unconfirmed(a) && (!r.songs.is_empty() || !r.albums.is_empty()) && !credits.contains(&(&a.source, &a.id)) {
+            ""
+        } else {
+            a.name.as_str()
+        }
+    });
     let others = [
-        (SearchKind::Artists, best(&mut r.artists.iter().map(|a| a.name.as_str()))),
+        (SearchKind::Artists, best(&mut artists)),
         (SearchKind::Albums, best(&mut r.albums.iter().map(|a| a.name.as_str()))),
         (SearchKind::Playlists, best(&mut r.playlists.iter().map(|p| p.name.as_str()))),
     ];
@@ -713,6 +732,20 @@ mod tests {
         s.unpaged();
         s.answer = Answer::Asking(None);
         assert_eq!(s.more_to_ask(SearchKind::Songs), None, "nothing to read on without the server's answer");
+    }
+
+    #[test]
+    fn unconfirmed_provider_accounts_stay_in_artists_without_displacing_music() {
+        let mut r = answer(&[("Test Drive", "Singer")], &["Test"], &[], &[]);
+        r.artists[0].id = "ext-ytmusic-account".into();
+        let layout = search_layout(&r, "test");
+        assert_eq!(layout.top.unwrap().kind, SearchKind::Songs);
+        assert!(layout.sections.iter().any(|s| s.kind == SearchKind::Artists));
+        r.songs[0].artist_id = Some(r.artists[0].id.clone());
+        r.songs[0].source = Some("other".into());
+        assert_eq!(search_layout(&r, "test").top.unwrap().kind, SearchKind::Songs);
+        r.songs[0].source = None;
+        assert_eq!(search_layout(&r, "test").top.unwrap().kind, SearchKind::Artists);
     }
 
     #[test]
