@@ -8481,7 +8481,7 @@ component SettingLine inherits VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             Wrapped { text: root.item.title; color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55); font-size: 14px; }
-            if root.details: Wrapped { text: root.item.detail; color: Theme.dim.transparentize(root.item.enabled ? 0 : 0.55); font-size: 12px; }
+            if root.item.detail != "": Wrapped { text: root.item.detail; color: Theme.dim.transparentize(root.item.enabled ? 0 : 0.55); font-size: 12px; }
             if root.item.line != "": Text {
                 text: root.item.line;
                 color: Theme.dim.transparentize(root.item.enabled ? 0 : 0.55);
