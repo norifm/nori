@@ -1059,6 +1059,8 @@ fn paired_files_keep_profile_and_device_settings_and_follow_the_owner() {
     assert!(parts.contains(&SettingsPart::ServerOptions), "the profile must still be editable");
     assert!(parts.contains(&SettingsPart::Devices), "the reader can pair and turn remote control on");
     assert!(!parts.contains(&SettingsPart::Library), "only the owner can rescan");
+    assert_eq!(desk.remote.jam_start(), nori_core::remote::JamStart::Unsupported);
+    assert_eq!(phone.remote.jam_start(), desk.remote.jam_start(), "a paired library cannot provide guest streams either");
     assert!(!phone.core.waiting_for_files());
     desk.remote.clone().serve(false);
     phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));

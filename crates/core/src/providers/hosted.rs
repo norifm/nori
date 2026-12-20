@@ -155,6 +155,9 @@ impl Provider for HostedProvider {
     }
 
     fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
+        // Paired files use file() directly. The guest resolver would advertise
+        // a way to share their audio with a jam that this profile cannot offer.
+        if self.files { return None }
         Some(Arc::new(HostedResolver { client: client.clone(), parts: Mutex::default(), refusals: Mutex::default() }))
     }
 }
