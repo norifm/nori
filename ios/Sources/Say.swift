@@ -320,25 +320,24 @@ enum Say {
     }
 
     /// Setting names this client shows, in its order, with their labels.
-    static var settings: [(section: String, rows: [(name: String, label: String)])] {
+    static var settings: [(id: String, section: String, rows: [(name: String, label: String)])] {
         [
-            (L("Playback"), [
+            ("Playback", L("Playback"), [
                 ("crossfadeSec", L("Crossfade (seconds)")),
                 ("autoMix", L("Automix")),
                 ("crossfadeKeepAlbums", L("Keep albums gapless")),
             ]),
-            (L("Queue"), [
+            ("Queue", L("Queue"), [
                 ("skipExplicit", L("Skip explicit songs")),
                 ("autoFill", L("When the queue ends")),
                 ("autoFillBasis", L("Chosen by")),
                 ("autoFillRemote", L("Include remote songs")),
                 ("similarListenBrainz", L("Similar music from ListenBrainz")),
-                ("offlineMode", offlineMode),
             ]),
-            (L("When something goes wrong"), [
+            ("When something goes wrong", L("When something goes wrong"), [
                 ("bridgeOffline", L("Play downloads when offline")),
             ]),
-            (L("Sound"), [
+            ("Sound", L("Sound"), [
                 ("replayGain", L("Volume leveling")),
                 ("loudnessLevel", L("Level")),
                 ("headphoneSound", L("Headphone sound")),
@@ -347,19 +346,19 @@ enum Say {
                 ("compressor", L("Compressor")),
                 ("profilePerOutput", L("Sound profile per output")),
             ]),
-            (L("Lyrics"), [
+            ("Lyrics", L("Lyrics"), [
                 ("lyricsOnline", L("Find missing lyrics online")),
                 ("lyricsTranslation", L("Show translations")),
                 ("lyricsPreferWords", L("Prefer word-timed lyrics")),
             ]),
-            (L("Song rows"), [
+            ("Song rows", L("Song rows"), [
                 ("swipeRight", L("Swipe right")),
                 ("swipeLeft", L("Swipe left")),
             ]),
-            (L("Remote control"), [
+            ("Remote control", L("Remote control"), [
                 ("remoteControl", L("Remote control and jams")),
             ]),
-            (L("Server"), [
+            ("Server", L("Server"), [
                 ("thirdPartyLookups", L("Look up artist info and lyrics online")),
                 ("updateImports", L("Sync imported playlists")),
             ]),

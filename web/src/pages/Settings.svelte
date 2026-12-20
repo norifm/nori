@@ -11,6 +11,8 @@
   // dragged onto a group goes into it, onto another profile makes a group of the two; let go between rows,
   // it goes where the core says they put it (`profile_slot`): into a folder, out of one, or among the listed. Plugins come
   // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
+  import FindField from "../ui/FindField.svelte";
+  import { found } from "../state/find.svelte";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { folder } from "../state/folder.svelte";
@@ -35,11 +37,18 @@
   import ProfileMark from "../ui/ProfileMark.svelte";
   import ProfilePlaces from "../ui/ProfilePlaces.svelte";
 
-  const glyphs: Record<string, string> = { Playing: "play", Sound: "control-slider", Look: "palette", Lyrics: "quote-message", Library: "album-list", Data: "cloud-download", Servers: "server", Plugins: "view-grid", About: "info-circle" };
+  const glyphs: Record<string, string> = { Playing: "play", Sound: "control-slider", Look: "palette", Lyrics: "quote-message", Library: "album-list", Devices: "computer", Data: "cloud-download", Servers: "server", Plugins: "view-grid", About: "info-circle" };
   let rev = $state(0);
+  let query = $state("");
+  const searching = $derived(!!query.trim());
+  $effect(() => {
+    void route.visit;
+    query = "";
+  });
   const page = reading("settings", () => "settings", async () => {
     void rev;
     void ui.profilesRev;
+    const index = searching;
     const names = JSON.parse(await ask<string>("settings_pages")) as string[];
     const name = route.arg;
     const sections = names.includes(name) ? (JSON.parse(await ask<string>("settings_page", name)) as SettingsSection[]) : [];
@@ -48,7 +57,20 @@
     // A build with a support service offers its page last.
     const supported = await ask<boolean>("support_offered");
     const version = name === "About" ? (JSON.parse(await ask<string>("about")) as { version: string }).version : "";
-    return { names, sections, profiles, folders, supported, version };
+    // Only read other pages while finding a setting. Further keystrokes filter locally.
+    const options = new Map<string, string[]>();
+    if (index) {
+      for (const n of names) {
+        const groups = n === name ? sections : JSON.parse(await ask<string>("settings_page", n)) as SettingsSection[];
+        const titles = groups.flatMap((s) => [W.sections[s.id] ?? s.id, ...shownRows(s).map(({ item }) => {
+          if (item.kind === "setting") return label(item.name);
+          if (item.kind === "link") return item.to === "home-rows" ? W.homeRowsPage : W.equalizer;
+          return item.kind === "action" ? W.clearLyrics : "";
+        })]);
+        options.set(n, titles);
+      }
+    }
+    return { names, sections, profiles, folders, supported, version, options };
   });
   /** The page open: on a wide screen the first while none is asked for. */
   const name = $derived(route.arg || (ui.wide ? "Servers" : ""));
@@ -269,7 +291,21 @@
 
   const shownRows = (s: SettingsSection) => s.rows.filter((r) => r.shown);
   const label = (setting: string) => W.settingNames[setting] ?? setting;
+  const results = found(() => tabs, ([key, title]) => [title, W.settingsPages[key]?.[1] ?? "", ...(page.data?.options.get(key) ?? [])], () => query);
 </script>
+
+{#snippet matches()}
+  <div class="group root">
+    {#each results.rows as [key, title] (key)}
+      {@const detail = page.data?.options.get(key)?.find((word) => word.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) ?? W.settingsPages[key]?.[1]}
+      <a class="group-row" href={key === "Support" && !ui.wide ? href("support") : href("settings", key)} onclick={() => (query = "")}>
+        <Icon name={glyphs[key] ?? "settings"} /><span class="words">{title}{#if detail}<span class="sub">{detail}</span>{/if}</span><Icon name="nav-arrow-right" />
+      </a>
+    {:else}
+      <p class="empty">{W.nothingMatches(query.trim())}</p>
+    {/each}
+  </div>
+{/snippet}
 
 {#if name === "Plugins" && (route.sub || !ui.wide)}
   <Plugins />
@@ -282,6 +318,8 @@
        left on a wide window (the settings' column ending at its right) and as chips under the title
        otherwise. The rail's first row stands level with the column's first header. -->
   <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
+    {#snippet head()}<FindField bind:value={query} label={W.find} />{/snippet}
+    {#if searching}{@render matches()}{:else}
     <div class="framed">
       {#snippet categories(horizontal = false)}
         {#each tabs as [n, label] (n)}
@@ -295,9 +333,12 @@
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
       </div>
     </div>
+    {/if}
   </Page>
 {:else if !name}
   <Page title={W.settings} narrow ready={!!page.data} error={page.error}>
+    {#snippet head()}<FindField bind:value={query} label={W.find} />{/snippet}
+    {#if searching}{@render matches()}{:else}
     <div class="group root">
       <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.servers}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
       {#each pages as n (n)}{@render rootRow(n)}{/each}
@@ -305,6 +346,7 @@
       {#if about}{@render rootRow("About")}{/if}
       {#if page.data?.supported}<a class="group-row" href={href("support")}><Icon name="seal" /><span class="words">{W.supportTitle}</span><Icon name="nav-arrow-right" /></a>{/if}
     </div>
+    {/if}
   </Page>
 {:else if name === "Support"}
   <Support />

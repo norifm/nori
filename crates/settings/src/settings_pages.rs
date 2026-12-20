@@ -60,12 +60,13 @@ pub enum SettingsPage {
     Library,
     Data,
     About,
+    Devices,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 11] = {
+    pub const ALL: [SettingsPage; 12] = {
         use SettingsPage::*;
-        [Servers, Playing, Sound, Look, HomeRows, SetupOnline, Lyrics, LyricsSources, Library, Data, About]
+        [Servers, Playing, Sound, Look, HomeRows, SetupOnline, Lyrics, LyricsSources, Library, Devices, Data, About]
     };
 }
 
@@ -227,7 +228,7 @@ pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage
     let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::SetupOnline) && match client {
         SettingsClient::Phone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
-        SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Data | SettingsPage::About),
+        SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Devices | SettingsPage::Data | SettingsPage::About),
     };
     SettingsPage::ALL.into_iter().filter(|p| !page_parts(*p).iter().all(|part| !parts.contains(part)) && offered(*p)).collect()
 }
@@ -240,7 +241,7 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Sound => &[Sound],
         SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
-        SettingsPage::Library => &[Library],
+        SettingsPage::Library | SettingsPage::Devices => &[Library],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
         SettingsPage::About => &[About],
     }
@@ -316,6 +317,7 @@ impl Page<'_> {
             SettingsPage::Lyrics => self.lyrics(),
             SettingsPage::LyricsSources => self.lyrics_sources(),
             SettingsPage::Library => self.library(),
+            SettingsPage::Devices => self.devices(),
             SettingsPage::Data => self.data(),
             SettingsPage::About => self.about(),
         }
@@ -363,8 +365,11 @@ impl Page<'_> {
             self.setting("similarListenBrainz"),
         ];
         let mut sections = vec![(SectionId::Between, between), (SectionId::Queue, queue)];
-        if !self.web() {
+        // Preserve playback preferences on profiles without the corresponding management pages.
+        if !self.web() && !self.f.parts.contains(&SettingsPart::Downloads) {
             sections.push((SectionId::Downloads, vec![self.setting("bridgeOffline")]));
+        }
+        if !self.web() && !self.f.parts.contains(&SettingsPart::Library) {
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
         sections
@@ -383,7 +388,7 @@ impl Page<'_> {
             return vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume)];
         }
         if self.windowed() {
-            eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload"), self.setting("profilePerOutput")]);
+            eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload")]);
         }
         if self.phone() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
@@ -397,7 +402,7 @@ impl Page<'_> {
             output.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
         }
         if self.windowed() {
-            output.push(self.setting("soundBypass"));
+            output.extend([self.setting("profilePerOutput"), self.setting("soundBypass")]);
         }
         vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume), (SectionId::Output, output)]
     }
@@ -500,6 +505,10 @@ impl Page<'_> {
         }
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
         out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("updateImports")]));
+        out
+    }
+
+    fn devices(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let mut devices = vec![self.setting("remoteControl")];
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
@@ -514,8 +523,10 @@ impl Page<'_> {
             SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),
             SettingsClient::Desktop | SettingsClient::Web => {}
         }
-        out.push((SectionId::Devices, devices));
-        out
+        if !self.web() {
+            devices.push(self.setting("playOnBluetooth"));
+        }
+        vec![(SectionId::Devices, devices)]
     }
 
     fn data(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -537,7 +548,7 @@ impl Page<'_> {
             streaming.push(self.setting("songsAheadMobile").under());
         }
         streaming.push(self.setting("cacheMb"));
-        let mut downloads = vec![self.setting("download"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
+        let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
@@ -639,6 +650,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn device_and_download_preferences_have_one_home() {
+        let p = StoredPrefs::default();
+        let state = state(&p, Output::default());
+        let facts = facts();
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
+            let on = |pg| names(&page(pg, client, &p, &state, &facts).into_iter().flat_map(|s| s.rows).collect::<Vec<_>>(), false);
+            let all = names(&every_row(client, &p, &facts), false);
+            for (pg, key) in [
+                (SettingsPage::Devices, "remoteControl"),
+                (SettingsPage::Devices, "castDevices"),
+                (SettingsPage::Devices, "playOnBluetooth"),
+                (SettingsPage::Data, "bridgeOffline"),
+                (SettingsPage::Sound, "profilePerOutput"),
+            ] {
+                if client == SettingsClient::Terminal && key == "profilePerOutput" {
+                    continue;
+                }
+                assert!(on(pg).iter().any(|name| name == key), "{client:?} {pg:?} {key}");
+                assert_eq!(all.iter().filter(|name| *name == key).count(), 1);
+            }
+        }
     }
 
     #[test]
@@ -786,7 +821,7 @@ mod tests {
     #[test]
     fn a_browser_offers_what_applies_there() {
         let d = StoredPrefs::default();
-        assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Data, SettingsPage::About]);
+        assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Devices, SettingsPage::Data, SettingsPage::About]);
         // About has no updates to check in a browser: the page draws itself.
         assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default()), &facts()).is_empty());
         let rows = every_row(SettingsClient::Web, &d, &facts());

@@ -3,7 +3,9 @@ import UIKit
 /// Settings, as Android's: its groups on one card, each with its icon and a line of what is in it; a group
 /// opens its rows on grouped cards under small capitals. The rows are the core's settings
 /// (`nori_ios_settings`), the ones this client shows (`Say.settings`), changed through `nori_ios_set`.
-final class SettingsPage: CardsPage {
+final class SettingsPage: CardsPage, UISearchBarDelegate {
+    private let find = UISearchBar()
+    private let results = GroupCard()
     private var server = Say.none
     private var values: [String: [String: Any]] = [:]
     private var facts: [String: Any] = [:]
@@ -26,6 +28,10 @@ final class SettingsPage: CardsPage {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        find.searchBarStyle = .minimal
+        find.placeholder = Say.search
+        find.delegate = self
+        set([find, results])
         NotificationCenter.default.addObserver(self, selector: #selector(load), name: .noriOpened, object: nil)
     }
 
@@ -47,24 +53,35 @@ final class SettingsPage: CardsPage {
         }
     }
 
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { lay() }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
+
     private func lay() {
+        let term = (find.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ text: String) -> Bool { term.isEmpty || text.localizedStandardContains(term) }
         let open = Core.shared.isOpen
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
         var rows = [GroupRow(Say.servers, subtitle: server, icon: Glyph.draw(Iconoir.server, 20), chevron: true) { push(ServersPage()) }]
+        if !matches(Say.servers) && !matches(server) { rows.removeAll() }
         if open {
-            rows += SettingsGroup.all.map { g in
-                GroupRow(g.title, subtitle: g.summary, icon: Glyph.draw(g.icon, 20), chevron: true) {
+            let sections = Say.settings
+            for g in SettingsGroup.all {
+                let labels = sections.filter { g.sections.contains($0.id) }.flatMap { $0.rows.map { $0.label } }
+                let match = term.isEmpty ? nil : labels.first(where: matches)
+                guard match != nil || matches(g.title) || matches(g.summary) else { continue }
+                rows.append(GroupRow(g.title, subtitle: match ?? g.summary, icon: Glyph.draw(g.icon, 20), chevron: true) {
                     push(g.id == "look" ? AppearancePage() : SettingsGroupPage(g))
-                }
+                })
             }
-        } else {
+        } else if matches(Say.appearance) || matches(Say.lookSummary) {
             rows.append(GroupRow(Say.appearance, subtitle: Say.lookSummary, icon: Glyph.draw(Iconoir.palette, 20), chevron: true) { push(AppearancePage()) })
         }
         // A build with a support service offers the Support page last.
-        if nori_ios_support_offered() != 0 {
+        if matches(Say.supportTitle) && nori_ios_support_offered() != 0 {
             rows.append(GroupRow(Say.supportTitle, icon: Glyph.draw(Iconoir.seal, 20), chevron: true) { push(SupportPage()) })
         }
-        set([GroupCard(rows)])
+        results.set(rows.isEmpty ? [GroupRow(Say.nothingMatches)] : rows)
     }
 }
 
@@ -79,11 +96,12 @@ struct SettingsGroup {
 
     static let all = [
         SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
-                      sections: ["Playback", "Queue", "When something goes wrong", "Remote control"]),
+                      sections: ["Playback", "Queue", "When something goes wrong"]),
         SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Sound"]),
         SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
         SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
         SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
+        SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
         SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
     ]
 }
@@ -148,9 +166,9 @@ final class SettingsGroupPage: CardsPage {
         let shown = { (name: String) in
             self.values[name] != nil && Say.shownWhen[name].map { !["false", "OFF"].contains(self.values[$0]?["value"] as? String ?? "false") } ?? true
         }
-        for s in Say.settings where group.sections.contains(s.section) {
+        for s in Say.settings where group.sections.contains(s.id) {
             var rows = s.rows.filter { shown($0.name) }.map { row($0.name, $0.label) }
-            if s.section == "Remote control" {
+            if s.id == "Remote control" {
                 rows.append(GroupRow(Say.joinJam, chevron: true) { [weak self] in
                     guard let self else { return }
                     JamJoin.ask(from: self)
@@ -200,11 +218,7 @@ final class SettingsGroupPage: CardsPage {
     }
 
     private func set(_ name: String, _ value: String) {
-        if name == "offlineMode" {
-            SettingsPage.offline = value == "true"
-        } else {
-            _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
-        }
+        _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
         load()
         // The player offers the devices only while remote control is on.
         if name == "remoteControl" { Core.shared.refresh() }

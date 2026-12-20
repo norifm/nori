@@ -315,6 +315,7 @@ private fun groupIcon(id: String): ImageVector = when (id) {
     "look" -> Iconoir.Palette
     "lyrics" -> Iconoir.QuoteMessage
     "library" -> Iconoir.AlbumList
+    "devices" -> Iconoir.Computer
     "data" -> Iconoir.CloudDownload
     "about" -> Iconoir.InfoCircle
     else -> Iconoir.Sparks

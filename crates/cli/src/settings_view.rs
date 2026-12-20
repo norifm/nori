@@ -72,17 +72,17 @@ pub struct Group {
 /// (only in a build with a support service, `groups`).
 macro_rules! settings_groups {
     ($(($id:expr, tr($title:literal), tr($summary:literal))),* $(,)?) => {
-        pub const GROUPS: [Group; 11] = [
+        pub const GROUPS: [Group; 12] = [
             $(Group { id: $id, title: $title, summary: $summary }),*
         ];
 
-        fn localized_groups() -> &'static [Group; 11] {
+        fn localized_groups() -> &'static [Group; 12] {
             use std::sync::OnceLock;
 
-            static ES: OnceLock<[Group; 11]> = OnceLock::new();
-            static PL: OnceLock<[Group; 11]> = OnceLock::new();
-            static ZH_HANS: OnceLock<[Group; 11]> = OnceLock::new();
-            static ZH_HANT: OnceLock<[Group; 11]> = OnceLock::new();
+            static ES: OnceLock<[Group; 12]> = OnceLock::new();
+            static PL: OnceLock<[Group; 12]> = OnceLock::new();
+            static ZH_HANS: OnceLock<[Group; 12]> = OnceLock::new();
+            static ZH_HANT: OnceLock<[Group; 12]> = OnceLock::new();
             let groups = match crate::i18n_gen::language() {
                 "es" => &ES,
                 "pl" => &PL,
@@ -103,6 +103,7 @@ settings_groups! {
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
     (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
+    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and jams")),
     (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),

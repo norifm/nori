@@ -162,6 +162,7 @@ private val GROUPS = listOf(
     Triple("lyrics-sources", dev.nori.music.ffi.settings.SettingsPage.LYRICS_SOURCES, R.string.settings_page_lyrics_sources to 0),
     Triple("setup-online", dev.nori.music.ffi.settings.SettingsPage.SETUP_ONLINE, R.string.setup_online to 0),
     Triple("library", dev.nori.music.ffi.settings.SettingsPage.LIBRARY, R.string.settings_group_library to R.string.settings_group_library_summary),
+    Triple("devices", dev.nori.music.ffi.settings.SettingsPage.DEVICES, R.string.settings_section_devices to R.string.settings_remote_control),
     Triple("data", dev.nori.music.ffi.settings.SettingsPage.DATA, R.string.settings_group_data to R.string.settings_group_data_summary),
     Triple("about", dev.nori.music.ffi.settings.SettingsPage.ABOUT, R.string.settings_group_about to R.string.settings_group_about_summary),
 )
@@ -212,7 +213,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "similarListenBrainz" to (R.string.settings_similar_listenbrainz to R.string.settings_hint_similar_listenbrainz),
     "offlineMode" to (R.string.settings_offline_mode to 0),
     "bridgeOffline" to (R.string.settings_bridge_offline to R.string.settings_hint_bridge_offline),
-    "playOnBluetooth" to (R.string.settings_play_on_bluetooth to R.string.settings_hint_play_on_bluetooth),
+    "playOnBluetooth" to (R.string.settings_play_on_bluetooth to 0),
     "autoEqAuto" to (R.string.settings_autoeq_auto to R.string.settings_hint_autoeq_auto),
     "autoEqDownload" to (R.string.settings_autoeq_list to R.string.settings_hint_autoeq_list),
     "profilePerOutput" to (R.string.settings_per_device to R.string.settings_hint_per_device),

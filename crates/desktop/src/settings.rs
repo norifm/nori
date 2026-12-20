@@ -376,6 +376,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::SetupOnline => tr("Online extras"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
+        SettingsPage::Devices => tr("Devices"),
         SettingsPage::Data => tr("Downloads and storage"),
         SettingsPage::About => tr("About"),
     }
@@ -441,7 +442,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
-        "playOnBluetooth" => (tr("Play when Bluetooth connects"), tr("Headphones, a speaker or a car: the queue goes on where it stopped")),
+        "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
         "autoEqDownload" => (tr("Keep the AutoEQ list"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
@@ -1022,18 +1023,24 @@ pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i
 
 /// Search complete sections so a dependent control always keeps its switch and context.
 pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
-    let find = nori_core::pages::Find::new(query);
+    let find = nori_core::pages::Find::new(query.trim());
     let mut matched = Vec::new();
+    let mut related = Vec::new();
     for tab in tabs(&f.rules.settings) {
         let Tab::Page(page) = tab else { continue };
         let category = tab_name(tab);
         for (section, rows) in groups(p, f, kinds, plugged, page, today) {
-            if rows.iter().any(|r| find.keeps(&[category, &section, &r.title, &r.detail])) {
+            let direct = rows.iter().any(|r| find.keeps(&[&r.title]));
+            if direct || find.keeps(&[category, &section]) || rows.iter().any(|r| {
+                find.keeps(&[&r.detail]) || r.options.iter().any(|(label, _)| find.keeps(&[label]))
+            }) {
                 let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
-                matched.push((title, rows));
+                let results = if direct { &mut matched } else { &mut related };
+                results.push((title, rows));
             }
         }
     }
+    matched.extend(related);
     model(matched, p, f, today)
 }
 
@@ -2297,6 +2304,8 @@ mod tests {
         let found = search("crossfade");
         assert!(found.iter().any(|r| r.name == "crossfadeSec"));
         assert!(found.iter().any(|r| r.name == "autoMix"));
+        assert!(search(" Bluetooth ").iter().any(|r| r.name == "playOnBluetooth"));
+        assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);
     }
 
@@ -2475,7 +2484,7 @@ mod tests {
     #[test]
     fn tabs_are_the_pages_the_profile_opens() {
         let names = |guest| tabs(&nori_core::browse::profile_rules(guest).settings).into_iter().map(tab_name).collect::<Vec<_>>();
-        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Downloads and storage", "Plugins", "About"];
+        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads and storage", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
         if nori_core::support::support_service().is_some() {
             expected.push(words::support_title());

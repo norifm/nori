@@ -647,6 +647,7 @@ export const W = localized({
     Look: ["Appearance", "Theme, colors, size"],
     Lyrics: ["Lyrics", "Display and sources"],
     Library: ["Library", "Lists, search, history"],
+    Devices: ["Devices", "Remote control and jams"],
     Data: ["Downloads and storage", "Quality, space"],
     About: ["About", "Version, licenses"],
   } as Record<string, [string, string]>,

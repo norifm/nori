@@ -15298,7 +15298,7 @@ export component AppWindow inherits Window {
                         height: 34px;
                         border-radius: 17px;
                         icon: Icons.search;
-                        placeholder: L10n.f("Find in {value}", L10n.t("Settings"));
+                        placeholder: L10n.t("Search");
                         text <=> root.settings-query;
                         edited(t) => { root.settings-find(t); }
                     }
@@ -15306,6 +15306,15 @@ export component AppWindow inherits Window {
                         y: Frame.under-title;
                         property <bool> compact: settings-page.column-w < 600px;
                         height: settings-page.whole ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
+                        if self.compact: Rectangle {
+                            x: settings-page.column-x;
+                            width: settings-page.column-w;
+                            height: 34px;
+                            background: Theme.panel;
+                            border-radius: 12px;
+                            border-color: Theme.hairline;
+                            border-width: 1px;
+                        }
                         if self.compact: Chooser {
                             x: settings-page.column-x;
                             y: 0px;
@@ -15331,7 +15340,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height;
+                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height - (categories.compact ? 24px : 0px);
                     if root.view == View.settings: Flickable {
                         y: settings-page.body-y;
                         height: parent.height - self.y;
