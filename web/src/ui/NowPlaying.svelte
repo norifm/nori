@@ -94,8 +94,16 @@
       {/if}
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
-      <div class="transport"><Controls big /></div>
-      {#if remote.can("volume") || remote.jamAudio}<div class="volume"><Volume ends /></div>{/if}
+      <div class="transport" class:local={!!remote.guestAudio}><Controls big /></div>
+      {#if remote.guestAudio || remote.can("volume") || remote.adminSpeaker}
+        <div class="volume" class:local={!!remote.guestAudio}>
+          {#if remote.guestAudio === "HostPaused"}
+            <span class="badge">{W.jamHostPaused}</span>
+          {:else if remote.can("volume") || remote.adminSpeaker}
+            <Volume ends />
+          {/if}
+        </div>
+      {/if}
     </section>
     <div class="tabs"><PanelTabs current={pane} pick={(p) => (ui.pane = p)} /></div>
     <section class="side {pane}">{#if pane}<PaneView {pane} look="full" />{/if}</section>
@@ -139,7 +147,7 @@
       <div class="badges">
         {#if !n?.asks}<OutputButton named />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
-        {#if remote.jamAudio}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{W.jam}</span>{/if}
+        {#if remote.adminSpeaker}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     </section>
@@ -302,6 +310,16 @@
   .transport :global(.controls.big) {
     justify-content: space-between;
     gap: 0;
+  }
+  .transport.local :global(.controls.big) {
+    justify-content: center;
+  }
+  /* Keep the button in place when pausing drops the volume slider. */
+  .volume.local {
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .volume {
     margin-top: 14px;

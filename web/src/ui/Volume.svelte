@@ -1,7 +1,7 @@
 <script lang="ts">
   // The volume of the device playing: a speaker glyph and a slider. `ends`: the quiet speaker before the
   // slider and the loud one after it, as the full player's; `mute`: the speaker a button that mutes, and
-  // again brings back the level it had, as the player bar's. A phone's Jam shows just the speaker.
+  // again brings back the level it had, as the player bar's. Only admins need a separate Jam speaker.
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -9,7 +9,7 @@
   import Icon from "./Icon.svelte";
 
   let { ends = false, mute = false, speakerOnly = false }: { ends?: boolean; mute?: boolean; speakerOnly?: boolean } = $props();
-  const guest = $derived(remote.jamAudio);
+  const guest = $derived(remote.adminSpeaker);
   const watching = $derived(guest && remote.jam?.listening !== "Playing");
   const level = $derived(player.now?.volume ?? 1);
   const glyph = $derived(watching || level === 0 ? "sound-off" : level < 0.5 ? "sound-low" : "sound-high");
@@ -21,8 +21,7 @@
   }
   async function toggle() {
     if (watching) {
-      await remote.unmuteJam();
-      if (level === 0 && remote.jam?.listening === "Playing") set(before);
+      await remote.listen(true);
       return;
     }
     if (level > 0) {
@@ -33,9 +32,9 @@
 </script>
 
 <div class="vol" class:mute class:guest use:wheel={(steps) => !watching && void player.control("wheel_volume", steps)}>
-  {#if mute || guest}
+  {#if (mute || guest) && !remote.guestAudio}
     <button class="glyph" class:quiet={!guest} class:jam-speaker={guest} aria-label={label} title={label} onclick={toggle}><Icon name={glyph} /></button>
-  {:else}
+  {:else if !mute}
     <Icon name={ends ? "sound-low" : glyph} />
   {/if}
   {#if !speakerOnly && !watching}

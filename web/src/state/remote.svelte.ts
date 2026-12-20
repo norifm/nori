@@ -18,7 +18,8 @@ import type { Devices, Jam } from "./types";
 class Remote {
   /** The jam; null before the player runs. */
   jam = $state.raw<Jam | null>(null);
-  jamAudio = $derived(!!(this.jam?.guest && this.jam.controls && this.jam.along));
+  guestAudio = $derived(this.jam?.asks ? this.jam.audio : null);
+  adminSpeaker = $derived(!!this.jam?.audio && !this.jam.asks);
   devices = $state.raw<Devices>({ on: false, here: true, active: null, list: [] });
   // The core worker knows which libraries belong to another device. Only the player can
   // tell whether their owner is serving, and Data Saver may leave it unloaded.
@@ -92,13 +93,18 @@ class Remote {
     else location.reload();
   }
 
-  async unmuteJam() {
-    // Listening along plays here: the sound card is made in this click.
-    if (!(await player.soundCard())) return;
+  async toggleGuestAudio() {
+    const audio = this.guestAudio;
+    if (!audio || audio === "HostPaused") return;
+    await this.listen(audio !== "Listening");
+  }
+
+  async listen(on: boolean) {
+    // Open the sound card in the click that starts local playback.
+    if (on && !(await player.soundCard())) return;
     try {
-      // A refused stream is still a listening request. Drop it before retrying.
-      if (this.jam?.listening === "Refused") await ask("jam_listen", false);
-      await this.act(() => ask("jam_listen", true));
+      await this.act(() => ask("jam_listen", on));
+      if (on && player.now?.volume === 0 && this.jam?.listening === "Playing") await player.control("volume", 1);
     } catch (e) {
       if (!(e instanceof rpc.Elsewhere)) ui.say(W.jamFailed(e, true));
     }

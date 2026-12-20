@@ -1064,10 +1064,12 @@
     <string name="jam_leave">Opuść</string>
     <string name="jam_ended_by">%1$s zakończył(a) Jam</string>
     <string name="jam_ended">Jam się zakończył</string>
-    <string name="jam_listen_here">Słuchaj tutaj</string>
     <string name="jam_not_playing_here">Tutaj nie gra</string>
-    <string name="jam_watching">Oglądasz Jam · Dotknij Słuchaj tutaj, by usłyszeć muzykę</string>
-    <string name="jam_playing_here">Gra tutaj</string>
+    <string name="jam_unmute">Włącz dźwięk Jamu na tym urządzeniu</string>
+    <string name="jam_mute">Wycisz Jam na tym urządzeniu</string>
+    <string name="jam_pause">Wstrzymaj na tym urządzeniu</string>
+    <string name="jam_rejoin">Wróć do Jamu na żywo</string>
+    <string name="jam_host_paused">Pauza u gospodarza</string>
     <string name="jam_paused_here">Wstrzymane tutaj · Jam gra dalej</string>
     <string name="jam_along_host_off">Gospodarz nie pozwala teraz gościom słuchać razem. Możesz nadal prosić o utwory.</string>
     <string name="jam_along_refused">Utwory gospodarza nie grają na tym urządzeniu: jest w innej sieci. Możesz nadal prosić o utwory.</string>

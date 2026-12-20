@@ -10,6 +10,8 @@
   let { big = false, ends = true }: { big?: boolean; ends?: boolean } = $props();
   const n = $derived(player.now);
   const playing = $derived(player.playing);
+  const audio = $derived(remote.guestAudio);
+  const label = $derived(audio === "Muted" ? W.jamUnmute : audio === "Listening" ? W.jamPause : audio === "Paused" ? W.jamRejoin : W.jamHostPaused);
   /** A wait longer than 300 ms shows a spinner; before it the button shows what it will be. */
   let waiting = $state(false);
   $effect(() => {
@@ -22,14 +24,18 @@
   });
 </script>
 
-<div class="controls" class:big class:watching={!remote.can("playPause")}>
+<div class="controls" class:big class:watching={!audio && !remote.can("playPause")}>
   {#if ends && !n?.jam && !remote.jam?.guest}
     <button class="glyph quiet side" class:on={n?.shuffle} title={W.shuffle} aria-label={W.shuffle} aria-pressed={!!n?.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
   {/if}
   {#if remote.can("skip")}
     <button class="glyph skip" title={W.previous} aria-label={W.previous} onclick={() => void player.control("previous")}><Icon name="rewind-solid" /></button>
   {/if}
-  {#if remote.can("playPause")}
+  {#if audio}
+    <button class="glyph main jam-audio" data-audio={audio} title={label} aria-label={label} disabled={audio === "HostPaused"} onclick={() => void remote.toggleGuestAudio()}>
+      <Icon name={audio === "Muted" ? "sound-off" : audio === "Listening" ? "pause-solid" : "play-solid"} />
+    </button>
+  {:else if remote.can("playPause")}
     <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
       {#if waiting}<span class="spin"></span>{:else}{#key playing}<span class="turn"><Icon name={playing ? "pause-solid" : "play-solid"} /></span>{/key}{/if}
     </button>

@@ -6,6 +6,7 @@
   import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
+  import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import OutputButton from "./OutputButton.svelte";
@@ -21,20 +22,23 @@
     <span class="art"><Cover src={s.cover} /></span>
     <span class="text">
       <span class="title clip">{s.title}</span>
-      <span class="line clip">{s.artist}</span>
+      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : s.artist}</span>
     </span>
   </button>
   {#if !n?.asks}
     <OutputButton />
     <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
   {/if}
-  {#if remote.jamAudio}<Volume speakerOnly />{/if}
-  {#if remote.can("playPause")}
+  {#if remote.adminSpeaker}<Volume speakerOnly />{/if}
+  {#if remote.guestAudio || !remote.can("playPause")}
+    <button class="glyph" aria-label={W.queue} onclick={() => { ui.pane = "queue"; ui.full = true; }}><Icon name="community" /></button>
+  {/if}
+  {#if remote.guestAudio}
+    <Controls ends={false} />
+  {:else if remote.can("playPause")}
     <button class="glyph" aria-label={player.playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
       <Icon name={player.playing ? "pause-solid" : "play-solid"} />
     </button>
-  {:else}
-    <button class="glyph" aria-label={W.queue} onclick={() => { ui.pane = "queue"; ui.full = true; }}><Icon name="community" /></button>
   {/if}
 </div>
 

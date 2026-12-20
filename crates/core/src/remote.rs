@@ -534,11 +534,24 @@ pub enum JamStart {
     Unavailable,
 }
 
+/// The local audio button. Regular guests use the transport slot. Admins keep
+/// the Jam transport and get a separate speaker (Muted or Listening).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum JamAudio {
+    Muted,
+    Listening,
+    Paused,
+    HostPaused,
+}
+
 /// A jam guest's player controls: what each reaches by its role, and what its play button shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct JamControls {
     pub controls: Controls,
+    /// None when the host does not offer listening.
+    pub audio: Option<JamAudio>,
 
     /// Song actions request approval from the host.
     pub asks: bool,
@@ -798,6 +811,8 @@ impl Hosted {
 /// A guest listening along: how the host's clock stands to this one's, and the lead last given.
 #[derive(Default)]
 struct Listen {
+    // The local engine also reports stopped while joining, before the first lead.
+    started: bool,
     clock: ClockSync,
     given: Option<Lead>,
 }
@@ -1413,6 +1428,8 @@ enum GuestJam {
     /// It shows the jam.
     #[default]
     Watching,
+    /// Watching after a local pause. No follower or clock until the guest rejoins.
+    Paused,
     /// It plays the host's music too; `refused`: the host's songs were refused here, fresh too
     /// ([`Listening::Refused`]), until listening is asked for again.
     Listening { listen: Box<Listen>, refused: bool },
@@ -1768,7 +1785,7 @@ impl Inner {
     fn listening(&self) -> Listening {
         let host_lets = self.joined().and_then(|(_, h)| h?.state.as_ref()?.jam.as_ref()?.along.as_ref()).is_some();
         match self.guest {
-            GuestJam::Watching | GuestJam::Over => Listening::Watching,
+            GuestJam::Watching | GuestJam::Paused | GuestJam::Over => Listening::Watching,
             GuestJam::Listening { refused: true, .. } => Listening::Refused,
             GuestJam::Listening { .. } if !host_lets => Listening::HostOff,
             GuestJam::Listening { .. } => Listening::Playing,
@@ -1787,7 +1804,14 @@ impl Inner {
         let (there, here) = (st.playing, self.playing.playing);
         let paused_here = listening && there && !here;
         let playing = !paused_here && if controls.play_pause == Reach::Jam { there } else { here };
-        Some(JamControls { controls,
+        let audio = st.jam.as_ref()?.along.as_ref().map(|_| match role {
+            Role::Guest if !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
+            Role::Guest if paused_here && self.guest.listen().is_some_and(|l| l.started) => JamAudio::Paused,
+            Role::Guest if matches!(self.guest, GuestJam::Paused) => JamAudio::Paused,
+            _ if listening => JamAudio::Listening,
+            _ => JamAudio::Muted,
+        });
+        Some(JamControls { controls, audio,
             asks: role == Role::Guest,
             playing, paused_here })
     }
@@ -2146,6 +2170,11 @@ impl Remote {
             let stopped = !playing.playing && i.playing.playing;
             // A guest listening along paused or played here: its controls say so.
             let shown = i.guest.listen().is_some() && playing.playing != i.playing.playing;
+            if playing.playing {
+                if let Some(l) = i.guest.listen_mut() {
+                    l.started = true;
+                }
+            }
             if started {
                 i.handed_to = None;
             }
@@ -2653,18 +2682,27 @@ impl Remote {
     pub fn listen(self: Arc<Self>, on: bool) {
         {
             let mut i = self.inner.lock();
+            // A media key can pause the player without disconnecting the follower.
+            // Resume locally only while the button still controls this device.
+            if on && i.guest.listen().is_some() && i.jam_controls().is_some_and(|c| c.audio == Some(JamAudio::Paused)) {
+                drop(i);
+                self.player.apply(Op::Play);
+                return;
+            }
             i.guest = match (&i.guest, on) {
-                (GuestJam::Watching, true) => {
+                (GuestJam::Watching | GuestJam::Paused | GuestJam::Listening { refused: true, .. }, true) => {
                     i.retry_jam_streams();
                     GuestJam::Listening { listen: Box::default(), refused: false }
                 }
-                (GuestJam::Listening { .. }, false) => GuestJam::Watching,
+                (GuestJam::Listening { refused: false, .. }, false) => GuestJam::Paused,
+                (GuestJam::Listening { refused: true, .. }, false) => GuestJam::Watching,
                 _ => return,
             };
         }
         self.retime();
         self.keep_polling();
         self.follow_lead();
+        self.shown.changed();
     }
 
     /// Ends the jam this device hosts.

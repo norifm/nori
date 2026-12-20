@@ -869,6 +869,7 @@ impl Nori {
                 "autoAccept": view.as_ref().is_some_and(|v| v.auto_accept),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
+                "audio": controls.and_then(|c| c.audio).map(|a| format!("{a:?}")),
                 "controls": controls.map(|c| {
                     use nori_core::remote::Reach;
                     let c = c.controls;

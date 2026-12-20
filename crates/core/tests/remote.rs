@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nori_core::client::{Client, NetProfile, Starrable};
 use nori_core::library::StarsShown;
-use nori_core::remote::{jam_join, Controls, Press, JamGuests, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
+use nori_core::remote::{jam_join, Controls, Press, JamGuests, JamJoin, JamStart, Discovery, Follower, JamAudio, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
 use nori_core::race::{LyricsPick, LyricsShown};
@@ -4230,6 +4230,39 @@ fn listening_guest(relay: &Arc<Relay>, host: &Device, link: String) -> (Device, 
 }
 
 #[test]
+fn a_guest_can_stop_listening_and_rejoin_the_live_song() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2"], 0);
+    let link = opened(&host);
+    host.remote.clone().jam_along(true);
+    let gus = Device::guest(&relay, link, "Gus");
+    let leads = Arc::new(Leads::default());
+    gus.remote.follow_with(Some(leads.clone()));
+    let button = |state| gus.until("guest audio", |r| r.jam_controls().filter(|c| c.audio == state));
+    button(Some(JamAudio::Muted));
+    gus.remote.clone().listen(true);
+    button(Some(JamAudio::Listening));
+    gus.until("first song", |_| leads.last().flatten());
+    gus.remote.clone().listen(false);
+    button(Some(JamAudio::Paused));
+    assert_eq!(leads.last(), Some(None));
+    host.remote.clone().played(Playing { playing: false, index: Some(0), ..Default::default() });
+    button(Some(JamAudio::HostPaused));
+    host.playing(&["s1", "s2"], 1);
+    host.remote.clone().played(Playing { playing: true, index: Some(1), position_ms: 41_000, rate: 1.0, ..Default::default() });
+    button(Some(JamAudio::Paused));
+    assert_eq!(leads.last(), Some(None), "a host resume cannot undo a local pause");
+    gus.remote.clone().listen(true);
+    let lead = gus.until("the live song", |_| leads.last().flatten().filter(|l| l.songs[l.index].id == "s2" && l.ms >= 41_000.0));
+    assert!(lead.playing);
+    assert!(host.ops.try_recv().is_err());
+    host.remote.clone().jam_along(false);
+    button(None);
+    relay.close();
+}
+
+#[test]
 fn a_guest_follows_its_host_resuming_after_a_pause() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
@@ -4340,14 +4373,16 @@ fn jam_controls_reach_by_role() {
     let dee_id = dee.until("the jam", |r| r.jam_view().filter(|v| v.members.len() == 3)).you;
     host.remote.clone().jam_act(Op::Promote { member: dee_id, admin: true });
     let admin = dee.until("Dee's role", |r| r.jam_controls().filter(|c| c.controls.skip == Reach::Jam));
-    assert_eq!(admin, JamControls { controls: Controls::of(Role::Admin, true), asks: false, playing: true, paused_here: false });
+    assert_eq!(admin, JamControls { controls: Controls::of(Role::Admin, true), audio: Some(JamAudio::Listening), asks: false, playing: true, paused_here: false });
 
     // The guest's own pause: carried out here, nothing sent; the jam plays on.
     gus.until("Gus's controls", |r| r.jam_controls().filter(|c| c.playing));
     assert_eq!(gus.remote.clone().jam_press(Op::Pause), Reach::Here);
     gus.remote.clone().played(Playing { playing: false, position_ms: 31_000, index: Some(0), ..Default::default() });
     let paused = gus.until("paused here", |r| r.jam_controls().filter(|c| c.paused_here));
-    assert_eq!(paused, JamControls { controls: Controls::of(Role::Guest, true), asks: true, playing: false, paused_here: true });
+    assert_eq!(paused, JamControls { controls: Controls::of(Role::Guest, true), audio: Some(JamAudio::Paused), asks: true, playing: false, paused_here: true });
+    gus.remote.clone().listen(true);
+    assert_eq!(gus.told(), Op::Play, "a media-key pause resumes on this device");
     for op in [Op::Next, Op::Seek { ms: 1_000 }, Op::Move { from: 0, to: 1, rev: 0 }] {
         assert_eq!(gus.remote.clone().jam_press(op), Reach::Nowhere);
     }

@@ -46,6 +46,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.RemoteViewModel
+import dev.nori.music.ffi.JamAudio
+import dev.nori.music.playback.PlayerState
 import dev.nori.music.ffi.JamNote
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.Listening
@@ -83,6 +85,25 @@ internal fun JamButton(jam: PlayerViewModel.JamStripState, size: Dp, idle: Color
     val devices = LocalDevices.current
     IconButton({ if (jam.host == null) devices() else nav.player(Panel.QUEUE) }) {
         LookIcon(Iconoir.Community, jamLabel(jam), Modifier.size(size), if (jam.listening > 0) lit else idle)
+    }
+}
+
+/** Admins keep the host transport and have their own speaker beside the Jam button. */
+internal val PlayerState.guestAudio get() = jam?.takeIf { it.asks }?.audio
+internal val PlayerState.adminSpeaker get() = jam?.takeUnless { it.asks }?.audio
+
+@Composable
+internal fun JamAudioButton(audio: JamAudio, size: Dp, ink: ColorProducer, modifier: Modifier = Modifier, speaker: Boolean = false) {
+    val vm: RemoteViewModel = viewModel()
+    val (icon, label) = when (audio) {
+        JamAudio.MUTED -> Iconoir.SoundOff to R.string.jam_unmute
+        JamAudio.LISTENING -> if (speaker) Iconoir.SoundHighSolid to R.string.jam_mute else Iconoir.PauseSolid to R.string.jam_pause
+        JamAudio.PAUSED -> Iconoir.PlaySolid to R.string.jam_rejoin
+        JamAudio.HOST_PAUSED -> Iconoir.PlaySolid to R.string.jam_host_paused
+    }
+    val enabled = audio != JamAudio.HOST_PAUSED
+    IconButton({ vm.listen(audio != JamAudio.LISTENING) }, modifier, enabled = enabled) {
+        LookIcon(icon, words(label), Modifier.size(size), if (enabled) ink else ColorProducer { ink().copy(alpha = 0.35f) })
     }
 }
 
@@ -218,20 +239,12 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
     val guests = remember(j.members) { j.members.filter { it.role != Role.HOST }.map { it.name } }
     val mine = remember(j.pending, j.you) { j.pending.filter { it.from == j.you } }
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        // Where the host has Invite: playing the jam on this phone too, or only watching it.
         Row(Modifier.fillMaxWidth().padding(top = 2.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
             LookIcon(Iconoir.Community, null, Modifier.size(22.dp), ink)
             LookText(
                 host?.let { words(R.string.jam_of, it.name) } ?: words(R.string.jam_title), ink, Modifier.weight(1f).padding(start = 8.dp),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (j.along || j.listening != Listening.WATCHING) {
-                val here = j.listening == Listening.PLAYING
-                PillButton(
-                    words(if (here) R.string.jam_playing_here else R.string.jam_listen_here), Iconoir.SoundHighSolid,
-                    { vm.listen(j.listening == Listening.WATCHING) }, prominent = true,
-                )
-            }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             JoinedGuests(guests, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
@@ -239,7 +252,6 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
             LeaveButton(ink, vm::leave)
         }
         when (j.listening) {
-            Listening.WATCHING -> if (j.along) R.string.jam_watching else null
             Listening.HOST_OFF -> R.string.jam_along_host_off
             Listening.REFUSED -> R.string.jam_along_refused
             else -> null

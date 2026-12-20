@@ -158,6 +158,7 @@ export type Jam = {
   remoteSongs: boolean;
   autoAccept: boolean;
   listening: string | null;
+  audio: "Muted" | "Listening" | "Paused" | "HostPaused" | null;
   asks: boolean;
   /** What this guest can do now, as decided by the core. No controls until the host answers. */
   controls: { playPause: boolean; skip: boolean; seek: boolean; reorder: boolean; volume: boolean } | null;

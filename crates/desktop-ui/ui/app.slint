@@ -885,6 +885,8 @@ export global Theme {
 
 // The jam this computer hosts, or is a guest in (app.rs fills it). The queue panel shows it while it is
 // on; the devices panel and the song menus start it.
+export enum GuestAudio { hidden, muted, listening, paused, host-paused }
+
 export global Jam {
     // Jams are switched on and the server relays them: they can be started.
     in property <bool> on;
@@ -932,7 +934,9 @@ export global Jam {
     in property <bool> auto-accept;
     callback set-auto-accept(bool);
     // The host allows listening and this guest can join. Only active listening shows local volume.
-    in property <bool> can-listen;
+    in property <bool> admin-speaker;
+    in property <GuestAudio> audio;
+    out property <bool> local-button: self.audio != GuestAudio.hidden;
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
     // listening); all of it outside a jam.
@@ -5421,7 +5425,22 @@ component OutputLine inherits Rectangle {
     }
 }
 
-// A guest joins or stops the local stream with the same speaker in both players.
+// A regular guest always acts on this computer, even if promoted between drawing and clicking.
+component GuestTransport inherits IconButton {
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    enabled: Jam.audio != GuestAudio.host-paused;
+    accessible-label: !root.enabled ? L10n.t("Paused by host")
+        : Jam.audio == GuestAudio.muted ? L10n.t("Unmute Jam on this device")
+        : Jam.audio == GuestAudio.listening ? L10n.t("Pause on this device") : L10n.t("Rejoin live Jam");
+    glyph: Jam.audio == GuestAudio.muted ? Icons.sound-off
+        : Jam.audio == GuestAudio.listening ? Icons.pause-solid : Icons.play-solid;
+    size: 44px;
+    icon: 26px;
+    clicked => { Jam.listen(Jam.audio != GuestAudio.listening); }
+}
+
+// Admins have a separate speaker because their transport controls the host.
 component JamSpeaker inherits IconButton {
     in property <float> volume;
     accessible-role: button;
@@ -5518,7 +5537,7 @@ component PlayerControls inherits Rectangle {
     // button for whichever panel was last), and the volume.
     property <bool> sealed: root.has-song && !root.guest;
     // The closed noise control keeps its gap.
-    property <length> right-base: 2px + (Jam.can-listen ? 36px : 0) + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
+    property <length> right-base: 2px + (Jam.admin-speaker ? 36px : 0) + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
     // Each button with its gap. A hidden one still keeps its gap in the row: the one panel button's beside the three,
     // and theirs beside it.
     property <length> panels-w: 2px + (root.devices-on ? 44px : 0) + 72px;
@@ -5645,7 +5664,7 @@ component PlayerControls inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 6px;
-                height: root.can-play ? 40px : 0px;
+                height: root.can-play || Jam.local-button ? 40px : 0px;
                 if !root.guest: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.shuffle;
@@ -5661,7 +5680,10 @@ component PlayerControls inherits Rectangle {
                     icon: 24px;
                     clicked => { root.previous(); }
                 }
-                if root.can-play: PlayPause {
+                if Jam.local-button: GuestTransport {
+                    y: (parent.height - self.height) / 2;
+                }
+                if root.can-play && !Jam.local-button: PlayPause {
                     y: (parent.height - self.height) / 2;
                     playing: root.playing;
                     waiting: root.buffering;
@@ -5852,7 +5874,7 @@ component PlayerControls inherits Rectangle {
                     done(v) => { root.set-volume(v); }
                 }
             }
-            if Jam.can-listen: JamSpeaker {
+            if Jam.admin-speaker: JamSpeaker {
                 y: (parent.height - self.height) / 2;
                 volume: root.volume;
                 wheel(n) => { root.wheel-volume(n); }
@@ -16689,7 +16711,7 @@ export component AppWindow inherits Window {
                         colour: Theme.text;
                         clicked => { root.noise-next(); }
                     }
-                    if Jam.can-listen: JamSpeaker {
+                    if Jam.admin-speaker: JamSpeaker {
                         y: (parent.height - self.height) / 2;
                         size: 40px;
                         icon: 24px;
@@ -16790,7 +16812,11 @@ export component AppWindow inherits Window {
                         icon: 34px;
                         clicked => { root.previous(); }
                     }
-                    if Jam.can-play: PlayPause {
+                    if Jam.local-button: GuestTransport {
+                        size: 76px;
+                        icon: 52px;
+                    }
+                    if Jam.can-play && !Jam.local-button: PlayPause {
                         y: (parent.height - self.height) / 2;
                         playing: root.playing;
                         waiting: root.buffering;
@@ -16819,7 +16845,15 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 14px;
                 }
-                HorizontalLayout {
+                if Jam.audio == GuestAudio.host-paused: Text {
+                    height: 24px;
+                    text: L10n.t("Paused by host");
+                    color: Theme.dim;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if Jam.audio != GuestAudio.host-paused: HorizontalLayout {
                     spacing: 10px;
                     height: 24px;
                     if !Jam.guest || Jam.here: Icon {

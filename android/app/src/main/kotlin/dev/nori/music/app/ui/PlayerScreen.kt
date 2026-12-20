@@ -59,6 +59,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
 import dev.nori.music.app.R
+import dev.nori.music.ffi.JamAudio
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -753,8 +754,8 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
 
                 // One row of bare glyphs: Lyrics, rewind, play, fast-forward, Up next. Shuffle and repeat live in
                 // the queue header. The panels' glyphs are quiet and lit only while their panel is open.
-                // A jam guest's transport is what its role offers (Spotify's Jam): an admin's is the host's, a
-                // guest listening here has play and pause of its own, one only watching has none.
+                // Regular guests control local audio here. Admins control the Jam.
+                val audio = state.guestAudio
                 Row(kept("transport").fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     PanelButton(Iconoir.QuoteMessage, say.lyrics, page == Panel.LYRICS, enabled = !radio, lower = 2.dp) { choose(Panel.LYRICS) }
                     // The buttons send the record across exactly as a swipe does, so the two ways of
@@ -770,15 +771,22 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         },
                         Modifier.size(56.dp),
                     ) { LookIcon(Iconoir.RewindSolid, say.previous, Modifier.size(38.dp), ink) }
-                    if (state.offersPlayPause) IconButton(vm::toggle, Modifier.size(68.dp).focusRequester(sheet.play)) {
+                    val play = Modifier.size(68.dp).focusRequester(sheet.play)
+                    if (audio != null) JamAudioButton(audio, 60.dp, ink, play)
+                    else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                         PlayPauseGlyph(state.playing, state.buffering, 60.dp, 26.dp, ink)
                     }
                     if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
                     PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
                 }
                 // Paused here while the jam plays on: play joins it again where it is.
-                if (state.jam?.pausedHere == true) LookText(
-                    say.jamPausedHere, { live.color(CoverLook.ON_60) },
+                val paused = when {
+                    audio == JamAudio.HOST_PAUSED -> words(R.string.jam_host_paused)
+                    audio == JamAudio.PAUSED || (audio == null && state.jam?.pausedHere == true) -> say.jamPausedHere
+                    else -> null
+                }
+                if (paused != null) LookText(
+                    paused, { live.color(CoverLook.ON_60) },
                     Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                 )
 
@@ -2575,8 +2583,10 @@ internal fun OutputChoice(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     val state by vm.state.collectAsStateWithLifecycle()
     val jam by vm.jamStrip.collectAsStateWithLifecycle()
     val jamOn = jam
-    if (jamOn != null) JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
-    else if (!state.jamGuest) OutputButton(
+    if (jamOn != null) {
+        JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
+        state.adminSpeaker?.let { JamAudioButton(it, 22.dp, { look.color(CoverLook.ON) }, modifier, speaker = true) }
+    } else if (!state.jamGuest) OutputButton(
         state.playingOnKind, state.playingOn, 22.dp,
         idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier,
     )

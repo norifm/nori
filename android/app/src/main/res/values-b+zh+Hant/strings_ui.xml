@@ -1001,10 +1001,12 @@
     <string name="jam_leave">離開</string>
     <string name="jam_ended_by">%1$s 結束了 Jam</string>
     <string name="jam_ended">Jam 已結束</string>
-    <string name="jam_listen_here">在此收聽</string>
     <string name="jam_not_playing_here">未在此播放</string>
-    <string name="jam_watching">正在查看 Jam · 輕觸「在此收聽」即可聽到音樂</string>
-    <string name="jam_playing_here">正在此處播放</string>
+    <string name="jam_unmute">在此裝置上取消 Jam 靜音</string>
+    <string name="jam_mute">在此裝置上將 Jam 靜音</string>
+    <string name="jam_pause">在此裝置上暫停</string>
+    <string name="jam_rejoin">重新加入即時 Jam</string>
+    <string name="jam_host_paused">主持人已暫停</string>
     <string name="jam_paused_here">此處已暫停 · Jam 仍在播放</string>
     <string name="jam_along_host_off">主持人目前不允許訪客同步收聽。你仍可點歌。</string>
     <string name="jam_along_refused">主持人的歌曲無法在此裝置播放：它在其他網路中。你仍可點歌。</string>

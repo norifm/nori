@@ -2639,8 +2639,8 @@ jam_checks() {
   check "playing what the host plays" wait_for title "Long Track 04" 15
   check "the jam button says so" wait_until 10 on_screen 'content-desc="Jam · Mac Host · Not playing here"'
   no_controls() { off_screen 'content-desc="Next"' && off_screen 'content-desc="Shuffle"' && off_screen 'content-desc="Remove"'; }
-  check "with no controls of its own" no_controls
-  check "watching is clearly marked" wait_until 10 on_screen 'text="Watching the Jam · Tap Listen here to hear the music"'
+  check "a guest has no shared transport" no_controls
+  check "watching is clearly marked" wait_until 10 on_screen 'content-desc="Unmute Jam on this device"'
   check "the host's clock advances while watching" wait_for advancing True 10
   "$app" open library >/dev/null
   # A guest has no library of its own: it browses the host's, without the host account's playlists.
@@ -2665,10 +2665,15 @@ jam_checks() {
   }
   check "the host's queue says it was asked for here" asked_row
   watch_from_now
-  tapnode text "Listen here"
-  check "Listen here plays the host's music on this phone" sounds 30
+  tapnode content-desc "Unmute Jam on this device"
+  check "Unmuting plays the host's music on this phone" sounds 30
   check "the guest follows before it starts" wait_until 10 grep -q 'following: Start' "$watching"
   check "the guest timeline never seeks back to the song's start" bash -c '! grep -Eq "rust player: to song [0-9]+ at 0 ms" "$1"' _ "$watching"
+  tapnode content-desc "Pause on this device"
+  check "a guest can disconnect their own audio" silent 10
+  check "the host plays through the local pause" jam_peer_says "$jam_host" now ' playing '
+  tapnode content-desc "Rejoin live Jam"
+  check "the guest can rejoin" sounds 15
   # Listening along is playback as any other: the service in the foreground, its notification the
   # jam's song with whose jam it is, on through the background and the screen off (the deep buffer's
   # bursts keep coming).
@@ -2702,11 +2707,12 @@ jam_checks() {
   echo "  -- an admin of a jam on another server"
   check "the host's jam opens" host_jam "$jam_host" || return 1
   check "the admin invite reaches nori" open_invite "$link" || return 1
-  check "the invite opens the player on the host's jam" wait_until 20 on_screen 'text="Listen here"'
+  check "the invite opens the player on the host's jam" wait_until 20 on_screen 'content-desc="Unmute Jam on this device"'
   check "the phone is in the host's jam" wait_until 20 jam_peer_says "$jam_host" "jam view" 'members=Mac Host:Host,'
   jam_peer "$jam_host" "jam admins on" >/dev/null
-  tapnode text "Listen here"
-  check "Listen here plays the host's music" sounds 30
+  check "the admin transport appears" wait_until 10 on_screen 'content-desc="Next"'
+  tapnode content-desc "Unmute Jam on this device"
+  check "Unmuting plays the host's music" sounds 30
   check "an admin skips" wait_until 10 on_screen 'content-desc="Next"'
   "$app" do pause >/dev/null
   check "an admin's pause is the host's" wait_until 15 jam_peer_says "$jam_host" now ' paused Long Track 04'

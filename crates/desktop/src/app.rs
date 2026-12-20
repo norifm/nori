@@ -2521,7 +2521,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_search_top_open, h, |a| a.search_top(false));
     on!(ui.on_search_top_play, h, |a| a.search_top(true));
     on!(ui.on_forget_searches, h, |a| a.forget_searches());
-    on!(ui.on_toggle, h, |a| a.on_session(|s| s.toggle()));
+    on!(ui.on_toggle, h, |a| {
+        // Space and the Playback menu follow the same button as a click.
+        match a.ui().global::<crate::Jam>().get_audio() {
+            crate::GuestAudio::Hidden => a.on_session(|s| s.toggle()),
+            crate::GuestAudio::HostPaused => {}
+            audio => a.listen_to_jam(audio != crate::GuestAudio::Listening),
+        }
+    });
     on!(ui.on_noise_next, h, |a| a.noise_next());
     on!(ui.on_star, h, |a| {
         if let Some(song) = a.song.clone() {
@@ -6924,14 +6931,8 @@ impl App {
     fn listen_to_jam(&mut self, on: bool) {
         let Some(s) = self.session.as_ref().filter(|s| s.guest) else { return };
         let Some(r) = s.remote() else { return };
-        if on {
-            if !self.ui().global::<crate::Jam>().get_can_listen() {
-                return;
-            }
-            // A refused stream is still a listening request. Drop it before retrying.
-            if r.jam_view().is_some_and(|v| v.listening == nori_core::remote::Listening::Refused) {
-                r.clone().listen(false);
-            }
+        if on && r.jam_controls().and_then(|c| c.audio).is_none() {
+            return;
         }
         r.listen(on);
         self.jam_shown();
@@ -9080,7 +9081,8 @@ impl App {
             let jam = ui.global::<crate::Jam>();
             p.set_jam(jam.get_strip());
             p.set_guest(jam.get_guest());
-            p.global::<crate::Jam>().set_can_listen(jam.get_can_listen());
+            p.global::<crate::Jam>().set_admin_speaker(jam.get_admin_speaker());
+            p.global::<crate::Jam>().set_audio(jam.get_audio());
             p.global::<crate::Jam>().set_here(jam.get_here());
             p.set_can_play(jam.get_can_play());
             p.set_can_skip(jam.get_can_skip());
@@ -9982,7 +9984,16 @@ impl App {
         g.set_here(listening == nori_core::remote::Listening::Playing);
         g.set_along_note(words::jam_along(listening).into());
         self.jam_controls = remote.as_ref().filter(|_| guest).and_then(|r| r.jam_controls());
-        g.set_can_listen(self.jam_controls.is_some() && g.get_along());
+        use nori_core::remote::JamAudio;
+        use crate::GuestAudio;
+        g.set_admin_speaker(self.jam_controls.is_some_and(|c| !c.asks && c.audio.is_some()));
+        g.set_audio(match self.jam_controls.filter(|c| c.asks).and_then(|c| c.audio) {
+            None => GuestAudio::Hidden,
+            Some(JamAudio::Muted) => GuestAudio::Muted,
+            Some(JamAudio::Listening) => GuestAudio::Listening,
+            Some(JamAudio::Paused) => GuestAudio::Paused,
+            Some(JamAudio::HostPaused) => GuestAudio::HostPaused,
+        });
         g.set_can_play(self.offers(|c| c.play_pause));
         g.set_can_skip(self.offers(|c| c.skip));
         g.set_can_seek(self.offers(|c| c.seek));
@@ -10007,7 +10018,12 @@ impl App {
         }
         let strip = shown.as_ref().map_or_else(String::new, |s| s.strip.clone());
         // Paused here while the jam plays on: play joins it again.
-        let strip = if self.jam_controls.is_some_and(|c| c.paused_here) { words::jam_paused_here().to_string() } else { strip };
+        let strip = match g.get_audio() {
+            GuestAudio::HostPaused => words::jam_host_paused().to_string(),
+            GuestAudio::Paused => words::jam_paused_here().to_string(),
+            GuestAudio::Hidden if self.jam_controls.is_some_and(|c| c.paused_here) => words::jam_paused_here().to_string(),
+            _ => strip,
+        };
         g.set_strip(strip.into());
         g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
         g.set_said(shown.as_ref().map_or_else(String::new, |s| s.note.clone()).into());
@@ -16048,7 +16064,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_guest_can_unmute_from_the_narrow_player_and_mute_from_the_full_player() {
+    fn a_guest_can_unmute_pause_and_rejoin_from_both_players() {
         use i_slint_backend_testing::ElementHandle;
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -16064,7 +16080,7 @@ pub(crate) mod tests {
         bar.set_can_skip(false);
         let speaker = || ElementHandle::find_by_accessible_label(&bar, "Unmute Jam on this device").next();
         assert!(speaker().is_none(), "the host has not allowed listening");
-        bar.global::<crate::Jam>().set_can_listen(true);
+        bar.global::<crate::Jam>().set_audio(crate::GuestAudio::Muted);
         bar.window().take_snapshot().unwrap();
         let button = speaker().expect("the speaker stays when the slider collapses");
         let at = button.absolute_position();
@@ -16074,20 +16090,34 @@ pub(crate) mod tests {
 
         let jam = ui.global::<crate::Jam>();
         jam.set_guest(true);
-        jam.set_can_listen(true);
+        jam.set_audio(crate::GuestAudio::Listening);
         jam.set_here(true);
         jam.set_can_skip(false);
         ui.set_full_player(true);
         settled(&ui);
-        let button = ElementHandle::find_by_accessible_label(&ui, "Mute Jam on this device").next().unwrap();
-        click_middle(&ui, &button);
+        let find = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next().unwrap();
+        let pause = find("Pause on this device");
+        let at = pause.absolute_position();
+        click_middle(&ui, &pause);
         assert_eq!(*requests.borrow(), [true, false]);
-        let at = button.absolute_position();
         jam.set_here(false);
         jam.set_can_play(false);
+        jam.set_audio(crate::GuestAudio::HostPaused);
         settled(&ui);
-        let muted = ElementHandle::find_by_accessible_label(&ui, "Unmute Jam on this device").next().unwrap();
-        assert_eq!(muted.absolute_position(), at, "the speaker stays put when the slider disappears");
+        click_middle(&ui, &find("Paused by host"));
+        assert_eq!(*requests.borrow(), [true, false]);
+        jam.set_audio(crate::GuestAudio::Paused);
+        settled(&ui);
+        let resume = find("Rejoin live Jam");
+        assert_eq!(resume.absolute_position(), at, "the button stays put when the slider disappears");
+        click_middle(&ui, &resume);
+        assert_eq!(*requests.borrow(), [true, false, true]);
+        jam.set_audio(crate::GuestAudio::Hidden);
+        jam.set_admin_speaker(true);
+        jam.set_can_play(true);
+        settled(&ui);
+        click_middle(&ui, &find("Unmute Jam on this device"));
+        assert_eq!(*requests.borrow(), [true, false, true, true]);
     }
 
     #[test]

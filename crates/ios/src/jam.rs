@@ -263,7 +263,7 @@ mod tests {
             needs_plugin: None,
         };
         // Paused here, a plain guest's play and pause are its own; it skips and seeks nothing.
-        let controls = JamControls { controls: Controls::of(Role::Guest, true),
+        let controls = JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
             asks: true,
             playing: false, paused_here: true };
         assert_eq!(
@@ -276,7 +276,7 @@ mod tests {
         );
         let away = jam_json(&JamView { needs_plugin: Some("Tunes".into()), ..v.clone() }, None);
         assert_eq!((&away["note"], &away["plugin"]), (&json!(4), &json!("Tunes")), "away, it needs the host's plugin");
-        let admin = JamControls { controls: Controls::of(Role::Admin, false),
+        let admin = JamControls { controls: Controls::of(Role::Admin, false), audio: Some(nori_core::remote::JamAudio::Muted),
             asks: false,
             playing: true, paused_here: false };
         let j = jam_json(&v, Some(admin));

@@ -673,7 +673,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
         val links = if (LocalTv.current) remember { MiniLinks() } else null
         val sealShown = LocalRules.current.stars && state.current != null && !state.jamGuest
         val toSeal = if (sealShown) links?.seal else null
-        val toPlay = if (state.offersPlayPause) links?.play else null
+        val toPlay = if (state.offersPlayPause || state.guestAudio != null) links?.play else null
         // [end] (the first tab's left) on the last of them there is.
         val endOn = { which: androidx.compose.ui.focus.FocusRequester? ->
             if (links != null && end != null && which == (toPlay ?: toSeal ?: links.song)) Modifier.focusRequester(end) else Modifier
@@ -763,7 +763,11 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                     Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = quiet) { tap(s, !starred) } }
                 }
             }
-            if (state.offersPlayPause) IconButton(vm::toggle, standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            state.adminSpeaker?.let { JamAudioButton(it, 24.dp, { content }, standing, speaker = true) }
+            val play = standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)
+            val audio = state.guestAudio
+            if (audio != null) JamAudioButton(audio, 26.dp, { content }, play)
+            else if (state.offersPlayPause) IconButton(vm::toggle, play) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
             }
         }
         }

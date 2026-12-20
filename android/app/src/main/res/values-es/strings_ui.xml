@@ -1022,10 +1022,12 @@
     <string name="jam_leave">Salir</string>
     <string name="jam_ended_by">%1$s terminó la Jam</string>
     <string name="jam_ended">La Jam terminó</string>
-    <string name="jam_listen_here">Escuchar aquí</string>
     <string name="jam_not_playing_here">No suena aquí</string>
-    <string name="jam_watching">Viendo la Jam · Toca Escuchar aquí para oír la música</string>
-    <string name="jam_playing_here">Sonando aquí</string>
+    <string name="jam_unmute">Activar el sonido de la Jam en este dispositivo</string>
+    <string name="jam_mute">Silenciar la Jam en este dispositivo</string>
+    <string name="jam_pause">Pausar en este dispositivo</string>
+    <string name="jam_rejoin">Volver al Jam en vivo</string>
+    <string name="jam_host_paused">En pausa por el anfitrión</string>
     <string name="jam_paused_here">En pausa aquí · La Jam sigue sonando</string>
     <string name="jam_along_host_off">El anfitrión no deja escuchar a los invitados ahora. Aún puedes pedir canciones.</string>
     <string name="jam_along_refused">Las canciones del anfitrión no suenan en este dispositivo: está en otra red. Aún puedes pedir canciones.</string>

@@ -3006,7 +3006,7 @@ fn a_guests_controls_go_by_its_role() {
     let mut a = guest();
     a.go(View::Songs);
     a.song = Some(song("h1", "Host song", 200));
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true),
+    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
         asks: true,
         playing: false, paused_here: true });
     let s = draw(&mut a, 160, 30);
@@ -3022,7 +3022,7 @@ fn a_guests_controls_go_by_its_role() {
     }
     assert_eq!(a.cmds, [Cmd::Toggle], "its play, not a skip");
 
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true),
+    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true), audio: Some(nori_core::remote::JamAudio::Listening),
         asks: false, playing: true, paused_here: false });
     assert!(draw(&mut a, 160, 30).contains("Jam · Desk"));
     a.full = true;

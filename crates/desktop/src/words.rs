@@ -1718,6 +1718,10 @@ pub fn not_an_invite() -> &'static str {
 pub fn jam_left() -> &'static str {
     tr("You left the jam")
 }
+pub fn jam_host_paused() -> &'static str {
+    tr("Paused by host")
+}
+
 /// Beside a jam guest's song while it paused its own listening: play joins the jam again.
 pub fn jam_paused_here() -> &'static str {
     tr("Paused here · Jam still playing")

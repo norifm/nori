@@ -1079,10 +1079,12 @@
     <string name="jam_leave">Leave</string>
     <string name="jam_ended_by">%1$s ended the Jam</string>
     <string name="jam_ended">The Jam ended</string>
-    <string name="jam_listen_here">Listen here</string>
     <string name="jam_not_playing_here">Not playing here</string>
-    <string name="jam_watching">Watching the Jam · Tap Listen here to hear the music</string>
-    <string name="jam_playing_here">Playing here</string>
+    <string name="jam_unmute">Unmute Jam on this device</string>
+    <string name="jam_mute">Mute Jam on this device</string>
+    <string name="jam_pause">Pause on this device</string>
+    <string name="jam_rejoin">Rejoin live Jam</string>
+    <string name="jam_host_paused">Paused by host</string>
     <!-- A jam guest paused its own listening; play joins the jam again. -->
     <string name="jam_paused_here">Paused here · Jam still playing</string>
     <string name="jam_along_host_off">The host isn’t letting guests listen along right now. You can still ask for songs.</string>
