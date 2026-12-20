@@ -88,9 +88,8 @@ class Server:
 
     def answers(self):
         try:
-            with socket.create_connection(("127.0.0.1", self.port), timeout=1) as s:
-                s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                return b"nori-sync v2" in s.recv(4096)
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=1) as response:
+                return response.read().split() == [b"nori-sync", b"v3"]
         except OSError:
             return False
 

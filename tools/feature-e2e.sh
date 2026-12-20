@@ -2072,7 +2072,7 @@ sync_server_open() {
   adb reverse "tcp:$sync_port" "tcp:$sync_port" >/dev/null
   check "the sync server starts" sync_server_start
 }
-sync_server_up() { curl -sf "$sync_address/" 2>/dev/null | grep -q 'nori-sync v2'; }
+sync_server_up() { curl -sf "$sync_address/" 2>/dev/null | grep -qx 'nori-sync v3'; }
 sync_server_start() {
   NORI_SYNC_BIND=127.0.0.1 NORI_SYNC_PORT=$sync_port NORI_SYNC_DATA="$sync_data" NORI_SYNC_ROOMS_PER_MINUTE=1000 \
     "$sync_root/target/release/nori-sync-server" >/dev/null 2>&1 & sync_server=$!

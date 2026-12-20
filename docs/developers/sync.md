@@ -315,9 +315,10 @@ share addresses never enter the compressor.
 The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
 copy retain the JSON format. A transport only handles opaque frames and connection events.
 
-This is version 2 of the encrypted group messages. Both devices need it for live sync. Clients offer relay versions 2 and 3 in one request. Only a v3 welcome enables remote removal.
-Upgrade the relay first. It also accepts v2 clients in active rooms. Direct LAN profile exchanges accept
-only greetings and profile changes. They use the profile merge rules to handle duplicates.
+Both devices need version 2 of the encrypted group messages for live sync. The relay protocol
+has its own version. Clients request `v=3` and check the welcome before sending queued messages.
+Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
+merge rules to handle duplicates.
 
 Choose **Unpair** beside a device in **Your devices** to cut off future sync. The device doing
 the removal must be connected. The selected device can be offline. Open the updated app once on

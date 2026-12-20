@@ -1383,7 +1383,7 @@ impl Syncing {
             let Some(running) = inner.running.as_mut().filter(|r| r.pair.is_none()) else {
                 return false;
             };
-            let Some(p) = running.paired.as_mut().filter(|p| !p.resting && p.link.can_retire(&p.session.room())) else {
+            let Some(p) = running.paired.as_mut().filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else {
                 return false;
             };
             p.session.remove_device(&p.link, &device)

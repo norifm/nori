@@ -542,7 +542,7 @@ from `adb devices`. The app will play test music at the device’s current volum
 NORI_SYNC_ROOT=../nori-sync tools/sync-check.sh --android SERIAL
 ```
 
-Use a checkout of the matching v2 relay. Add `--fixture-port 5274` to test through a local
+Use a checkout of the matching v3 relay. Add `--fixture-port 5274` to test through a local
 octo-fiesta pointing at the fixture. The script builds a separate debug app called **nori sync test**
 (`-PsyncTest`, package `dev.nori.music.synctest`) and removes it afterward. It stops if the test
 package is already installed or a required port is taken. Use test profiles only.

@@ -105,7 +105,6 @@ struct Awaiting {
 }
 
 struct Room {
-    can_retire: bool,
     budget: Option<budget::Budget>,
     kind: RoomKind,
     socket: SocketId,
@@ -274,11 +273,6 @@ impl Link {
         let state = self.state.lock().expect("not poisoned");
         let r = state.rooms.get(room).filter(|r| r.state == RoomState::Open)?;
         r.budget.as_ref()?.wait_ms(now, frames, bytes)
-    }
-
-    /// Legacy relays still carry sync and jams. Never simulate removal on one.
-    pub(crate) fn can_retire(&self, room: &RoomName) -> bool {
-        self.state.lock().expect("not poisoned").rooms.get(room).is_some_and(|r| r.state == RoomState::Open && r.can_retire)
     }
 
     /// The network changed, or the user acts and waits: an open connection is checked now, and one
@@ -455,7 +449,6 @@ impl Link {
             r.heard_us = now;
             let heard = match down {
                 Down::Welcome(w) => {
-                    r.can_retire = w.version >= 3;
                     r.state = RoomState::Open;
                     r.failures = 0;
                     r.welcomed = Some((now, w.you));
@@ -676,7 +669,7 @@ impl Link {
             let state = delay.map_or(RoomState::Opening, |d| RoomState::Scheduled { until: now + d });
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state, queued: Some(Vec::new()), failures: 0, welcomed: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { budget: None, kind, socket: 0, state, queued: Some(Vec::new()), failures: 0, welcomed: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
             {
                 old.close(todo);
             }

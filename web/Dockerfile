@@ -4,12 +4,12 @@
 FROM scratch AS files
 COPY dist/ /
 
-# Pin the protocol v2 relay independently of releases of the web client.
+# Pin the protocol v3 relay independently of releases of the web client.
 FROM rust:1-alpine AS relay
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-ADD --checksum=sha256:e5f6d1e67ff2ad560b4514d129b9e550112751c4e70058081bcc1d243a8c652c \
-    https://codeload.github.com/norifm/nori-sync/tar.gz/dc649712319214458d8cfd5c7ef60c3f4c191719 /tmp/relay.tar.gz
+ADD --checksum=sha256:58ed853a8fc69468e0aeefbcfe1cc282ad163722ca7da6b75aecd3b60ba5caab \
+    https://codeload.github.com/norifm/nori-sync/tar.gz/1bc702057a8aaa0f006ddc751d52f5845d12b1b4 /tmp/relay.tar.gz
 RUN tar -xzf /tmp/relay.tar.gz --strip-components=1 \
     && cargo build --locked --release -j4 -p nori-sync-server
 

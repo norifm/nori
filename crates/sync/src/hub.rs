@@ -533,7 +533,6 @@ impl HubSockets {
                 let said = match h {
                     Heard::Joined { me, members, .. } => {
                         let w = Welcome {
-                            version: crate::wire::VERSION,
                             you: me.0 as u16,
                             max_frame: 65_536,
                             messages_per_minute: 240,
