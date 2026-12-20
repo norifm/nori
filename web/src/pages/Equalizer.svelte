@@ -111,6 +111,7 @@
   async function applyProfile(name: string) {
     try {
       eq = JSON.parse(await ask<string>("sound_profile_apply", name));
+      chosen = -1;
     } catch {
       await load();
     }
@@ -207,9 +208,19 @@
     if (!band) return;
     ui.drop(e, W.eq.kinds.map((k, i) => ({ label: k, chosen: i === band.kind, run: () => place(chosen, band.x, band.gain, band.q, i) })));
   }
+
+  function chooseChannel(e: MouseEvent) {
+    if (!band) return;
+    ui.drop(e, W.eq.channels.map((label, i) => ({ label, chosen: i === band.channel, run: () => place(chosen, band.x, band.gain, band.q, band.kind, i) })));
+  }
 </script>
 
-<!-- As wide as the top bar, as the desktop's. -->
+{#snippet navigator(label: string, count: number)}
+  <button class="glyph quiet" aria-label={W.eq.previous} disabled={chosen <= 0} onclick={() => chosen--}><Icon name="nav-arrow-left" /></button>
+  <strong>{label}</strong>
+  <button class="glyph quiet" aria-label={W.eq.next} disabled={chosen >= count - 1} onclick={() => chosen++}><Icon name="nav-arrow-right" /></button>
+{/snippet}
+
 <div class="column">
 <Page title={W.equalizer} back narrow ready={!!eq} error={failed}>
   {#snippet head()}
@@ -218,11 +229,11 @@
   {#if eq}
     {#if eq.bypass}<p class="bypass">{W.eq.bypass[eq.bypass] ?? ""}</p>{/if}
     <div class="group plate">
-      <div class="chips-line">
-        <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && void set("eqMode", "GRAPHIC")}>{W.eq.graphic}</button>
-        <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && void set("eqMode", "PARAMETRIC")}>{W.eq.parametric}</button>
+      <div class="chips-line wrap">
+        <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && ((chosen = -1), void set("eqMode", "GRAPHIC"))}>{W.eq.graphic}</button>
+        <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
         {#if eq.graphic}
-          <span class="gap"></span>
+          <span class="fill"></span>
           {#each eq.layouts as n (n)}
             <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
           {/each}
@@ -260,9 +271,7 @@
       {#if eq.on && band && eq.graphic}
         <div class="editor">
           <div class="tools">
-            <button class="glyph quiet" aria-label={W.eq.previous} disabled={chosen <= 0} onclick={() => chosen--}><Icon name="nav-arrow-left" /></button>
-            <strong>{band.label}</strong>
-            <button class="glyph quiet" aria-label={W.eq.next} disabled={chosen >= eq.bands.length - 1} onclick={() => chosen++}><Icon name="nav-arrow-right" /></button>
+            {@render navigator(band.label, eq.bands.length)}
             <span class="fill"></span>
             <button class="glyph quiet" aria-label={W.eq.lower} onclick={() => place(chosen, band.x, band.gain - 0.5)}><Icon name="minus-circle" /></button>
             <button class="glyph quiet" aria-label={W.eq.raise} onclick={() => place(chosen, band.x, band.gain + 0.5)}><Icon name="plus-circle" /></button>
@@ -273,14 +282,16 @@
         {@const width = band.kind === 8 || band.kind === 9 ? W.eq.slope : W.eq.q}
         <div class="editor">
           <div class="tools">
-            <button class="chip edged on" onclick={chooseKind}>{W.eq.kinds[band.kind]}<Icon name="nav-arrow-down" /></button>
-            <span class="gap"></span>
-            {#each W.eq.channels as c, ci (ci)}
-              <button class="chip" class:on={band.channel === ci} aria-pressed={band.channel === ci} onclick={() => place(chosen, band.x, band.gain, band.q, band.kind, ci)}>{c}</button>
-            {/each}
+            {@render navigator(band.freq, eq.bands.length)}
             <span class="fill"></span>
             <button class="glyph quiet" aria-label={W.eq.remove} title={W.eq.remove} onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
           </div>
+          <button class="group-row" onclick={chooseKind}>
+            <span class="words">{W.filter}</span><span>{W.eq.kinds[band.kind]}</span><Icon name="nav-arrow-down" />
+          </button>
+          <button class="group-row" onclick={chooseChannel}>
+            <span class="words">{W.eq.channel}</span><span>{W.eq.channels[band.channel]}</span><Icon name="nav-arrow-down" />
+          </button>
           {@render level(W.eq.frequency, band.freq, band.x, [0, 1], 0.001, (v) => place(chosen, v, band.gain), "freq")}
           {#if band.usesGain}{@render level(W.eq.gain, band.value, band.gain, eq.ranges.gain, 0.5, (v) => place(chosen, band.x, v), "gain")}{/if}
           {@render level(width, band.shape, band.q, eq.ranges.q, 0.01, (v) => place(chosen, band.x, band.gain, v), "q")}
@@ -292,14 +303,22 @@
     <div class="group-label">{W.eq.presets}</div>
     <div class="group plate">
       <div class="chips-line wrap">
-        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip" onclick={() => void send(() => ask<string>("eq_tool", "preset", i))}>{W.eq.presetNames[p] ?? p}</button>{/each}
+        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "preset", i)); }}>{W.eq.presetNames[p] ?? p}</button>{/each}
       </div>
+    </div>
+
+    <div class="group-label">{W.eq.output}</div>
+    <div class="group plate">
       <label class="group-row">
         <span class="words"><span>{W.eq.preampAuto}</span></span>
         <input type="checkbox" class="switch" aria-label={W.eq.preampAuto} checked={eq.auto} onchange={(e) => void set("eqPreampDb", e.currentTarget.checked ? "auto" : String(eq!.preamp))} />
       </label>
       {#if eq.auto}<p class="hint">{W.eq.preamp} {W.eq.db(eq.preamp.toFixed(1))}</p>
       {:else}{@render level(W.eq.preamp, W.eq.db(eq.preamp.toFixed(1)), eq.preamp, eq.ranges.preamp, 0.5, (v) => void set("eqPreampDb", String(v)))}{/if}
+      {@render level(W.eq.balance, W.eq.balanceAt(eq.balance), eq.balance, eq.ranges.balance, 0.05, (v) => void set("balance", String(v)))}
+      <label class="group-row"><span class="words">{W.eq.mono}</span><input type="checkbox" class="switch" aria-label={W.eq.mono} checked={eq.mono} onchange={(e) => void set("mono", e.currentTarget.checked ? "true" : "false")} /></label>
+      <label class="group-row"><span class="words">{W.eq.limiter}</span><input type="checkbox" class="switch" aria-label={W.eq.limiter} checked={eq.limiter} onchange={(e) => void set("limiter", e.currentTarget.checked ? "true" : "false")} /></label>
+      {#if eq.limiter}{@render level(W.eq.ceiling, W.eq.db(eq.ceiling.toFixed(1)), eq.ceiling, eq.ranges.limiter, 0.5, (v) => void set("limiterThresholdDb", String(v)))}{/if}
     </div>
 
     <!-- AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve. -->
@@ -333,13 +352,6 @@
       </form>
     </div>
 
-    <div class="group-label">{W.eq.output}</div>
-    <div class="group plate">
-      {@render level(W.eq.balance, W.eq.balanceAt(eq.balance), eq.balance, eq.ranges.balance, 0.05, (v) => void set("balance", String(v)))}
-      <label class="group-row"><span class="words">{W.eq.mono}</span><input type="checkbox" class="switch" aria-label={W.eq.mono} checked={eq.mono} onchange={(e) => void set("mono", e.currentTarget.checked ? "true" : "false")} /></label>
-      <label class="group-row"><span class="words">{W.eq.limiter}</span><input type="checkbox" class="switch" aria-label={W.eq.limiter} checked={eq.limiter} onchange={(e) => void set("limiter", e.currentTarget.checked ? "true" : "false")} /></label>
-      {#if eq.limiter}{@render level(W.eq.ceiling, W.eq.db(eq.ceiling.toFixed(1)), eq.ceiling, eq.ranges.limiter, 0.5, (v) => void set("limiterThresholdDb", String(v)))}{/if}
-    </div>
   {/if}
 </Page>
 </div>
@@ -391,6 +403,7 @@
 
 <style>
   .plate {
+    container-type: inline-size;
     margin: 0 -4px;
     padding: 14px;
     display: flex;
@@ -405,10 +418,6 @@
   }
   .chips-line.wrap {
     flex-wrap: wrap;
-  }
-  .gap {
-    width: 12px;
-    flex: none;
   }
   .fill {
     flex: 1;
@@ -531,7 +540,7 @@
   }
   .typed {
     display: flex;
-    padding: 4px 8px;
+    padding: 7px 10px;
     border-radius: 8px;
     background: var(--page);
     border: var(--hairline) solid var(--hair);
@@ -555,10 +564,20 @@
   }
   .level {
     display: grid;
-    grid-template-columns: 90px 1fr 80px;
+    grid-template-columns: minmax(74px, 22%) minmax(0, 1fr) 94px;
     align-items: center;
     gap: 12px;
     min-height: 32px;
+  }
+  @container (max-width: 380px) {
+    .level {
+      grid-template-columns: minmax(0, 1fr) 94px;
+      gap: 4px 10px;
+    }
+    .level .range {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
   }
   .level .value {
     text-align: right;
@@ -567,6 +586,7 @@
   }
   .level .range {
     width: 100%;
+    min-width: 0;
   }
   /* A curve found or a profile: its name over a quiet line; hovered, a step of ink. */
   .line {
@@ -623,6 +643,6 @@
   }
   .column {
     display: contents;
-    --column: 1040px;
+    --column: 760px;
   }
 </style>

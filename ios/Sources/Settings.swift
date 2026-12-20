@@ -582,10 +582,13 @@ final class EqualizerPage: UIViewController {
     private let graphic = Chip(Say.graphic, inset: 8, inStrip: true)
     private let parametric = Chip(Say.parametric, inset: 8, inStrip: true)
     private let words = label(Fonts.digits(13), Theme.secondary, lines: 2)
-    private let bandButton = PillButton(Say.band, nil, prominent: false)
+    private lazy var filter = GroupRow(Say.bandFilter, chevron: true) { [weak self] in self?.chooseFilter() }
+    private lazy var channel = GroupRow(Say.bandChannel, chevron: true) { [weak self] in self?.chooseChannel() }
+    private lazy var choices = GroupCard([filter, channel])
+    private let remove = PillButton(Say.removeBand, nil, prominent: false)
     private let narrower = PillButton(Say.narrower, nil, prominent: false)
     private let wider = PillButton(Say.wider, nil, prominent: false)
-    private lazy var bandRow = UIStackView(arrangedSubviews: [bandButton, narrower, wider])
+    private lazy var bandRow = UIStackView(arrangedSubviews: [narrower, wider])
     private var eq: [String: Any] = [:]
     private var chosen = -1
 
@@ -632,7 +635,7 @@ final class EqualizerPage: UIViewController {
         parametric.addTarget(self, action: #selector(toParametric), for: .touchUpInside)
         let presets = PillButton(Say.presets, nil, prominent: false)
         presets.addTarget(self, action: #selector(presetsTapped), for: .touchUpInside)
-        let modes = UIStackView(arrangedSubviews: [graphic, parametric, UIView(), presets])
+        let modes = UIStackView(arrangedSubviews: [graphic, parametric, UIView()])
         modes.spacing = 8
         modes.alignment = .center
         stack.addArrangedSubview(modes)
@@ -644,10 +647,14 @@ final class EqualizerPage: UIViewController {
         stack.addArrangedSubview(words)
         bandRow.spacing = 8
         bandRow.distribution = .fillEqually
-        bandButton.addTarget(self, action: #selector(bandTapped), for: .touchUpInside)
+        stack.addArrangedSubview(choices)
+        remove.addTarget(self, action: #selector(removeTapped), for: .touchUpInside)
+        remove.setTitleColor(.systemRed, for: .normal)
         narrower.addTarget(self, action: #selector(narrowerTapped), for: .touchUpInside)
         wider.addTarget(self, action: #selector(widerTapped), for: .touchUpInside)
         stack.addArrangedSubview(bandRow)
+        stack.addArrangedSubview(remove)
+        stack.addArrangedSubview(presets)
         paint()
     }
 
@@ -684,7 +691,18 @@ final class EqualizerPage: UIViewController {
             words.text = isGraphic ? Say.eqHintGraphic : Say.eqHintParametric
             words.textColor = Theme.secondary
         }
-        bandRow.isHidden = isGraphic || chosen < 0 || !on
+        let editing = !isGraphic && chosen >= 0 && on
+        choices.isHidden = !editing
+        bandRow.isHidden = !editing
+        remove.isHidden = !editing
+        if editing {
+            for (row, value) in [(filter, Say.bandKind(bands[chosen]["kind"] as? Int ?? 0)),
+                                 (channel, Say.bandSide(bands[chosen]["channel"] as? Int ?? 0))] {
+                row.value.isHidden = false
+                row.value.text = value
+                row.accessibilityValue = value
+            }
+        }
     }
 
     private func choose(_ i: Int) {
@@ -737,16 +755,30 @@ final class EqualizerPage: UIViewController {
         set(chosen, q: Float(q * factor))
     }
 
-    @objc private func bandTapped() {
+    private func chooseFilter() {
         guard let b = bands[safe: chosen] else { return }
         let i = chosen
-        let sheet = Sheet(Say.band)
+        let sheet = Sheet(Say.bandFilter)
         for k in 0..<10 {
             sheet.add(Say.bandKind(k), checked: b["kind"] as? Int == k) { [weak self] in self?.set(i, kind: k) }
         }
+        sheet.show(from: self)
+    }
+
+    private func chooseChannel() {
+        guard let b = bands[safe: chosen] else { return }
+        let i = chosen
+        let sheet = Sheet(Say.bandChannel)
         for c in 0..<3 {
             sheet.add(Say.bandSide(c), checked: b["channel"] as? Int == c) { [weak self] in self?.set(i, channel: c) }
         }
+        sheet.show(from: self)
+    }
+
+    @objc private func removeTapped() {
+        guard bands.indices.contains(chosen) else { return }
+        let i = chosen
+        let sheet = Sheet(words.text ?? Say.removeBand)
         sheet.add(Say.removeBand, destructive: true) { [weak self] in
             if nori_ios_eq_band(UInt32(i), -1, 0) == 1 {
                 self?.chosen = -1
@@ -761,7 +793,7 @@ final class EqualizerPage: UIViewController {
         let sheet = Sheet(Say.presets)
         for (i, kind) in kinds.enumerated() {
             sheet.add(Say.preset(kind)) { [weak self] in
-                if nori_ios_preset(UInt32(i)) == 1 { self?.paint() }
+                if nori_ios_preset(UInt32(i)) == 1 { self?.chosen = -1; self?.paint() }
             }
         }
         sheet.show(from: self)

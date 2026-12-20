@@ -634,7 +634,8 @@ enum Say {
     static var presets: String { L("Presets") }
     static var graphic: String { L("Graphic") }
     static var parametric: String { L("Parametric") }
-    static var band: String { L("Band") }
+    static var bandFilter: String { L("Filter") }
+    static var bandChannel: String { L("Channel") }
     static var removeBand: String { L("Remove the band") }
     static var narrower: String { L("Narrower") }
     static var wider: String { L("Wider") }

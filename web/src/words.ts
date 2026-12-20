@@ -828,6 +828,7 @@ export const W = localized({
     hintGraphic: "Drag a point, or click it to set it exactly.",
     hintEmpty: "Click the curve to add a band.",
     hintParametric: "Drag a band to move it, click it to edit it, or click the curve to add one.",
+    channel: "Channel",
     channels: ["Both sides", "Left", "Right"],
     kinds: ["Peak", "Low shelf", "High shelf", "Low pass", "High pass", "Band pass", "Notch", "All pass", "Low shelf (slope)", "High shelf (slope)"],
     presetNames: {

@@ -90,7 +90,6 @@
 "BPM" = "BPM";
 "Back" = "Atrás";
 "Back in mixes" = "De vuelta en los mixes";
-"Band" = "Banda";
 "Band pass" = "Paso banda";
 "Bass boost" = "Más graves";
 "Bass cut" = "Menos graves";
@@ -103,6 +102,7 @@
 "Canadian Dollar" = "Dólar canadiense";
 "Cancel" = "Cancelar";
 "Card and receipts" = "Tarjeta y recibos";
+"Channel" = "Canal";
 "Choose an amount" = "Elige un importe";
 "Choose picture" = "Elegir imagen";
 "Chosen by" = "Según";
@@ -196,6 +196,7 @@
 "Favorite albums" = "Álbumes favoritos";
 "Favorites" = "Favoritos";
 "Filling the offline index…" = "Llenando el índice sin conexión…";
+"Filter" = "Filtrar";
 "Find missing lyrics online" = "Buscar letras que faltan en línea";
 "Finding lyrics for %@…" = "Buscando la letra de %@…";
 "Finding songs: %lld of %lld" = "Buscando canciones: %lld de %lld";

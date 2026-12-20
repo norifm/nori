@@ -90,7 +90,6 @@
 "BPM" = "BPM";
 "Back" = "返回";
 "Back in mixes" = "已重新加入合輯";
-"Band" = "頻段";
 "Band pass" = "帶通";
 "Bass boost" = "低音增強";
 "Bass cut" = "低音削減";
@@ -103,6 +102,7 @@
 "Canadian Dollar" = "加幣";
 "Cancel" = "取消";
 "Card and receipts" = "卡片與收據";
+"Channel" = "頻道";
 "Choose an amount" = "選擇金額";
 "Choose picture" = "選擇圖片";
 "Chosen by" = "依據";
@@ -196,6 +196,7 @@
 "Favorite albums" = "收藏的專輯";
 "Favorites" = "收藏";
 "Filling the offline index…" = "正在填入離線索引…";
+"Filter" = "篩選";
 "Find missing lyrics online" = "線上尋找缺少的歌詞";
 "Finding lyrics for %@…" = "正在尋找%@的歌詞…";
 "Finding songs: %lld of %lld" = "正在尋找歌曲：%lld/%lld";
