@@ -12838,8 +12838,13 @@ pub(crate) mod tests {
         for (kind, name) in [(1, "switch"), (3, "action"), (4, "info"), (12, "button"), (17, "plugin"), (RANKED, "ranked"), (SERVER, "profile")] {
             let row = crate::SettingRow { kind, name: "row".into(), title: "Row".into(), detail: long.into(), line: quiet.into(), button: "Get".into(), enabled: true, first: true, ..Default::default() };
             let next = crate::SettingRow { kind: 4, title: "Next".into(), enabled: true, last: true, ..Default::default() };
-            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), ..Default::default() }, row, next])));
+            ui.set_settings(ModelRc::new(VecModel::from(vec![crate::SettingRow { kind: 0, title: "GROUP".into(), button: if kind == RANKED { "Details".into() } else { Default::default() }, ..Default::default() }, row, next])));
             ui.window().take_snapshot().unwrap();
+            if kind == RANKED {
+                assert!(ElementHandle::find_by_accessible_label(&ui, long).next().is_none());
+                click_middle(&ui, &ElementHandle::find_by_accessible_label(&ui, "Details").next().unwrap());
+                ui.window().take_snapshot().unwrap();
+            }
             let (_, detail_h) = one(long);
             let (_, line) = one("Row");
             // The row's last words: its quiet line where it shows one, else the description.
@@ -14820,9 +14825,8 @@ pub(crate) mod tests {
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
         let service = |n: usize| {
             let model = ui.get_settings();
-            let name = model.iter().filter(|r| r.kind == crate::settings::RANKED).nth(n).unwrap().name;
-            let lines = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SettingLine").collect();
-            let row = line_named(model, lines, &name);
+            let title = model.iter().filter(|r| r.kind == crate::settings::RANKED).nth(n).unwrap().title;
+            let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &title).next().unwrap();
             row.absolute_position().y + row.size().height / 2.
         };
         let (start, end) = (service(0), service(2));

@@ -382,7 +382,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
         SettingsPage::Devices => tr("Devices"),
-        SettingsPage::Data => tr("Downloads and storage"),
+        SettingsPage::Data => tr("Downloads"),
         SettingsPage::About => tr("About"),
     }
 }
@@ -2528,7 +2528,7 @@ mod tests {
     #[test]
     fn tabs_are_the_pages_the_profile_opens() {
         let names = |guest| tabs(&nori_core::browse::profile_rules(guest).settings).into_iter().map(tab_name).collect::<Vec<_>>();
-        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads and storage", "Plugins", "About"];
+        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
         if nori_core::support::support_service().is_some() {
             expected.push(words::support_title());
