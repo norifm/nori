@@ -19,13 +19,11 @@
 </script>
 
 <Page bind:find section="Decades" ready={!!page.data} error={page.error}>
-  {#if page.data?.length}
-    <div class="bar list-bar">
-      <SortButton name="year" way={reversed ? "up" : "down"} orders={["year"]} labels={{ year: W.year }} choose={() => reversed = !reversed} />
-    </div>
-  {/if}
+  <div class="bar list-bar">
+    <SortButton name="year" way={reversed ? "up" : "down"} orders={["year"]} labels={{ year: W.year }} choose={() => reversed = !reversed} />
+  </div>
   {#if page.data?.length}
     {#if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
     <Lines lines={(reversed ? [...kept.rows].reverse() : kept.rows).map((d) => ({ key: String(d.start), href: href("decade", String(d.start)), name: W.decade(d.start), count: d.songCount }))} />
-  {:else if page.data}<p class="empty"><Icon name="music-note" />{W.noIndex}</p>{/if}
+  {:else}<p class="empty"><Icon name="calendar" />{W.noDatedSongs}</p>{/if}
 </Page>

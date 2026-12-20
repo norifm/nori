@@ -18106,6 +18106,26 @@ pub(crate) mod tests {
         session.close();
     }
 
+    #[test]
+    fn empty_genres_and_decades_keep_the_sort_row() {
+        use i_slint_backend_testing::ElementHandle;
+        let ui = shown_window(502.0, 720.0);
+        ui.set_library_tabs(LibraryTabs { genres: true, decades: true, ..Default::default() });
+        ui.set_genre_sorts(strings(&["Name"]));
+        ui.set_genre_sort_ways(ModelRc::new(VecModel::from(vec![1])));
+        ui.show().unwrap();
+        for (view, empty) in [(View::Decades, "No songs with a release year"), (View::Genres, "No genres")] {
+            ui.set_view(view);
+            keep_shot(&settled(&ui), &format!("empty-{view:?}"));
+            assert!(ElementHandle::find_by_element_type_name(&ui, "ListBar").next().is_some(), "{view:?}");
+            assert!(middle(&ui, empty).is_some(), "{view:?} says {empty}");
+            ui.set_find_text("missing".into());
+            settled(&ui);
+            assert!(middle(&ui, "Nothing matches").is_some());
+            ui.set_find_text("".into());
+        }
+    }
+
     /// Genres, History and Downloads each say they are empty, then show what they hold; a genre opens its
     /// page and a downloaded album its own.
     #[test]
