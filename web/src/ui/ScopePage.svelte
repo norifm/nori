@@ -65,7 +65,7 @@
   const play = (shuffle: boolean) => void player.play(songs, 0, shuffle, kind, id);
 </script>
 
-<Page title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} head={alone ? songsHead : undefined}>
+<Page libraryPage title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} head={alone ? songsHead : undefined}>
   {#if alone}
     <SongList {songs} {kind} {id} />
   {:else if shown && scope}

@@ -7,10 +7,11 @@
   import { facts, read } from "../rpc";
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearch, forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
@@ -26,7 +27,11 @@
 
   let field = $state<HTMLInputElement>();
   // The route holds the query: typed here, in the top bar, or reached by a link or Back.
-  const page = reading("search", () => route.arg, typed);
+  const page = reading("search", () => route.arg, async (text) => {
+    // When the owner returns, allow the same query to run again.
+    if (remote.waitingForFiles) forgetSearch();
+    else await typed(text);
+  });
   const query = $derived(route.arg.trim());
   const v = $derived(results(query));
   const error = $derived(page.error ?? search.error);
@@ -42,6 +47,7 @@
     // Another profile's tiles go as it opens; the new one's come.
     const at = library.opened;
     browse = undefined;
+    if (remote.waitingForFiles) return;
     void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
       (b) => at === library.opened && (browse = b),
       () => at === library.opened && (browse = null),
@@ -103,7 +109,7 @@
 </script>
 
 <!-- Before a search, a narrow page: in the top bar's column, as the desktop's. -->
-<Page title={W.search} narrow>
+<Page libraryPage title={W.search} narrow>
   {#if !ui.wide}
     <label class="field search-field box"><Icon name="search" /><input bind:this={field} type="search" placeholder={W.searchHint} aria-label={W.search} value={route.arg} oninput={(e) => searchFor(e.currentTarget.value)} onkeydown={(e) => e.key === "Enter" && (remember(), e.currentTarget.blur())} /></label>
   {/if}

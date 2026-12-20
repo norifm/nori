@@ -9,7 +9,7 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
-  import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
+  import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
@@ -144,7 +144,7 @@
     void sync.read().catch(() => {});
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
-    void drawn.then(playerSoon);
+    void drawn.then(() => player.startSoon());
   }
 
   // The profile did not open in the player's worker as it took over: said in the pages' place, and Try

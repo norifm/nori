@@ -10,6 +10,7 @@ import { forgetKnown } from "./known";
 import { library } from "./library.svelte";
 import { forgetSearch } from "./search.svelte";
 import { player } from "./player.svelte";
+import { sources } from "./sources.svelte";
 import { go } from "./route.svelte";
 import { ui } from "./ui.svelte";
 import type { Devices, Jam } from "./types";
@@ -18,6 +19,10 @@ class Remote {
   /** The jam; null before the player runs. */
   jam = $state.raw<Jam | null>(null);
   devices = $state.raw<Devices>({ on: false, here: true, active: null, list: [] });
+  // The core worker knows which libraries belong to another device. Only the player can
+  // tell whether their owner is serving, and Data Saver may leave it unloaded.
+  needsPlayer = $derived(!player.up && sources.pairedFiles);
+  waitingForFiles = $derived(this.devices.waitingForFiles ?? sources.pairedFiles);
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
   private keys = ["", ""];
@@ -38,11 +43,11 @@ class Remote {
     }
     if (d !== this.keys[1]) {
       this.keys[1] = d;
-      const before = this.devices.waitingForFiles;
+      // The first read may have run in the core worker, before the player could see the owner.
+      const wasWaiting = this.waitingForFiles;
       this.devices = JSON.parse(d);
       facts.devices = this.devices;
-      // The owner opened the library after this page first asked for it.
-      if (before && !this.devices.waitingForFiles) library.changed();
+      if (wasWaiting && !this.devices.waitingForFiles) library.changed();
     }
   }
 

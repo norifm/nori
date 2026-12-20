@@ -5,8 +5,10 @@
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
   import type { Snippet } from "svelte";
-  import { ask } from "../rpc";
+  import { ask, Elsewhere, playerUp } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
+  import { shown } from "../state/library.svelte";
+  import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
   import type { Failure } from "../errors";
@@ -17,10 +19,28 @@
 
   let { title = "", back = false, narrow = false, libraryPage = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
-  const waiting = $derived((libraryPage || !!section) && remote.devices.waitingForFiles);
+  const waiting = $derived((libraryPage || !!section) && remote.waitingForFiles);
+  const starting = $derived(waiting && remote.needsPlayer && !player.onDemand);
+  $effect(() => {
+    // Albums starts its read inside the grid. While the owner is unavailable the grid
+    // stays unmounted, but drawing this page must still let the player start.
+    if (waiting) void shown();
+  });
+  let connecting = $state(false);
+  async function connect() {
+    connecting = true;
+    try {
+      await playerUp();
+    } catch (e) {
+      if (!(e instanceof Elsewhere)) ui.say(W.pageFailed(e));
+    } finally {
+      connecting = false;
+    }
+  }
+
   let sections = $state<string[]>([]);
   $effect(() => {
-    if (section) void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
+    if (section && !waiting) void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
   });
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
@@ -55,7 +75,7 @@
   {#if heading}
     <header class="page-head" class:library-head={!!section && ui.wide}>
       <h1>{heading}</h1>
-      {#if !headBelow && ((section && ui.wide && places.length) || head)}
+      {#if !waiting && !headBelow && ((section && ui.wide && places.length) || head)}
         <div class="head-end">
           {#if section && ui.wide && places.length}
             <div class="places">
@@ -65,7 +85,7 @@
           {@render head?.()}
         </div>
       {/if}
-      {#if section && !ui.wide && places.length}
+      {#if section && !waiting && !ui.wide && places.length}
         <div class="places">
           {#each places as p (p)}
             <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
@@ -84,22 +104,31 @@
       </div>
     </div>
   {/if}
-  {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
+  {#if headBelow && !waiting && head}<div class="section-head">{@render head()}</div>{/if}
   {@render body()}
 </div>
 {/if}
 
 {#snippet body()}
-  <Reads ready={waiting || ready || !!error} reading={sketch} />
-  {#if waiting}
-    <div class="empty files-wait" role="status"><Icon name="computer" />{W.waitingForFiles}<a class="pill quiet" href="#/devices">{W.yourDevices}</a></div>
-  {:else if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
-  {:else if ready}{@render children()}{/if}
+  <Reads ready={!starting && (waiting || ready || !!error)} reading={sketch} />
+  {#if waiting && !starting}
+    <div class="empty files-wait" role="status">
+      <Icon name="computer" />
+      {#if remote.needsPlayer}
+        {W.loadPairedLibrary}
+        <button class="pill" onclick={connect} disabled={connecting}>{connecting ? W.connecting : W.welcomeConnect}</button>
+      {:else}
+        {W.waitingForFiles}
+        <a class="pill quiet" href="#/devices">{W.yourDevices}</a>
+      {/if}
+    </div>
+  {:else if !waiting && error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
+  {:else if !waiting && ready}{@render children()}{/if}
 {/snippet}
 
 <style>
   .files-wait { max-width: 46ch; margin-inline: auto; }
-  .files-wait a { margin-top: 16px; }
+  .files-wait :is(a, button) { margin-top: 16px; }
 
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {

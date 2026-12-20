@@ -31,6 +31,21 @@ class Player {
   backingSung = $state(0);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
+  /** Offer a manual start only when Data Saver deferred the download or automatic startup failed. */
+  onDemand = $state(false);
+
+  startSoon() {
+    this.onDemand = !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+    facts.playerEarly = !this.onDemand;
+    if (this.onDemand) return;
+    const go = () => void rpc.playerUp().catch((e) => {
+      this.onDemand = true;
+      console.error("Could not load the player", e);
+    });
+    if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
+    else setTimeout(go, 200);
+  }
+
   /** The session plays here and the browser holds the sound card until the page is clicked. */
   held = $state(false);
 

@@ -12,6 +12,7 @@
   import { pointer } from "../state/ui.svelte";
   import { sources } from "../state/sources.svelte";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { remember, results, search, typed, type Kind, type Line } from "../state/search.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -33,13 +34,13 @@
 
   function edited(text: string) {
     query = text;
-    open = !!query.trim();
+    open = !remote.waitingForFiles && !!query.trim();
     walk(-1);
     if (route.top === "search") searchFor(query);
-    void typed(query);
+    if (!remote.waitingForFiles) void typed(query);
   }
 
-  const shown = $derived(open && !!query.trim() && route.top !== "search");
+  const shown = $derived(open && !remote.waitingForFiles && !!query.trim() && route.top !== "search");
   const lines = $derived(found?.preview ?? []);
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
@@ -158,7 +159,7 @@
       oninput={(e) => edited(e.currentTarget.value)}
       onfocus={() => {
         focused = true;
-        open = route.top !== "search" && !!query.trim();
+        open = !remote.waitingForFiles && route.top !== "search" && !!query.trim();
         if (open) void typed(query);
       }}
       onblur={() => (focused = false)}

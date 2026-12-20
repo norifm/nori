@@ -150,6 +150,33 @@ try {
     check(await until(() => document.body.innerText.includes("Morning Light"), undefined, 60000), "the paired library also opens on a reload");
     check(JSON.parse(await ask("profiles")).picks, "the owner's library keeps profile management available");
 
+    // Albums mounts its grid only when the owner is available. The waiting page itself
+    // must allow startup to finish, or a fresh tab can wait for that grid indefinitely.
+    await page.evaluate(() => (location.hash = "#/albums"));
+    const observe = await page.evaluateOnNewDocument(() => {
+      const frame = () => {
+        if (document.querySelector(".files-wait button")) window.sawConnect = true;
+        else if (!window.nori?.playerReadyAt) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.reload({ waitUntil: "load" });
+    await page.removeScriptToEvaluateOnNewDocument(observe.identifier);
+    check(await until(() => window.nori.playerReadyAt !== undefined && document.querySelector("a[href*='album/']"), undefined, 60000), "a paired Albums link connects automatically on a regular connection");
+    check(await page.evaluate(() => !window.sawConnect), "automatic startup never flashes a Connect button");
+    await page.evaluate(() => (location.hash = "#/favorites"));
+
+    // With Data Saver the browser keeps its smaller worker. The player runs the remote,
+    // so the reader must be able to start it without playing a song or picking a folder.
+    const save = await page.evaluateOnNewDocument(() => Object.defineProperty(navigator.connection, "saveData", { value: true }));
+    await page.reload({ waitUntil: "load" });
+    await page.removeScriptToEvaluateOnNewDocument(save.identifier);
+    check(await until(() => window.nori.playerEarly === false && document.querySelector(".files-wait button")), "Data Saver offers to connect without loading the player");
+    check(!(await page.$(".page-head .find")), "favorites hide unavailable actions before connecting");
+    check(await page.evaluate(() => window.nori.playerReadyAt === undefined) && !(await ask("local_waits")), "the paired folder stays on its owner");
+    await page.click(".files-wait button");
+    check(await until(() => window.nori.playerReadyAt !== undefined && document.body.innerText.includes("Morning Light"), undefined, 60000), "Connect opens the same favorites without starting playback");
+
     // Leave the browser on an older order, then retry from the version the owner kept.
     const openTour = async () => {
       await page.evaluate(() => (location.hash = "#/playlists"));

@@ -577,6 +577,10 @@ Profiles marked **On another device** keep their folders and scans on that devic
 unavailable, **Your devices** opens the connection controls. A returning owner makes the
 reader recheck the pages it has open, including changes made while it was away.
 
+In a browser with Data Saver, choose **Connect** on the library page. The player module
+handles remote reads, so the smaller startup module cannot browse the other device on its
+own. Connecting loads the player without starting playback or asking for a local folder.
+
 An unanswered catalog read retries once after three seconds. A disconnect cancels pending
 reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB before
 encoding. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the

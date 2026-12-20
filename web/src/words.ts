@@ -131,6 +131,7 @@ export const W = localized({
   subsonicAbout: "Navidrome and other servers",
   local: "Local files",
   libraryElsewhere: "On another device",
+  loadPairedLibrary: "Load the player to browse music on your other device.",
   waitingForFiles: "Open this profile on the device with your music. Keep sync and remote control on for both devices.",
   /** Under a profile no one signs in to (the desktop's `no_user`). */
   noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),

@@ -302,17 +302,6 @@ export async function soundTo(line: () => Line) {
   sound = line;
 }
 
-/** Starts the player module when the browser is idle after the first page, unless data is to be saved
- * (then it starts on the first Play). */
-export function playerSoon() {
-  const save = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
-  facts.playerEarly = !save;
-  if (save) return;
-  const go = () => void playerUp().catch((e) => console.error("Could not load the player", e));
-  if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
-  else setTimeout(go, 200);
-}
-
 // ---- one tab ----
 
 const LOCK = "nori-databases";
