@@ -441,7 +441,9 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let mut last = None;
             client.read_each(Read::FolderIndex, |p| last = Some(p)).await.map_err(net_error)?;
             let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
-            let folders: Vec<Value> = v.iter().map(folder).collect();
+            let mut folders = v;
+            nori_core::pages::order_folders(&mut folders, false);
+            let folders: Vec<Value> = folders.iter().map(folder).collect();
             return Ok(json!({ "folders": folders }));
         }
         Ask::Folder { id, source } => {
@@ -649,7 +651,10 @@ fn few(v: &[Song]) -> u32 {
 }
 
 /// A page as the web draws it.
-fn page(client: &Client, p: Page) -> Value {
+fn page(client: &Client, mut p: Page) -> Value {
+    if let Page::DirectoryPage { v } = &mut p {
+        nori_core::pages::order_folders(&mut v.folders, false);
+    }
     let core = client.core();
     match p {
         Page::Albums { v } => json!({ "albums": albums(core, &v) }),

@@ -849,16 +849,17 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
 private fun Decades(vm: DecadesViewModel = viewModel()) {
     val load by vm.decades.collectAsStateWithLifecycle()
     val nav = LocalNav.current
+    var oldestFirst by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
         val decades = found(all, find) { listOf(say.decade(it.start.toInt())) }
         val scroll = rememberLazyListState()
         Column {
-            if (all.isNotEmpty()) FindBar(find) { find = it }
+            if (all.isNotEmpty()) DirectionBar(say.filterYear, !oldestFirst, { oldestFirst = !oldestFirst }, find) { find = it }
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (all.isEmpty()) item { EmptyNote(Note.NO_INDEX) }
                 else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                items(decades, key = { it.start.toInt() }) { d ->
+                items(if (oldestFirst) decades.asReversed() else decades, key = { it.start.toInt() }) { d ->
                     val year = d.start.toInt()
                     NavRow(remember(year) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
                 }
@@ -868,10 +869,10 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
 }
 
 @Composable
-private fun FolderNameBar(reversed: Boolean, reverse: () -> Unit, find: String, onFind: (String) -> Unit) {
+private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, onFind: (String) -> Unit) {
     FindRow(find, onFind) {
-        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(say.name) }) {
-            Text(say.name, style = BAR_TEXT)
+        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(label) }) {
+            Text(label, style = BAR_TEXT)
             Icon(if (reversed) Iconoir.ArrowDown else Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
         }
     }
@@ -887,7 +888,7 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
         val scroll = rememberLazyListState()
         val folders = found(roots, find) { listOf(it.name) }
         Column {
-            if (roots.size > 1) FolderNameBar(reversed, { vm.reversed.value = !reversed }, find) { find = it }
+            if (roots.size > 1) DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
                 else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
@@ -937,7 +938,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
                     vm::pick, shuffle = null, find = find, onFind = { vm.find.value = it },
                 )
             } else if (d.folders.size > 1) {
-                FolderNameBar(order.reversed, { vm.pick(0) }, find) { vm.find.value = it }
+                DirectionBar(say.name, order.reversed, { vm.pick(0) }, find) { vm.find.value = it }
             } else if (d.folders.isNotEmpty() && d.songs.isNotEmpty()) {
                 FindBar(find) { vm.find.value = it }
             }

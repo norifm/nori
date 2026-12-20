@@ -3267,7 +3267,7 @@ component ListBar inherits HorizontalLayout {
         accessible-role: button;
         accessible-label: L10n.f("Sort by %1$s", root.orders[root.order]);
         accessible-action-default => { self.clicked(); }
-        clicked => { orders-menu.show(); }
+        clicked => { if root.orders.length == 1 { root.ordered(0); } else { orders-menu.show(); } }
         Text {
             text: root.orders[root.order];
             color: Theme.text;
@@ -10937,6 +10937,10 @@ export component AppWindow inherits Window {
     in property <[int]> genre-sort-ways;
     in property <int> genre-sort;
     callback genre-sort-chosen(int);
+    in property <bool> oldest-first;
+    in property <bool> folders-descending;
+    callback reverse-decades();
+    callback reverse-folders();
     in property <bool> songs-filter-offered;
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
@@ -14102,15 +14106,16 @@ export component AppWindow inherits Window {
                     }
                     lines-list := LineList {
                         pad: root.page-gutter;
-                        if root.view == View.genres && root.genre-sorts.length > 0 && root.genres.length > 0: HorizontalLayout {
+                        if root.view == View.decades || (root.genre-sorts.length > 0 && root.genres.length > 0): HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
-                            padding-bottom: 16px;
+                            height: Frame.library-under-bar - Frame.library-bar-y;
                             ListBar {
-                                orders: root.genre-sorts;
-                                ways: root.genre-sort-ways;
-                                order: root.genre-sort;
-                                ordered(i) => { root.genre-sort-chosen(i); }
+                                property <bool> years: root.view == View.decades;
+                                orders: self.years ? [L10n.t("Year")] : root.genre-sorts;
+                                ways: self.years ? [root.oldest-first ? 1 : -1] : root.genre-sort-ways;
+                                order: self.years ? 0 : root.genre-sort;
+                                ordered(i) => { if self.years { root.reverse-decades(); } else { root.genre-sort-chosen(i); } }
                             }
                         }
                         for g[i] in root.view == View.genres ? root.genres : []: PlainLine {
@@ -14145,11 +14150,19 @@ export component AppWindow inherits Window {
                 // Folders as a two-pane file explorer: collapsible directory tree on the left,
                 // breadcrumbs, compact actions, subfolders and songs on the right.
                 if root.view == View.folders: Fade {
+                    ListBar {
+                        x: root.page-gutter;
+                        y: Frame.library-bar-y;
+                        width: root.browser-w;
+                        orders: [L10n.t("Name")];
+                        ways: [root.folders-descending ? -1 : 1];
+                        ordered(i) => { root.reverse-folders(); }
+                    }
                     folder-wait := Waiting { reading: root.folder-reading; }
                     property <length> list-x: root.page-gutter - 12px;
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: root.browser-w;
                         pad: 20px;
                         parts: root.sketch;
@@ -14158,7 +14171,7 @@ export component AppWindow inherits Window {
                     }
                     folders-list := Flickable {
                         x: parent.list-x;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: root.browser-w;
                         height: parent.height - self.y;
                         content-width: self.width;
@@ -14204,7 +14217,7 @@ export component AppWindow inherits Window {
                     }
                     if root.folder-tree.length > 0: Rectangle {
                         x: folders-list.x + folders-list.width;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         height: parent.height - self.y;
                         width: 1px;
                         background: Theme.hairline;
@@ -14212,7 +14225,7 @@ export component AppWindow inherits Window {
                     folder-flick := Flickable {
                         content-width: self.width;
                         x: folders-list.x + folders-list.width + 1px;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: folder-pane.preferred-height;
@@ -15701,7 +15714,8 @@ export component AppWindow inherits Window {
                     height: 46px;
                     vertical-alignment: center;
                     x: root.page-gutter;
-                    y: Frame.title-y;
+                    // Literata's visible middle sits below the middle of its line box.
+                    y: Frame.title-y - 3px;
                     width: min(self.preferred-width, parent.width - 2 * root.page-gutter - 100px - (root.list-find-shown ? root.library-find-width : 0px));
                     text: L10n.t("Library");
                 }
