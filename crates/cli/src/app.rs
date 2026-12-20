@@ -1370,6 +1370,8 @@ impl Home {
 }
 
 pub struct Library {
+    /// A library change arrived behind the player or a detail page.
+    refresh_on_return: bool,
     /// Its Albums, Artists and Songs lists.
     pub lists: Lists,
     /// The albums' order.
@@ -1418,6 +1420,7 @@ impl Library {
 impl Default for Library {
     fn default() -> Self {
         Library {
+            refresh_on_return: false,
             lists: Lists::default(),
             album_order: AlbumOrder::saved(Default::default(), false),
             find: Filter::default(),
@@ -3040,6 +3043,7 @@ impl App {
             self.library.all = Load::Idle;
         }
         self.view = view;
+        self.library.refresh_on_return = false;
         if view != View::Settings {
             self.sync_at = None;
         }
@@ -3514,6 +3518,15 @@ impl App {
     fn close_full(&mut self) {
         self.full = false;
         self.focus = Focus::Main;
+        self.reveal_library();
+    }
+
+    /// The owner may have returned under the player or a detail page.
+    /// Read the list marked idle by library_changed only when it is visible.
+    fn reveal_library(&mut self) {
+        if self.pages.is_empty() && std::mem::take(&mut self.library.refresh_on_return) {
+            self.read_view(self.view);
+        }
     }
 
     fn toggle_full(&mut self) {
@@ -5933,6 +5946,7 @@ impl App {
             self.dirty = false;
         } else {
             self.end_sketch();
+            self.reveal_library();
         }
     }
 
@@ -5961,6 +5975,7 @@ impl App {
     pub(crate) fn library_changed(&mut self) {
         // The list open is read again in place, keeping its cursor and filter; the others when next shown.
         let open = (self.pages.is_empty() && !self.full).then_some(self.view);
+        self.library.refresh_on_return = open.is_none() && self.view.needs_library(false);
         let shown = |view| open == Some(view);
         if !shown(View::Home) {
             self.home.shelves = Load::Idle;
@@ -5999,6 +6014,9 @@ impl App {
     fn refresh(&mut self) {
         if self.lyrics_focused() {
             return self.cmds.push(Cmd::LyricsRefresh);
+        }
+        if self.waiting_for_files() {
+            return;
         }
         if self.view == View::Support && self.pages.is_empty() {
             return self.cmds.push(Cmd::SupportRefresh);

@@ -2529,7 +2529,7 @@ fn a_hidden_library_cannot_take_keys_for_the_song_it_used_to_show() {
     a.files_changed(true);
     a.cmds.clear();
     let shown = draw(&mut a, 96, 25);
-    for code in [KeyCode::Char('m'), KeyCode::Char('f'), KeyCode::Char('x'), KeyCode::Enter] {
+    for code in [KeyCode::Char('m'), KeyCode::Char('f'), KeyCode::Char('x'), KeyCode::Char('R'), KeyCode::Enter] {
         key(&mut a, code);
         assert!(a.overlay.is_none() && a.cmds.is_empty(), "the waiting screen cannot act on a hidden song with {code:?}");
     }
@@ -6687,6 +6687,33 @@ fn a_pairing_link_pasted_anywhere_pairs() {
     a.handle(Msg::Paste(link.clone()));
     assert!(matches!(&a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })));
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Take { link, nearby: false })));
+}
+
+#[test]
+fn the_library_returns_under_the_devices_panel() {
+    for (view, request) in [(View::Home, Req::Home), (View::Favorites, Req::Favorites)] {
+        let mut a = app();
+        a.devices.on = true;
+        a.files_changed(true);
+        a.go(view);
+        key(&mut a, KeyCode::Char('C'));
+        a.cmds.clear();
+        let loads = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::Load(request.clone())).count();
+        a.files_changed(false);
+        assert_eq!(loads(&a), 0, "no read under the panel");
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 1, "read {view:?} after pairing from Devices");
+        key(&mut a, KeyCode::Char('C'));
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 1, "opening and closing the panel does not repeat the read");
+
+        a.open_album("record".into(), None);
+        a.files_changed(true);
+        a.files_changed(false);
+        assert_eq!(loads(&a), 1, "no read under an album");
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 2, "read the list when leaving the album");
+    }
 }
 
 #[test]
