@@ -475,6 +475,31 @@ fn a_device_not_paired_or_with_sync_off_opens_nothing() {
 }
 
 #[test]
+fn switching_sync_back_on_sees_the_pairing_before_the_writer_catches_up() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let laptop = Device::new(&hub, Reach::Computer, vec![]);
+    let both = [&desk, &laptop];
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    laptop.settings.writer.run(move || {
+        let _ = wait.recv_timeout(Duration::from_secs(10));
+    });
+    pair(&desk, &laptop);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected);
+    laptop.set_sync(false);
+    settle(&both);
+    laptop.set_sync(true);
+    settle(&both);
+    assert_eq!(laptop.syncing.state(), SyncState::Connected);
+    assert!(crate::paired(&laptop.settings));
+    desk.rename("Music");
+    settle(&both);
+    assert_eq!(laptop.names(), ["Music"]);
+    release.send(()).unwrap();
+    assert!(laptop.paired());
+}
+
+#[test]
 fn starting_a_busy_group_staggers_opens_but_a_press_connects_now() {
     let hub = Hub::new(NOW);
     let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -1176,13 +1201,18 @@ fn a_settings_change_right_after_a_first_pairing_keeps_sync_running() {
     });
     pair(&pixel, &mac);
     settle(&[&pixel, &mac]);
-    assert!(!crate::paired(&mac.settings), "the group is not written yet");
+    // A second handle sees only committed rows. The live handle also sees its queued pairing.
+    let disk = Settings::new();
+    disk.open(&mac._dir.join("nori.db").display().to_string()).unwrap();
+    assert!(!crate::paired(&disk), "the group is not written yet");
+    assert!(crate::paired(&mac.settings));
     mac.syncing.settings_changed();
     settle(&[&pixel, &mac]);
     assert_eq!(mac.syncing.state(), SyncState::Connected);
     assert_eq!(pixel.syncing.devices().iter().map(|d| (d.name.as_str(), d.online)).collect::<Vec<_>>(), [("MacBook", true)]);
     drop(write);
     assert!(mac.paired(), "written once the thread is free");
+    assert!(crate::paired(&disk));
 }
 
 #[test]

@@ -30,9 +30,13 @@ pub const PLAYER: u32 = 16;
 /// The stream cache's size limit, applied at once.
 pub const CACHE_LIMIT: u32 = 32;
 
+/// Only writes that have not reached this database yet. A queued deletion shadows the old row too.
+type AppWrites = Mutex<HashMap<&'static str, Arc<Option<String>>>>;
+
 /// The open settings and the database they are kept in.
 struct SettingsStore {
     db: Arc<Mutex<Connection>>,
+    pending: Arc<AppWrites>,
     /// The database's path as asked for, and where it is: the in-memory database holding it for the
     /// run when it can't be written ([`db::repair`]).
     asked: String,
@@ -204,7 +208,7 @@ impl SettingsStore {
             migrate_profiles(&c)?;
         }
         migrate_pairings(&mut c)?;
-        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
+        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
@@ -327,6 +331,9 @@ impl SettingsStore {
     }
 
     fn app_value(&self, key: &str) -> Option<String> {
+        if let Some(value) = self.pending.lock().get(key).cloned() {
+            return value.as_ref().clone();
+        }
         self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
 }
@@ -598,7 +605,7 @@ impl Settings {
                         Err(e) => alog::info(&format!("settings: could not write: {e}")),
                     }
                 }
-                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), asked, at, files: files.clone(), writer, prefs, writes, written });
+                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, writes, written });
             }
             Ok::<_, rusqlite::Error>(match moved? {
                 Some(_) => None,
@@ -679,12 +686,7 @@ impl Settings {
 
     /// Stores an `app_kv` value on the background thread.
     pub fn keep_app_value(&self, key: &'static str, value: String) {
-        let Some(db) = self.app_db() else { return };
-        self.writer.run(move || {
-            if let Err(e) = db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", params![key, value]) {
-                alog::info(&format!("{key}: could not write: {e}"));
-            }
-        });
+        self.set_app_value(key, Some(value));
     }
 
     /// Your devices owes this device its one notice after the update that left octo-fiesta's relay.
@@ -699,10 +701,33 @@ impl Settings {
 
     /// Removes an `app_kv` value on the background thread.
     pub fn forget_app_value(&self, key: &'static str) {
-        let Some(db) = self.app_db() else { return };
+        self.set_app_value(key, None);
+    }
+
+    // Reopening a sync session can follow pairing immediately. Let readers see the new group
+    // without waiting for the writer. Compare by identity so an older job cannot clear a later edit.
+    fn set_app_value(&self, key: &'static str, value: Option<String>) {
+        let open = self.kept.read();
+        let Some(store) = open.as_ref() else { return };
+        let (db, pending) = (store.db.clone(), store.pending.clone());
+        let next = Arc::new(value);
+        pending.lock().insert(key, next.clone());
         self.writer.run(move || {
-            if let Err(e) = db.lock().execute("DELETE FROM app_kv WHERE key=?1", [key]) {
-                alog::info(&format!("{key}: could not remove: {e}"));
+            let current = |v: &Arc<Option<String>>| Arc::ptr_eq(v, &next);
+            if !pending.lock().get(key).is_some_and(current) {
+                return;
+            }
+            let result = match next.as_ref() {
+                Some(value) => db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", params![key, value]),
+                None => db.lock().execute("DELETE FROM app_kv WHERE key=?1", [key]),
+            };
+            if let Err(e) = result {
+                alog::info(&format!("{key}: could not write: {e}"));
+                return;
+            }
+            let mut writes = pending.lock();
+            if writes.get(key).is_some_and(current) {
+                writes.remove(key);
             }
         });
     }
@@ -1045,6 +1070,33 @@ mod tests {
         s.writer.flush();
         let kept = Settings::default().open(&path).unwrap();
         assert_eq!((kept.servers.len(), kept.crossfade_sec), (0, 3));
+    }
+
+    #[test]
+    fn pending_app_values_belong_to_the_open_database() {
+        let dir = nori_testdir::TempDir::new("settings-pending");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings { writer: Writer::held(), ..Settings::default() };
+        let other = Settings::default();
+        s.open(&path).unwrap();
+        other.open(&path).unwrap();
+        s.keep_app_value("group", "one".into());
+        s.forget_app_value("group");
+        s.keep_app_value("group", "two".into());
+        assert_eq!(s.app_value("group").as_deref(), Some("two"));
+        assert_eq!(other.app_value("group"), None);
+        s.writer.flush();
+        assert_eq!(other.app_value("group").as_deref(), Some("two"));
+        s.forget_app_value("group");
+        assert_eq!(s.app_value("group"), None);
+        assert_eq!(other.app_value("group").as_deref(), Some("two"));
+        s.keep_app_value("other", "first database".into());
+        s.open(&dir.join("second.db").display().to_string()).unwrap();
+        assert_eq!(s.app_value("other"), None);
+        s.writer.flush();
+        assert_eq!(other.app_value("group"), None);
+        assert_eq!(other.app_value("other").as_deref(), Some("first database"));
+        assert_eq!(s.app_value("other"), None);
     }
 
     #[test]

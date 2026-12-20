@@ -1353,8 +1353,6 @@ impl Syncing {
                 if let Some(mut kept) = crate::group::Kept::load(&self.settings).filter(|k| k.group.unpaired_by.is_some()) {
                     kept.group.unpaired_by = None;
                     kept.save(&self.settings);
-                    // Read again at once, as a page closing the notice does.
-                    self.settings.writer.flush();
                 }
             }
         }
@@ -2014,8 +2012,8 @@ impl Syncing {
             match t {
                 Tell::Profiles(p) => self.client.profiles(p),
                 Tell::Event(e) => {
-                    // After removal the session is gone. Make the saved notice visible to a client
-                    // that reads it immediately, outside the sync lock.
+                    // Finish recording the removal on disk before telling the client, outside the
+                    // sync lock. A restart must not reopen a group that removed this device.
                     if matches!(e, SyncEvent::Unpaired { .. }) { self.settings.writer.flush(); }
                     self.client.event(e);
                 }
