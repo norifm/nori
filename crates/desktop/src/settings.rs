@@ -1053,15 +1053,27 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
                 matched.push((format!("{category} · {}", tr("Equalizer")), links));
             }
         }
-        for (section, rows) in groups(p, f, kinds, plugged, page, today) {
+        for (section, mut rows) in groups(p, f, kinds, plugged, page, today) {
             let direct = rows.iter().any(|r| find.keeps(&[&r.title]));
-            if direct || find.keeps(&[category, &section]) || rows.iter().any(|r| {
-                find.keeps(&[&r.detail]) || r.options.iter().any(|(label, _)| find.keeps(&[label]))
-            }) {
-                let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
-                let results = if direct { &mut matched } else { &mut related };
-                results.push((title, rows));
+            // Keep dependent switches with their parent. Some sections share a single editor
+            // or ordering, or explain why a control is disabled, and only make sense as a unit.
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            if !find.keeps(&[category, &section]) {
+                if !rows.iter().any(&matches) {
+                    continue;
+                }
+                if !rows.iter().any(|r| matches!(r.kind, NOTE | RANKED | HOME_ROW | SEASONS | SERVER) || r.name == "crossfadeSec") {
+                    let mut include = Vec::with_capacity(rows.len());
+                    for family in rows.chunk_by(|_, next| next.nested) {
+                        include.resize(include.len() + family.len(), family.iter().any(&matches));
+                    }
+                    let mut keep = include.into_iter();
+                    rows.retain(|_| keep.next().unwrap_or(false));
+                }
             }
+            let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
+            let results = if direct { &mut matched } else { &mut related };
+            results.push((title, rows));
         }
     }
     matched.extend(related);
@@ -2333,7 +2345,9 @@ mod tests {
         let autoplay = search("autoplay");
         assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
         assert!(autoplay.iter().any(|r| r.name == "autoFill" && !r.nested));
-        assert!(search(" Bluetooth ").iter().any(|r| r.name == "playOnBluetooth"));
+        let bluetooth = search(" Bluetooth ");
+        assert!(bluetooth.iter().any(|r| r.name == "playOnBluetooth"));
+        assert!(!bluetooth.iter().any(|r| r.name == "castOriginal"));
         assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);
     }

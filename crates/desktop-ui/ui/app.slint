@@ -15333,7 +15333,8 @@ export component AppWindow inherits Window {
                 // level with the column's first header.
                 // Support too: it shows in the column beside the rail, Support raised in it.
                 if root.view == View.settings || root.view == View.support: settings-page := Fade {
-                    property <bool> whole: root.plugins-tab && root.plugin-top.back;
+                    property <bool> finding: root.view == View.settings && root.settings-query != "";
+                    property <bool> whole: !self.finding && root.plugins-tab && root.plugin-top.back;
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
                     property <length> gap: 40px;
@@ -15341,7 +15342,7 @@ export component AppWindow inherits Window {
                     property <length> rail-y: self.column-y + 11px;
                     property <length> rail-step: 38px;
                     pure function beside(span: length) -> bool {
-                        return span >= 220px + self.gap + 720px && !self.whole
+                        return span >= 220px + self.gap + 720px && !self.whole && !self.finding
                             && self.height >= self.rail-y + root.settings-tabs.length * self.rail-step + Chrome.bottom-room;
                     }
                     property <float> rail: self.beside(Frame.narrow) ? 1 : self.beside(Frame.wide) ? 1 - root.panel-in : 0;
@@ -15377,7 +15378,7 @@ export component AppWindow inherits Window {
                     categories := Rectangle {
                         y: Frame.under-title;
                         property <bool> compact: settings-page.column-w < 600px;
-                        height: settings-page.whole ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
+                        height: settings-page.whole || settings-page.finding ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
                         if self.compact: Rectangle {
                             x: settings-page.column-x;
                             width: settings-page.column-w;
@@ -15412,7 +15413,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height - (categories.compact ? 24px : 0px);
+                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height - (categories.compact || self.finding ? 24px : 0px);
                     if root.view == View.settings: Flickable {
                         y: settings-page.body-y;
                         height: parent.height - self.y;

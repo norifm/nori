@@ -370,11 +370,11 @@ impl Page<'_> {
         if !self.f.parts.contains(&SettingsPart::Library) {
             queue.push(self.setting("similarListenBrainz"));
         }
-        let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
         // Preserve playback preferences on profiles without the corresponding management pages.
         if !self.web() && !self.f.parts.contains(&SettingsPart::Downloads) {
-            sections.push((SectionId::Downloads, vec![self.setting("bridgeOffline")]));
+            queue.push(self.setting("bridgeOffline"));
         }
+        let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
         if !self.web() && !self.f.parts.contains(&SettingsPart::Library) {
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
