@@ -374,10 +374,11 @@ button.group-row:active:enabled {
 
 /* Underline single choices. Independent toggles keep their filled state. */
 .chip {
+  --chip-inset: 14px;
   display: inline-flex;
   align-items: center;
   height: 34px;
-  padding: 0 14px;
+  padding: 0 var(--chip-inset);
   border-radius: 999px;
   border: var(--hairline) solid transparent;
   color: var(--ink2);
@@ -389,7 +390,6 @@ button.group-row:active:enabled {
 
 .chip[role="tab"] {
   --chip-inset: 8px;
-  padding-inline: var(--chip-inset);
   border: none;
   height: 40px;
   font-size: 15px;
@@ -431,7 +431,7 @@ button.group-row:active:enabled {
   content: "";
   position: absolute;
   top: calc(50% + 10px);
-  inset-inline: var(--chip-inset, 14px);
+  inset-inline: var(--chip-inset);
   height: 2px;
   background: var(--accent);
   border-radius: 2px;
@@ -512,6 +512,10 @@ button.group-row:active:enabled {
   flex: 1 1 0;
   min-width: max-content;
   justify-content: center;
+}
+
+/* A centered choice draws its underline on the text span itself. */
+.choices .chip > span {
   --chip-inset: 0px;
 }
 

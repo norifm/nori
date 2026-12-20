@@ -1166,6 +1166,20 @@ if (!only || only.includes("eq")) {
   // The equalizer reads no library page: it is drawn once its part is.
   await page.evaluate(() => (location.hash = "#/equalizer"));
   await page.waitForSelector("#headphones");
+  const viewport = page.viewport();
+  await page.setViewport({ width: 390, height: 844 });
+  await page.waitForSelector(".plate .layouts .chip");
+  const edges = await page.$eval(".plate .chips-line", (modes) => {
+    const start = (chip) => {
+      const range = document.createRange();
+      range.selectNodeContents(chip);
+      return range.getBoundingClientRect().left;
+    };
+    const bands = modes.querySelector(".layouts");
+    return [start(modes.firstElementChild), start(bands.firstElementChild)];
+  });
+  expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
+  await page.setViewport(viewport);
   await page.type("#sound-profiles .save .field", "Check sound");
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);

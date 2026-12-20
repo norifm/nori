@@ -429,8 +429,14 @@
       justify-content: space-between;
       gap: 2px;
     }
-    .layouts .chip {
-      padding-inline: 5px;
+    .plate .chip {
+      --chip-inset: 5px;
+    }
+  }
+  @container (max-width: 290px) {
+    .plate .chip {
+      --chip-inset: 2px;
+      font-size: 13px;
     }
   }
   .fill {
