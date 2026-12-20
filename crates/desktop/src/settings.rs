@@ -37,7 +37,7 @@ const APPEARANCE_ROW: i32 = 14;
 /// What is stored, as a bar of its parts.
 const USAGE: i32 = 15;
 /// A plugin in a list: its tile and lines, then a switch or a button (`control`).
-const PLUGIN: i32 = 17;
+pub const PLUGIN: i32 = 17;
 /// A plugin's README, block by block.
 const README_HEADING: i32 = 18;
 const README_TEXT: i32 = 19;
@@ -1440,8 +1440,6 @@ pub enum PluginAct {
     Hold(String),
     /// A row of the plugin's page, by its id.
     Row(String, String),
-    /// Moves the plugin up (-1) or down (+1) the order.
-    Move(String, i32),
     Remove(String),
     /// The switch over every plugin (the `pluginsOff` setting).
     AllOff,
@@ -1523,8 +1521,6 @@ impl PluginAct {
                 let (plugin, row) = rest.split_once(':')?;
                 PluginAct::Row(plugin.into(), row.into())
             }
-            "plugin-up" => PluginAct::Move(id(), -1),
-            "plugin-down" => PluginAct::Move(id(), 1),
             "plugin-remove" => PluginAct::Remove(id()),
             "plugins-off" => PluginAct::AllOff,
             "plugin-install" => PluginAct::Install,
@@ -1585,7 +1581,6 @@ impl PluginAct {
             PluginAct::Turn(id) => format!("plugin-on:{id}"),
             PluginAct::Hold(id) => format!("plugin-hold:{id}"),
             PluginAct::Row(id, row) => format!("plugin-row:{id}:{row}"),
-            PluginAct::Move(id, by) => format!("{}:{id}", if *by < 0 { "plugin-up" } else { "plugin-down" }),
             PluginAct::Remove(id) => format!("plugin-remove:{id}"),
             PluginAct::AllOff => "plugins-off".into(),
             PluginAct::Install => "plugin-install".into(),
@@ -1868,13 +1863,14 @@ fn plugin_list(p: &Plugged, all_off: bool) -> Vec<(String, Vec<Row>)> {
     if !updates.is_empty() {
         groups.push((tr("Updates").to_string(), updates));
     }
-    let installed = p.cards.iter().map(|c| {
+    let installed = p.cards.iter().enumerate().map(|(at, c)| {
+        let chosen = (p.cards.len() > 1).then_some(at as i32);
         let kinds = words::plugin_is(&c.points, !c.overrides.is_empty());
         if let Some(stopped) = c.stopped {
-            return Row { control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
+            return Row { chosen, control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
         }
         let line = [kinds, c.version.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
-        Row { control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
+        Row { chosen, control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
     });
     groups.push((tr("Installed").to_string(), installed.collect()));
     groups
@@ -2086,8 +2082,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
             PluginTop { title: title.into(), back, about: about.into(), ..Default::default() }
         }
         Some(PluginPage::Plugin(id)) => {
-            let at = p.cards.iter().position(|c| c.id == *id);
-            let card = at.map(|at| &p.cards[at]);
+            let card = p.cards.iter().find(|c| c.id == *id);
             let found = nori_plugins::offer_of(p.offers(), id, card);
             let offer = found.map(|(_, o)| o);
             let newest = offer.and_then(|o| o.versions.first());
@@ -2107,13 +2102,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
                 _ => None,
             });
             let mut menu: Vec<(String, PluginAct)> = Vec::new();
-            if let Some(at) = at {
-                if at > 0 {
-                    menu.push((tr("Move up").into(), PluginAct::Move(id.clone(), -1)));
-                }
-                if at + 1 < p.cards.len() {
-                    menu.push((tr("Move down").into(), PluginAct::Move(id.clone(), 1)));
-                }
+            if card.is_some() {
                 menu.push((tr("Remove").into(), PluginAct::Remove(id.clone())));
             }
             let (labels, names): (Vec<String>, Vec<String>) = menu.into_iter().map(|(l, a)| (l, a.name())).unzip();
@@ -2762,6 +2751,8 @@ mod tests {
         let update = &groups[0].1;
         assert_eq!(update.len(), 1, "one kept at its version waits for nothing");
         assert_eq!((update[0].line.as_str(), PluginAct::of(&update[0].control)), ("1.0.0 → 2.0.0", Some(PluginAct::Get(0, 0))));
+        assert_eq!(update[0].chosen, None, "an update is not a second movable row");
+        assert_eq!(groups[1].1.iter().map(|row| row.chosen).collect::<Vec<_>>(), [Some(0), Some(1)]);
         let one = &groups[1].1[0];
         assert_eq!((one.kind, PluginAct::of(&one.name), PluginAct::of(&one.control), one.on), (PLUGIN, Some(PluginAct::Page("a.one".into())), Some(PluginAct::Turn("a.one".into())), true));
         assert!(!one.enabled, "grey while every plugin is off");
@@ -2901,7 +2892,7 @@ mod tests {
         assert!(top.back && top.tile);
         assert_eq!((top.title.as_str(), top.action.as_str(), PluginAct::of(&top.action_name)), ("a.one", "Update to 2.0.0", Some(PluginAct::Get(0, 0))));
         let menu: Vec<String> = slint::Model::iter(&top.menu_names).map(|n| n.to_string()).collect();
-        assert_eq!(menu, ["plugin-down:a.one", "plugin-remove:a.one"], "the first can't move up");
+        assert_eq!(menu, ["plugin-remove:a.one"]);
 
         // Only offered, it has Install, no menu, no switches.
         p.cards.clear();

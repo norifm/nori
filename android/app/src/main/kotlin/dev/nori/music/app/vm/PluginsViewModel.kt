@@ -243,7 +243,7 @@ class PluginsViewModel(app: Application) : NoriViewModel(app) {
         if (settings.set("pluginsOff", off.toString())) viewModelScope.launch { logged("plugins: switched") { host.switched() } }
     }
 
-    /** Moves plugin [id] one place [by] (−1 up, 1 down). */
+    /** Moves plugin [id] by [by] places in the installed list. */
     fun move(id: String, by: Int) {
         val at = cards.value.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
         val to = (at + by).coerceIn(0, cards.value.lastIndex)

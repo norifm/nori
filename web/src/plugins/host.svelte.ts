@@ -329,11 +329,13 @@ class Plugins {
     await db.save($state.snapshot(i));
   }
 
-  /** Moves plugin `id` one place `by` (-1 up, 1 down) in the order they apply in. */
+  /** Moves plugin `id` by `by` places in the order they apply in. */
   async move(id: string, by: number) {
     const list = [...this.installed];
     const from = list.findIndex((i) => i.plugin.id === id);
+    if (from < 0) return;
     const to = Math.min(Math.max(from + by, 0), list.length - 1);
+    if (from === to) return;
     list.splice(to, 0, ...list.splice(from, 1));
     this.installed = list;
     for (const [at, i] of list.entries()) {
