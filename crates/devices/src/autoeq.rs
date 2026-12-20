@@ -170,6 +170,19 @@ pub async fn fetch_curve(transport: &dyn nori_net::transport::Transport, e: &Aut
     Ok(Curve::Missing)
 }
 
+// Some AutoEQ folders include the measurement rig in the form, e.g. "GRAS RA0045 in-ear".
+// Split it out when reading existing indexes too. The path used to download the curve stays intact.
+fn measurement(row: &rusqlite::Row<'_>) -> rusqlite::Result<AutoEqEntry> {
+    let mut form: String = row.get(2)?;
+    let target: String = row.get(3)?;
+    if let Some((rig, "over-ear" | "in-ear" | "earbud")) = form.rsplit_once(' ') {
+        if rig == target {
+            form.drain(..=rig.len());
+        }
+    }
+    Ok(AutoEqEntry { name: row.get(0)?, source: row.get(1)?, form, target, path: row.get(4)? })
+}
+
 pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Vec<AutoEqEntry>> {
     let typed = query.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let like = format!("%{}%", typed.replace(' ', "%"));
@@ -177,9 +190,7 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Vec<A
         // Shortest name first.
         "SELECT name, source, form, target, path FROM autoeq WHERE name LIKE ?1 ESCAPE '\\' AND path NOT IN (SELECT path FROM autoeq_missing) ORDER BY length(name), name LIMIT ?2",
     )?;
-    let rows = st.query_map(params![like, limit], |r| {
-        Ok(AutoEqEntry { name: r.get(0)?, source: r.get(1)?, form: r.get(2)?, target: r.get(3)?, path: r.get(4)? })
-    })?;
+    let rows = st.query_map(params![like, limit], measurement)?;
     nori_db::decoded(rows, "AutoEQ")
 }
 
@@ -242,7 +253,7 @@ pub fn matching(c: &Connection, device: &str, limit: u32) -> rusqlite::Result<Ve
     let Some(query) = device_query(device) else { return Ok(Vec::new()) };
     let q = compact(&query);
     let mut st = c.prepare_cached("SELECT name, source, form, target, path FROM autoeq WHERE path NOT IN (SELECT path FROM autoeq_missing)")?;
-    let rows = st.query_map([], |r| Ok(AutoEqEntry { name: r.get(0)?, source: r.get(1)?, form: r.get(2)?, target: r.get(3)?, path: r.get(4)? }))?;
+    let rows = st.query_map([], measurement)?;
     let mut hits: Vec<(u8, usize, u8, AutoEqEntry)> = Vec::new();
     for e in nori_db::decoded(rows, "AutoEQ")? {
         let name = compact(&e.name);
@@ -394,6 +405,18 @@ mod tests {
 - [Sony WH-1000XM6 (analog cable)](./Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)) by Super Review\n\
 - [1MORE Aero (ANC Off)](./HypetheSonics/GRAS%20RA0045%20in-ear/1MORE%20Aero%20(ANC%20Off)) by HypetheSonics on GRAS RA0045\n\
 - [Apple AirPods Pro 2 (51dB + ANC)](./crinacle/711%20in-ear/Apple%20AirPods%20Pro%202%20(51dB%20+%20ANC)) by crinacle on 711\n";
+
+    #[test]
+    fn measurement_labels_do_not_repeat_the_rig() {
+        let mut c = nori_db::open("", "t").unwrap();
+        store(&mut c, REAL, 1).unwrap();
+        let hit = search(&c, "1MORE Aero", 1).unwrap().remove(0);
+        assert_eq!((hit.form.as_str(), hit.target.as_str()), ("in-ear", "GRAS RA0045"));
+        assert_eq!(hit.path, "HypetheSonics/GRAS%20RA0045%20in-ear/1MORE%20Aero%20(ANC%20Off)");
+        assert_eq!(matching(&c, "1MORE Aero (ANC Off)", 1).unwrap(), [hit]);
+        c.execute("UPDATE autoeq SET target='GRAS'", []).unwrap();
+        assert_eq!(search(&c, "1MORE Aero", 1).unwrap()[0].form, "GRAS RA0045 in-ear");
+    }
 
     #[test]
     fn missing_marks_follow_index() {
