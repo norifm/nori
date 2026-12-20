@@ -115,17 +115,20 @@ struct SettingsGroup {
         }
     }
 
-    static let all = [
-        SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
-                      sections: ["Playback", "Queue"]),
-        SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Volume", "Output"]),
-        SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
-        SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
-        SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
-        SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads"]),
-        SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
-        SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
-    ]
+    // Resolve the titles and summaries in the current app language.
+    static var all: [SettingsGroup] {
+        [
+            SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
+                          sections: ["Playback", "Queue"]),
+            SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Volume", "Output"]),
+            SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
+            SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
+            SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
+            SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads"]),
+            SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
+            SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
+        ]
+    }
 }
 
 /// A group's page: its sections as grouped cards under small capitals.
