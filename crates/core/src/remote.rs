@@ -1587,6 +1587,10 @@ impl Inner {
         far
     }
 
+    fn answered(&mut self, from: &str, id: u64) {
+        self.unanswered.retain(|u| u.id != id || u.to != from);
+    }
+
     /// Drops the commands given up at `now`: unanswered in time by a device in reach.
     fn give_up(&mut self, now: i64) {
         let away = &self.away;
@@ -5373,7 +5377,11 @@ fn heard(i: &mut Inner, from: &str, body: Body, received: i64) -> Option<(u64, O
     match body {
         Body::Command { id, op } => return Some((id, *op)),
         Body::Ack { id, refusal } => note(i, from, id, refusal, received),
-        Body::Page { rev, from: turn, entries, .. } => paged(i, from, rev, turn, entries),
+        Body::Page { id, rev, from: turn, entries } => {
+            // The page is the answer. It has no separate acknowledgment.
+            i.answered(from, id);
+            paged(i, from, rev, turn, entries);
+        }
         Body::Clock { t1, t2, t3 } => timed(i, from, clock::Exchange { t1, t2, t3, t4: received }),
     }
     None
@@ -5561,7 +5569,7 @@ fn timed(i: &mut Inner, from: &str, exchange: clock::Exchange) {
 /// Device `from` answered command `id`; a refusal ends its foresight, and the wait for the queue it was
 /// asked for.
 fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) {
-    i.unanswered.retain(|u| u.id != id || u.to != from);
+    i.answered(from, id);
     match refusal {
         Some(r) => {
             i.refused.insert(from.to_string(), r);
@@ -6139,6 +6147,22 @@ mod tests {
         assert!(matches!(i.link_to("phone"), Some(Link::Group(device)) if device == "its-group-id"), "the room, until its door answered");
         i.peers[0].since = Some(4);
         assert!(matches!(i.link_to("phone"), Some(Link::Lan { then: Some(device), .. }) if device == "its-group-id"), "its door, with the room behind it");
+    }
+
+    #[test]
+    fn reconnecting_does_not_ask_for_a_queue_page_already_delivered() {
+        let mut i = Inner::default();
+        let link = Link::Group("player".into());
+        for id in [1, 2] {
+            assert!(i.keep_unanswered("desk", id, Some(&link), &Op::Page { from: id as u32 * PAGE, count: PAGE }, 0));
+        }
+        let page = || Body::Page { id: 1, rev: 7, from: PAGE, entries: Vec::new() };
+        heard(&mut i, "other", page(), 1);
+        assert_eq!(i.again("desk", 2).len(), 2, "another player cannot answer");
+        heard(&mut i, "desk", page(), 3);
+        let retry = i.again("desk", 4);
+        assert_eq!(retry.len(), 1, "only the page still missing needs a retry");
+        assert!(matches!(retry[0].body, Some(Body::Command { id: 2, .. })));
     }
 
     /// This device picked again while the queue it asked for is on its way keeps waiting for that
