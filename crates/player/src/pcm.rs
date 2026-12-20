@@ -139,6 +139,10 @@ impl ByteStretcher {
         self.s.transpose(semitones, hold_frames, ramp_frames);
     }
 
+    pub(crate) fn limit_key_return(&mut self, input_left: u64) {
+        self.s.limit_key_return(input_left);
+    }
+
     pub fn glide(&mut self, to: f64, hold_frames: u64, ramp_frames: u64, lead_in: &[&[u8]], enc: Encoding) {
         self.s.glide(to, hold_frames, ramp_frames);
         let (w, ch, chunk) = (enc.width(), self.ch, self.fin.len() * enc.width());

@@ -61,14 +61,19 @@ pub(crate) fn crossover_ms(p: &TransitionPlan) -> i64 {
 
 /// Faders and loudness glide before filters and shared headroom.
 pub(super) fn deck_gains(p: &TransitionPlan) -> impl Fn(f64) -> (f64, f64) + '_ {
+    fader_gains(p, p.out_gain_db, p.in_gain_db)
+}
+
+/// Pass zero trims when comparing bar levels already relative to each recording.
+pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32) -> impl Fn(f64) -> (f64, f64) + '_ {
     let len = p.duration_ms.max(0) as f64;
     let out_fade = span_ms(p.out_fade_start_ms, p.out_fade_end_ms, len);
     let in_fade = span_ms(p.in_fade_start_ms, p.in_fade_end_ms, len);
-    let out_gain = db_to_gain((p.out_gain_db as f64).clamp(-24.0, 12.0));
+    let out_gain = db_to_gain((out_gain_db as f64).clamp(-24.0, 12.0));
     let tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), (out_fade.1, (t.end_ms as f64).min(len)))).filter(|(_, s)| s.0 < s.1);
     let ride = fader_ride(p);
     let glide = trim_span(p);
-    let gap = trim(glide.1 - glide.0, p.in_gain_db as f64);
+    let gap = trim(glide.1 - glide.0, in_gain_db as f64);
     let progress = |(start, end): (f64, f64), t: f64| if t <= start { 0.0 } else if t >= end { 1.0 } else { (t - start) / (end - start) };
     move |t| {
         let base = trims(gap, progress(glide, t));
@@ -956,7 +961,8 @@ impl Sample for f32 {
     const FULL: f64 = 1.0;
     #[inline]
     fn to_f64(self) -> f64 {
-        self as f64
+        // A single invalid frame can otherwise stay in a filter's feedback loop.
+        if self.is_finite() { self as f64 } else { 0.0 }
     }
     #[inline]
     fn from_f64(v: f64) -> Self {
@@ -1063,7 +1069,8 @@ pub struct Mixer {
     highs_state: [[f64; 2]; MAX_CHANNELS],
     /// The incoming song without its drums, played until the span and crossed to the song itself over it.
     drums: Option<Box<DrumHold>>,
-    drums_in: Option<Span>,
+    /// First frame since configure or seek, and the release onto the original song.
+    drums_in: Option<(u64, Span)>,
     high_pass: Option<SweepFilter>,
     low_pass: Option<SweepFilter>,
     in_high_pass: Option<SweepFilter>,
@@ -1281,7 +1288,7 @@ impl Mixer {
         self.drums_in = p.drums_in.filter(|d| d.db < 0.0 && d.at_ms > 0).zip(self.drums.as_mut()).map(|(d, hold)| {
             hold.restart(d.db.max(-60.0));
             let end = frames(d.at_ms as f64).min(len);
-            Span { start: end.saturating_sub(frames(DRUMS_IN_MS)), end }
+            (0, Span { start: end.saturating_sub(frames(DRUMS_IN_MS)), end })
         });
         // An incoming deck is filtered from where it comes in: heard whole before its sweep, it would thin as that starts.
         let (comes_in, entry) = (self.in_fade.start, frames(SWEEP_ENTRY_MS).max(1));
@@ -1415,7 +1422,8 @@ impl Mixer {
     pub fn seek(&mut self, frames: u64) {
         self.pos = frames.min(self.len);
         self.fades = FadeRun::default();
-        if let Some(hold) = self.drums.as_mut().filter(|_| self.drums_in.is_some()) {
+        if let Some(((from, _), hold)) = self.drums_in.as_mut().zip(self.drums.as_mut()) {
+            *from = self.pos;
             hold.clear();
         }
         if let Some(bass) = &mut self.bass {
@@ -1454,7 +1462,23 @@ impl Mixer {
         self.pos >= self.len
     }
 
-    /// Mixes `inc` into `out` in place.
+    pub(crate) fn drum_delay(&self) -> usize {
+        self.drums.as_deref().map_or(0, DrumHold::delay)
+    }
+
+    pub(crate) fn rescale_lookahead(&mut self, gain: f32) {
+        if let Some(hold) = &mut self.drums {
+            hold.rescale(gain);
+        }
+    }
+
+    /// Extra incoming frames to supply after this block. Only the drum separator needs them.
+    pub fn lookahead_frames(&self) -> usize {
+        if self.drums_in.is_some_and(|(_, span)| self.pos < span.end) { self.drum_delay() } else { 0 }
+    }
+
+    /// Mixes `inc` into `out` in place. Include [`Mixer::lookahead_frames`] beyond the output block
+    /// without consuming them. At the end of the song the missing lookahead is silence.
     pub fn process<T: Sample>(&mut self, out: &mut [T], inc: &[T]) {
         self.mix_held(out, inc, T::FULL, T::to_f64, T::from_f64);
     }
@@ -1477,21 +1501,40 @@ impl Mixer {
     fn mix_held<S: Copy>(&mut self, out: &mut [S], inc: &[S], full: f64, load: impl Fn(S) -> f64, store: impl Fn(f64) -> S) {
         let (ch, mut at) = (self.ch, 0);
         let frames = (out.len() / ch).min(inc.len() / ch);
-        if let Some((span, mut hold)) = self.drums_in.filter(|s| self.pos < s.end).and_then(|s| Some((s, self.drums.take()?))) {
+        if let Some(((from, span), mut hold)) = self.drums_in.filter(|(_, s)| self.pos < s.end && frames > 0).and_then(|s| Some((s, self.drums.take()?))) {
             let mut held = [0f64; HELD_RUN * MAX_CHANNELS];
+            let delay = hold.delay();
+            let mut input = inc.chunks_exact(ch);
+            let feed = |hold: &mut DrumHold, frame: &mut [f64], src: Option<&[S]>| {
+                if let Some(src) = src {
+                    for (y, &x) in frame.iter_mut().zip(src) {
+                        *y = load(x);
+                    }
+                } else {
+                    frame.fill(0.0);
+                }
+                hold.run(frame);
+            };
+            if self.pos == from {
+                for _ in 0..delay {
+                    feed(&mut hold, &mut held[..ch], input.next());
+                }
+            } else {
+                // The separator has already read these frames in the previous block.
+                input.nth(delay - 1);
+            }
             while at < frames && self.pos < span.end {
                 let n = (frames - at).min(HELD_RUN).min((span.end - self.pos) as usize);
                 for (k, (frame, live)) in held.chunks_exact_mut(ch).zip(inc[at * ch..].chunks_exact(ch)).take(n).enumerate() {
-                    for (y, &x) in frame.iter_mut().zip(live) {
-                        *y = load(x);
-                    }
-                    hold.run(frame);
+                    feed(&mut hold, frame, input.next());
                     let pos = self.pos + k as u64;
-                    if pos >= span.start {
-                        // The two are a delay apart: unlike enough to cross at equal power.
-                        let (sin, cos) = (0.5 * PI * span.progress(pos)).sin_cos();
+                    // A seek has no history. Let the original note cover the first few hops. The
+                    // two signals now share phase, so the weights must sum to one throughout.
+                    let warm = (pos - from) as f64 / delay as f64;
+                    if warm < 1.0 || pos >= span.start {
+                        let dry = (1.0 - warm).max(span.progress(pos));
                         for (y, &x) in frame.iter_mut().zip(live) {
-                            *y = *y * cos + load(x) * sin;
+                            *y += dry * (load(x) - *y);
                         }
                     }
                 }
@@ -2131,6 +2174,10 @@ mod tests {
         for (ms, want) in [(500, floor), (1000, floor / 4.0), (1490, 0.0), (1750, 0.0)] {
             assert!((gain_at(ms) - want).abs() < 0.02, "{ms} ms: {:.3} against {want:.3}", gain_at(ms));
         }
+        let mut short = p.clone();
+        short.squeeze(1000);
+        let cut = mix(&short, &halves, &zeros);
+        assert!(rms(&cut[750 * 48..1000 * 48]) < 0.001, "a squeezed tail kept playing past its end");
         p.out_fade_end_ms = 2000;
         let y = mix(&p, &halves, &zeros);
         assert!(rms(&y[95_000..95_900]) < 0.01, "a fade to the end goes to nothing");
@@ -2699,6 +2746,17 @@ mod tests {
         assert!(fall < -15.0, "the hits fell {fall:.1} dB");
         let kept = rms(&y_note[48000..2 * 48000]) / rms(&note[48000..2 * 48000]);
         assert!((kept - 1.0).abs() < 0.05, "the note keeps {kept:.3} of its level");
+        // The last note of the pickup stays on the song's clock, including through the release.
+        let pickup = 3 * 48000 - 4800..3 * 48000;
+        let error: Vec<_> = pickup.map(|i| y_note[i] - note[i]).collect();
+        assert!(rms(&error) < 0.001, "the held and dry note are out of phase: {}", rms(&error));
+        // A short pickup entirely inside the last window used to
+        // emerge after the crossfade, where it could never be heard.
+        let mut pickup = zeros.clone();
+        let last = 3 * 48000 - 3600..3 * 48000 - 480;
+        pickup[last.clone()].copy_from_slice(&note[last.clone()]);
+        let heard = mix(&held, &zeros, &pickup);
+        assert!(rms(&heard[last]) > 0.05);
         // From where the drums come in the song is itself, to the sample.
         assert!(y[3 * 48000..] == whole[3 * 48000..]);
         // However the audio arrives.
@@ -2708,7 +2766,7 @@ mod tests {
         let mut at = 0;
         for len in [1usize, 63, 64, 65, 1000, 4096, 7].iter().cycle() {
             let to = (at + len).min(n);
-            m.process(&mut pieces[at..to], &song[at..to]);
+            m.process(&mut pieces[at..to], &song[at..(to + m.lookahead_frames()).min(n)]);
             at = to;
             if at == n {
                 break;
@@ -2720,7 +2778,23 @@ mod tests {
         m.seek(48000);
         let mut late = vec![0f32; n - 48000];
         m.process(&mut late, &song[48000..]);
-        assert!(late[..2048].iter().all(|v| *v == 0.0) && late[2 * 48000..] == whole[3 * 48000..]);
+        assert!(rms(&late[..2048]) > 0.10 && late[2 * 48000..] == whole[3 * 48000..]);
+    }
+
+    #[test]
+    fn a_bad_sample_cannot_poison_a_ride_as_the_drum_filter_opens() {
+        let mut p = plan();
+        p.drums_in = Some(crate::types::DrumsIn { at_ms: 750, db: -24.0 });
+        p.in_high_pass = Some(crate::types::Sweep { start_ms: 0, end_ms: 950, from_hz: 600.0, to_hz: 20.0 });
+        let mut song = sine(440.0, 48_000);
+        song[1000] = f32::NAN;
+        song[35_900] = f32::INFINITY;
+        let out = vec![0.0; song.len()];
+        let actual = mix(&p, &out, &song);
+        song[1000] = 0.0;
+        song[35_900] = 0.0;
+        let clean = mix(&p, &out, &song);
+        assert_eq!(actual.iter().zip(clean).position(|(a, b)| *a != b), None);
     }
 
     #[test]

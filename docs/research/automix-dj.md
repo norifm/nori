@@ -72,9 +72,11 @@ The constant end grid stays as the summary the planner already reads, measured b
 
 New per transition (all allocation-free once configured, all off unless a plan asks):
 - **filters on B**: low-pass and high-pass sweeps on the incoming deck ("filter in", the filter ride);
-- **drums held** on B: median-filter harmonic/percussive separation (Fitzgerald 2010) takes B's hits about 12 dB
-  down for 4 dB of level until a set moment, where B crosses to itself in 30 ms. It plays B 93 ms late until then
-  and costs 0.4 % of one core of an M4 Pro (stereo, 44.1 kHz: 43 ms for a 12 s mix, 3 ms without). Used by the long filter ride when B's opening drives;
+- **Drum separation** uses median filters (Fitzgerald 2010) to soften B's hits when both beats would be audible
+  for at least a second. The engine buffers 4,096 incoming frames at 44.1 kHz so the filtered and original
+  samples stay in phase throughout the 30 ms crossfade. The hold ends before B's first detected vocal to
+  preserve consonants. On an M4 Pro, the release mixer benchmark took 40 ms for a 12 s stereo transition
+  with a 10 s hold at 44.1 kHz. A plain fade took 2.5 ms.
 - **mid dip** on both decks (a peaking cut shaped over the overlap) for Smooth's three-band blend and voice clashes;
 - **echo** repeats a filtered slice of the outgoing song. When the slice ends before the first repeat, the
   taps alternate between left and right. Their sum stays the same when played in mono.

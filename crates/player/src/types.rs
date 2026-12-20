@@ -260,7 +260,7 @@ impl MixStyle {
 /// AutoMix settings as the planner sees them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoMixSettings {
-    /// Longest transition, seconds.
+    /// Longest overlap in seconds. A solo tempo glide can start before it.
     pub max_transition_s: f32,
     pub beat_match: bool,
     /// Largest tempo change applied to the incoming track, percent.
@@ -385,9 +385,9 @@ pub struct HighsIn {
     pub hz: f32,
 }
 
-/// The incoming song's drums are held `db` down until `at_ms`, where they come in at once. Two songs that cannot be
-/// locked are two drummers out of time, so over a long blend only the incoming song's notes play under the outgoing
-/// band.
+/// Attenuate percussive sounds on the incoming deck until the beats
+/// change hands. The crossfade to unfiltered audio ends at `at_ms`
+/// on the transition clock, including any incoming delay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DrumsIn {
@@ -775,6 +775,9 @@ impl TransitionPlan {
         self.duration_ms = duration_ms;
         for ms in [&mut self.out_fade_start_ms, &mut self.out_fade_end_ms, &mut self.in_fade_start_ms, &mut self.in_fade_end_ms] {
             at(ms);
+        }
+        if let Some(tail) = self.out_tail.as_mut() {
+            at(&mut tail.end_ms);
         }
         if let Some(s) = self.bass_swap.as_mut() {
             at(&mut s.at_ms);

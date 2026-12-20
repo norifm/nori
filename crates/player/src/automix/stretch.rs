@@ -310,6 +310,23 @@ impl Stretcher {
         self.key = KeySchedule { semitones, hold, ramp };
     }
 
+    /// Once the next transition is known, fit the remaining key glide and the return to
+    /// native samples before its cue. Continue from the pitch being synthesized now.
+    pub(crate) fn limit_key_return(&mut self, input_left: u64) {
+        let at = self.synthesis_frame();
+        if self.key.end() <= at {
+            return;
+        }
+        // After the overlap the tempo is constant or ramping toward 1. Leave time to
+        // relock the phases, but give a late plan at least half the time left to glide.
+        let left = (input_left as f64 / self.ratio_now().max(1.0)) as u64;
+        let settle = (RELOCK_HOPS * self.hop) as u64 + (2 * self.latency + XFADE + 2 * BLOCK) as u64;
+        let ramp = left - settle.min(left / 2);
+        if self.key.end() - at > ramp {
+            self.key = KeySchedule { semitones: self.key.at(at), hold: at, ramp };
+        }
+    }
+
     /// Feeds the input just before a [`Stretcher::glide`], oldest first, as its history; at least
     /// [`Stretcher::latency_frames`] of it warm the engine fully.
     pub fn warm(&mut self, input: &[f32]) {
@@ -382,11 +399,13 @@ impl Stretcher {
         }
     }
 
-    /// The ratio for frames synthesised now, indexed by the output position they will have once they leave the
-    /// stretcher (`output_latency` later).
+    /// Where audio synthesized now will play, one output latency later.
+    fn synthesis_frame(&self) -> u64 {
+        (self.synth + self.lead).saturating_sub(self.drop_total)
+    }
+
     fn ratio_now(&self) -> f64 {
-        let at = (self.synth + self.lead).saturating_sub(self.drop_total);
-        self.clear(self.schedule(at))
+        self.clear(self.schedule(self.synthesis_frame()))
     }
 
     /// `r` snapped away from the band around 1 the engine cannot follow ([`SIGNALSMITH_CLEAR_FRAMES`]).
@@ -406,6 +425,7 @@ impl Stretcher {
         let ch = self.ch;
         let n = input.len() / ch;
         let r = self.ratio_now();
+        let at = self.synthesis_frame();
         // Back at ratio 1 in its own key the vocoder's phases turn to the input's; from `settled` on everything in
         // flight was made at 1.
         let done = (self.hold + self.ramp).max(self.key.end());
@@ -437,7 +457,7 @@ impl Stretcher {
                 let fade = if let State::Fading(done) = self.state { Some((done, XFADE)) } else { None };
                 let made = match &mut self.engine {
                     Engine::Signalsmith(s) => {
-                        let key = self.key.at((self.synth + self.lead).saturating_sub(self.drop_total));
+                        let key = self.key.at(at);
                         if key != self.keyed {
                             s.set_transpose_factor(2f32.powf(key / 12.0), Some(self.tonality));
                             self.keyed = key;

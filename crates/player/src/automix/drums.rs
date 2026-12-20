@@ -6,17 +6,15 @@
 //! hits do. Each bin is scaled by how much of it the notes are (a Wiener mask), with the hits weighed [`DRUM_BIAS`]
 //! up so a hit over a held note still goes.
 //!
-//! It costs a delay, 93 ms at 44.1 kHz: a frame to see a bin's spectrum and [`LOOK`] frames to tell a hit from
-//! a note starting. The mixer plays the held song that much late and crosses to the song itself as its drums come
-//! in. [`DrumHold::new`] takes every buffer, so running it allocates nothing.
+//! The mixer reads ahead by one window and [`LOOK`] hops (93 ms at 44.1 kHz) to tell a hit from a note starting.
+//! The filtered and original samples then meet at the same instant. [`DrumHold::new`] takes every buffer up front.
 
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
 
-/// A frame is this long at up to 48 kHz (43 ms at 44.1 kHz), twice it per doubling of the rate: bins 21.5 Hz
-/// apart tell a bass note from the next.
-const FRAME: usize = 2048;
+/// A 2048-sample window at 44.1 or 48 kHz. Scale it by octaves to keep similar time and frequency resolution.
+const FRAME_LOG2: i32 = 11;
 /// Frames overlap four deep: a square-root Hann window in and out sums to a constant.
 const OVERLAP: usize = 4;
 /// Frames after a bin's own that its notes are read over, and before it: a note is one that mostly stays over
@@ -81,7 +79,8 @@ fn replace(sorted: &mut [f32], old: f32, new: f32) {
 
 impl DrumHold {
     pub fn new(rate: f64, ch: usize) -> Self {
-        let n = FRAME << ((rate / 48_000.0).max(1.0).log2().ceil() as u32).min(3);
+        let octave = (rate / 48_000.0).log2().ceil().clamp(-3.0, 3.0) as i32;
+        let n = 1usize << (FRAME_LOG2 + octave);
         let bins = n / 2 + 1;
         let mut planner = FftPlanner::new();
         let (forward, inverse) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
@@ -110,8 +109,7 @@ impl DrumHold {
         }
     }
 
-    /// Frames the held song plays late.
-    #[cfg(test)]
+    /// Input frames needed before the first output sample.
     pub fn delay(&self) -> usize {
         self.n + LOOK * self.hop
     }
@@ -130,6 +128,17 @@ impl DrumHold {
         self.history.fill(0.0);
         self.sorted.fill(0.0);
         (self.at, self.fresh, self.newest, self.oldest) = (0, 0, 0, 0);
+    }
+
+    /// The buffered input and the frames already synthesized from it
+    /// must follow a gain change together. The mask is a ratio.
+    pub fn rescale(&mut self, gain: f32) {
+        for x in self.input.iter_mut().chain(&mut self.output).chain(&mut self.history).chain(&mut self.sorted) {
+            *x *= gain;
+        }
+        for x in &mut self.spectra {
+            *x *= gain;
+        }
     }
 
     /// Takes a frame of the song in and gives the one a frame and [`LOOK`] hops before it, its drums held.
