@@ -1271,20 +1271,21 @@ component IconButton inherits Rectangle {
     in property <length> icon: 20px;
     in property <color> ink: Theme.text;
     in property <color> base: transparent;
-    out property <bool> hovered: touch.has-hover;
+    out property <bool> hovered: root.enabled && touch.has-hover;
     in property <bool> wheel-enabled;
     callback wheel(int);
     callback clicked;
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: Theme.wash(touch.has-hover, touch.pressed, root.base);
+    background: Theme.wash(root.hovered, root.enabled && touch.pressed, root.base);
     Icon {
         glyph: root.glyph;
         colour: root.lit ? Theme.accent : (root.quiet ? Theme.idle-icon : root.ink);
         width: root.icon;
         height: root.icon;
     }
+    // A disabled icon still owns its hit area above the draggable title strip.
     touch := WheelArea {
         wheel-enabled: root.enabled && root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }

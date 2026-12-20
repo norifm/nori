@@ -15483,6 +15483,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn disabled_back_keeps_double_clicks_and_drags_off_the_title_strip() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = TopBar::new().unwrap();
+        bar.window().set_size(slint::PhysicalSize::new(500, 48));
+        bar.set_room(500.);
+        bar.set_can_back(false);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (back, drag, zoom) = (events.clone(), events.clone(), events.clone());
+        bar.on_back(move || back.borrow_mut().push("back"));
+        bar.on_drag_window(move || drag.borrow_mut().push("drag"));
+        bar.on_zoom_window(move || zoom.borrow_mut().push("zoom"));
+        bar.show().unwrap();
+        bar.window().take_snapshot().unwrap();
+
+        // Start on Back, then move well outside the button while holding the mouse.
+        let window = bar.window();
+        press(window, 26., 24., Left);
+        press(window, 26., 24., Left);
+        let at = |x| slint::LogicalPosition::new(x, 24.);
+        window.dispatch_event(PointerPressed { position: at(26.), button: Left });
+        window.dispatch_event(PointerMoved { position: at(68.) });
+        window.dispatch_event(PointerReleased { position: at(68.), button: Left });
+        assert!(events.borrow().is_empty(), "disabled Back sent {:?}", events.borrow());
+
+        bar.set_can_back(true);
+        press(window, 26., 24., Left);
+        assert_eq!(&*events.borrow(), &["back"]);
+    }
+
+    #[test]
     fn the_top_pills_search_is_typed_in_where_it_is() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
