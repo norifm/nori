@@ -5204,6 +5204,77 @@ component EmptyNote inherits VerticalLayout {
     }
 }
 
+// A single row fits even in the search pill, which has its own short window.
+component EditInput inherits TouchArea {
+    forward-focus: field;
+    mouse-cursor: MouseCursor.text;
+    in-out property <string> text <=> field.text;
+    in property <brush> color <=> field.color;
+    in property <length> font-size <=> field.font-size;
+    in property <TextHorizontalAlignment> horizontal-alignment <=> field.horizontal-alignment;
+    in property <bool> single-line <=> field.single-line;
+    in property <TextWrap> wrap <=> field.wrap;
+    in property <InputType> input-type <=> field.input-type;
+    out property <bool> focused: field.has-focus;
+    preferred-height: field.preferred-height;
+    callback edited <=> field.edited;
+    callback accepted <=> field.accepted;
+    public function select-all() { field.select-all(); }
+    field := TextInput {
+        vertical-alignment: center;
+        selection-background-color: Theme.accent.with-alpha(0.4);
+        enabled: root.enabled;
+        width: 100%;
+        height: 100%;
+    }
+    pointer-event(e) => {
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+            field.focus();
+            edit-menu.show();
+        }
+    }
+    function edit(index: int) {
+        edit-menu.close();
+        field.focus();
+        if index == 0 { field.cut(); }
+        if index == 1 { field.copy(); }
+        if index == 2 { field.paste(); }
+        if index == 3 { field.select-all(); }
+    }
+    edit-menu := PopupWindow {
+        close-policy: close-on-click-outside;
+        x: root.mouse-x - self.width / 2;
+        y: root.height;
+        height: 34px;
+        Popover {
+            HorizontalLayout {
+                padding: 3px;
+                for label[index] in [L10n.t("Cut"), L10n.t("Copy"), L10n.t("Paste"), L10n.t("Select all")]: Rectangle {
+                    border-radius: MenuShape.inner;
+                    background: Theme.wash(action.has-hover, action.pressed, transparent);
+                    width: caption.preferred-width + 16px;
+                    caption := Text {
+                        text: label;
+                        font-size: 13px;
+                        color: action.enabled ? Theme.text : Theme.faint;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    action := TouchArea {
+                        enabled: index >= 2 || (field.has-selection && field.input-type != InputType.password);
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: label;
+                        accessible-action-default => { if self.enabled { root.edit(index); } }
+                        clicked => { root.edit(index); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 component Field inherits Rectangle {
     in property <string> placeholder;
     in property <Glyph> icon;
@@ -5218,7 +5289,7 @@ component Field inherits Rectangle {
     border-radius: 9px;
     background: Theme.panel;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.hairline;
+    border-color: input.focused ? Theme.accent : Theme.hairline;
     public function take-focus() {
         input.focus();
     }
@@ -5252,16 +5323,14 @@ component Field inherits Rectangle {
                     }
                     reject
                 }
-                input := TextInput {
+                input := EditInput {
                     width: 100%;
                     height: 100%;
                     text <=> root.text;
                     color: Theme.text;
                     font-size: 13px;
-                    vertical-alignment: center;
                     single-line: true;
                     input-type: root.secret ? InputType.password : InputType.text;
-                    selection-background-color: Theme.accent.with-alpha(0.4);
                     edited => { root.edited(self.text); }
                     accepted => { root.accepted(); }
                 }
@@ -5911,17 +5980,15 @@ component OptionInput inherits Rectangle {
     min-width: 40px;
     preferred-height: max(20px, input.preferred-height + 4px);
     clip: true;
-    input := TextInput {
+    input := EditInput {
         y: 0;
         height: parent.height - 3px;
         text <=> root.text;
         color: Theme.text;
         font-size: 13px;
         horizontal-alignment: root.end ? right : left;
-        vertical-alignment: center;
         single-line: !root.lines;
         wrap: root.lines ? word-wrap : no-wrap;
-        selection-background-color: Theme.accent.with-alpha(0.4);
         edited => { root.typed(self.text); }
     }
     if root.text == "": Text {
@@ -5937,7 +6004,7 @@ component OptionInput inherits Rectangle {
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
-        background: input.has-focus ? Theme.accent : transparent;
+        background: input.focused ? Theme.accent : transparent;
     }
 }
 
@@ -8765,11 +8832,11 @@ component TypedField inherits Rectangle {
     border-radius: 8px;
     background: Theme.ground;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.hairline;
-    property <bool> focused: input.has-focus;
+    border-color: input.focused ? Theme.accent : Theme.hairline;
+    property <bool> focused: input.focused;
     // Taken back from the core: typed words it could not read show the value again.
     changed shown => {
-        if !input.has-focus {
+        if !input.focused {
             input.text = root.shown;
         }
     }
@@ -8794,14 +8861,12 @@ component TypedField inherits Rectangle {
                 }
                 reject
             }
-            input := TextInput {
+            input := EditInput {
                 enabled: root.enabled;
                 color: root.enabled ? Theme.text : Theme.dim;
                 font-size: 13px;
                 single-line: true;
                 horizontal-alignment: right;
-                vertical-alignment: center;
-                selection-background-color: Theme.accent.with-alpha(0.4);
                 accepted => { self.clear-focus(); }
             }
         }
@@ -10592,7 +10657,7 @@ component TopContent inherits Rectangle {
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
         // under it.
         field := Rectangle {
-            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.has-focus ? (root.named ? 280px : 220px) : 180px;
+            property <length> wanted: root.previewing ? (root.named ? SearchShape.wide : SearchShape.narrow) : input.focused ? (root.named ? 280px : 220px) : 180px;
             animate wanted { duration: Motion.reduced ? 0ms : 200ms; enabled: !Motion.reduced; easing: ease-out; }
             y: (parent.height - self.height) / 2;
             min-width: 36px;
@@ -10602,10 +10667,18 @@ component TopContent inherits Rectangle {
             border-radius: 18px;
             clip: true;
             // As Android's search field: a capsule raised on the surface, outlined in the accent while active.
-            background: touch-search.has-hover && !input.has-focus ? Theme.raised : Theme.panel;
+            background: touch-search.has-hover && !input.focused ? Theme.raised : Theme.panel;
             border-width: 1px;
             // While the server is asked, the outline quiets so the light running along it reads (`sweep`).
-            border-color: input.has-focus || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
+            border-color: input.focused || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
+            // Clicks on the icon or padding also focus search. The field handles its own presses.
+            touch-search := TouchArea {
+                enabled: !input.focused;
+                mouse-cursor: text;
+                // A click gives it the keys where the page is: what is typed shows in the preview under it, and
+                // Enter opens the search page (with nothing typed, what to browse). Text already typed shows again.
+                clicked => { input.focus(); }
+            }
             HorizontalLayout {
                 padding-left: 10px;
                 padding-right: 12px;
@@ -10613,7 +10686,7 @@ component TopContent inherits Rectangle {
                 Icon {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.search;
-                    colour: input.has-focus || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
+                    colour: input.focused || root.previewing || root.view == View.search ? Theme.accent : Theme.dim;
                     width: 18px;
                     height: 18px;
                 }
@@ -10637,23 +10710,24 @@ component TopContent inherits Rectangle {
                             }
                             reject
                         }
-                        input := TextInput {
+                        input := EditInput {
                             width: 100%;
                             height: 100%;
                             text <=> root.search-text;
                             color: Theme.text;
-                            vertical-alignment: center;
                             single-line: true;
-                            selection-background-color: Theme.accent.with-alpha(0.4);
                             edited => { root.search-edited(self.text); }
                             accepted => { root.search-accepted(); }
-                            changed has-focus => { root.typing(self.has-focus); }
+                            changed focused => {
+                                root.typing(self.focused);
+                                if self.focused && root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
+                            }
                         }
                     }
                     if root.search-text == "": Text {
                         x: 0;
-                        text: input.has-focus ? L10n.t("Artists, albums and songs") : L10n.t("Search");
-                        color: input.has-focus ? Theme.faint : Theme.dim;
+                        text: input.focused ? L10n.t("Artists, albums and songs") : L10n.t("Search");
+                        color: input.focused ? Theme.faint : Theme.dim;
                         vertical-alignment: center;
                     }
                 }
@@ -10683,17 +10757,6 @@ component TopContent inherits Rectangle {
                         border-width: 1.5px;
                         border-color: @linear-gradient(90deg, Theme.accent.with-alpha(0) self.at * 100% - 20%, Theme.accent.with-alpha(self.glow) self.at * 100%, Theme.accent.with-alpha(0) self.at * 100% + 20%);
                     }
-                }
-            }
-            // Until it has the keys, a click anywhere on the capsule gives them to it.
-            touch-search := TouchArea {
-                enabled: !input.has-focus;
-                mouse-cursor: text;
-                // A click gives it the keys where the page is: what is typed shows in the preview under it, and
-                // Enter opens the search page (with nothing typed, what to browse). Text already typed shows again.
-                clicked => {
-                    input.focus();
-                    if root.search-text != "" && root.view != View.search { root.search-edited(root.search-text); }
                 }
             }
         }
