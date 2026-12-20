@@ -15208,6 +15208,8 @@ pub(crate) mod tests {
         let prefs = nori_core::settings::StoredPrefs { auto_fill: None, ..Default::default() };
         let modes = crate::settings::queue_settings(prefs, false);
         ui.set_queue_settings(modes.clone());
+        ui.set_queue_keepable(true);
+        ui.set_queue_next("8 songs".into());
         let choices = Rc::new(RefCell::new(Vec::new()));
         let seen = choices.clone();
         ui.on_setting_chosen(move |name, i| seen.borrow_mut().push((name, i)));
@@ -15218,6 +15220,12 @@ pub(crate) mod tests {
             ui.set_full_player(full);
             ui.set_full_panel(Panel::Queue);
             settled(&ui);
+            let queue = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "QueueView").find(|e| e.size().width > 0.).unwrap();
+            let center = |label: &'static str| {
+                let button = queue.query_descendants().match_predicate(move |e| e.accessible_label().is_some_and(|l| l == label)).find_first().unwrap();
+                button.absolute_position().x + button.size().width / 2.
+            };
+            assert!((center("Add to playlist") - center("Repeat")).abs() < 1., "right actions share a center");
             for mode in modes.iter() {
                 let label = format!("{}: {}", mode.title, mode.options.row_data(0).unwrap());
                 choose_option(&ui, &label, 2);
