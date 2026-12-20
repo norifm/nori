@@ -56,20 +56,24 @@ final class DevicesSheet: Sheet {
         pairing = taken(nori_ios_pairing())
         let paired = takenJSON(nori_ios_paired()) as? [[String: Any]] ?? []
         refill {
-            add(Say.thisIPod, glyph: Glyph.device(0, 20), checked: d["here"] as? Bool ?? true) { "".withCString { nori_ios_remote_pick($0) } }
-            for device in devices {
-                let song = [device["title"] as? String, device["artist"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
-                let playing = device["playing"] as? Bool ?? false
-                let line = Say.refused(device["refused"] as? Int ?? 0) ?? (playing && !song.isEmpty ? song.joined(separator: " · ") : Say.deviceIdle)
-                let id = device["id"] as? String ?? ""
-                add(device["name"] as? String ?? "", subtitle: line, glyph: Glyph.device(device["kind"] as? Int ?? 0, 20),
-                    checked: device["active"] as? Bool == true) { id.withCString { nori_ios_remote_pick($0) } }
+            if Core.shared.now.remote {
+                add(Say.thisIPod, glyph: Glyph.device(0, 20), checked: d["here"] as? Bool ?? true) { "".withCString { nori_ios_remote_pick($0) } }
+                for device in devices {
+                    let song = [device["title"] as? String, device["artist"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+                    let playing = device["playing"] as? Bool ?? false
+                    let line = Say.refused(device["refused"] as? Int ?? 0) ?? (playing && !song.isEmpty ? song.joined(separator: " · ") : Say.deviceIdle)
+                    let id = device["id"] as? String ?? ""
+                    add(device["name"] as? String ?? "", subtitle: line, glyph: Glyph.device(device["kind"] as? Int ?? 0, 20),
+                        checked: device["active"] as? Bool == true) { id.withCString { nori_ios_remote_pick($0) } }
+                }
             }
             add(Say.output, glyph: Glyph.output(OutputLook.now().glyph, 20), more: true, stays: true) { [weak self] in self?.outputs.show() }
-            add(Say.joinJam, glyph: Glyph.jam, more: true, stays: true) { [weak self] in
-                if let self { JamJoin.ask(from: self) }
+            if Core.shared.now.remote {
+                add(Say.joinJam, glyph: Glyph.jam, more: true, stays: true) { [weak self] in
+                    if let self { JamJoin.ask(from: self) }
+                }
             }
-            if pairing != nil {
+            if Core.shared.now.remote, pairing != nil {
                 for device in paired {
                     let (id, name) = (device["id"] as? String ?? "", device["name"] as? String ?? "")
                     let reach = device["reach"] as? Int ?? 2
@@ -81,6 +85,13 @@ final class DevicesSheet: Sheet {
                     }
                 }
                 add(Say.pairDevice, glyph: Glyph.draw(Iconoir.plus, 20), more: true, stays: true) { [weak self] in self?.pair() }
+            }
+            // This iPod's Home from its downloads alone: offered once something is downloaded, and while it is on.
+            if Core.shared.now.offline {
+                add(Say.offlineMode, checked: SettingsPage.offline, stays: true) { [weak self] in
+                    SettingsPage.offline.toggle()
+                    self?.read()
+                }
             }
         }
     }

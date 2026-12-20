@@ -364,6 +364,7 @@ impl Page<'_> {
         ];
         // A browser has no downloads, and hears no Bluetooth devices connect.
         if !self.web() {
+            queue.push(self.setting("offlineMode"));
             queue.push(self.setting("bridgeOffline"));
             queue.push(self.setting("playOnBluetooth"));
         }
@@ -793,7 +794,7 @@ mod tests {
         for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsSweep", "remoteControl", "season", "wifi"] {
             assert!(has.iter().any(|n| n == kept), "{kept} is on the web's pages");
         }
-        for left in ["theme", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqAuto", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {
+        for left in ["theme", "offlineMode", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqAuto", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {
             assert!(!has.iter().any(|n| n == left), "{left} is not offered in a browser");
         }
         let links: Vec<_> = rows.iter().filter_map(|r| match r.item {

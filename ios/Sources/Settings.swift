@@ -8,6 +8,15 @@ final class SettingsPage: CardsPage {
     private var values: [String: [String: Any]] = [:]
     private var facts: [String: Any] = [:]
 
+    static let offlineChanged = Notification.Name("noriOfflineChanged")
+    static var offline: Bool {
+        get { value("offlineMode") == "true" }
+        set {
+            _ = "offlineMode".withCString { n in (newValue ? "true" : "false").withCString { nori_ios_set(n, $0) } }
+            NotificationCenter.default.post(name: offlineChanged, object: nil)
+        }
+    }
+
     /// A setting's value, from the open session.
     static func value(_ name: String) -> String? {
         guard let rows = takenJSON(nori_ios_settings()) as? [[String: Any]],
@@ -191,7 +200,11 @@ final class SettingsGroupPage: CardsPage {
     }
 
     private func set(_ name: String, _ value: String) {
-        _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
+        if name == "offlineMode" {
+            SettingsPage.offline = value == "true"
+        } else {
+            _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
+        }
         load()
         // The player offers the devices only while remote control is on.
         if name == "remoteControl" { Core.shared.refresh() }

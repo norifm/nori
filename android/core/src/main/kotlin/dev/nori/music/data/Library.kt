@@ -358,6 +358,10 @@ class Library(
     suspend fun homeKept(rows: List<dev.nori.music.ffi.settings.HomeRow>, mixes: Boolean): dev.nori.music.ffi.HomeKept =
         withContext(Dispatchers.IO) { lifted { client.homeKept(rows, mixes) } }
 
+    /** Page [offset] entries into [row]'s full view in offline mode, from the downloads (the core's `home_row_downloaded`); null past its end. */
+    suspend fun homeRowDownloaded(row: dev.nori.music.ffi.settings.HomeRow, offset: Int): dev.nori.music.ffi.ShelfItems? =
+        withContext(Dispatchers.IO) { lifted { client.homeRowDownloaded(row, offset.toUInt()) } }
+
     /** [offer] was taken or turned down: the same queue is not offered again. Main thread: nothing while the profile is not open. */
     fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) {
         clientNow()?.let { c -> dev.nori.music.logged("queue offer done") { c.queueOfferDone(offer) } }

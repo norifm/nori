@@ -1212,6 +1212,8 @@ pub struct Shelf {
 /// entries.
 #[derive(Default)]
 pub struct Home {
+    /// Offline mode: the shelves are the downloads alone, and the first line says so with Turn off.
+    pub offline: bool,
     /// Indexed like the session's Home rows, or a source's feed; None until loaded.
     pub shelves: Load<Vec<Option<Shelf>>>,
     pub filters: Vec<nori_core::home::HomeFilter>,
@@ -1238,6 +1240,8 @@ pub enum ShelfAt {
 /// A line of Home: the queue offered, a shelf's heading, one of its entries, or the gap before the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeLine {
+    /// Offline mode on: what Home holds, Enter turning it off.
+    Offline,
     Offer,
     Filters,
     Shelf(ShelfAt),
@@ -1271,7 +1275,9 @@ impl Home {
 
     pub fn lines(&self) -> Vec<HomeLine> {
         let mut out = Vec::new();
-        if self.offer.shown().is_some() {
+        if self.offline {
+            out.push(HomeLine::Offline);
+        } else if self.offer.shown().is_some() {
             out.push(HomeLine::Offer);
         }
         if !self.filters.is_empty() {
@@ -1785,6 +1791,8 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    /// Offline mode's switch is offered (`Client::offline_mode_offered`): its row closes the panel.
+    pub show_offline: bool,
     /// Remote control or jams are switched on.
     pub on: bool,
     /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
@@ -1872,6 +1880,8 @@ impl Slots {
 /// A row of the devices panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceRow {
+    /// Offline mode's switch.
+    Offline,
     Here,
     /// The device a plugin casts to.
     Cast,
@@ -1953,6 +1963,10 @@ impl Devices {
                 }
             }
         }
+        // After the jam's rows, as Android's sheet has it.
+        if self.show_offline {
+            rows.push(DeviceRow::Offline);
+        }
         rows
     }
 
@@ -1979,7 +1993,7 @@ impl Devices {
 
     /// The panel shows: other devices or jams are on, a plugin has rows here, casts or controls a device.
     pub fn shown(&self) -> bool {
-        self.on || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
+        self.show_offline || self.on || !self.plugins.is_empty() || self.cast.is_some() || !self.controlled.is_empty() || self.finds
     }
 
     /// The headphones this computer plays on, when a plugin controls their noise and the music plays here.
@@ -2673,7 +2687,7 @@ impl App {
     pub fn new(shared: std::sync::Arc<nori_core::queue::Session>) -> App {
         let prefs = shared.settings.current().unwrap_or_default();
         let effective = shared.settings.effective().unwrap_or_else(|| prefs.clone());
-        let mut app = App { paint: true, effective, prefs, volume: 1.0, mouse: true, images: true, section: View::Albums, protocol: "none", dirty: true, in_sight: true, shared: shared.clone(), ..App::default() };
+        let mut app = App { paint: true, home: Home { offline: effective.offline_mode, ..Default::default() }, effective, prefs, volume: 1.0, mouse: true, images: true, section: View::Albums, protocol: "none", dirty: true, in_sight: true, shared: shared.clone(), ..App::default() };
         app.settings.own.shared = shared;
         app.themed()
     }
@@ -2718,7 +2732,14 @@ impl App {
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
     pub fn prefs_changed(&mut self, prefs: StoredPrefs, effective: StoredPrefs) {
+        let changed = self.home.offline != effective.offline_mode;
         (self.prefs, self.effective) = (prefs, effective);
+        if changed {
+            self.home = Home { offline: self.effective.offline_mode, ..Default::default() };
+            if self.view == View::Home {
+                self.read_view(View::Home);
+            }
+        }
         self.retheme();
         self.settings.invalidate();
         self.dirty = true;
@@ -6108,6 +6129,7 @@ impl App {
             return self.play_all(a == Action::ShuffleAll);
         }
         match (a, self.home_line()) {
+            (Action::Open, Some(HomeLine::Offline)) => self.cmds.push(Cmd::Setting("offlineMode".into(), "false".into())),
             (Action::Open, Some(HomeLine::Filters)) => {
                 let filters = self.home.filters.clone();
                 let at = filters.iter().position(|f| Some(f) == self.home.selected.as_ref()).map_or(0, |i| i + 1);
@@ -7019,6 +7041,7 @@ impl App {
     fn device_open(&mut self) {
         let d = &self.devices;
         match d.rows().get(d.sel.at).copied() {
+            Some(DeviceRow::Offline) => self.cmds.push(Cmd::Setting("offlineMode".into(), (!self.effective.offline_mode).to_string())),
             Some(DeviceRow::Here) => {
                 if d.cast.is_some() {
                     self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));

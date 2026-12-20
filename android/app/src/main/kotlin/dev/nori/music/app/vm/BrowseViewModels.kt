@@ -70,6 +70,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -138,6 +139,8 @@ data class HomeUi(
     val filters: List<HomeFilter> = emptyList(),
     val selected: HomeFilter? = null,
     val filterError: String? = null,
+    /** Offline mode: the shelves are the downloads alone, and the page says so with a way out. */
+    val offline: Boolean = false,
 )
 
 /** What [shelf] holds, as the core weighs Home's shelves. */
@@ -154,6 +157,7 @@ private data class HomeKey(
     val core: dev.nori.music.ffi.Core,
     val rules: dev.nori.music.ffi.library.ProfileRules,
     val feedVersion: Int,
+    val offline: Boolean,
 )
 
 /** How much of Home its first screen shows: mix tiles, shelves under them, and prints of each shelf. */
@@ -299,7 +303,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules, nori.plugins.homeVersion) { p, (key, core), _, feedVersion ->
         // Built anew as the profile opens (a group once its members are open), as its rules change and as a
         // member is added or removed (the group opens again with another core).
-        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion).takeIf { key == p.activeServerId }
+        HomeKey(p.homeRows, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules, feedVersion, p.offlineMode).takeIf { key == p.activeServerId }
     }.filterNotNull().distinctUntilChanged().flatMapLatest { key ->
         if (key != homeKey) select(null)
         homeKey = key
@@ -307,6 +311,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         val shapes = dev.nori.music.ffi.library.homeShapes(shown)
+        if (key.offline) return@flatMapLatest offline(shown, shelves, shapes)
         val regular = flow {
             val kept = runCatching { nori.library.homeKept(shown, rules.mixes) }.onFailure { dev.nori.music.NoriLog.w("home: nothing kept read: ${it.message}") }.getOrNull()
             val tiles = kept?.let(::opened).orEmpty()
@@ -359,6 +364,23 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         }
     }.distinctUntilChanged().asLoad()
 
+    /**
+     * Offline mode's Home: the downloads in each row's order (the core's `home_kept` reads only them then),
+     * read again as downloads finish or go, as a star or a kept playlist moves, and on a pull. Nothing here
+     * asks the server: no mixes, feed, filters or queue offer.
+     */
+    private fun offline(shown: List<HomeRow>, shelves: List<HomeShelf>, shapes: List<dev.nori.music.ffi.library.HomeShape>): kotlinx.coroutines.flow.Flow<HomeUi> {
+        _offer.value = null
+        // No mix tiles and no offer, so no colours for the first frame to wait for.
+        _firstTints.value = emptyList()
+        return combine(refreshes, nori.downloads.state, nori.library.starsVersion, nori.library.playlistsVersion) { _, _, _, _ -> }
+            .mapLatest {
+                val kept = runCatching { nori.library.homeKept(shown, false) }.onFailure { dev.nori.music.NoriLog.w("home: downloads not read: ${it.message}") }.getOrNull()
+                val rows = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
+                HomeUi(rows, places = kept?.places.orEmpty(), shapes = shapes, offline = true)
+            }
+    }
+
     /** What the page opened with besides its shelves, as kept: the queue offered, and the mixes' tiles, returned. */
     private fun opened(kept: dev.nori.music.ffi.HomeKept): List<MixCard> {
         val now = nori.player.state.value
@@ -403,6 +425,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      */
     fun refresh() {
         choice.value?.selected?.let { return select(it) }
+        // Offline mode's shelves are read from the downloads again; nothing goes to the server.
+        if (homeKey?.offline == true) return refreshed.update { it + 1 }
         if (_refreshing.value) return
         _refreshing.value = true
         viewModelScope.launch {
@@ -476,6 +500,31 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         })
     }
 
+    /**
+     * Offline mode's page of [row] from [offset], from the downloads in the shelf's order (the core's
+     * `home_row_downloaded`), shown; whether more follow.
+     */
+    private suspend fun downloadedPage(row: HomeRow, offset: Int): Boolean {
+        val got = when (val items = nori.library.homeRowDownloaded(row, offset) ?: return false) {
+            is dev.nori.music.ffi.ShelfItems.Albums -> {
+                albums = albums.from(offset, items.v)
+                _entries.value = Load.Ready(RowEntries.Albums(albums))
+                items.v.size
+            }
+            is dev.nori.music.ffi.ShelfItems.Songs -> {
+                songs = songs.from(offset, items.v)
+                _entries.value = Load.Ready(RowEntries.Songs(songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, row.name)))
+                items.v.size
+            }
+            is dev.nori.music.ffi.ShelfItems.Playlists -> {
+                _entries.value = Load.Ready(RowEntries.Playlists(items.v))
+                return false
+            }
+        }
+        val page = dev.nori.music.ffi.library.homeRowPage(row, offset.toUInt()) ?: return false
+        return dev.nori.music.ffi.library.homeRowMore(page, got.toUInt())
+    }
+
     fun loadMore() {
         val key = key ?: return
         if (row == null && _entries.value is Load.Ready) return
@@ -487,6 +536,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                 is RowEntries.Playlists -> e.playlists.size
                 null -> 0
             }
+            if (nori.settings.value.offlineMode) return@next downloadedPage(row, offset)
             when (val shelf = dev.nori.music.ffi.library.homeRowPage(row, offset.toUInt())) {
                 null -> false
                 // The stored page, then the server's when that one is stale.

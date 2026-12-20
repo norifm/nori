@@ -1003,6 +1003,8 @@
     <string name="jam_invite_ended">Esta Jam ha terminado</string>
     <string name="jam_starting">Iniciando la Jam…</string>
     <string name="search_is_the_way_in">Aquí no se guarda nada: busca canciones, álbumes y artistas para reproducir.</string>
+    <string name="home_offline">Sin conexión: solo descargas</string>
+    <string name="home_offline_off">Desactivar</string>
     <string name="home_closed_to_guests">El servidor del anfitrión aún no comparte su biblioteca con invitados. La búsqueda sí funciona.</string>
     <string name="jam_leave">Salir</string>
     <string name="jam_ended_by">%1$s terminó la Jam</string>

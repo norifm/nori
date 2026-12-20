@@ -393,6 +393,12 @@ object Iconoir {
         "M20 17.6073C21.4937 17.0221 23 15.6889 23 13C23 9 19.6667 8 18 8C18 6 18 2 12 2C6 2 6 6 6 8C4.33333 8 1 9 1 13C1 15.6889 2.50628 17.0221 4 17.6073",
     )
 
+    /** cloud-xmark: cloud-download's cloud with an × under it, for offline mode. */
+    val CloudXmark by glyph(false,
+        "M10 17L14 21M14 17L10 21",
+        "M20 17.6073C21.4937 17.0221 23 15.6889 23 13C23 9 19.6667 8 18 8C18 6 18 2 12 2C6 2 6 6 6 8C4.33333 8 1 9 1 13C1 15.6889 2.50628 17.0221 4 17.6073",
+    )
+
     /** warning-circle */
     val WarningCircle by glyph(false,
         "M12 7L12 13",

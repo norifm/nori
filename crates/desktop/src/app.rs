@@ -4074,6 +4074,8 @@ impl App {
             }
         };
         match d {
+            // A star draws the tiles again from the core (`Msg::Starred`): offline mode's Home keeps none.
+            Data::Home(HomePart::Mixes(tiles)) if ui.get_offline_mode() && !tiles.is_empty() => {}
             Data::Home(HomePart::Mixes(tiles)) => {
                 // A like reads the tiles again; unchanged, nothing on Home is drawn anew, unless "For you" is still
                 // waiting for them (the profile opened again with the same tiles).
@@ -4540,7 +4542,7 @@ impl App {
     /// Home's Continue card: the offered song, where it stands in its queue, and its cover.
     fn offer_shown(&self) {
         let ui = self.ui();
-        let song = self.offer.shown().and_then(|o| o.songs.get(o.index as usize).map(|s| (o, s)));
+        let song = self.offer.shown().filter(|_| !ui.get_offline_mode()).and_then(|o| o.songs.get(o.index as usize).map(|s| (o, s)));
         ui.set_offer_shown(song.is_some());
         if let Some((o, s)) = song {
             ui.set_offer_title(s.title.as_str().into());
@@ -7840,6 +7842,8 @@ impl App {
             None => {
                 self.work.stop();
                 ui.set_working(false);
+                // The downloads settled: the devices panel may offer offline mode now.
+                self.devices_shown();
             }
         }
         // The Downloads page's head: the song in flight of how many while songs arrive, what most saved ones
@@ -9015,8 +9019,12 @@ impl App {
         // A jam guest's music is the jam's; it moves to no other device.
         let host = &self.root.plugins().host;
         let targets = host.cast_targets();
-        ui.set_devices_on((remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
-        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty()) {
+        // Something downloaded here, or offline mode on: the panel holds offline mode's switch.
+        let offline = self.session.as_ref().is_some_and(|s| s.client.offline_mode_offered()) && !self.guest();
+        ui.set_offline_offered(offline);
+        ui.set_devices_on((offline || remote.is_some() || cast.is_some() || host.finds_outputs() || ui.get_device_controls().row_count() + ui.get_device_plugin_rows().row_count() > 0) && !self.guest());
+        // Offline mode's switch alone still lists this computer, as Android's sheet lists this phone.
+        if !devices_open(&ui) || (remote.is_none() && cast.is_none() && targets.is_empty() && !offline) {
             return;
         }
         let active = self.there().map(|e| e.mirror.id.as_str());
@@ -9242,6 +9250,23 @@ impl App {
         self.title_bar();
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        ui.set_offline_label(crate::i18n_gen::tr("Offline mode").into());
+        ui.set_offline_status(crate::i18n_gen::tr("Offline mode: downloads only").into());
+        ui.set_offline_off(crate::i18n_gen::tr("Turn off").into());
+        if ui.get_offline_mode() != prefs.offline_mode {
+            ui.set_offline_mode(prefs.offline_mode);
+            ui.set_offer_shown(false);
+            self.mixes.clear();
+            self.show_picks();
+            self.set_home_filters(Vec::new());
+            self.home_rows.clear();
+            if ui.get_view() == View::Home {
+                if let Some(req) = self.home_req() {
+                    self.load(req);
+                }
+                self.look_for_offer();
+            }
+        }
         self.queue_settings_shown();
         self.devices_shown();
         self.profiles_shown();
@@ -16508,6 +16533,59 @@ pub(crate) mod tests {
             .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         v
+    }
+
+    /// Offline mode turns on from the devices panel's switch and off from Home's Turn off, the strip saying
+    /// what Home holds only while it is on.
+    #[test]
+    fn offline_mode_in_devices_and_home() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let (ui, shelves) = home_section(1200.0, ShelfShape::Cards, Some(5));
+        ui.set_greeting("Listen now".into());
+        ui.set_offline_offered(true);
+        ui.set_devices_on(true);
+        ui.set_inspector(Panel::Devices);
+        ui.set_offline_label("Offline mode".into());
+        ui.set_offline_status("Offline mode: downloads only".into());
+        ui.set_offline_off("Turn off".into());
+        let weak = ui.as_weak();
+        ui.on_setting_toggled(move |name, on| {
+            assert_eq!(name.as_str(), "offlineMode");
+            weak.unwrap().set_offline_mode(on);
+        });
+        let drawn = |name: &str| {
+            for _ in 0..3 {
+                ui.window().take_snapshot().unwrap();
+                settle_home();
+            }
+            shot(&ui, name);
+        };
+        // The element of `kind` on the panel's side of the window (`panel`) or the page's, clicked.
+        let click = |kind: &str, panel: bool| {
+            let found = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, kind)
+                .find(|e| (e.absolute_position().x > 900.0) == panel && e.size().width > 0.0)
+                .unwrap_or_else(|| panic!("no {kind} on the {} side", if panel { "panel" } else { "page" }));
+            let (at, size) = (found.absolute_position(), found.size());
+            let position = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+        };
+        let row = |names: &[&str]| Shelf {
+            title: "Recently added".into(), loaded: true, shape: ShelfShape::Cards,
+            cards: cards(names.iter().map(|name| Card { title: (*name).into(), ..Default::default() })),
+        };
+        shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
+        drawn("desktop-online");
+        assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TextButton").all(|e| e.absolute_position().x > 900.0 || e.size().width == 0.0), "no Turn off while it is off");
+        click("Toggle", true);
+        assert!(ui.get_offline_mode(), "the devices panel's switch turns it on");
+        shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001"]));
+        drawn("desktop-offline");
+        click("TextButton", false);
+        assert!(!ui.get_offline_mode(), "Home's Turn off turns it off");
     }
 
     /// Tiles stand two to a column, songs three, the columns as wide as the page allows them at each width.

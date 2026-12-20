@@ -97,6 +97,9 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             // The title and the profile in use, as Apple's has the account: shuffling the library lives in
             // Library, and which rows this page has in Settings, Appearance.
             item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
+            // Offline mode is a choice that lasts, made in the devices sheet or Settings: the page says why it holds
+            // only downloads, and turns it off where it is seen.
+            if (ui.offline) item(key = "offline") { OfflineStrip(itemMotion()) { settings.update { it.copy(offlineMode = false) } } }
             if (ui.filters.isNotEmpty()) item(key = "filters") {
                 SectionStrip(
                     listOf(say.searchAll) + ui.filters.map { it.label }, ui.filters.indexOf(ui.selected) + 1,
@@ -138,12 +141,13 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                 Text(say.homeClosedToGuests, Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // A profile with no library and nothing in its feed (a provider's, offline) is found through search.
-            if (noLibrary && ui.feed.isEmpty() && ui.selected == null) item(key = "search") {
+            if (noLibrary && !ui.offline && ui.feed.isEmpty() && ui.selected == null) item(key = "search") {
                 Text(say.searchIsTheWayIn, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // Favourites are always here; the mixes join them when the taste model is on (MixesViewModel).
             var firstSection = shownOffer[0] == null
-            if (mixes && ui.selected == null) {
+            // A mix is drawn from the whole library and would stream: offline mode's Home has none.
+            if (mixes && ui.selected == null && !ui.offline) {
                 val first = firstSection
                 firstSection = false
                 item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, first = first); MixTiles() } }
@@ -188,6 +192,21 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
         }
         RefreshMark(pull, refreshing)
         }
+    }
+}
+
+/** Offline mode on, under Home's title: what the page holds, and Turn off. */
+@Composable
+private fun OfflineStrip(modifier: Modifier = Modifier, onOff: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    // The words on the page's gutter; Turn off's own padding (a text button's 12 dp) brings its word to the far one.
+    Row(modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter - 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Icon(Iconoir.CloudXmark, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+        Text(
+            say.homeOffline, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        TextAction(say.homeOfflineOff, onOff)
     }
 }
 
