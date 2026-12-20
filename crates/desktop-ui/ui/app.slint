@@ -889,7 +889,7 @@ export global Jam {
     // Jams are switched on and the server relays them: they can be started.
     in property <bool> on;
     in property <bool> hosting;
-    // This computer is a guest in someone's jam: the app asks the host for songs and plays nothing itself.
+    // This computer is a guest in someone's jam. Local audio starts only on unmute.
     in property <bool> guest;
     // The host's name, for a guest.
     in property <string> host;
@@ -931,7 +931,8 @@ export global Jam {
     in-out property <bool> start-nearby;
     in property <bool> auto-accept;
     callback set-auto-accept(bool);
-    // A guest plays the jam here, in step with the host; why it cannot when it asked to.
+    // The host allows listening and this guest can join. Only active listening shows local volume.
+    in property <bool> can-listen;
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
     // listening); all of it outside a jam.
@@ -1942,6 +1943,7 @@ component MixMark inherits Rectangle {
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
 // let go, `moved` where it is while held.
 component Bar inherits Rectangle {
+    in property <bool> interactive: true;
     in property <bool> wheel-enabled;
     callback wheel(int);
     in property <float> value;
@@ -2017,6 +2019,7 @@ component Bar inherits Rectangle {
         border-color: Theme.outline;
     }
     touch := WheelArea {
+        enabled: root.interactive;
         wheel-enabled: root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
         pointer-event(e) => {
@@ -5418,6 +5421,17 @@ component OutputLine inherits Rectangle {
     }
 }
 
+// A guest joins or stops the local stream with the same speaker in both players.
+component JamSpeaker inherits IconButton {
+    in property <float> volume;
+    accessible-role: button;
+    accessible-label: Jam.here ? L10n.t("Mute Jam on this device") : L10n.t("Unmute Jam on this device");
+    glyph: !Jam.here ? Icons.sound-off : root.volume < 0.5 ? Icons.sound-low : Icons.sound-high;
+    size: 34px;
+    wheel-enabled: Jam.here;
+    clicked => { Jam.listen(!Jam.here); }
+}
+
 // The player pill's content: the song on the left; shuffle, previous, play, next and repeat in the middle with the
 // seek bar and both times under them; on the right, together at its end, the noise control and the seal, as
 // Android's mini player has them, then the speaker (the devices; the jam in its place), lyrics, the queue and the
@@ -5460,7 +5474,7 @@ component PlayerControls inherits Rectangle {
     in property <string> jam;
     // "Playing on <device>" while another device plays and this player controls it; empty while it plays here.
     in property <string> playing-on;
-    // A jam guest's player: it shows the jam's song; shuffle, repeat and the volume are the host's.
+    // A guest follows the host's queue and controls only this computer's volume.
     in property <bool> guest;
     // What the player offers: a jam guest's by its role (an admin's skips and seeks reach the host, a
     // guest's play and pause its own listening), all of them for this computer's own.
@@ -5504,18 +5518,18 @@ component PlayerControls inherits Rectangle {
     // button for whichever panel was last), and the volume.
     property <bool> sealed: root.has-song && !root.guest;
     // The closed noise control keeps its gap.
-    property <length> right-base: 2px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
+    property <length> right-base: 2px + (Jam.can-listen ? 36px : 0) + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
     // Each button with its gap. A hidden one still keeps its gap in the row: the one panel button's beside the three,
     // and theirs beside it.
     property <length> panels-w: 2px + (root.devices-on ? 44px : 0) + 72px;
     property <length> panel-w: 36px + (root.devices-on ? 2px : 0) + 4px;
-    property <length> volume-w: 122px;
+    property <length> volume-w: root.guest ? 86px : 122px;
     // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
     // the buttons their room.
     property <length> even-side: (root.fill - root.transport-most) / 2;
     property <bool> panels-shown: root.fill - root.cover-w - root.transport-least >= root.right-base + root.panels-w;
     property <length> right-least: root.right-base + (root.panels-shown ? root.panels-w : root.panel-w);
-    property <bool> volume-shown: !root.guest && root.even-side >= root.right-least + root.volume-w;
+    property <bool> volume-shown: (!root.guest || Jam.here) && root.even-side >= root.right-least + root.volume-w;
     property <length> right-need: root.right-least + (root.volume-shown ? root.volume-w : 0);
     property <bool> even: root.even-side >= root.right-need;
     property <length> right-w: root.even ? root.even-side : root.right-need;
@@ -5631,7 +5645,7 @@ component PlayerControls inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 6px;
-                height: 40px;
+                height: root.can-play ? 40px : 0px;
                 if !root.guest: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.shuffle;
@@ -5692,6 +5706,7 @@ component PlayerControls inherits Rectangle {
                 Bar {
                     horizontal-stretch: 1;
                     y: (parent.height - self.height) / 2;
+                    interactive: root.can-seek;
                     wheel-enabled: root.can-seek && root.duration-ms > 0;
                     wheel(n) => { root.wheel-seek(n); }
                     init => { root.seek-width = self.width; }
@@ -5813,8 +5828,8 @@ component PlayerControls inherits Rectangle {
             }
             Reveal {
                 shown: root.volume-shown;
-                full: 34px + 2px + 84px;
-                IconButton {
+                full: root.volume-w - 2px;
+                if !root.guest: IconButton {
                     x: 0;
                     y: (parent.height - self.height) / 2;
                     wheel-enabled: true;
@@ -5825,7 +5840,7 @@ component PlayerControls inherits Rectangle {
                     clicked => { root.set-volume(root.volume > 0 ? 0 : 1); }
                 }
                 Bar {
-                    x: 36px;
+                    x: root.guest ? 0px : 36px;
                     y: (parent.height - self.height) / 2;
                     width: 84px;
                     wheel-enabled: true;
@@ -5836,6 +5851,11 @@ component PlayerControls inherits Rectangle {
                     moved(v) => { root.set-volume(v); }
                     done(v) => { root.set-volume(v); }
                 }
+            }
+            if Jam.can-listen: JamSpeaker {
+                y: (parent.height - self.height) / 2;
+                volume: root.volume;
+                wheel(n) => { root.wheel-volume(n); }
             }
         }
     }
@@ -5873,11 +5893,13 @@ component JamWhoJoins inherits VerticalLayout {
         spacing: 6px;
         alignment: start;
         Chip {
+            compact: true;
             text: L10n.t("Anyone with the link");
             lit: !root.ask-first;
             clicked => { root.chose(false); }
         }
         Chip {
+            compact: true;
             text: L10n.t("Ask me first");
             lit: root.ask-first;
             clicked => { root.chose(true); }
@@ -6198,70 +6220,18 @@ component JamHeader inherits VerticalLayout {
         }
         Text {
             horizontal-stretch: 1;
-            text: Jam.guest ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
+            text: Jam.guest ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Your Jam");
             color: Theme.text;
             font-size: 15px;
             font-weight: 700;
             vertical-alignment: center;
             overflow: elide;
         }
-        // A guest plays the jam here or only watches it, where the host has Invite.
-        if Jam.guest: Rectangle {
+        if !Jam.guest: Capsule {
             y: (parent.height - self.height) / 2;
-            height: 26px;
-            width: hl.preferred-width + 34px;
-            border-radius: 13px;
-            background: ha.pressed ? Theme.faint : ha.has-hover ? Theme.chosen : Theme.fill;
-            animate background { duration: Motion.reduced || ha.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 5px;
-                Icon {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.sound-high-solid;
-                    colour: Jam.here ? Theme.accent : Theme.text;
-                    width: 13px;
-                    height: 13px;
-                }
-                hl := Text {
-                    text: Jam.here ? L10n.t("Playing here") : L10n.t("Listen here");
-                    color: Jam.here ? Theme.accent : Theme.text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            ha := TouchArea {
-                clicked => { Jam.listen(!Jam.here); }
-            }
-        }
-        if !Jam.guest: Rectangle {
-            y: (parent.height - self.height) / 2;
-            height: 26px;
-            width: il.preferred-width + 34px;
-            border-radius: 13px;
-            background: Theme.pill.with-alpha(ia.pressed ? 0.7 : ia.has-hover ? 0.85 : 1);
-            HorizontalLayout {
-                alignment: center;
-                spacing: 5px;
-                Icon {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.plus;
-                    colour: Theme.pill-ink;
-                    width: 11px;
-                    height: 11px;
-                }
-                il := Text {
-                    text: L10n.t("Invite");
-                    color: Theme.pill-ink;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            ia := TouchArea {
-                clicked => { invite.show(); }
-            }
+            icon: Icons.plus;
+            text: L10n.t("Invite");
+            clicked => { invite.show(); }
         }
         if !Jam.guest: IconButton {
             y: (parent.height - self.height) / 2;
@@ -8728,7 +8698,12 @@ component DevicesView inherits Rectangle {
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
-                        alignment: end;
+                        alignment: center;
+                        spacing: 8px;
+                        SmallButton {
+                            text: L10n.t("Cancel");
+                            clicked => { Jam.starting = false; }
+                        }
                         Capsule {
                             text: L10n.t("Start a jam");
                             icon: Icons.community;
@@ -8737,7 +8712,7 @@ component DevicesView inherits Rectangle {
                     }
                 }
                 // Someone else's jam, joined with their invite link.
-                if !Jam.guest: PanelRow {
+                if !Jam.guest && !Jam.starting: PanelRow {
                     icon: Icons.plus;
                     title: L10n.t("Join a Jam…");
                     line: L10n.t("With the invite link someone sent you");
@@ -16714,6 +16689,14 @@ export component AppWindow inherits Window {
                         colour: Theme.text;
                         clicked => { root.noise-next(); }
                     }
+                    if Jam.can-listen: JamSpeaker {
+                        y: (parent.height - self.height) / 2;
+                        size: 40px;
+                        icon: 24px;
+                        base: Theme.plate;
+                        volume: root.volume;
+                        wheel(n) => { root.wheel-volume(n); }
+                    }
                     if !Jam.guest: Seal {
                         y: 0px;
                         liked: root.now-starred;
@@ -16737,6 +16720,7 @@ export component AppWindow inherits Window {
                     property <int> dragged: -1;
                     Bar {
                         width: 100%;
+                        interactive: Jam.can-seek;
                         wheel-enabled: Jam.can-seek && root.duration-ms > 0;
                         wheel(n) => { root.wheel-seek(n); }
                         init => { root.full-seek-width = self.width; }
@@ -16751,10 +16735,10 @@ export component AppWindow inherits Window {
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
-                        moved(v) => { parent.dragged = v * root.duration-ms; }
+                        moved(v) => { if Jam.can-seek { parent.dragged = v * root.duration-ms; } }
                         done(v) => {
                             parent.dragged = -1;
-                            root.seek(v);
+                            if Jam.can-seek { root.seek(v); }
                         }
                     }
                 }
@@ -16785,9 +16769,11 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 16px;
                 }
+                // Keep the cover and speaker in place as local playback controls appear.
                 HorizontalLayout {
-                    alignment: space-between;
-                    IconButton {
+                    height: 76px;
+                    alignment: Jam.can-skip ? space-between : center;
+                    if !Jam.guest: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.shuffle;
                         lit: root.shuffle;
@@ -16796,7 +16782,7 @@ export component AppWindow inherits Window {
                         size: 36px;
                         clicked => { root.toggle-shuffle(); }
                     }
-                    IconButton {
+                    if Jam.can-skip: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.rewind-solid;
                         ink: Theme.text;
@@ -16804,7 +16790,7 @@ export component AppWindow inherits Window {
                         icon: 34px;
                         clicked => { root.previous(); }
                     }
-                    PlayPause {
+                    if Jam.can-play: PlayPause {
                         y: (parent.height - self.height) / 2;
                         playing: root.playing;
                         waiting: root.buffering;
@@ -16812,7 +16798,7 @@ export component AppWindow inherits Window {
                         icon: 52px;
                         clicked => { root.toggle(); }
                     }
-                    IconButton {
+                    if Jam.can-skip: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.forward-solid;
                         ink: Theme.text;
@@ -16820,7 +16806,7 @@ export component AppWindow inherits Window {
                         icon: 34px;
                         clicked => { root.next(); }
                     }
-                    IconButton {
+                    if !Jam.guest: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
                         lit: root.repeat != 0;
@@ -16833,17 +16819,17 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 14px;
                 }
-                if !Jam.guest: HorizontalLayout {
+                HorizontalLayout {
                     spacing: 10px;
                     height: 24px;
-                    Icon {
+                    if !Jam.guest || Jam.here: Icon {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.sound-low;
                         colour: Theme.dim;
                         width: 20px;
                         height: 20px;
                     }
-                    Bar {
+                    if !Jam.guest || Jam.here: Bar {
                         y: (parent.height - self.height) / 2;
                         horizontal-stretch: 1;
                         thin: 5px;
@@ -16856,7 +16842,7 @@ export component AppWindow inherits Window {
                         moved(v) => { root.set-volume(v); }
                         done(v) => { root.set-volume(v); }
                     }
-                    Icon {
+                    if !Jam.guest || Jam.here: Icon {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.sound-high;
                         colour: Theme.dim;
