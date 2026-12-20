@@ -16,7 +16,7 @@ const MOUSE_SLOP = 4;
 const PRESS_MS = 350;
 const PRESS_SLOP = 8;
 
-type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: boolean };
+type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: true | "page" };
 
 export function sortable(list: HTMLElement, options: Options) {
   let opts = options;
@@ -30,6 +30,16 @@ export function sortable(list: HTMLElement, options: Options) {
   let leftover = 0;
   let dropping = false;
   const reduced = () => document.documentElement.classList.contains("still");
+
+  // The queue scrolls itself. A playlist scrolls the page between the navigation and player.
+  const scroller = () => opts.edgeScroll === "page" ? list.closest("main") ?? list : list;
+  const viewport = () => {
+    const rect = scroller().getBoundingClientRect();
+    if (opts.edgeScroll !== "page") return rect;
+    const top = Math.max(rect.top, document.querySelector("header#nav")?.getBoundingClientRect().bottom ?? 0);
+    const bottom = Math.min(rect.bottom, document.querySelector("#bar, .dock")?.getBoundingClientRect().top ?? rect.bottom);
+    return { top, bottom, height: bottom - top };
+  };
 
   const place = (el: HTMLElement, dy: number, ms: number) => {
     el.style.transition = ms && !reduced() ? `transform ${ms}ms ease-out` : "none";
@@ -47,7 +57,7 @@ export function sortable(list: HTMLElement, options: Options) {
     const rows = [...list.querySelectorAll<HTMLElement>("[data-row]")];
     const at = rows.indexOf(row);
     if (at < 0) return;
-    held = { row, rows, rects: rows.map((r) => r.getBoundingClientRect()), at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? list.scrollTop - list.getBoundingClientRect().top : 0 };
+    held = { row, rows, rects: rows.map((r) => r.getBoundingClientRect()), at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? scroller().scrollTop - scroller().getBoundingClientRect().top : 0 };
     row.setPointerCapture(pointer);
     row.classList.add("held");
     dragged = true;
@@ -107,14 +117,14 @@ export function sortable(list: HTMLElement, options: Options) {
     let dy = y - start;
     if (opts.edgeScroll) {
       // Keep the lifted row visible when the pointer leaves the list.
-      const bounds = list.getBoundingClientRect();
+      const bounds = viewport();
       const rowTop = Math.max(bounds.top, Math.min(rects[at].top + dy, bounds.bottom - tall));
       // During a drag both the scroll offset and the header above the queue can change.
-      dy = rowTop - rects[at].top + (list.scrollTop - bounds.top - origin);
+      dy = rowTop - rects[at].top + (scroller().scrollTop - scroller().getBoundingClientRect().top - origin);
     }
     const mid = rects[at].top + tall / 2 + dy;
     const center = (i: number) => rects[i].top + rects[i].height / 2;
-    // In the queue, drop in the closest slot even at the last visible row.
+    // With edge scrolling, drop in the closest slot even at the last visible row.
     const boundary = (i: number) => opts.edgeScroll ? (center(i) + center(i + 1)) / 2 : center(i < at ? i : i + 1);
     let to = held.to;
     while (to < rows.length - 1 && mid > boundary(to)) to++;
@@ -130,16 +140,17 @@ export function sortable(list: HTMLElement, options: Options) {
 
   function speed() {
     if (!held) return 0;
-    const { top, bottom, height } = list.getBoundingClientRect();
+    const area = scroller();
+    const { top, bottom, height } = viewport();
     const row = held.rects[held.at].height;
     const band = Math.min(row, height / 4);
-    if (!band) return 0;
+    if (band <= 0) return 0;
     const y = held.y;
-    const scrolled = list.scrollTop - top - held.origin;
+    const scrolled = area.scrollTop - area.getBoundingClientRect().top - held.origin;
     // The queue may have history above the first movable song and padding below the last.
-    if (y < top + band && held.rects[0].top - scrolled < top - 0.5 && list.scrollTop > 0)
+    if (y < top + band && held.rects[0].top - scrolled < top - 0.5 && area.scrollTop > 0)
       return -10 * row * Math.min(1, (top + band - y) / band);
-    if (y > bottom - band && held.rects[held.rects.length - 1].bottom - scrolled > bottom + 0.5 && list.scrollTop + list.clientHeight < list.scrollHeight)
+    if (y > bottom - band && held.rects[held.rects.length - 1].bottom - scrolled > bottom + 0.5 && area.scrollTop + area.clientHeight < area.scrollHeight)
       return 10 * row * Math.min(1, (y - bottom + band) / band);
     return 0;
   }
@@ -150,11 +161,12 @@ export function sortable(list: HTMLElement, options: Options) {
     if (!held.row.isConnected || !held.row.hasAttribute("data-row")) return cancel();
     const rate = speed();
     if (!rate) return;
-    const before = list.scrollTop;
+    const area = scroller();
+    const before = area.scrollTop;
     const by = rate * Math.min(50, Math.max(0, now - last)) / 1000 + leftover;
     last = now;
-    list.scrollTop = before + by;
-    leftover = by - (list.scrollTop - before);
+    area.scrollTop = before + by;
+    leftover = by - (area.scrollTop - before);
     position();
     frame = requestAnimationFrame(scroll);
   }
@@ -202,7 +214,9 @@ export function sortable(list: HTMLElement, options: Options) {
       const timeout = setTimeout(finish, LANDING_MS);
       // The rows' places as drawn now: the list may have changed during the drop. A row gone from it (its
       // song taken out meanwhile) has no place left to move from or to.
-      if (rows[at].isConnected && rows[to].isConnected) void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));
+      if (!rows[at].isConnected || !rows[to].isConnected) return;
+      if (opts.edgeScroll && (!rows[at].hasAttribute("data-row") || !rows[to].hasAttribute("data-row"))) return;
+      void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));
     }, reduced() ? 0 : DROP_MS);
   };
 

@@ -34,12 +34,9 @@ enum SongMenu {
                         act(a, item, song: song, token: token, index: index, details: details, host: host, go: go)
                     }
                 }
-                let lines: [(Int32, String, [GlyphPart])] = [(NORI_EDIT_MOVE_UP, Say.moveUp, Iconoir.navArrowUp),
-                                                             (NORI_EDIT_MOVE_DOWN, Say.moveDown, Iconoir.navArrowDown),
-                                                             (NORI_EDIT_REMOVE, Say.removeFromPlaylist, Iconoir.xmark)]
-                for (edit, words, glyph) in lines where edits & edit != 0 {
-                    sheet.add(words, glyph: Glyph.draw(glyph, 20), destructive: edit == NORI_EDIT_REMOVE) {
-                        off({ takeAction(nori_ios_playlist_edit(token, Int32(index), edit)) }) { (result: Result<Bool, BridgeFailure>) in
+                if edits & NORI_EDIT_REMOVE != 0 {
+                    sheet.add(Say.removeFromPlaylist, glyph: Glyph.draw(Iconoir.xmark, 20), destructive: true) {
+                        off({ takeAction(nori_ios_playlist_edit(token, Int32(index), NORI_EDIT_REMOVE)) }) { (result: Result<Bool, BridgeFailure>) in
                             switch result {
                             case .success: edited?()
                             case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotEditPlaylist))

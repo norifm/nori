@@ -822,8 +822,7 @@ enum Say {
     static var backInMixes: String { L("Back in mixes") }
     static var serverDownloading: String { L("The server is downloading it into your library") }
     static var removeFromPlaylist: String { L("Remove from playlist") }
-    static var moveUp: String { L("Move up") }
-    static var moveDown: String { L("Move down") }
+    static var reorder: String { L("Drag to reorder") }
     static func addedToPlaylist(_ name: String) -> String { LF("Added to %@", name) }
     static var sync: String { L("Sync") }
     static var syncing: String { L("Syncing…") }

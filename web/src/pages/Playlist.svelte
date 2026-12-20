@@ -123,30 +123,26 @@
   const at = $derived<PlaylistAt>(pl ? { id: pl.id, source: pl.source, mixed: !!pl.mixed } : { id, source, mixed });
   /** What a change made now is about, taken as its control is offered: the playlist where it is kept, its
    * own list as the rows shown were found in, where each row shown is in it (`places`; the same row unless
-   * sorted) and whether they show in its own order. A change made later (after a prompt, from a menu
+   * sorted). A change made later (after a prompt, from a menu
    * opened before) is still about these. */
   const shown = () => {
     const o = ordered;
-    return { at, ids: (o?.of ?? songs).map((s) => s.id), places: o?.order?.places, own: o?.order?.own ?? true };
+    return { at, ids: (o?.of ?? songs).map((s) => s.id), places: o?.order?.places };
   };
   /** Row `from` dragged to `to`, of the rows as they were drawn when it was let go. */
   const moved = (from: number, to: number) => {
     const b = shown();
     return changePlaylist({ kind: "movePlaylistSong", playlist: b.at, songIds: b.ids, from, to });
   };
-  /** A row's menu: its moves and taking it out (`edit`, the core's `PlaylistEdit`), of the rows as the menu
-   * found them. */
+  /** Remove still names the original position, even on a sorted or filtered page. */
   const edits = async (_: Song, i: number): Promise<Item[]> => {
     const b = shown();
     const index = b.places?.[i] ?? i;
-    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index, edit });
-    const offered = JSON.parse(await ask<string>("playlist_edits", index, b.ids.length, !!pl?.editable, b.own)) as string[];
-    const item: Record<string, Item> = {
-      MoveUp: { label: W.moveUp, icon: "nav-arrow-up", run: () => edited("MoveUp") },
-      MoveDown: { label: W.moveDown, icon: "nav-arrow-down", run: () => edited("MoveDown") },
-      Remove: { label: W.removeFromPlaylist, icon: "xmark", run: () => edited("Remove") },
-    };
-    return offered.map((e) => item[e]);
+    const offered = JSON.parse(await ask<string>("playlist_edits", index, b.ids.length, !!pl?.editable, false)) as string[];
+    return offered.includes("Remove") ? [{
+      label: W.removeFromPlaylist, icon: "xmark",
+      run: () => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index, edit: "Remove" }),
+    }] : [];
   };
   /** Syncs the imported playlist from its link: says what changed, and offers the songs it could not find. */
   async function sync() {
@@ -216,7 +212,7 @@
     {#if rows?.length === 0}<p class="empty">{W.nothingMatches(filter)}</p>{/if}
     <Reads ready={!!data || !!page.error} reading="Playlist" known />
     {#if data}
-      {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
+      {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && ordered.of === songs && songs.length > 1 && !filter.trim() && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
       {:else}<p class="empty"><Icon name="music-note" />{W.noSongs}</p>{/if}
       {#if data.filling}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
     {/if}

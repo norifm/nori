@@ -146,6 +146,7 @@ struct List {
 /// them as shown, so a tap, Play and the song menus take them as seen. Only a change to the playlist,
 /// or keeping it downloaded, needs its own order back, through `places`.
 struct ListOrder {
+    filling: bool,
     playlist: Playlist,
     order: PlaylistSongOrder,
     /// The playlist's own row of each song shown.
@@ -227,6 +228,18 @@ pub(crate) fn list_edit(list: u64, index: u32, edit: PlaylistEdit) -> Option<(Pl
     let (index, _) = l.own_row(index)?;
     let songs = l.own_songs().into_iter().map(|s| s.id).collect();
     Some((l.editable.clone()?, nori_host::session::PlaylistChange::Edit { songs, index, edit }))
+}
+
+/// A drag names positions in the complete playlist, including repeated songs.
+pub(crate) fn list_move(list: u64, from: u32, to: u32) -> Option<(Playlist, nori_host::session::PlaylistChange)> {
+    let lists = lock(&LISTS);
+    let l = lists.iter().find(|l| l.id == list)?;
+    let order = l.order.as_ref()?;
+    if order.filling || !order.order.is_own() || from == to || from.max(to) as usize >= l.songs.len() {
+        return None;
+    }
+    let songs = l.songs.iter().map(|s| s.id.clone()).collect();
+    Some((l.editable.clone()?, nori_host::session::PlaylistChange::Move { songs, from, to }))
 }
 
 /// The session closed: its lists name another server's songs.
@@ -1549,7 +1562,9 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let imported = v.imported && editable.is_some();
                 let at = nori_core::sources::playlist_at(pl);
                 let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. }).then(|| pl.id.clone());
-                let (songs, order, sorts) = in_kept_order(&v.songs, pl, prefs.clone());
+                let (songs, mut order, sorts) = in_kept_order(&v.songs, pl, prefs.clone());
+                order.filling = v.filling;
+                let reorderable = editable.is_some() && songs.len() > 1 && !order.filling && order.order.is_own();
                 let section = songs_section("songs", &songs, 0);
                 let list = keep(List { id: 0, token, songs, origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept, order: Some(order) });
                 let mut head = json!({
@@ -1558,6 +1573,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                         "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
                         "note": pl.comment.as_deref().unwrap_or(""),
                         "imported": imported,
+                        "reorderable": reorderable,
                         "sorts": sorts,
                 });
                 saved_json(&mut head, pl);
@@ -2559,7 +2575,7 @@ fn in_kept_order(songs: &[Song], playlist: &Playlist, prefs: HashMap<String, Str
     let ordered = playlist_songs_in_order(songs, order);
     let shown = ordered.places.iter().map(|&i| songs[i as usize].clone()).collect();
     let sorts = playlist_song_orders(order, &ordered.sorts);
-    (shown, ListOrder { playlist: playlist.clone(), order, places: ordered.places }, sorts)
+    (shown, ListOrder { filling: false, playlist: playlist.clone(), order, places: ordered.places }, sorts)
 }
 
 /// A playlist's orders, as [`nori_ios_sorts`] gives a list's: every order turns around, so `ways` has the
@@ -3256,6 +3272,7 @@ mod tests {
         let list = keep(List { id: 0, token: 72, songs: shown, origin: None, editable: Some(playlist.clone()), kept: Some("p".into()), order: Some(order) });
         assert_eq!(ids(&list_songs(list).unwrap().0), ["b", "c", "a"], "Play and a tap take the songs as shown");
         assert_eq!(list_edits(list, 0), [PlaylistEdit::Remove]);
+        assert!(list_move(list, 2, 0).is_none());
         let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into(), "c".into()], index: 1, edit: PlaylistEdit::Remove };
         assert_eq!(list_edit(list, 0, PlaylistEdit::Remove), Some((playlist.clone(), change)), "Alto is the playlist's second row");
         let kept = lock(&LISTS).iter().find(|l| l.id == list).map(List::own_songs).unwrap();
@@ -3270,6 +3287,9 @@ mod tests {
         assert_eq!(ids(&shown), ["a", "b", "c"]);
         let list = keep(List { id: 0, token: 73, songs: shown, origin: None, editable: Some(playlist), kept: None, order: Some(order) });
         assert_eq!(list_edits(list, 1), [PlaylistEdit::MoveUp, PlaylistEdit::MoveDown, PlaylistEdit::Remove], "its own order moves again");
+        assert!(matches!(list_move(list, 2, 0), Some((_, nori_host::session::PlaylistChange::Move { from: 2, to: 0, .. }))));
+        assert!(list_move(list, 3, 0).is_none());
+        assert!(list_move(list, 1, 1).is_none());
     }
 
     #[test]

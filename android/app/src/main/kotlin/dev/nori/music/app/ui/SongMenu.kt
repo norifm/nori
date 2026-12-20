@@ -180,14 +180,7 @@ fun SongMenu(
                 if (group.isNotEmpty()) SheetGroup { group.forEachIndexed { k, n -> line(n, divider = k < group.lastIndex) } }
             }
             if (edits != null) SheetGroup {
-                edits.edits.forEachIndexed { k, e ->
-                    val (label, glyph) = when (e) {
-                        dev.nori.music.ffi.library.PlaylistEdit.MOVE_UP -> say.moveUp to Iconoir.NavArrowUp
-                        dev.nori.music.ffi.library.PlaylistEdit.MOVE_DOWN -> say.moveDown to Iconoir.NavArrowDown
-                        dev.nori.music.ffi.library.PlaylistEdit.REMOVE -> say.removeFromPlaylist to Iconoir.Xmark
-                    }
-                    Item(label, glyph, divider = k < edits.edits.lastIndex) { edits.apply(e); onDismiss() }
-                }
+                Item(say.removeFromPlaylist, Iconoir.Xmark, divider = false) { edits.remove(); onDismiss() }
             }
             PluginItems(actions, dev.nori.music.ffi.plugins.ItemKind.SONG, dev.nori.music.ffi.plugins.Items.Songs(listOf(song)), onDismiss)
         }

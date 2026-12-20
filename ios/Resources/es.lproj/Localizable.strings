@@ -178,6 +178,7 @@
 "Downloads run while nori is open or playing." = "Las descargas avanzan mientras nori está abierto o sonando.";
 "Drag a band to move it, or touch the curve to add one." = "Arrastra una banda para moverla, o toca la curva para añadir una.";
 "Drag a point up or down." = "Arrastra un punto arriba o abajo.";
+"Drag to reorder" = "Arrastra para reordenar";
 "Duration" = "Duración";
 "EPs" = "EP";
 "Edit" = "Editar";
@@ -313,9 +314,7 @@
 "Most played" = "Lo más escuchado";
 "Most played albums" = "Álbumes más escuchados";
 "Most played songs" = "Canciones más escuchadas";
-"Move down" = "Bajar";
 "Move to group" = "Mover a un grupo";
-"Move up" = "Subir";
 "MusicBrainz" = "MusicBrainz";
 "My playlists" = "Mis playlists";
 "Name" = "Nombre";
