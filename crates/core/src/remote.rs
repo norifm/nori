@@ -2185,10 +2185,23 @@ impl Remote {
 
     /// Makes this device controllable (its playback service is up) or not.
     pub fn serve(self: Arc<Self>, on: bool) {
+        if !self.set_serving(on) {
+            return;
+        }
+        self.tell_playing();
+        if on {
+            self.publish();
+        } else {
+            self.say_here(None, false);
+        }
+        self.keep_polling();
+    }
+
+    fn set_serving(self: &Arc<Self>, on: bool) -> bool {
         let (announce, browse) = {
             let mut i = self.inner.lock();
             if i.serving == on {
-                return;
+                return false;
             }
             let before = i.browsing();
             i.serving = on;
@@ -2199,13 +2212,7 @@ impl Remote {
             d.announce(announce);
             if let Some(on) = browse { d.browse(on); }
         }
-        self.tell_playing();
-        if on {
-            self.publish();
-        } else {
-            self.say_here(None, false);
-        }
-        self.keep_polling();
+        true
     }
 
     /// A device picker or jam screen is open: other devices' states, and nearby jams, are followed while
@@ -2787,7 +2794,9 @@ impl Remote {
     /// mirroring, and ends every task this remote started, a held poll at once. It returns at once, its
     /// device id free for the next remote; what was queued still goes ([`Remote::sent`] waits for it).
     pub fn stop(self: Arc<Self>) {
-        self.clone().serve(false);
+        // Gone and remote_close below withdraw the device and the open profile.
+        // Telling peers it will stay as a controller first would be obsolete on arrival.
+        self.set_serving(false);
         self.clone().discover_active(false);
         self.clone().watch(false);
         self.clone().jam_close();

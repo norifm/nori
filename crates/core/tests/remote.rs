@@ -3436,10 +3436,12 @@ fn a_stopped_device_leaves_the_lists_at_once() {
     desk.until("the phone", |r| r.devices().into_iter().find(|d| d.id == phone_id).and_then(|d| d.state));
 
     // A client quitting right after the stop has told the group.
+    relay.sim.settle();
     let said = phone.billed();
     phone.remote.clone().stop();
     phone.remote.sent();
-    assert!(phone.billed() > said, "the group was told before the client may quit");
+    let sent = phone.billed() - said;
+    assert!((1..=2).contains(&sent), "send the final departure and profile close, got {sent} messages");
     desk.until("the phone gone", |r| r.devices().is_empty().then_some(()));
     relay.close();
 }
