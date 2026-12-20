@@ -871,7 +871,9 @@ come from octo-fiesta's providers. `Remote::jam_remote_songs_offered` checks the
 per session. Guest browse results can also reveal provider songs over either transport. Neither check
 requests a stream.
 
-The share lasts 30 minutes, and the host's audio extends it. It is deleted when the jam ends.
+While music plays, an existing audio wake on the host renews the share after ten minutes.
+A failed renewal waits at least a minute for another wake. Pausing adds no timer. The share
+expires after 30 minutes without renewal. The host deletes it when the jam ends.
 
 ### Nearby
 

@@ -284,7 +284,7 @@ pub enum JamHeard {
     /// Out of the room: let go (a phone paused in the background), dropped until it comes back, or
     /// refused (`refused`).
     Out { refused: Option<Refusal> },
-    /// The audio woke the device ([`crate::Syncing::woke`]): what rides on its wakes may go now.
+    /// An audio wake on the host ([`crate::Syncing::woke`]), coalesced to at most one per second.
     Woke,
 }
 
@@ -376,8 +376,17 @@ mod tests {
         assert!(host_told.0.lock().unwrap().contains(&JamHeard::Out { refused: None }), "the host is told it is out");
         host.playing(true);
         sim.until("back in the room when it plays", || (hub.members(&seal.room()) == 2).then_some(()));
+        let wakes = |told: &Told| told.0.lock().unwrap().iter().filter(|h| matches!(h, JamHeard::Woke)).count();
+        for _ in 0..50 {
+            host.woke();
+            guest.woke();
+        }
+        assert_eq!(wakes(&host_told), 1, "one check of the share for a burst of audio wakes");
+        assert_eq!(wakes(&guest_told), 0, "a guest has no share to extend");
+        sim.pass(Duration::from_secs(10));
+        assert_eq!(wakes(&host_told), 1, "the check sets no timer");
         host.woke();
-        assert_eq!(host_told.0.lock().unwrap().last(), Some(&JamHeard::Woke), "the jam hears the audio's wakes");
+        assert_eq!(wakes(&host_told), 2);
         host.jam_close(&(host_told.clone() as Arc<dyn JamRoom>));
         sim.until("left", || (hub.members(&seal.room()) == 1).then_some(()));
     }

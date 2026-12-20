@@ -307,6 +307,8 @@ struct InJam {
     resting: bool,
     /// The jam was told it is in the room.
     entered: bool,
+    /// Earliest audio wake to pass to the host. This deadline never arms a timer.
+    share_wake_us: i64,
 }
 
 /// Sync while it runs.
@@ -419,8 +421,8 @@ pub struct Syncing {
     /// When a keep-alive is due while they ride on the audio's wake-ups (executor clock); i64::MAX when
     /// they do not.
     woken_ping_at: AtomicI64,
-    /// A jam is attached: it hears the audio's wakes ([`JamHeard::Woke`]).
-    jam_wakes: AtomicBool,
+    /// A host can extend its jam share on an audio wake. Guests have no share.
+    hosting_jam: AtomicBool,
     me: Weak<Syncing>,
 }
 
@@ -516,7 +518,7 @@ impl Syncing {
             wake: Arc::default(),
             profiles_changed: AtomicBool::new(false),
             woken_ping_at: AtomicI64::new(i64::MAX),
-            jam_wakes: AtomicBool::new(false),
+            hosting_jam: AtomicBool::new(false),
             me: me.clone(),
         });
         // The client is told nothing yet: it has no sync to read until this returns.
@@ -573,7 +575,7 @@ impl Syncing {
             tells.push(Tell::Changed);
         }
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
-        self.jam_wakes.store(inner.running.as_ref().is_some_and(|r| r.jam.is_some()), Ordering::Relaxed);
+        self.hosting_jam.store(inner.running.as_ref().and_then(|r| r.jam.as_ref()).is_some_and(|j| j.hosting), Ordering::Relaxed);
         let woke = self.next_due(&inner) != due;
         drop(inner);
         if woke {
@@ -1268,16 +1270,30 @@ impl Syncing {
     /// Cheap when none is due, as it is called on every wake of the audio.
     pub fn woke(&self) {
         let at = self.woken_ping_at.load(Ordering::Relaxed);
-        if at == i64::MAX && !self.jam_wakes.load(Ordering::Relaxed) {
+        if at == i64::MAX && !self.hosting_jam.load(Ordering::Relaxed) {
             return;
         }
-        let jam = self.with(|_, inner, now| {
-            if now >= at {
-                inner.running.iter().flat_map(|r| r.paired.as_ref()).for_each(|p| p.link.keep_alive());
-                inner.running.iter().flat_map(|r| r.jam.as_ref()).for_each(|j| j.link.keep_alive());
-            }
-            inner.running.as_ref().and_then(|r| r.jam.as_ref()).map(|j| j.jam.clone())
-        });
+        // Audio wakes can be a few milliseconds apart. Don't run the sync state machine
+        // or wait on a busy client just to check the time. The next wake can try again.
+        let (ping, jam) = {
+            let mut inner = match self.inner.try_lock() {
+                Ok(i) => i,
+                Err(std::sync::TryLockError::WouldBlock) => return,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            };
+            let now = Self::now(&inner);
+            let host = inner.running.as_mut().and_then(|r| r.jam.as_mut()).filter(|j| j.hosting && !j.resting && now >= j.share_wake_us);
+            (now >= at, host.map(|j| {
+                j.share_wake_us = now + 1_000_000;
+                j.jam.clone()
+            }))
+        };
+        if ping {
+            self.with(|_, inner, _| {
+                inner.running.iter().flat_map(|r| r.paired.as_ref()).filter(|p| !p.resting).for_each(|p| p.link.keep_alive());
+                inner.running.iter().flat_map(|r| r.jam.as_ref()).filter(|j| !j.resting).for_each(|j| j.link.keep_alive());
+            });
+        }
         if let Some(jam) = jam {
             jam.heard(JamHeard::Woke);
         }
@@ -1909,7 +1925,7 @@ impl Syncing {
             if !resting {
                 link.join(&room, RoomKind::Jam);
             }
-            running.jam = Some(InJam { link, room, jam, hosting, resting, entered: false });
+            running.jam = Some(InJam { link, room, jam, hosting, resting, entered: false, share_wake_us: now });
         });
     }
 

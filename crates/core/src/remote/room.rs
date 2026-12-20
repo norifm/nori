@@ -722,6 +722,18 @@ impl Remote {
 
     /// What the jam's room heard.
     fn room_heard(self: Arc<Self>, heard: JamHeard) {
+        // A busy player can wait for the next audio wake. Commands also wake a paused player,
+        // so check that music is playing before renewing the public share.
+        if matches!(heard, JamHeard::Woke) {
+            let share = {
+                let Some(i) = self.inner.try_lock() else { return };
+                i.hosted().filter(|_| i.playing.playing).and_then(|h| h.share.clone())
+            };
+            if let Some(share) = share {
+                share.woke();
+            }
+            return;
+        }
         let hosting = match self.inner.lock().room_jam.as_ref() {
             Some(r) => r.hosts(),
             None => return,
@@ -800,12 +812,7 @@ impl Remote {
                 self.publish();
                 self.shown.changed();
             }
-            JamHeard::Woke => {
-                let share = self.inner.lock().hosted().and_then(|h| h.share.clone());
-                if let Some(share) = share {
-                    share.woke();
-                }
-            }
+            JamHeard::Woke => unreachable!("audio wakes handled above"),
         }
     }
 

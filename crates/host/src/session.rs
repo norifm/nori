@@ -571,6 +571,10 @@ impl Session {
             out(Said::Engine(e));
         });
         let engine = Arc::new(start(library, app, CoreQueue(core.session.clone()), output, config, events));
+        // A jam host renews its public playlist on an existing audio wake, even during a long song.
+        if let Some(sync) = o.sync.clone() {
+            engine.on_wake(Some(Box::new(move || sync.woke())));
+        }
         engine.set_volume(level.get());
         let covers = o.covers.map(|config| Arc::new(Loader::new(config, cover_net)));
         let remotes = Arc::new(crate::remote::Remotes::new(level.clone()));

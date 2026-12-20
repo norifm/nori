@@ -35,6 +35,8 @@ const LASTS: Duration = Duration::from_secs(30 * 60);
 /// How long after its last extension an audio wake extends the share again: well before it expires, so
 /// an address a guest holds (its token carries the share's expiry as it was) outlives the next one.
 const EXTEND_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Leave room to retry before expiry without asking a busy server on every audio wake.
+const RETRY_EXTENSION_AFTER: Duration = Duration::from_secs(60);
 /// What adding a provider's song may take: octo-fiesta fetches it, then waits up to 120 s for the
 /// library scan, which it starts at most once per 30 s.
 const PREPARE_MS: u32 = 150_000;
@@ -132,10 +134,8 @@ struct Shared {
     state: Mutex<State>,
     ended: AtomicBool,
     told: Notify,
-    /// When the share was made or last extended, on the tasks' clock (µs); an extension runs while
-    /// `extending`.
-    extended_us: AtomicI64,
-    extending: AtomicBool,
+    /// The next eligible audio wake, on the tasks' clock (µs). MAX while a request is in flight.
+    extend_at_us: AtomicI64,
 }
 
 #[derive(Default)]
@@ -199,8 +199,7 @@ impl Client {
             state: Default::default(),
             ended: AtomicBool::new(false),
             told: Notify::default(),
-            extended_us: AtomicI64::new(tasks.now_us()),
-            extending: AtomicBool::new(false),
+            extend_at_us: AtomicI64::new(tasks.now_us() + EXTEND_AFTER.as_micros() as i64),
         });
         Ok(JamShare { shared })
     }
@@ -264,19 +263,15 @@ impl JamShare {
         }
     }
 
-    /// The audio woke the host's device while the jam runs: the share is extended if its last
-    /// extension is [`EXTEND_AFTER`] old. Nothing else extends it, so it lives only while music plays.
+    /// Only playback renews a share. A failed request waits for another eligible audio wake.
     pub fn woke(&self) {
         let s = &self.shared;
-        let due = s.tasks.now_us() - s.extended_us.load(Ordering::Relaxed) >= EXTEND_AFTER.as_micros() as i64;
-        if !due || s.ended() || s.extending.swap(true, Ordering::AcqRel) {
+        let at = s.extend_at_us.load(Ordering::Relaxed);
+        if s.tasks.now_us() < at || s.ended() || s.extend_at_us.compare_exchange(at, i64::MAX, Ordering::AcqRel, Ordering::Relaxed).is_err() {
             return;
         }
         let shared = self.shared.clone();
-        self.shared.tasks.spawn(Box::pin(async move {
-            shared.extend().await;
-            shared.extending.store(false, Ordering::Release);
-        }));
+        s.tasks.spawn(Box::pin(async move { shared.extend().await }));
     }
 
     /// Ends the share: nothing more is added, told or extended, and the share and the playlist are
@@ -476,14 +471,19 @@ impl Shared {
 
     /// Extends the share to [`LASTS`] from now and tells the new addresses.
     async fn extend(&self) {
-        match self.unless_ended(self.client.extend_share(self.navidrome, &self.share, &self.name, expiry())).await {
+        let next = match self.unless_ended(self.client.extend_share(self.navidrome, &self.share, &self.name, expiry())).await {
             Some(Ok(())) => {
-                self.extended_us.store(self.tasks.now_us(), Ordering::Relaxed);
+                let next = self.tasks.now_us() + EXTEND_AFTER.as_micros() as i64;
                 self.refresh().await;
+                next
             }
-            Some(Err(e)) => crate::alog::info(&format!("jam share: not extended: {e:?}")),
-            None => {}
-        }
+            Some(Err(e)) => {
+                crate::alog::info(&format!("jam share: not extended: {e:?}"));
+                self.tasks.now_us() + RETRY_EXTENSION_AFTER.as_micros() as i64
+            }
+            None => return,
+        };
+        self.extend_at_us.store(next, Ordering::Release);
     }
 }
 

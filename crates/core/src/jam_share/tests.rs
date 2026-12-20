@@ -38,6 +38,7 @@ struct NaviState {
     shares: Vec<(String, String, i64, u32)>,
     made: u32,
     refuse_delete: Option<String>,
+    refuse_extension: bool,
     /// Provider songs fetched: the `ext-` id and the library song.
     fetched: Vec<(String, String)>,
 }
@@ -147,6 +148,9 @@ impl Navi {
                 ok(&format!(r#""shares":{{"share":[{{"id":"{id}","url":"{INTERNAL}/share/{id}","description":"{}"}}]}}"#, param("description")))
             }
             "updateShare" => {
+                if st.refuse_extension {
+                    return (200, failed(50));
+                }
                 let share = st.shares.iter_mut().find(|s| s.0 == param("id")).expect("the share");
                 share.2 = param("expires").parse().expect("an expiry");
                 share.3 += 1;
@@ -421,6 +425,32 @@ fn audio_wakes_extend_the_share_and_addresses_follow() {
     share.woke();
     rig.tasks.settle();
     assert!(rig.asked().is_empty(), "extended a moment ago");
+}
+
+#[test]
+fn a_refused_extension_does_not_retry_on_every_audio_wake() {
+    let rig = Rig::new(Navi::default());
+    let share = rig.start().unwrap();
+    share.add(1, song("a"));
+    rig.tasks.settle();
+    rig.asked();
+    rig.heard.take();
+    rig.navi.state.lock().refuse_extension = true;
+    rig.tasks.pass(EXTEND_AFTER);
+    for _ in 0..50 {
+        share.woke();
+        rig.tasks.settle();
+        rig.tasks.pass(Duration::from_millis(20));
+    }
+    assert_eq!(rig.asked().len(), 1, "one request for fifty audio wakes in a second");
+    assert!(rig.heard.take().is_empty(), "the previous address stays valid");
+    rig.navi.state.lock().refuse_extension = false;
+    rig.tasks.pass(Duration::from_secs(60));
+    assert!(rig.asked().is_empty(), "a pause needs no timer");
+    share.woke();
+    rig.tasks.settle();
+    assert_eq!(rig.asked().iter().filter(|a| a.starts_with("updateShare")).count(), 1);
+    assert!(matches!(rig.heard.take().as_slice(), [JamShareEvent::Song { entry: 1, state: SharedSong::Ready { .. } }]));
 }
 
 #[test]
