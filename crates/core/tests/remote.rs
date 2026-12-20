@@ -4847,6 +4847,52 @@ fn a_jams_hour_stays_small() {
 }
 
 #[test]
+fn a_jam_samples_the_clock_only_while_someone_can_listen() {
+    use std::sync::atomic::AtomicUsize;
+    use nori_remote::clock::BURST;
+
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1"], 0);
+    let times = Arc::new(AtomicUsize::new(0));
+    let sent = times.clone();
+    let (_, net) = host.group.as_ref().unwrap();
+    net.lag(move |_, time| {
+        if time { sent.fetch_add(1, Ordering::Relaxed); }
+        Duration::ZERO
+    });
+    let count = || times.load(Ordering::Relaxed);
+    let invite = host.sim.run("a jam opened", host.remote.clone().jam_open()).unwrap().expect("a jam opened");
+    host.remote.clone().jam_ask_first(true);
+    relay.sim.pass(Duration::from_secs(3600));
+    let alone = count();
+    let guest = Device::guest(&relay, invite.clone(), "Guest");
+    guest.until("waiting", |r| r.jam_view().filter(|v| v.waiting));
+    relay.sim.pass(Duration::from_secs(185));
+    assert_eq!((alone, count()), (0, 0), "alone and then with a guest still waiting");
+    host.remote.clone().jam_ask_first(false);
+    guest.until("admitted", |r| r.jam_view()?.queue);
+    relay.sim.pass(Duration::from_secs(3));
+    assert_eq!(count(), BURST, "the first guest starts the clock");
+    guest.remote.clone().jam_leave();
+    relay.sim.pass(Duration::from_secs(20));
+    let next = Device::guest(&relay, invite.clone(), "Next");
+    next.until("back soon", |r| r.jam_view()?.queue);
+    relay.sim.pass(Duration::from_secs(3));
+    assert_eq!(count(), BURST, "a short gap does not repeat the burst");
+    relay.sim.pass(Duration::from_secs(160));
+    assert_eq!(count(), BURST + 1, "still tracking drift");
+    next.remote.clone().jam_leave();
+    relay.sim.pass(Duration::from_secs(3600));
+    assert_eq!(count(), BURST + 1, "nobody left to hear the clock");
+    let late = Device::guest(&relay, invite, "Late");
+    late.until("joining later", |r| r.jam_view()?.queue);
+    relay.sim.pass(Duration::from_secs(3));
+    assert_eq!(count(), BURST * 2 + 1, "measure afresh after a long gap");
+    relay.close();
+}
+
+#[test]
 fn a_jam_with_nobody_listening_keeps_playback_off_the_relay() {
     let relay = Relay::new();
     let host = Device::account(&relay, DeviceKind::Phone, "Host");

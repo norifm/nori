@@ -1734,7 +1734,7 @@ impl Inner {
     /// Whether another clock is to be learned now: a guest listening along plays by its host's, the
     /// screen on or off; a host by the sync server's for its guests.
     fn wants_time(&self) -> bool {
-        self.guest.listen().is_some() || (self.hosts_along() && self.room_jam.is_some())
+        self.guest.listen().is_some() || (self.hosts_along() && self.room_jam.as_ref().is_some_and(|r| r.has_guests))
     }
 
     /// A jam is hosted here or being started: it plays on this device only.
@@ -4333,14 +4333,19 @@ impl Remote {
             let target = loop {
                 let timing = self.timing.notified();
                 {
-                    let i = self.inner.lock();
+                    let mut i = self.inner.lock();
                     if i.timing != generation {
                         return;
                     }
-                    // A jam's host waits to be let into its room, a guest listening along for its host's
-                    // state: each is told again then.
                     if let Some(target) = i.wants_time().then(|| i.timed()).flatten() {
                         break target;
+                    }
+                    // Keep the schedule across a brief gap between guests. If a
+                    // sample actually falls due in an empty room, stop until the
+                    // next admission and measure afresh then.
+                    if i.hosts_along() {
+                        i.server_clock = ClockSync::default();
+                        sent = 0;
                     }
                 }
                 timing.await;

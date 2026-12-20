@@ -810,8 +810,12 @@ wakes, as a paired device does. Paused with the app out of sight, the host sends
 about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
 its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
 
-The host and listening guests measure the room clock on entry and every three minutes while listening.
-Reconnecting starts those measurements again. A guest that lost a reply during startup can begin listening as soon as its clock settles.
+The host starts measuring the room clock when the first guest is admitted. Guests waiting for
+approval do not start these measurements. Each listening guest starts when they turn on listening.
+After the initial burst, they each measure every three minutes. The host skips samples when alone
+and starts fresh after a missed interval. A brief gap between guests keeps the same schedule.
+Reconnecting starts the measurements again. A guest that lost a reply during startup can begin
+listening as soon as its clock settles.
 The guest's queue and player use the same timestamp, even when a seek arrives late.
 If the host skips or seeks by more than half a second while the guest prepares audio, the guest
 replaces the pending start. When the host first hears the new audio, it sends a fresh position.

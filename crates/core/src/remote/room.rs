@@ -98,6 +98,8 @@ pub(super) struct RoomJam {
     room: Arc<dyn JamRoom>,
     /// In the room now.
     pub(super) inside: bool,
+    /// An admitted guest is present and can start listening.
+    pub(super) has_guests: bool,
     /// This device's number in the room, since it last entered.
     me: Option<u32>,
     /// The host's number in the room, once its signed word was heard (a guest's); this device's (the host's).
@@ -185,7 +187,7 @@ impl RoomJam {
 
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), present: 0, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
+        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), present: 0, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
     }
 
     /// `said`, then `tail`'s bytes, as this device says it in the room to member `to` or everyone: the
@@ -529,6 +531,11 @@ impl Remote {
                     keys.push((*n, JamSaid::Key { to: m.id.clone(), epoch: *epoch, key: key.text() }));
                 }
             }
+        }
+        let has_guests = !listeners.is_empty();
+        if r.has_guests != has_guests {
+            r.has_guests = has_guests;
+            if has_guests { self.timing.notify(); }
         }
         if changed {
             r.waiting = h.jam.knocking().to_vec();
