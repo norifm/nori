@@ -1832,8 +1832,7 @@ if (!only || only.includes("edit")) {
   // The page is drawn again with the new name: its rows before that are gone.
   await page.waitForFunction((n) => document.querySelector(".hero h1")?.textContent === n, { timeout: 30000, polling: 100 }, `${name} renamed`);
   await page.waitForSelector(".songs li");
-  await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await pickInMenu("Move down");
+  await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
   await page.waitForFunction(async ([id, t]) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, [made.id, added[0]]);
   const reordered = await songsOf();
   await page.waitForSelector(".songs li");
@@ -1922,13 +1921,12 @@ if (!only || only.includes("stale")) {
     await page.waitForFunction((k) => window.nori.page === k, { timeout: 30000 }, kind);
     return { held, read: await drawn() };
   };
-  /** Moves the first row down from its menu: where the change was sent, and whether the second member holds
+  /** Drags the first row down: where the change was sent, and whether the second member holds
    * the move. */
   const moveFirstDown = async () => {
     const titles = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
-    await (await page.$$("#main .songs li button[aria-label='More']"))[0].click();
-    await pickInMenu("Move down");
-    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "editPlaylist"), { timeout: 10000 })).jsonValue();
+    await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
+    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "movePlaylistSong"), { timeout: 10000 })).jsonValue();
     const moved = await page.waitForFunction(async (id, source, t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id, source }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, made.id, second.id, titles[0]).then(() => true, () => false);
     return { to: change.playlist, moved };
   };

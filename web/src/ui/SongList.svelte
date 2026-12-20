@@ -60,7 +60,7 @@
     <span class="seal"></span><span class="len">{W.songHeads.time}</span><span class="room"></span>{#if moved}<span class="room"></span>{/if}
   </div>
 {/if}
-<ol class="songs" class:numbered use:sortable={{ moved: (from, to) => moved?.(from, to) }}>
+<ol class="songs" class:numbered use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page" }}>
   {#each drawn as i (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -78,7 +78,15 @@
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
       <span class="len">{W.time(s.duration * 1000)}</span>
       <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play: () => play(i), extra: extra(s, i) })}><Icon name="more-horiz" /></button>
-      {#if moved}<span class="handle" data-handle aria-label={W.reorder} title={W.reorder}><Icon name="menu" /></span>{/if}
+      {#if moved}
+        <button class="handle" data-handle aria-label={W.reorder} title={W.reorder} onkeydown={(e) => {
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+          e.preventDefault();
+          e.stopPropagation();
+          const to = i + (e.key === "ArrowUp" ? -1 : 1);
+          if (!e.repeat && to >= 0 && to < songs.length) void moved?.(i, to);
+        }}><Icon name="menu" /></button>
+      {/if}
     </li>
   {/each}
 </ol>

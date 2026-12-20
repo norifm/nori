@@ -132,6 +132,7 @@ fun HeroPage(
     mosaic: List<String> = emptyList(),
     /** A long press on the picture or the title: the menu of what the page is of, as its card's. */
     onLongPress: (() -> Unit)? = null,
+    list: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
     val settings: SettingsViewModel = viewModel()
@@ -158,7 +159,6 @@ fun HeroPage(
     }
     val palette = if (tinted) rememberCoverPalette(measured) else null
     TintedTheme(palette) {
-        val list = rememberLazyListState()
         val coverOnTop = !LocalWide.current && picture != null
         if (LocalPageFront.current) SystemBarIcons(LocalLook.current) { coverOnTop && list.firstVisibleItemIndex == 0 }
         PageTint(palette, waiting = palette == null && tinted && lead != null)

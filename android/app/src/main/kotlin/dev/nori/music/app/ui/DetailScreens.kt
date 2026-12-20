@@ -580,6 +580,11 @@ private fun PlaylistPage(
     val inOrder = remember(own, ordered) { ordered.places.map { own[it.toInt()] } }
     val ownOrder = remember(order) { dev.nori.music.ffi.library.playlistSongOrderOwn(order) }
     val shown = rememberMatching(inOrder, filter)
+    val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
+    val movable = detail != null && !detail.filling && ownOrder && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
+    val reorder = if (movable) remember(playlist, own, scroll) {
+        PlaylistDrag(scroll, own.size) { from, to -> actions.movePlaylistSong(playlist, own, from, to) }
+    } else null
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(own, list.downloaded)
     // Each row keeps its key in every order, so a new order moves the rows to their places.
@@ -588,6 +593,7 @@ private fun PlaylistPage(
     val sealed = rememberSealed(inOrder, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
+        list = scroll,
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(playlist.coverArt, CoverSize.FULL),
         item = playlist.id,
@@ -639,7 +645,7 @@ private fun PlaylistPage(
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, ordered.places[at].toInt(), ownOrder) }, keys = keys,
+                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, ordered.places[at].toInt()) }, keys = keys, reorder = reorder,
                 )
                 if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }

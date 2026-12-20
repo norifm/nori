@@ -46,10 +46,10 @@ import dev.nori.music.ffi.queue.shufflePlan
 import dev.nori.music.app.ui.say
 import dev.nori.music.settings.server
 
-/** Everything that can be done to a song, album or playlist from any screen. One instance per activity. */
-/** The changes a playlist's row offers, and what does one. */
-class RowEdits(val edits: List<dev.nori.music.ffi.library.PlaylistEdit>, val apply: (dev.nori.music.ffi.library.PlaylistEdit) -> Unit)
+/** Removing a song from its original playlist position, even on a sorted page. */
+class RowEdits(val remove: () -> Unit)
 
+/** Everything that can be done to a song, album or playlist from any screen. One instance per activity. */
 class ActionsViewModel(app: Application) : NoriViewModel(app) {
     private val _messages = Channel<String>(Channel.CONFLATED)
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
@@ -578,13 +578,25 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /**
      * What row [at] of [playlist], which holds [songs] in its own order, offers to change (the core's `playlist_edits`);
-     * null for nothing. Moves only while the page shows that order ([ownOrder]).
+     * null for nothing. The menu only offers removal.
      */
-    fun rowEdits(playlist: Playlist, songs: List<Song>, at: Int, ownOrder: Boolean): RowEdits? {
-        val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist), ownOrder)
-        if (edits.isEmpty()) return null
-        return RowEdits(edits) { edit ->
-            attempt(null) { nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(songs.map { it.id }, at.toUInt(), edit)) }
+    fun rowEdits(playlist: Playlist, songs: List<Song>, at: Int): RowEdits? {
+        val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist), false)
+        val remove = dev.nori.music.ffi.library.PlaylistEdit.REMOVE
+        if (remove !in edits) return null
+        return RowEdits {
+            attempt(null) {
+                val ids = withContext(Dispatchers.Default) { songs.map { it.id } }
+                nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(ids, at.toUInt(), remove))
+            }
+        }
+    }
+
+    fun movePlaylistSong(playlist: Playlist, songs: List<Song>, from: Int, to: Int) {
+        if (from == to || from !in songs.indices || to !in songs.indices || !editable(playlist)) return
+        attempt(null) {
+            val ids = withContext(Dispatchers.Default) { songs.map { it.id } }
+            nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Move(ids, from.toUInt(), to.toUInt()))
         }
     }
 

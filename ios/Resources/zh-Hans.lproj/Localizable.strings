@@ -178,6 +178,7 @@
 "Downloads run while nori is open or playing." = "nori 打开或播放时会进行下载。";
 "Drag a band to move it, or touch the curve to add one." = "拖动频段可移动，轻点曲线可添加频段。";
 "Drag a point up or down." = "上下拖动点。";
+"Drag to reorder" = "拖动以调整顺序";
 "Duration" = "时长";
 "EPs" = "EP";
 "Edit" = "编辑";
@@ -313,9 +314,7 @@
 "Most played" = "最常播放";
 "Most played albums" = "最常播放的专辑";
 "Most played songs" = "最常播放的歌曲";
-"Move down" = "下移";
 "Move to group" = "移到群组";
-"Move up" = "上移";
 "MusicBrainz" = "MusicBrainz";
 "My playlists" = "我的歌单";
 "Name" = "名称";

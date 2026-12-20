@@ -472,6 +472,7 @@ fun SongRow(
     selected: Boolean = false, onLongClick: (() -> Unit)? = null, swipeRight: RowSwipe? = null, swipeLeft: RowSwipe? = null,
     /** The second line: the song's own (its explicit mark and artist), or what the page makes of it (an album's, without its own artist). */
     line: String = song.line, enabled: Boolean = true,
+    handle: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val swipe = if (enabled && (swipeRight != null || swipeLeft != null)) remember { SwipeState() } else null
@@ -523,6 +524,7 @@ fun SongRow(
                 words(R.string.jam_asked_mark), Modifier.padding(start = MARK_GAP),
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurface, maxLines = 1, softWrap = false,
             )
+            handle?.invoke()
             IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp).remoteRowControls(links), enabled = enabled) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
         }
       }
@@ -677,7 +679,7 @@ fun rememberSeal(kind: dev.nori.music.data.StarKind, key: ItemKey, record: Boole
  * this. Each row is an item of its own, so only the rows on screen are composed, however long the list:
  * a thousand-song playlist costs a page the same few rows a ten-song album does.
  */
-fun LazyListScope.songRows(
+internal fun LazyListScope.songRows(
     songs: List<Song>, actions: ActionsViewModel, list: SongListState,
     numbered: Boolean = false, cover: (Song) -> String? = { null }, keyPrefix: String = "",
     /**
@@ -713,20 +715,19 @@ fun LazyListScope.songRows(
     pageWhole: Boolean = false,
     /** What the row at a place in [songs] offers to change, shown in its menu: a playlist's own rows. */
     edits: ((Int) -> dev.nori.music.app.vm.RowEdits?)? = null,
+    reorder: PlaylistDrag? = null,
 ) {
     val (onRight, onLeft) = actions.swipes
     val (playingKey, downloaded, selected, menu, rowMenu) = list
     val count = rows?.size ?: songs.size
+    fun rowKey(at: Int) = when {
+        keys != null -> keyPrefix + keys[at]
+        animated -> keyPrefix + songs[at].rowKey
+        else -> "$keyPrefix$at-${songs[at].rowKey}"
+    }
     keyedItems(
         count,
-        key = { k ->
-            val at = rows?.get(k)?.toInt() ?: k
-            when {
-                keys != null -> keyPrefix + keys[at]
-                animated -> keyPrefix + songs[at].rowKey
-                else -> "$keyPrefix$at-${songs[at].rowKey}"
-            }
-        },
+        key = { k -> rowKey(rows?.get(k)?.toInt() ?: k) },
         contentType = { "song" },
     ) { k ->
         val at = rows?.get(k)?.toInt() ?: k
@@ -736,7 +737,8 @@ fun LazyListScope.songRows(
         val playing = key == playingKey || stream != null
         val moving = animated || appear || keys != null
         val sheet = LocalPlayerSheet.current
-        val modifier = if (moving) itemMotion() else Modifier
+        val motion = if (moving && reorder?.drag?.from == null) itemMotion() else Modifier
+        val modifier = if (reorder != null) reorder.row(motion, at) else motion
         val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
         SongRow(
             s, if (numbered) null else remember(s) { cover(s) },
@@ -746,6 +748,7 @@ fun LazyListScope.songRows(
             selected = key in selected, onLongClick = opened,
             swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
             line = lines?.getOrNull(k) ?: s.line, pageWhole = pageWhole,
+            handle = if (reorder == null) null else ({ reorder.Handle(at, rowKey(at)) }),
         )
     }
 }
