@@ -6729,57 +6729,6 @@ component ChoiceMenu inherits PopupWindow {
     }
 }
 
-// Keep the current category visible and offer the full list without scrolling.
-component SettingsTabs inherits Rectangle {
-    in property <[string]> tabs;
-    in property <int> active;
-    callback chosen(int);
-    height: 34px;
-    strip := Flickable {
-        x: 0;
-        width: parent.width - more.width - 4px;
-        height: parent.height;
-        content-height: self.height;
-        content-width: max(self.width, line.preferred-width);
-        interactive: self.content-width > self.width;
-        function reveal(left: length, span: length) {
-            self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
-        }
-        TouchArea {
-            width: strip.content-width;
-            scroll-event(e) => {
-                if !strip.interactive || e.delta-y == 0 { return reject; }
-                strip.content-x = clamp(strip.content-x + e.delta-y, strip.width - strip.content-width, 0px);
-                accept
-            }
-        }
-        line := HorizontalLayout {
-            alignment: start;
-            spacing: 2px;
-            for t[i] in root.tabs: LibraryTab {
-                text: t;
-                compact: true;
-                lit: i == root.active;
-                reveal(left, span) => { strip.reveal(left, span); }
-                clicked => { root.chosen(i); }
-            }
-        }
-    }
-    more := IconButton {
-        x: parent.width - self.width;
-        glyph: Icons.nav-arrow-down;
-        accessible-label: L10n.t("More");
-        clicked => { menu.show(); }
-        menu := ChoiceMenu {
-            x: more.width - self.width;
-            y: more.height;
-            chosen: root.active;
-            options: root.tabs;
-            picked(i) => { root.chosen(i); }
-        }
-    }
-}
-
 // Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
     Tooltip { Hint { label: root.accessible-label; } }
@@ -15420,17 +15369,20 @@ export component AppWindow inherits Window {
                     }
                     property <length> title-w: self.title-span(Frame.wide) + (self.title-span(Frame.narrow) - self.title-span(Frame.wide)) * root.panel-in;
                     property <length> words-x: (self.width - self.title-w) / 2 + self.inset;
-                    property <length> column-y: Frame.under-title + 16px;
+                    property <length> title-h: 50px;
+                    property <length> column-y: Frame.title-y + self.title-h + 4px;
                     if !self.whole: PageTitle {
                         x: settings-page.words-x;
                         y: Frame.title-y;
+                        height: settings-page.title-h;
+                        vertical-alignment: center;
                         width: settings-page.title-w - 2 * settings-page.inset - (root.view == View.settings ? settings-page.field-w + 8px : 0px);
                         text: L10n.t("Settings");
                     }
                     property <length> field-w: min(320px, self.title-w * 0.46);
                     if !self.whole && root.view == View.settings: Field {
                         x: settings-page.words-x + settings-page.title-w - settings-page.inset * 2 - self.width;
-                        y: Frame.title-y + 6px;
+                        y: Frame.title-y + (settings-page.title-h - self.height) / 2;
                         width: settings-page.field-w;
                         height: 34px;
                         border-radius: 17px;
@@ -15440,35 +15392,29 @@ export component AppWindow inherits Window {
                         edited(t) => { root.settings-find(t); }
                     }
                     categories := Rectangle {
-                        y: Frame.under-title;
+                        y: settings-page.column-y;
                         property <bool> compact: settings-page.column-w < 600px;
-                        height: settings-page.whole || settings-page.finding ? 0px : ((self.compact ? 34px : chips.height) + 12px) * (1 - settings-page.rail);
-                        if self.compact: SettingsTabs {
-                            x: settings-page.words-x - 8px;
-                            width: settings-page.column-w - 12px;
-                            y: 0px;
-                            tabs: root.settings-tabs;
-                            active: root.settings-tab;
-                            chosen(i) => { root.settings-tab-chosen(i); }
-                        }
+                        // The first chip's text lines up with the title even when its padding shrinks.
+                        property <length> inset: self.compact ? 7px : 0px;
+                        height: settings-page.whole || settings-page.finding ? 0px : chips.height * (1 - settings-page.rail);
                         visible: self.height > 0px;
                         opacity: max(0, 1 - settings-page.rail * 2);
                         chips := FlexboxLayout {
-                            visible: !categories.compact;
-                            x: settings-page.column-x;
-                            y: (parent.height - self.height - 12px) / 2;
-                            width: settings-page.column-w;
+                            x: settings-page.column-x + categories.inset;
+                            y: 0px;
+                            width: settings-page.column-w - 2 * categories.inset;
                             height: self.preferred-height;
                             alignment: start;
-                            spacing: 4px;
+                            spacing: categories.compact ? 2px : 4px;
                             for t[i] in root.settings-tabs: Chip {
                                 text: t;
+                                compact: categories.compact;
                                 lit: i == root.settings-tab;
                                 clicked => { root.settings-tab-chosen(i); }
                             }
                         }
                     }
-                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height - (categories.compact || self.finding ? 24px : 0px);
+                    property <length> body-y: self.whole ? 0px : self.column-y + categories.height;
                     if root.view == View.settings: Flickable {
                         y: settings-page.body-y;
                         height: parent.height - self.y;

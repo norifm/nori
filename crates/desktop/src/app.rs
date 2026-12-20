@@ -17429,7 +17429,7 @@ pub(crate) mod tests {
         let seen = chosen.clone();
         ui.on_settings_tab_chosen(move |t| seen.set(t));
         ui.show().unwrap();
-        for (width, rail) in [(1280.0, true), (1100.0, false)] {
+        for (width, rail) in [(1280.0, true), (1100.0, false), (502.0, false)] {
             // The pills as the compositor places them.
             let top_w = f32::clamp(width - 168.0, 200.0, 1040.0);
             let top_x = (width - top_w) / 2.0;
@@ -17465,7 +17465,11 @@ pub(crate) mod tests {
                 assert!((header.1 - first.1).abs() < 2.0, "the rail's first row level with the first header: {header:?} {first:?}");
             } else {
                 assert!((third.1 - first.1).abs() < 1.0 && third.0 > first.0, "in a line at {width}: {first:?} {third:?}");
-                assert!((plate - (top_x + (top_w - 720.0) / 2.0)).abs() < 1.0, "the column in the pill's middle: {plate}");
+                let column = line.size().width;
+                assert!((plate + column / 2. - width / 2.).abs() < 1., "the category is centered: {plate}, {column}");
+                assert!(at("SEASON").1 - first.1 < 56., "the section follows its category pills");
+                let field = ElementHandle::find_by_element_type_name(&ui, "Field").find(|e| e.size().width > 0.).unwrap();
+                assert!((at("Settings").1 - field.absolute_position().y - field.size().height / 2.).abs() < 1., "search and title share a center");
             }
             chosen.set(-1);
             press(ui.window(), third.0, third.1, slint::platform::PointerEventButton::Left);
