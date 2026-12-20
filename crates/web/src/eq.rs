@@ -54,6 +54,7 @@ fn page(p: &StoredPrefs) -> String {
         "curve": drawing.curve,
         "each": drawing.each,
         "bands": bands,
+        "preset": nori_core::settings::preset_index(p.eq_mode, &p.eq_graphic, &p.eq_bands),
         "presets": eq_presets().iter().map(|x| format!("{:?}", x.kind)).collect::<Vec<_>>(),
         "preamp": nori_core::dsp::effective_preamp_db(p),
         "auto": p.eq_preamp_db.is_none(),

@@ -7287,6 +7287,7 @@ component QueueView inherits Rectangle {
 
 // A menu of choices: the one chosen and a chevron; a click opens the list under it.
 component Chooser inherits Rectangle {
+    in property <string> placeholder: "—";
     in property <bool> searchable;
     in property <[string]> options;
     in property <int> chosen;
@@ -7303,7 +7304,7 @@ component Chooser inherits Rectangle {
         padding-right: 4px;
         spacing: 4px;
         Text {
-            text: root.chosen >= 0 && root.chosen < root.options.length ? root.options[root.chosen] : "—";
+            text: root.chosen >= 0 && root.chosen < root.options.length ? root.options[root.chosen] : root.placeholder;
             color: Theme.dim;
             font-size: 13.5px;
             overflow: elide;
@@ -9019,7 +9020,7 @@ component EqPlate inherits Rectangle {
     }
 }
 
-export enum EqPanel { bands, presets, headphones, profiles, output }
+export enum EqPanel { bands, headphones, profiles, output }
 
 component EqualizerPage inherits Flickable {
     content-width: self.width;
@@ -9033,6 +9034,7 @@ component EqualizerPage inherits Flickable {
     in property <[string]> shape-areas;
     in property <[string]> kinds;
     in property <[string]> presets;
+    in property <int> preset: -1;
     in property <bool> auto-preamp;
     in property <float> preamp;
     in property <string> preamp-label;
@@ -9101,7 +9103,6 @@ component EqualizerPage inherits Flickable {
             spacing: 4px;
             for tab in [
                 { kind: EqPanel.bands, title: L10n.t("Bands") },
-                { kind: EqPanel.presets, title: L10n.t("Presets") },
                 { kind: EqPanel.headphones, title: L10n.t("Headphones") },
                 { kind: EqPanel.profiles, title: L10n.t("Profiles") },
                 { kind: EqPanel.output, title: L10n.t("Output") },
@@ -9123,8 +9124,8 @@ component EqualizerPage inherits Flickable {
                 wrap: word-wrap;
             }
         }
-        if root.panel == EqPanel.bands || root.panel == EqPanel.presets: EqPlate {
-            if root.panel == EqPanel.bands: HorizontalLayout {
+        if root.panel == EqPanel.bands: EqPlate {
+            HorizontalLayout {
                 spacing: 6px;
                 for mode[i] in [L10n.t("Graphic"), L10n.t("Parametric")]: Chip {
                     text: mode;
@@ -9138,13 +9139,26 @@ component EqualizerPage inherits Flickable {
                     clicked => { root.tool("reset", 0); root.chosen = -1; }
                 }
             }
-            if root.graphic && root.panel == EqPanel.bands: FlexboxLayout {
+            if root.graphic: FlexboxLayout {
                 alignment: start;
                 spacing: 4px;
                 for n in root.layouts: Chip {
                     text: L10n.f("{value} bands", n);
                     lit: root.count == n;
                     clicked => { root.set("eqLayout", n); }
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: L10n.t("Presets");
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Chooser {
+                    options: root.presets;
+                    chosen: root.preset;
+                    placeholder: L10n.t("Custom");
+                    picked(i) => { root.tool("preset", i); root.chosen = -1; }
                 }
             }
             // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
@@ -9445,17 +9459,6 @@ component EqualizerPage inherits Flickable {
                     lo: root.q-lo;
                     hi: root.q-hi;
                     moved(v, last) => { root.set-band(root.chosen, root.pick.x, root.pick.gain, round(v * 100) / 100, root.pick.kind, root.pick.channel, last); }
-                }
-            }
-        }
-        if root.panel == EqPanel.presets: EqPlate {
-            FlexboxLayout {
-                alignment: start;
-                spacing: 6px;
-                for pr[i] in root.presets: Chip {
-                    text: pr;
-                    edged: true;
-                    clicked => { root.tool("preset", i); root.chosen = -1; }
                 }
             }
         }
@@ -11454,6 +11457,7 @@ export component AppWindow inherits Window {
     in property <[string]> eq-shape-areas;
     in property <[string]> eq-kinds;
     in property <[string]> eq-presets;
+    in property <int> eq-preset: -1;
     in property <bool> eq-auto-preamp;
     in property <float> eq-preamp;
     in property <string> eq-preamp-label;
@@ -15610,6 +15614,7 @@ export component AppWindow inherits Window {
                         shape-areas: root.eq-shape-areas;
                         kinds: root.eq-kinds;
                         presets: root.eq-presets;
+                        preset: root.eq-preset;
                         auto-preamp: root.eq-auto-preamp;
                         preamp: root.eq-preamp;
                         preamp-label: root.eq-preamp-label;

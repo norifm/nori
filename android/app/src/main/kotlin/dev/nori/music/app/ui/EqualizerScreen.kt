@@ -20,7 +20,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.produceState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -113,11 +113,24 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                 else ParametricBands(vm, p.eqBands, p.eqEnabled)
             }
             EqSection.Presets -> {
-                LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(vm.presets) { preset -> Chip(say.preset(preset.kind), false) { vm.applyPreset(preset); section = EqSection.Editor } }
-                }
+                val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
+                var open by remember { mutableStateOf(false) }
                 Spacer(Modifier.height(10.dp))
                 GroupCard {
+                    val selected = current?.let { vm.presets.getOrNull(it) }
+                    GroupRow(say.presets, { open = true }, value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true,
+                        trailing = {
+                            NoriPopover(open, { open = false }) {
+                                vm.presets.forEachIndexed { index, preset ->
+                                    PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                        open = false
+                                        vm.applyPreset(preset)
+                                        section = EqSection.Editor
+                                    }
+                                }
+                            }
+                        },
+                    )
                     // On the graphic equalizer a headphone correction is fitted to its sliders.
                     GroupRow(say.headphonePresets, nav::autoEq, icon = Iconoir.Headset, chevron = true)
                     GroupRow(say.pastePreset, { importing = true }, icon = Iconoir.Copy)

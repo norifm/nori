@@ -295,6 +295,7 @@
     <string name="eq_follows_loose">Podąża za korekcją słuchawek z dokładnością %1$s dB. Parametryczny lub 31 pasm podąża dokładniej.</string>
     <string name="eq_follows_loose_31">Podąża za korekcją słuchawek z dokładnością %1$s dB. Parametryczny podąża dokładniej.</string>
     <string name="paste_preset">Wklej preset</string>
+    <string name="eq_custom">Własne</string>
     <string name="presets">Presety</string>
     <string name="output">Wyjście</string>
     <string name="balance">Balans</string>

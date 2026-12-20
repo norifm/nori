@@ -196,6 +196,7 @@ export type Equalizer = {
   curve: number[];
   each: number[][];
   bands: EqBand[];
+  preset: number | null;
   presets: string[];
   preamp: number;
   auto: boolean;

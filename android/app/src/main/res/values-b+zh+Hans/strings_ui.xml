@@ -283,6 +283,7 @@
     <string name="eq_follows_loose">在 %1$s dB 内贴合耳机校正曲线。参数或 31 段均衡器更贴合。</string>
     <string name="eq_follows_loose_31">在 %1$s dB 内贴合耳机校正曲线。参数均衡器更贴合。</string>
     <string name="paste_preset">粘贴预设</string>
+    <string name="eq_custom">自定义</string>
     <string name="presets">预设</string>
     <string name="output">输出</string>
     <string name="balance">声道平衡</string>

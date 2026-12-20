@@ -1025,6 +1025,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     // The edits themselves (a preset's pre-amp of 0 meaning automatic, the new band's defaults, the
     // graphic bands coming back when the last one goes) are the core's (settings.rs), made where it keeps
     // the settings (settings_store::settings_sound_tool).
+    suspend fun presetIndex(p: StoredPrefs): Int? = withContext(Dispatchers.Default) {
+        dev.nori.music.ffi.settings.eqPresetIndex(p.eqMode, p.eqGraphic, p.eqBands)?.toInt()
+    }
+
     fun applyPreset(p: NamedPreset) { nori.settings.soundTool(SoundTool.Preset(p)) }
 
     /** One band changed, held in the equalizer's ranges by the core; on every step of a drag, so edited in place there. */

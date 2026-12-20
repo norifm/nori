@@ -283,6 +283,7 @@
     <string name="eq_follows_loose">在 %1$s dB 內貼合耳機校正曲線。參數或 31 段等化器更貼合。</string>
     <string name="eq_follows_loose_31">在 %1$s dB 內貼合耳機校正曲線。參數等化器更貼合。</string>
     <string name="paste_preset">貼上預設</string>
+    <string name="eq_custom">自訂</string>
     <string name="presets">預設</string>
     <string name="output">輸出</string>
     <string name="balance">聲道平衡</string>

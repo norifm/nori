@@ -429,6 +429,7 @@ class Say(private val r: Resources) {
         }
     }
     val pastePreset: String = r.getString(R.string.paste_preset)
+    val customCurve: String = r.getString(R.string.eq_custom)
     val presets: String = r.getString(R.string.presets)
     val output: String = r.getString(R.string.output)
     val balance: String = r.getString(R.string.balance)

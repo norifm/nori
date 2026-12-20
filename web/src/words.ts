@@ -790,6 +790,7 @@ export const W = localized({
     bands: (n: number) => tf("%1$d bands", n),
     reset: "Reset",
     presets: "Presets",
+    custom: "Custom",
     headphones: "Headphones",
     autoeqAbout: "AutoEQ measures headphones and publishes a correction curve for each. The list is one download of about 850 kB; after that, searching happens in this browser.",
     autoeqDownload: "Download the list",

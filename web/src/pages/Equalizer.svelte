@@ -204,6 +204,15 @@
     typedRev++;
   }
 
+  function choosePreset(e: MouseEvent) {
+    if (!eq) return;
+    ui.drop(e, eq.presets.map((name, i) => ({
+      label: W.eq.presetNames[name] ?? name,
+      chosen: i === eq?.preset,
+      run: () => { chosen = -1; void send(() => ask<string>("eq_tool", "preset", i)); },
+    })));
+  }
+
   function chooseKind(e: MouseEvent) {
     if (!band) return;
     ui.drop(e, W.eq.kinds.map((k, i) => ({ label: k, chosen: i === band.kind, run: () => place(chosen, band.x, band.gain, band.q, i) })));
@@ -240,6 +249,11 @@
           </div>
         {/if}
       </div>
+      <button class="group-row preset" onclick={choosePreset}>
+        <span class="words">{W.eq.presets}</span>
+        <span>{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
+        <Icon name="nav-arrow-down" />
+      </button>
       <div class="curve" bind:clientWidth={w}>
         {#if w}
           <svg width={w} height={h} class:off={!eq.on} class:adds={eq.on && !eq.graphic} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} role="application" aria-label={W.equalizer}>
@@ -299,13 +313,6 @@
         </div>
       {/if}
       <div class="chips-line"><button class="chip" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button></div>
-    </div>
-
-    <div class="group-label">{W.eq.presets}</div>
-    <div class="group plate">
-      <div class="chips-line wrap">
-        {#each eq.presets as p, i (keyAt(eq.presets, i, (p) => p))}<button class="chip" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "preset", i)); }}>{W.eq.presetNames[p] ?? p}</button>{/each}
-      </div>
     </div>
 
     <div class="group-label">{W.eq.output}</div>
@@ -411,6 +418,9 @@
     flex-direction: column;
     gap: 10px;
   }
+  .plate .preset {
+    padding-inline: var(--chip-inset, 14px);
+  }
   .chips-line {
     display: flex;
     align-items: center;
@@ -429,12 +439,12 @@
       justify-content: space-between;
       gap: 2px;
     }
-    .plate .chip {
+    .plate .chip, .plate .preset {
       --chip-inset: 5px;
     }
   }
   @container (max-width: 290px) {
-    .plate .chip {
+    .plate .chip, .plate .preset {
       --chip-inset: 2px;
       font-size: 13px;
     }

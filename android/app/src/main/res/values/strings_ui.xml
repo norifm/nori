@@ -295,6 +295,7 @@
     <string name="eq_follows_loose">Follows the headphone\'s correction within %1$s dB. Parametric or 31 bands follow it more closely.</string>
     <string name="eq_follows_loose_31">Follows the headphone\'s correction within %1$s dB. Parametric follows it more closely.</string>
     <string name="paste_preset">Paste a preset</string>
+    <string name="eq_custom">Custom</string>
     <string name="presets">Presets</string>
     <string name="output">Output</string>
     <string name="balance">Balance</string>

@@ -287,6 +287,7 @@
     <string name="eq_follows_loose">Sigue la corrección de los auriculares con un margen de %1$s dB. El paramétrico o 31 bandas la siguen mejor.</string>
     <string name="eq_follows_loose_31">Sigue la corrección de los auriculares con un margen de %1$s dB. El paramétrico la sigue mejor.</string>
     <string name="paste_preset">Pegar un preset</string>
+    <string name="eq_custom">Personalizado</string>
     <string name="presets">Presets</string>
     <string name="output">Salida</string>
     <string name="balance">Balance</string>

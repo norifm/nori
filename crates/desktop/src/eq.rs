@@ -131,6 +131,7 @@ fn band_rows(p: &StoredPrefs, points: &[EqPoint]) -> Vec<EqBandRow> {
 
 /// While a band is dragged: the curve, and the bands changed in place, so the one held stays held.
 pub fn curve_only(ui: &AppWindow, p: &StoredPrefs) {
+    ui.set_eq_preset(nori_core::settings::preset_index(p.eq_mode, &p.eq_graphic, &p.eq_bands).map_or(-1, |i| i as i32));
     let drawing = eq_drawing(p, 97);
     show_curve(ui, &drawing);
     let rows = band_rows(p, &drawing.points);

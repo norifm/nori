@@ -250,7 +250,7 @@ impl Act {
         }
         match name {
             EQUALIZER => Some(Act::Equalizer(crate::EqPanel::Bands)),
-            "eq-presets" => Some(Act::Equalizer(crate::EqPanel::Presets)),
+            "eq-presets" => Some(Act::Equalizer(crate::EqPanel::Bands)),
             "eq-headphones" => Some(Act::Equalizer(crate::EqPanel::Headphones)),
             "eq-profiles" => Some(Act::Equalizer(crate::EqPanel::Profiles)),
             "eq-output" => Some(Act::Equalizer(crate::EqPanel::Output)),

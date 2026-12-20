@@ -2203,15 +2203,44 @@ pub(crate) fn correction_target(text: &str) -> Option<Vec<f32>> {
     Some(target.iter().map(|v| *v as f32).collect())
 }
 
+fn preset_sliders(p: &NamedPreset, count: usize) -> Vec<f32> {
+    let bands: Vec<nori_player::dsp::Band> = p.bands.iter().map(nori_player::dsp::Band::from).collect();
+    let r = EQ_RANGES.gain;
+    nori_player::graphic::sliders_for(&bands, count, r.max as f64).into_iter().map(|v| r.hold(v as f32)).collect()
+}
+
+/// Identify the curve itself, including after a profile is restored or a band edit is undone.
+/// Cache the fitted sliders per supported layout so a drag never refits the presets.
+pub fn preset_index(mode: EqMode, graphic: &[f32], bands: &[SoundBand]) -> Option<usize> {
+    use std::sync::OnceLock;
+    use nori_player::graphic::LAYOUTS;
+    static GRAPHIC: [OnceLock<Vec<Vec<f32>>>; LAYOUTS.len()] = [const { OnceLock::new() }; LAYOUTS.len()];
+    static PARAMETRIC: OnceLock<Vec<Vec<SoundBand>>> = OnceLock::new();
+    match mode {
+        EqMode::Graphic => {
+            let layout = LAYOUTS.iter().position(|&n| n == graphic.len())?;
+            let curves = GRAPHIC[layout].get_or_init(|| nori_player::dsp::eq_presets().iter().map(|p| preset_sliders(p, graphic.len())).collect());
+            curves.iter().position(|curve| curve == graphic)
+        }
+        EqMode::Parametric => {
+            let curves = PARAMETRIC.get_or_init(|| nori_player::dsp::eq_presets().iter().map(|p| p.bands.iter().map(band_of).collect()).collect());
+            curves.iter().position(|curve| curve == bands)
+        }
+    }
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::export]
+pub fn eq_preset_index(mode: EqMode, graphic: Vec<f32>, bands: Vec<SoundBand>) -> Option<u32> {
+    preset_index(mode, &graphic, &bands).map(|i| i as u32)
+}
+
 /// A built-in curve applied to the equalizer in use, which is switched on. A pre-amp of 0 means
 /// automatic; "Flat" (no bands) restores the defaults. On the graphic equalizer the sliders take the
 /// curve's response and the pre-amp is automatic.
 pub fn apply_preset(s: SoundSettings, p: &NamedPreset) -> SoundSettings {
     if s.eq_mode == EqMode::Graphic {
-        let bands: Vec<nori_player::dsp::Band> = p.bands.iter().map(nori_player::dsp::Band::from).collect();
-        let count = layout_of(&s);
-        let r = EQ_RANGES.gain;
-        let eq_graphic = nori_player::graphic::sliders_for(&bands, count, r.max as f64).into_iter().map(|v| r.hold(v as f32)).collect();
+        let eq_graphic = preset_sliders(p, layout_of(&s));
         return SoundSettings { eq_enabled: true, eq_preamp_db: None, eq_graphic, eq_graphic_target: Vec::new(), ..s };
     }
     let bands: Vec<SoundBand> = p.bands.iter().map(band_of).collect();
@@ -4051,6 +4080,28 @@ mod tests {
 
     fn sound() -> SoundSettings {
         sound_from("{}").unwrap()
+    }
+
+    #[test]
+    fn preset_follows_the_curve_after_edits() {
+        let index = |s: &SoundSettings| preset_index(s.eq_mode, &s.eq_graphic, &s.eq_bands);
+        for (i, preset) in nori_player::dsp::eq_presets().iter().enumerate() {
+            for n in nori_player::graphic::LAYOUTS {
+                let mut s = apply_preset(SoundSettings { eq_mode: EqMode::Graphic, eq_graphic: vec![0.; n], ..sound() }, preset);
+                assert_eq!(index(&s), Some(i));
+                let gain = s.eq_graphic[0];
+                s.eq_graphic[0] += 0.5;
+                assert_eq!(index(&s), None);
+                s.eq_graphic[0] = gain;
+                assert_eq!(index(&s), Some(i));
+            }
+            let mut s = apply_preset(SoundSettings { eq_mode: EqMode::Parametric, ..sound() }, preset);
+            assert_eq!(index(&s), Some(i));
+            if let Some(band) = s.eq_bands.first_mut() {
+                band.gain_db += 0.5;
+                assert_eq!(index(&s), None);
+            }
+        }
     }
 
     #[test]
