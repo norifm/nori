@@ -163,6 +163,42 @@ fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// True for a sequential (SOF0/SOF1) multi-component JPEG whose first scan has fewer components
+/// than the frame (non-interleaved/planar). zune-jpeg 0.5 mis-decodes these with green chroma bands.
+fn is_non_interleaved_jpeg(bytes: &[u8]) -> bool {
+    let mut at = 2usize;
+    let mut frame_comps: Option<u8> = None;
+    loop {
+        while bytes.get(at.checked_add(1).unwrap_or(bytes.len())) == Some(&0xFF) {
+            at += 1;
+        }
+        let Some(&[0xFF, marker]) = span(bytes, at, 2) else { return false };
+        if marker == 0xD9 {
+            return false;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            at = at.saturating_add(2);
+            continue;
+        }
+        let Some(len_bytes) = span(bytes, at + 2, 2) else { return false };
+        let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
+        let Some(data) = span(bytes, at + 4, len.saturating_sub(2)) else { return false };
+        match marker {
+            0xC0 | 0xC1 => {
+                frame_comps = data.get(5).copied();
+            }
+            0xC2 => return false,
+            0xDA => {
+                let scan_comps = data.first().copied().unwrap_or(0);
+                return frame_comps.is_some_and(|n| n > 1 && scan_comps < n);
+            }
+            _ => {}
+        }
+        let Some(next) = at.checked_add(2 + len) else { return false };
+        at = next;
+    }
+}
+
 fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
     let mut at = 8usize;
     loop {
@@ -358,7 +394,9 @@ impl Decoder {
         let (w, h) = (info.width as usize, info.height as usize);
         check(w, h)?;
         let k = if self.idct_scaling { reduction(w, h, t.width, t.height) } else { 1 };
-        if k > 1 && self.jpeg_reduced(bytes, w.div_ceil(k), h.div_ceil(k), t)? {
+        // Non-interleaved sequential JPEGs trigger green chroma bands in zune-jpeg 0.5; route them
+        // through jpeg-decoder at full size (or the reduced IDCT size when k > 1).
+        if (k > 1 || is_non_interleaved_jpeg(bytes)) && self.jpeg_reduced(bytes, w.div_ceil(k), h.div_ceil(k), t)? {
             return Ok(());
         }
         if t.takes(w, h) {
@@ -605,6 +643,34 @@ mod tests {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x04eXIfII*\0".to_vec();
         png.extend_from_slice(b"CRC!");
         assert_eq!(png_exif(&png), Some(&b"II*\0"[..]));
+    }
+
+    #[test]
+    fn non_interleaved_jpeg() {
+        let jpeg = |sof: u8, frame_comps: u8, scan_comps: u8| -> Vec<u8> {
+            let mut b = vec![0xFF, 0xD8, 0xFF, sof];
+            let sof_len = (8 + 3 * frame_comps as u16).to_be_bytes();
+            b.extend_from_slice(&sof_len);
+            b.extend_from_slice(&[8, 0, 16, 0, 16, frame_comps]);
+            for i in 1..=frame_comps {
+                b.extend_from_slice(&[i, 0x11, 0]);
+            }
+            b.extend_from_slice(&[0xFF, 0xDA]);
+            let sos_len = (6 + 2 * scan_comps as u16).to_be_bytes();
+            b.extend_from_slice(&sos_len);
+            b.push(scan_comps);
+            for i in 1..=scan_comps {
+                b.extend_from_slice(&[i, 0]);
+            }
+            b.extend_from_slice(&[0, 63, 0]);
+            b
+        };
+        assert!(is_non_interleaved_jpeg(&jpeg(0xC0, 3, 1)));
+        assert!(is_non_interleaved_jpeg(&jpeg(0xC1, 3, 1)));
+        assert!(!is_non_interleaved_jpeg(&jpeg(0xC0, 3, 3)));
+        assert!(!is_non_interleaved_jpeg(&jpeg(0xC2, 3, 1)), "progressive handled by zune-jpeg");
+        assert!(!is_non_interleaved_jpeg(&jpeg(0xC0, 1, 1)), "grayscale");
+        assert!(!is_non_interleaved_jpeg(b"\xFF\xD8\xFF\xD9"));
     }
 
 }
