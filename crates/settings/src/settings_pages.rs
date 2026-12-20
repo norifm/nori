@@ -106,6 +106,7 @@ pub enum SectionId {
     /// Making a backup and restoring one.
     Backup,
     Updates,
+    Autoplay,
 }
 
 /// Another screen a row opens.
@@ -357,14 +358,19 @@ impl Page<'_> {
         // AutoMix plans its own transitions, so the plain crossfade gives way to it.
         between.push(self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()));
         between.push(self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)));
-        let queue = vec![
-            self.setting("skipExplicit"),
+        let mut queue = vec![self.setting("skipExplicit")];
+        if self.phone() && self.f.parts.contains(&SettingsPart::Library) {
+            queue.push(self.setting("queueOffer"));
+        }
+        let autoplay = vec![
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
-            self.setting("similarListenBrainz"),
         ];
-        let mut sections = vec![(SectionId::Between, between), (SectionId::Queue, queue)];
+        if !self.f.parts.contains(&SettingsPart::Library) {
+            queue.push(self.setting("similarListenBrainz"));
+        }
+        let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
         // Preserve playback preferences on profiles without the corresponding management pages.
         if !self.web() && !self.f.parts.contains(&SettingsPart::Downloads) {
             sections.push((SectionId::Downloads, vec![self.setting("bridgeOffline")]));
@@ -504,7 +510,7 @@ impl Page<'_> {
             out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
         }
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
-        out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("updateImports")]));
+        out.push((SectionId::Online, vec![self.setting("thirdPartyLookups"), self.setting("similarListenBrainz"), self.setting("updateImports")]));
         out
     }
 
@@ -513,20 +519,19 @@ impl Page<'_> {
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
         }
+        if self.client == SettingsClient::Terminal {
+            devices.push(row(RowItem::Action { action: SettingsAction::JoinJam }));
+        }
+        let mut groups = vec![(SectionId::Devices, devices)];
         // Casting runs over the plugin host's LAN, which a browser doesn't have.
         if !self.web() {
-            devices.push(self.setting("castDevices"));
-            devices.push(self.setting("castOriginal").under().shown(self.p.cast_devices));
+            groups.push((SectionId::Output, vec![
+                self.setting("castDevices"),
+                self.setting("castOriginal").under().enabled(self.p.cast_devices),
+                self.setting("playOnBluetooth"),
+            ]));
         }
-        match self.client {
-            SettingsClient::Phone => devices.push(self.setting("queueOffer")),
-            SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),
-            SettingsClient::Desktop | SettingsClient::Web => {}
-        }
-        if !self.web() {
-            devices.push(self.setting("playOnBluetooth"));
-        }
-        vec![(SectionId::Devices, devices)]
+        groups
     }
 
     fn data(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
@@ -661,6 +666,8 @@ mod tests {
             let on = |pg| names(&page(pg, client, &p, &state, &facts).into_iter().flat_map(|s| s.rows).collect::<Vec<_>>(), false);
             let all = names(&every_row(client, &p, &facts), false);
             for (pg, key) in [
+                (SettingsPage::Playing, "autoFill"),
+                (SettingsPage::Library, "similarListenBrainz"),
                 (SettingsPage::Devices, "remoteControl"),
                 (SettingsPage::Devices, "castDevices"),
                 (SettingsPage::Devices, "playOnBluetooth"),
@@ -716,7 +723,7 @@ mod tests {
     fn a_switch_grays_the_rows_under_it_and_moves_none() {
         let d = StoredPrefs::default();
         let switched = [
-            StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
+            StoredPrefs { cast_devices: !d.cast_devices, auto_mix: crate::settings::AutoMixMode::Smooth, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
             d.clone(),
         ];
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {

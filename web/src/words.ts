@@ -678,6 +678,7 @@ export const W = localized({
   licenceUnreadable: "The license text could not be read.",
   sections: {
     Between: "Between songs",
+    Autoplay: "Autoplay",
     Queue: "Queue",
     Effects: "Effects",
     Volume: "Volume",

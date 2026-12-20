@@ -375,6 +375,7 @@ export struct SongRow {
 // 6 a lyrics source in its ranked list, 7 a key typed in, 8 a server, 9 a note,
 // 11 a page it opens, 12 a lone button, 13 the season tiles, 14 the four modes. `first` and `last` round the group's corners.
 export struct SettingRow {
+    nested: bool,
     searchable: bool,
     kind: int,
     name: string,
@@ -8220,7 +8221,7 @@ component SettingLine inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            padding-left: 16px;
+            padding-left: root.item.nested ? 36px : 16px;
             padding-right: 14px;
             padding-top: 12px;
             padding-bottom: 12px;

@@ -1412,6 +1412,7 @@ fn section_title(id: SectionId) -> &'static str {
         MusicFolders | ThisServer => tr("This server"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
+        Autoplay => tr("Autoplay"),
         Equalizer => tr("Equalizer"),
         Effects => tr("Effects"),
         Volume => tr("Volume"),

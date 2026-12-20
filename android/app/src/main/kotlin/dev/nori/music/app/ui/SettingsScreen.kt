@@ -867,7 +867,15 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // The season picker stands on the page above the group's card.
     val (seasons, rows) = section.rows.partition { it is SettingRow.Seasons }
     seasons.forEachIndexed { at, row -> RowOf(at, row, divider = false) }
-    if (rows.isNotEmpty()) Section(section.title) { rows.forEachIndexed { at, row -> RowOf(at, row, divider = at < rows.lastIndex) } }
+    if (rows.isNotEmpty()) Section(section.title) {
+        rows.forEachIndexed { at, row ->
+            if (row in section.nested) {
+                Box(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }
+            } else {
+                RowOf(at, row, divider = at < rows.lastIndex)
+            }
+        }
+    }
 }
 
 /**

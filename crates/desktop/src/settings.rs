@@ -280,6 +280,7 @@ fn chore_name(c: Chore) -> &'static str {
 
 #[derive(Default)]
 struct Row {
+    nested: bool,
     kind: i32,
     name: String,
     title: String,
@@ -398,6 +399,7 @@ fn section_title(id: SectionId) -> &'static str {
         ThisServer => tr("This profile"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
+        Autoplay => tr("Autoplay"),
         Equalizer => tr("Equalizer"),
         Effects => tr("Effects"),
         Volume => tr("Volume"),
@@ -580,12 +582,13 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
     Some(match r.item {
         RowItem::Setting { spec, value, .. } => {
             let (title, detail) = setting_words(&spec.name, s);
+            let nested = r.depth > 0;
             match spec.kind {
-                SettingKind::Switch => Row { kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
+                SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
                 SettingKind::Choice => {
                     let options = spec.options.iter().map(|v| (option_words(&spec.name, v), v.clone())).collect();
                     let kind = if spec.name == "season" { SEASONS } else { CHOICE };
-                    Row { kind, name: spec.name, title, options, enabled, ..Default::default() }
+                    Row { nested, kind, name: spec.name, title, options, enabled, ..Default::default() }
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
@@ -1119,6 +1122,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
             out.push(SettingRow {
                 kind: r.kind,
+                nested: r.nested,
                 searchable: r.kind == CHOICE && nori_core::browse::filter_search_offered(labels.len() as u32) && matches!(PluginAct::of(&r.name), Some(PluginAct::Row(..))),
                 name: r.name.into(),
                 title: r.title.into(),
@@ -2304,6 +2308,9 @@ mod tests {
         let found = search("crossfade");
         assert!(found.iter().any(|r| r.name == "crossfadeSec"));
         assert!(found.iter().any(|r| r.name == "autoMix"));
+        let autoplay = search("autoplay");
+        assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
+        assert!(autoplay.iter().any(|r| r.name == "autoFill" && !r.nested));
         assert!(search(" Bluetooth ").iter().any(|r| r.name == "playOnBluetooth"));
         assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);

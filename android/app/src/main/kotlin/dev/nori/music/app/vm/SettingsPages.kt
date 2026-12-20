@@ -108,7 +108,7 @@ sealed interface SettingRow {
 /** One season's tile: its value, its name, and the colors of its theme in the mode the app is in (ARGB). */
 data class SeasonTile(val season: dev.nori.music.ffi.look.Season, val value: String, val label: String, val page: Int, val accent: Int)
 
-data class SettingsSection(val title: String, val rows: List<SettingRow>)
+data class SettingsSection(val title: String, val rows: List<SettingRow>, val nested: Set<SettingRow> = emptySet())
 
 /** Empty [sections] for a page the screen draws itself (About, Licences). */
 data class SettingsPage(val title: String, val sections: List<SettingsSection>)
@@ -378,7 +378,11 @@ fun settingsPage(res: Resources, id: String, p: StoredPrefs, f: SettingsFacts, s
         f.folders.getOrNull(item.index.toInt())?.let { Pick("musicFolders", it.name, item.on, item.tapped) }
     }
     val shown = sections.filter { it.id != SectionId.MUSIC_FOLDERS }.map { sec ->
-        SettingsSection(res.getString(b.sectionTitle(sec.id)), sec.rows.filter { it.shown }.mapNotNull { b.row(it, libraries) })
+        val nested = mutableSetOf<SettingRow>()
+        val rows = sec.rows.filter { it.shown }.mapNotNull { r ->
+            b.row(r, libraries)?.also { if (r.depth > 0u && it !is SettingRow.Placed) nested.add(it) }
+        }
+        SettingsSection(res.getString(b.sectionTitle(sec.id)), rows, nested)
     }.filter { it.rows.isNotEmpty() }
     return SettingsPage(res.getString(words.first), shown)
 }
@@ -483,6 +487,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.ACCOUNTS -> R.string.settings_section_accounts
         SectionId.MUSIC_FOLDERS, SectionId.THIS_SERVER -> R.string.settings_section_this_server
         SectionId.BETWEEN -> R.string.settings_section_between
+        SectionId.AUTOPLAY -> R.string.queue_autoplay
         SectionId.QUEUE -> R.string.settings_section_queue
         SectionId.EQUALIZER -> R.string.settings_section_equalizer
         SectionId.EFFECTS -> R.string.settings_section_effects
