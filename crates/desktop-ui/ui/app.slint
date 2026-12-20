@@ -373,7 +373,7 @@ export struct SongRow {
 
 // A row of the settings page: 0 a group's heading, 1 a switch, 2 a choice, 3 a button, 4 a fact, 5 a slider,
 // 6 a lyrics source in its ranked list, 7 a key typed in, 8 a server, 9 a note,
-// 11 a page it opens, 12 a lone button, 13 the season tiles, 14 the four modes. `first` and `last` round the group's corners.
+// 11 a page it opens, 12 a lone button, 13 the season tiles, 23 a few choices as chips. `first` and `last` round the group's corners.
 export struct SettingRow {
     nested: bool,
     searchable: bool,
@@ -8483,6 +8483,10 @@ component SettingLine inherits VerticalLayout {
     in property <SettingRow> item;
     in property <bool> details;
     callback show-details();
+    // The row's width as the page gives it, where a few values' chips fall back to their value and chevron when
+    // they don't fit on one line; 0: unknown, the chips as they are. A property of the page's, not the row's own
+    // width, which its contents would size.
+    in property <length> room;
     callback toggled(string, bool);
     callback chosen(string, int);
     callback action(string);
@@ -8836,23 +8840,6 @@ component SettingLine inherits VerticalLayout {
                     }
                 }
             }
-            // The four modes, as chips under their title, the same room above and below them.
-            if root.item.kind == 14: mode-group := UnderlineGroup {
-                has-active: root.item.chosen >= 0;
-                height: mode-row.preferred-height;
-                mode-row := HorizontalLayout {
-                    width: parent.width;
-                    alignment: start;
-                    spacing: 6px;
-                    for o[i] in root.item.options: Chip {
-                        shared-line: true;
-                        text: o;
-                        lit: i == root.item.chosen;
-                        mark(l, t, w, a) => { mode-group.mark(l, t, w, a); }
-                        clicked => { root.chosen(root.item.name, i); }
-                    }
-                }
-            }
             // What is stored, by kind: one bar split in the parts' colors, then a line per part.
             if root.item.kind == 15: Rectangle {
                 height: 10px;
@@ -8957,33 +8944,70 @@ component SettingLine inherits VerticalLayout {
             background: Theme.hairline;
         }
     }
-    // A few as chips sharing the row, as Android's: one of them (a plugin's segments under their name, a
-    // device's noise modes alone) or any of them (a plugin's flags, each lit while on). Each chip is as wide
-    // as its word needs and they share what is left over.
-    if root.item.kind == 23 || root.item.kind == 24: Plate {
+    // A few as chips sharing the row, as Android's: one of them (a setting's or a plugin's segments under their
+    // name, a device's noise modes alone) or any of them (a plugin's flags, each lit while on). Each chip is as wide
+    // as its word needs and they share what is left over. One of them never wraps to a second line: where they
+    // don't fit in the page's `room`, the row is a longer choice's, its value and a chevron opening the choices.
+    if root.item.kind == 23 || root.item.kind == 24: segments := Plate {
         first: root.item.first;
         last: root.item.last;
+        // Every chip at its tightest (its words and 12 px, as the line below lets it shrink) and the gaps between.
+        // Flags, and chips without a title to stand beside, stay chips.
+        property <bool> fits: root.room <= 0 || root.item.kind == 24 || root.item.title == ""
+            || natural.preferred-width - root.item.options.length * 16px <= root.room - (root.item.nested ? 44px : 24px);
+        // The chips measured, out of sight and out of the row's layout.
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            visible: false;
+            natural := HorizontalLayout {
+                spacing: 6px;
+                for o in root.item.options: Chip {
+                    text: o;
+                }
+            }
+        }
         VerticalLayout {
-            padding-left: 12px;
+            alignment: center;
+            padding-left: root.item.nested ? 32px : 12px;
             padding-right: 12px;
             padding-top: 10px;
             padding-bottom: 10px;
             spacing: 8px;
-            if root.item.title != "": VerticalLayout {
+            if root.item.title != "": HorizontalLayout {
                 padding-left: 4px;
                 padding-right: 2px;
-                Wrapped {
-                    text: root.item.title;
-                    color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
-                    font-size: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Wrapped {
+                        text: root.item.title;
+                        color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
+                        font-size: 14px;
+                    }
+                    if root.item.detail != "": Wrapped {
+                        text: root.item.detail;
+                        color: Theme.dim;
+                        font-size: 12px;
+                    }
                 }
-                if root.item.detail != "": Wrapped {
-                    text: root.item.detail;
-                    color: Theme.dim;
-                    font-size: 12px;
+                // As tall as a longer choice's row (54 px, less this row's padding) when it is one.
+                if !segments.fits: Rectangle {
+                    width: 0px;
+                    height: 34px;
+                }
+                if !segments.fits: Chooser {
+                    y: (parent.height - self.height) / 2;
+                    options: root.item.options;
+                    chosen: root.item.chosen;
+                    enabled: root.item.enabled;
+                    picked(i) => { root.chosen(root.item.name, i); }
                 }
             }
-            choices-group := UnderlineGroup {
+            if segments.fits: choices-group := UnderlineGroup {
                 has-active: root.item.kind == 23 && root.item.chosen >= 0;
                 height: choices-row.preferred-height;
                 opacity: root.item.enabled ? 1 : 0.45;
@@ -16303,6 +16327,7 @@ export component AppWindow inherits Window {
                                 item: r;
                                 details: settings-page.source-details;
                                 show-details => { settings-page.source-details = !settings-page.source-details; }
+                                room: settings-page.column-w;
                                 toggled(name, on) => { root.setting-toggled(name, on); }
                                 chosen(name, i) => { root.setting-chosen(name, i); }
                                 action(name) => { root.setting-action(name); }

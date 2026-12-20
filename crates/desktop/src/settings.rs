@@ -31,9 +31,8 @@ pub(crate) const SERVER: i32 = 8;
 const NOTE: i32 = 9;
 const LINK: i32 = 11;
 const BUTTON: i32 = 12;
-/// The season tiles, and the four modes.
+/// The season tiles.
 const SEASONS: i32 = 13;
-const APPEARANCE_ROW: i32 = 14;
 /// What is stored, as a bar of its parts.
 const USAGE: i32 = 15;
 /// A plugin in a list: its tile and lines, then a switch or a button (`control`).
@@ -589,15 +588,17 @@ fn flag_rows(r: &SettingsRow, s: &SettingsState) -> Option<Vec<Row>> {
 fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: &Kinds, plugged: &Plugged) -> Option<Row> {
     let enabled = r.enabled;
     Some(match r.item {
-        RowItem::Setting { spec, value, .. } => {
+        RowItem::Setting { spec, value, chips } => {
             let (title, detail) = setting_words(&spec.name, s);
             let nested = r.depth > 0;
             match spec.kind {
                 SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
                 SettingKind::Choice => {
                     let options = spec.options.iter().map(|v| (option_words(&spec.name, v), v.clone())).collect();
-                    let kind = if spec.name == "season" { SEASONS } else { CHOICE };
-                    Row { nested, kind, name: spec.name, title, options, enabled, ..Default::default() }
+                    // A few short values all on view, as Android's chips; the page falls back to the value and
+                    // its chevron where they don't fit on one line.
+                    let kind = if spec.name == "season" { SEASONS } else if chips { SEGMENTS } else { CHOICE };
+                    Row { nested, kind, name: spec.name, title, detail, options, enabled, ..Default::default() }
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
@@ -905,7 +906,8 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             let s = seasons(p, today);
             let tiles = Row { options: season_names().into_iter().zip(["Spring", "Summer", "Autumn", "Winter"]).map(|(label, value)| (label.into(), value.into())).collect(), ..r };
             let follow = Row { kind: TOGGLE, name: s.switch, title: option_words("season", "FOLLOW"), on: s.following, enabled: true, ..Default::default() };
-            let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
+            // The four modes as the core's chips for the theme are drawn (`SEGMENTS`).
+            let appearance = Row { kind: SEGMENTS, chosen: Some(appearance_pick(p)), name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
             vec![tiles, follow, appearance]
         }).collect();
         // The season stands under a heading of its own, as on Android, above the rest of the theme.
@@ -1140,7 +1142,7 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
     let look = groups(p, f, kinds, plugged, SettingsPage::Look, today)
         .into_iter()
         .filter_map(|(title, rows)| {
-            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
+            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.name == APPEARANCE).collect() };
             (!rows.is_empty()).then_some((title, rows))
         })
         .collect();
@@ -1181,8 +1183,6 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             };
             let chosen = if let Some(c) = r.chosen {
                 c
-            } else if r.kind == APPEARANCE_ROW {
-                appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
             } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW {
@@ -2553,6 +2553,26 @@ mod tests {
         assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
     }
 
+    /// The core's presentation reaches the page: a choice it shows as chips is drawn as chips (a longer one as
+    /// its value), and a dependent stands in under its setting, still drawn, with its value, while it can't act.
+    #[test]
+    fn chips_and_dependents_are_drawn_as_the_core_says() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let p = StoredPrefs { auto_fill: None, replay_gain: nori_core::settings::GainMode::Off, ..StoredPrefs::default() };
+        let rows: Vec<Row> = [SettingsPage::Playing, SettingsPage::Sound].into_iter().flat_map(|page| groups(&p, &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER)).flat_map(|(_, rows)| rows).collect();
+        let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name} is drawn"));
+        let drawn = |name: &str| (row(name).kind, row(name).nested, row(name).enabled);
+        assert_eq!(drawn("autoMix"), (SEGMENTS, false, true));
+        assert_eq!(drawn("crossfadeSec"), (CHOICE, false, true));
+        assert_eq!(drawn("autoFill"), (SEGMENTS, false, true));
+        assert_eq!(drawn("autoFillBasis"), (CHOICE, true, false), "autoplay stopped: its basis stays, in a step, unable to act");
+        assert_eq!(drawn("autoFillRemote"), (TOGGLE, true, false));
+        assert_eq!(drawn("replayGain"), (SEGMENTS, false, true));
+        assert_eq!(drawn("loudnessLevel"), (SEGMENTS, true, false), "leveling off: its level stays, chips in a step");
+        let model = lines(vec![(String::new(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
+        assert_eq!((model[1].nested, model[1].chosen), (true, 0), "the value kept while it can't act: Similar music");
+    }
+
     /// With no plugin installed the tab says so in its head, with the way to get some; nothing under it.
     #[test]
     fn the_plugins_tab_without_plugins_offers_to_get_some() {
@@ -2631,7 +2651,7 @@ mod tests {
         let rows = rows(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), look, OCTOBER);
         let kinds: Vec<_> = rows.iter().map(|r| r.kind).collect();
         let at = kinds.iter().position(|k| *k == SEASONS).expect("a season row");
-        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, APPEARANCE_ROW], "the season under its heading, then the theme's");
+        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, SEGMENTS], "the season under its heading, then the theme's");
         let tiles = rows.row_data(at).unwrap();
         assert_eq!((tiles.options.row_count(), tiles.chosen), (4, 2), "the four seasons, autumn worn while following");
         let follow = rows.row_data(at + 1).unwrap();
@@ -2686,7 +2706,7 @@ mod tests {
         let specs: Vec<String> = settings_model::specs().into_iter().map(|s| s.name).collect();
         for tab in 0..7 {
             for (_, rows) in groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
-                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE && r.name != DOWNLOAD_FOLDER) {
+                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE | SEGMENTS) && ![DEVICE, DOWNLOAD_FOLDER, APPEARANCE].contains(&r.name.as_str())) {
                     let name = toggled(&r.name, r.on).0;
                     assert!(specs.iter().any(|s| s == name), "{name} is not a core setting");
                     assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default())).0.eq(name), "{name} has no words");
