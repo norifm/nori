@@ -59,14 +59,14 @@ pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_displ
 pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
-pub use cast::{Card, Cards, Media, Service, TxtEntry};
+pub use cast::{Card, Cards, Media, Service, SongBytes, TxtEntry};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
 pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget};
 #[cfg(feature = "testing")]
 pub use lan::PeerWaits;
-pub use sink::{Encoding, Sink};
+pub use sink::{Encoding, Lead, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
 pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, Slot, SongLink, WakeEvent, API, POINTS};

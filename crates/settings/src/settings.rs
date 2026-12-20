@@ -1059,8 +1059,9 @@ pub struct StoredPrefs {
     #[setting("castDevices", FLAG, default = true, show = K::Switch)]
     pub cast_devices: bool,
     /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
-    /// sound: the phone does almost no work, without the equalizer and AutoMix.
-    #[setting("castOriginal", FLAG, default = false, show = K::Switch)]
+    /// sound: the phone does almost no work, without the equalizer and AutoMix. On by default: the device
+    /// then shows the song, its cover and its timeline, and pauses and seeks at once.
+    #[setting("castOriginal", FLAG, default = true, show = K::Switch)]
     pub cast_original: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.

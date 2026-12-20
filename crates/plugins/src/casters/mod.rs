@@ -17,13 +17,13 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use nori_model::Song;
+use nori_model::{Keyed, Song};
 use nori_net::transport::{Exchange, HttpMethod};
 
-use crate::lan::{CastKind, CastLook};
+use crate::lan::{CastKind, CastLook, SongUrl};
 use crate::manifest::Hook;
 use crate::runtime::points::hooks::Event;
-use crate::sink::{Encoding, Sink};
+use crate::sink::{Encoding, Lead, Sink};
 use crate::{Control, Plugins, Repeat, Value};
 
 /// The DLNA caster's id, where a plugin's would be (a cast's `plugin`, a target's).
@@ -38,6 +38,51 @@ pub(crate) const ORIGINAL: &str = "castOriginal";
 /// The plugin the DLNA caster came from: while it is on, it finds the same renderers, and this one
 /// stands aside.
 const DLNA_PLUGIN: &str = "community.dlna";
+
+/// What nori's sound is sent at, whatever each song's own: one stream keeps one format. A renderer
+/// reads a WAV header (or L16's type) once; the engine resamples each song to it.
+pub(crate) const SOUND_RATE: u32 = 44_100;
+pub(crate) const SOUND_CHANNELS: u8 = 2;
+
+/// The encoder, DIDL item and HTTP response must describe the same stream.
+#[derive(Debug, PartialEq)]
+struct SoundFormat {
+    encoding: Encoding,
+    rate: u32,
+    mime: String,
+}
+
+impl SoundFormat {
+    fn wav() -> Self {
+        Self { encoding: Encoding::Wav, rate: SOUND_RATE, mime: "audio/wav".into() }
+    }
+}
+
+/// How long the server has to answer a piece of a song nori relays, ms.
+const RELAY_WAIT_MS: u32 = 20_000;
+
+/// A song file on this device, read as its server would answer a range of it: what the door serves.
+/// Each connection's reads take turns on the one file.
+fn file_fetch(file: Box<dyn crate::SongBytes>, content_type: &str) -> crate::door::Fetch {
+    use std::io::{Read, Seek, SeekFrom};
+    let file = Mutex::new(file);
+    let kind = if content_type.is_empty() { "application/octet-stream" } else { content_type }.to_string();
+    Arc::new(move |range: &str| {
+        let (from, to) = crate::door::byte_range(range).ok_or("not a byte range")?;
+        // A read that panicked left only a position behind, which each read sets anew.
+        let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
+        let total = f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+        if from >= total {
+            return Ok(crate::door::Fetched { status: 416, headers: vec![("content-range".into(), format!("bytes */{total}"))], body: Vec::new() });
+        }
+        let to = to.map_or(total - 1, |t| t.min(total - 1));
+        f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+        let mut body = vec![0; (to - from + 1) as usize];
+        f.read_exact(&mut body).map_err(|e| e.to_string())?;
+        let headers = vec![("content-type".into(), kind.clone()), ("content-range".into(), format!("bytes {from}-{to}/{total}"))];
+        Ok(crate::door::Fetched { status: 206, headers, body })
+    })
+}
 
 /// What a volume key changes, of 100, as for a deep sink.
 pub(crate) const VOLUME_STEP: i32 = 5;
@@ -285,9 +330,9 @@ impl Cx {
 
     // Settings.
 
-    /// Whether casts send the songs' own files.
+    /// Whether casts send the songs' own files: unless the user turned it off.
     pub(crate) fn original(&self) -> bool {
-        self.plugins().is_some_and(|p| matches!(p.side.stored(ORIGINAL), Some(Value::Switch(true))))
+        self.plugins().is_some_and(|p| !matches!(p.side.stored(ORIGINAL), Some(Value::Switch(false))))
     }
 
     pub(crate) fn failed(&self, device: &str) {
@@ -298,23 +343,79 @@ impl Cx {
 
     // What another device fetches.
 
-    /// Song `id`'s stream, as a device on the LAN reaches it.
-    pub(crate) fn stream_url(&self, id: &str) -> Result<String, String> {
-        let p = self.plugins().ok_or("gone")?;
-        let url = p.lan.media().ok_or("no profile open")?.stream_url(id).ok_or_else(|| format!("no stream for {id}"))?;
-        p.lan.reachable_url(self.id, url).map_err(|(_, why)| why.to_string())
+    /// Checking availability must not publish a proxy URL.
+    pub(crate) fn has_file(&self, song: &Song) -> bool {
+        let Some(media) = self.plugins().and_then(|p| p.lan.media()) else { return false };
+        let key = song.key();
+        let id = key.text();
+        media.stream_url(&id).is_some() || media.file(&id).is_some()
     }
 
-    pub(crate) fn cover_url(&self, id: &str, size: u32) -> Option<String> {
+    /// `song`'s file at a URL a device on the LAN fetches. A file on this device is served at nori's
+    /// door. A song on a server: at the server's own URL when `direct` (a device that fetches as a
+    /// browser does), else served at the door ([`Cx::relayed_stream_url`]).
+    pub(crate) fn song_url(&self, song: &Song, direct: bool) -> Result<SongUrl, String> {
+        let p = self.plugins().ok_or("gone")?;
+        let media = p.lan.media().ok_or("no profile open")?;
+        let key = song.key();
+        let id = key.text();
+        if let Some(file) = media.file(&id) {
+            return p.lan.relay(file_fetch(file, &song.content_type)).ok_or_else(|| "not on a LAN".to_string());
+        }
+        let url = media.stream_url(&id).ok_or_else(|| format!("no stream for {key}"))?;
+        if direct {
+            p.lan.reachable_url(self.id, url).map(SongUrl::direct).map_err(|(_, why)| why.to_string())
+        } else {
+            self.relayed_stream_url(url)
+        }
+    }
+
+    /// A song served at nori's door, fetched from its server through nori's own HTTP (the
+    /// profile's TLS, proxy and login), for a device that can't take the server's URL as it is: DLNA
+    /// renderers ask HEAD first, which a Subsonic API refuses.
+    fn relayed_stream_url(&self, url: String) -> Result<SongUrl, String> {
+        let p = self.plugins().ok_or("gone")?;
+        let plugins = self.plugins.clone();
+        let fetch: crate::door::Fetch = Arc::new(move |range: &str| {
+            let p = plugins.upgrade().ok_or("gone")?;
+            let transport = p.transport.lock().expect("not poisoned").clone().ok_or("no transport yet")?;
+            let exchange = Exchange {
+                url: url.clone(),
+                headers: [("Range".to_string(), range.to_string())].into(),
+                method: Some(HttpMethod::Get),
+                timeout_ms: RELAY_WAIT_MS,
+                ..Default::default()
+            };
+            let r = nori_tasks::block_on(transport.send(exchange)).map_err(|e| e.to_string())?;
+            Ok(crate::door::Fetched { status: r.status, headers: r.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), h.value)).collect(), body: r.body })
+        });
+        p.lan.relay(fetch).ok_or_else(|| "not on a LAN".to_string())
+    }
+
+    /// nori's picture, for a device playing nori's sound ([`crate::lan::Lan::picture_url`]).
+    pub(crate) fn picture_url(&self, big: bool) -> Option<String> {
+        self.plugins()?.lan.picture_url(big)
+    }
+
+    pub(crate) fn cover_url(&self, song: &Song, size: u32) -> Option<String> {
         let p = self.plugins()?;
+        let key = song.key();
+        let fallback = key.text();
+        let id = song.cover_art.as_deref().filter(|s| !s.is_empty()).unwrap_or(&fallback);
         let url = p.lan.media()?.cover_url(id, size)?;
         p.lan.reachable_url(self.id, url).ok()
     }
 
-    /// nori's own sound served at a LAN URL from now on; the URL.
-    pub(crate) fn serve(&self, encoding: Encoding) -> Result<String, String> {
+    /// Serves nori's sound at the door as `format`, the engine's pump running `lead` ahead
+    /// ([`Sink::lead`]); its URL.
+    fn serve(&self, format: &SoundFormat, lead: Lead) -> Result<String, String> {
         let p = self.plugins().ok_or("gone")?;
-        p.lan.serve_sink(self.id, Arc::new(Sink::served(encoding))).ok_or_else(|| "not on a LAN".to_string())
+        let mut sink = Sink::served(format.encoding);
+        sink.mime = Some(format.mime.clone());
+        (sink.rate, sink.channels, sink.lead) = (Some(format.rate), Some(SOUND_CHANNELS), Some(lead));
+        // The renderer can ask for its header before the engine has opened the output.
+        sink.open(format.rate, SOUND_CHANNELS);
+        p.lan.serve_sink(self.id, Arc::new(sink)).ok_or_else(|| "not on a LAN".to_string())
     }
 
     pub(crate) fn set_latency(&self, ms: u32) {
