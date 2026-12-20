@@ -357,7 +357,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
                 home
             }
         }
-    }.distinctUntilChanged().asLoad()
+    }.distinctUntilChanged().asLibraryLoad()
 
     /** What the page opened with besides its shelves, as kept: the queue offered, and the mixes' tiles, returned. */
     private fun opened(kept: dev.nori.music.ffi.HomeKept): List<MixCard> {
@@ -554,7 +554,7 @@ class AlbumsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHan
 
     init {
         loadMore()
-        viewModelScope.launch { reopened.collect { reset() } }
+        resetPagesWhenReopened(_albums, ::reset)
         // A heart can change which albums a plugin's library lists (YouTube Music's saved releases): the
         // first page is read again in place, the list kept as it is while it comes.
         viewModelScope.launch { nori.library.starsVersion.drop(1).collectLatest { readFirstAgain() } }
@@ -630,6 +630,12 @@ class AlbumsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHan
      * (a plugin answers its whole library there), so later pages keep their places.
      */
     private suspend fun readFirstAgain() {
+        // A heart on another tab need not read a hidden album list. If the owner
+        // returned in the meantime, the pager is already getting its first page.
+        if (_albums.subscriptionCount.value == 0) {
+            _albums.subscriptionCount.first { it > 0 }
+            if (_albums.value.isEmpty() && !_none.value) return
+        }
         val sort = _sort.value
         val filter = _filter.value
         if (!libraryFilterEmpty(filter)) return
@@ -698,7 +704,7 @@ class ArtistsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHa
         },
         _sort,
         _reversed,
-    ) { list, s, rev -> nori.core.artistsInOrder(list, s, rev) }.flowOn(Dispatchers.IO).asLoad()
+    ) { list, s, rev -> nori.core.artistsInOrder(list, s, rev) }.flowOn(Dispatchers.IO).asLibraryLoad()
 }
 
 class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
@@ -727,7 +733,7 @@ class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
     ) { list, s, rev ->
         // Sort and split by the core off the main thread: asking it there would open the profile on it.
         nori.core.splitPlaylists(nori.core.playlistsInOrder(list, s, rev))
-    }.flowOn(Dispatchers.IO).asLoad()
+    }.flowOn(Dispatchers.IO).asLibraryLoad()
 
     fun create(name: String) = viewModelScope.launch { runCatching { nori.library.createPlaylist(name, emptyList()) } }
 }
@@ -738,7 +744,7 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
     // This session's marks are laid over it by the core as it is read, so an unstarred item leaves the
     // list at once rather than when the server's new answer arrives.
     @OptIn(ExperimentalCoroutinesApi::class)
-    val starred: StateFlow<Load<Starred>> = eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.asLoad()
+    val starred: StateFlow<Load<Starred>> = eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.asLibraryLoad()
 }
 
 /**
@@ -804,7 +810,7 @@ class LibraryAllViewModel(app: Application) : NoriViewModel(app) {
             combine(pages, nori.library.indexVersion) { read, _ -> Shelves(choice, client.libraryOverview(read, sort, choice.reversed, seed)) }
         }
         // Made by the core off the main thread: asking it there would open the profile on it.
-        .flowOn(Dispatchers.IO).asLoad()
+        .flowOn(Dispatchers.IO).asLibraryLoad()
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {
@@ -829,7 +835,7 @@ class GenresViewModel(app: Application) : NoriViewModel(app) {
         eachOpening { nori.library.genres() },
         _sort,
         _reversed,
-    ) { list, s, rev -> sortGenres(list, s, rev) }.flowOn(Dispatchers.Default).asLoad()
+    ) { list, s, rev -> sortGenres(list, s, rev) }.flowOn(Dispatchers.Default).asLibraryLoad()
 }
 
 /** The Library page's own: what the downloads weigh, for its row of places. */
@@ -1037,7 +1043,7 @@ class SongsViewModel(app: Application, handle: androidx.lifecycle.SavedStateHand
 
     init {
         loadMore()
-        viewModelScope.launch { reopened.collect { reset() } }
+        resetPagesWhenReopened(_songs, ::reset)
         viewModelScope.launch {
             whileIndexed {
                 nori.library.indexVersion.map { runCatching { scope?.let { nori.library.libraryFacetsIn(false, it) } ?: nori.library.libraryFacets(albums = false) }.getOrNull() }

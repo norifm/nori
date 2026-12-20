@@ -48,6 +48,7 @@ pub struct SyncShown {
     pub offers: Vec<MergeOffer>,
     /// The saved profiles that sync: removing one removes it from every paired device.
     pub synced: Vec<String>,
+    pub libraries_elsewhere: Vec<String>,
     /// The plugins synced profiles need, by name, each with whether it was installed from a file on the
     /// other device (no repo to install it from).
     pub needed: Vec<(String, bool)>,
@@ -78,6 +79,7 @@ impl Default for SyncShown {
             keeps_copy: false,
             offers: Vec::new(),
             synced: Vec::new(),
+            libraries_elsewhere: Vec::new(),
             needed: Vec::new(),
             installing: false,
             not_restored: false,

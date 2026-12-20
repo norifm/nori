@@ -470,7 +470,10 @@ def check_web(cli, server_binary, work, url, shots):
     try:
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
-        ran = subprocess.run(["node", str(HERE.parent / "web/check/sync.mjs"), url, cli, f"http://127.0.0.1:{server.port}", *([shots] if shots else [])], timeout=600)
+        ran = subprocess.run(
+            ["node", str(HERE.parent / "web/check/sync.mjs"), url, cli, f"http://127.0.0.1:{server.port}", *([shots] if shots else [])],
+            env=dict(os.environ, NORI_CHECK_MUSIC=str(work / "music")), timeout=600,
+        )
         check("the browser pairs and syncs with terminals (web/check/sync.mjs)", ran.returncode == 0)
         ran = subprocess.run(["node", str(HERE.parent / "web/check/jam.mjs"), url, f"http://127.0.0.1:{server.port}"], timeout=900)
         check("two browsers play on each other and jam (web/check/jam.mjs)", ran.returncode == 0)

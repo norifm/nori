@@ -336,6 +336,8 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">本機檔案</string>
     <string name="profile_kind_local_no_user">在此裝置上</string>
+    <string name="profile_kind_local_elsewhere">在另一部裝置上</string>
+    <string name="profile_waiting_for_files">請在存有音樂的裝置上開啟此設定檔，並在兩部裝置上都開啟同步和遙控。</string>
     <string name="profile_kind_group">群組</string>
     <string name="provider_choose">選擇提供者</string>
     <string name="welcome_title">歡迎使用 nori</string>
@@ -1170,6 +1172,7 @@
     <string name="sync_remove_failed">無法取消配對。請檢查網路連線，然後在要保留的裝置上開啟最新版 nori。如果你自架了同步伺服器，請檢查伺服器是否有更新。</string>
     <string name="sync_reset_confirm">取消配對</string>
     <string name="sync_online">線上</string>
+    <string name="sync_seen_now">剛剛在線</string>
     <string name="sync_seen">上次在線：%1$s</string>
     <string name="sync_section_devices">裝置</string>
     <string name="sync_section_server">同步伺服器</string>

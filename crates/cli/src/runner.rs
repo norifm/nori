@@ -755,6 +755,7 @@ impl Runner {
             devices: s.devices(),
             keeps_copy: s.keeps_copy(),
             offers: s.offers(),
+            libraries_elsewhere: s.libraries_elsewhere(),
             synced: servers.into_iter().map(|p| p.id).filter(|id| s.synced(id.clone())).collect(),
             needed: s.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, own.plugins.clone(), own.offers().to_vec()), n.repo.is_none())).collect(),
             installing: self.installing,
@@ -1067,6 +1068,7 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let remote = s.remote();
         let guest = s.guest;
+        app.files_changed(s.core.waiting_for_files());
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
         let d = &mut app.devices;
         // A guest's music is the jam's: it moves to no other device.

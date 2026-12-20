@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -52,6 +54,20 @@ import dev.nori.music.settings.server
 class RowEdits(val edits: List<dev.nori.music.ffi.library.PlaylistEdit>, val apply: (dev.nori.music.ffi.library.PlaylistEdit) -> Unit)
 
 class ActionsViewModel(app: Application) : NoriViewModel(app) {
+    /** A paired library appears as soon as its owner opens it, without polling. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val waitingForFiles = nori.opens.flatMapLatest { (_, core) ->
+        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local) return@flatMapLatest flowOf(false)
+        var away = false
+        nori.remotes.changes.map {
+            val waiting = core.waitingForFiles()
+            // The page can still be subscribed during a short disconnect.
+            if (away && !waiting) nori.library.filesReturned()
+            away = waiting
+            waiting
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     private val _messages = Channel<String>(Channel.CONFLATED)
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
     val messages = _messages.receiveAsFlow()

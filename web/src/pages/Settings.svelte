@@ -73,7 +73,7 @@
   const profiles = $derived(page.data?.profiles);
   const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   /** Under its name: who signs in; a group's, its members. */
-  const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
+  const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.user);
   // A group's member in use is listed in its group: the page names it all the same.
   const inUse = $derived(profiles?.saved.find((p) => p.on));
   /** The profile whose icon is being picked. */
@@ -104,7 +104,7 @@
   const rows = $derived((profiles?.list ?? []).filter((r) => !r.group || !folded.includes(r.group)));
   const isGroup = (r: ProfileRow) => r.kind === "group";
   /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
-  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? W.noUser(r.kind) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
+  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? (r.elsewhere ? W.libraryElsewhere : W.noUser(r.kind)) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
 
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);

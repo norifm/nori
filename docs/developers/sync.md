@@ -86,8 +86,9 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   a transport backoff early and probes apparently open sockets on active devices. So does opening
   the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
   overrides a server refusal.
-- A local profile edit, kept-copy change, unpair request or a press for another device
-  (`Syncing::acted`) probes the connection immediately, and a press also ends a transport backoff.
+- A profile edit probes the connection only when a peer is present or the group keeps a copy.
+  A kept-copy change, unpair request or a press for another device (`Syncing::acted`) probes
+  immediately. A press also ends a transport backoff.
   The probe's deadline has a timer of its own, also on a phone whose keep-alives ride on the audio.
   Edits share a single probe. Its timeout starts at twice the connection setup time, then
   tracks four round trips, bounded between 750 ms and 6 seconds. If the probe expires,
@@ -319,10 +320,13 @@ and changes their LAN and library keys. An offline device follows it on reconnec
 keeps the handoff for 400 days after the last connection to the old room, far longer than a kept
 copy. After it expires, pair that device again.
 
-The removed device finds no key of its own in the handoff. It keeps its profiles and music in a new
-group of its own and tells its user who unpaired it (`SyncEvent::Unpaired`), also when it was
-offline at the time. The notice stands until the user closes it or pairs again, across restarts
-(`Syncing::unpaired_by`).
+The removed device finds no key of its own in the handoff. It keeps its profiles, music and the
+identities of libraries held elsewhere. It leaves the room and stays idle until paired again.
+Deleting a profile while unpaired affects only this device. Pairing again brings back any
+profiles the group still shares, including their positions in groups on the removed device.
+The notice names the device that removed it (`SyncEvent::Unpaired`), even after an offline removal.
+It survives restart until the user closes it or pairs again (`Syncing::unpaired_by`). Closing the
+notice leaves the device unpaired.
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins
@@ -380,15 +384,16 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
 - Two profiles are one when their kind, address and user match, or their account. Their sync identity
   becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
   sync after pairing is a union.
-- A group names its members by their sync identities; each device turns them into its own ids. A member
-  that has not arrived yet keeps its sync identity until it does.
+- A group names its members by their sync identities. Each device translates those into local IDs
+  as the profiles arrive. When two members merge, their groups keep one entry at the first
+  position either occupied. An open group reloads when a member changes.
 - Two profiles with one kind and user at two addresses may be one. That is when one address is reached
   only at home, or is the other's second address. `Session::offers` lists them. `merge` makes one of them
   on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
   in use here, else the first (`MergeOffer::kept`). `keep_apart` stops the offer.
 
-After verifying a peer, a device sends that peer its current state. A device that hears a state answers
-with what it holds newer, so two devices agree after one exchange.
+Before connecting, a device takes in edits made while sync was off. Verified peers with matching
+versions skip the full exchange. When the versions differ, each answers with what it holds newer.
 
 ### Sync this profile
 
@@ -536,22 +541,38 @@ is unavailable, they can browse, search and fetch thumbnails through the encrypt
 Only the owner can answer. A catalog request names a read and a source, never a path or audio
 range. The receiver accepts a response only from the selected device for a pending read.
 
+Profiles marked **On another device** keep their folders and scans on that device. If it is
+unavailable, **Your devices** opens the connection controls. A returning owner makes the
+reader recheck the pages it has open, including changes made while it was away.
+
 An unanswered catalog read retries once after three seconds. A disconnect cancels pending
 reads. The owner bounds concurrent reads and limits each relayed page to 512 KiB before
 encoding. Local thumbnails use opaque IDs and are at most 24 KiB. Jam guests use the
 Jam's separate admission and read path.
 
-The library's favorites and playlists stay on the owner, beside the files: there is no server to keep
-them, and another device can play those songs only through the owner anyway. A paired device reads
-them as catalog pages (`HostRead::Favorites`, in pages of 500 songs, and `HostRead::Playlists`) and
-sees which songs are favorites. Its likes and playlist changes go to the owner as one message each
-(`HostWrite`, `GroupSaid::CatalogWrite` through the room, or the door), which the owner takes as a
-change made there and answers. A change that adding twice would alter, such as adding songs, is not
-asked again after no answer. A jam guest reads neither list and sees no favorites. Nothing is sent
-until a screen asks, and nothing is kept on the server. Sealed sizes, from
-`a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device` in
-`crates/core/tests/remote.rs`: a like costs about 200 bytes and its answer 170; adding 1,000 songs
-to a playlist costs about 3.8 KB, compressed; 5,000 favorites read in 10 pages of about 38 KB.
+Favorites and playlists stay beside the files. A paired device reads them on demand, so library
+size never counts against the kept copy. The owner returns up to 500 items per page across
+songs, albums and artists, fewer for long tags. An album shelf asks only for the albums it needs.
+Playlist pages keep repeated entries in order. An edit between pages invalidates the cursor so
+the reader cannot combine two versions. The picker sends selected row numbers and gets one bit
+per selection per playlist. An older owner can still answer the original read without a selection.
+
+A like or playlist edit goes to the owner in one request. On confirmation, a known song enters
+or leaves the displayed favorites without another read of the list. A playlist's own favorite
+mark stays on the device that set it. An owner that recognizes repeated writes advertises
+the largest request its LAN door accepts. In a group, each door names only the local sources
+it serves, so even without the relay the reader can choose the right computer before sending
+an edit. The reader sends larger batches through the group.
+
+With an older owner, the reader can still use the LAN for reads and likes up to 16 KiB.
+Creating a playlist, adding songs and removing by index require the group connection until
+that owner upgrades. Once the owner could have received such a write,
+the reader waits for confirmation and never sends it down a second route.
+A jam guest sees neither the private lists nor the owner's favorites.
+
+The paired-library tests in [remote.rs](../../crates/core/tests/remote.rs) count the sealed frames
+in both directions. A like takes about 200 bytes plus a 170-byte reply. Adding 1,000 songs takes
+about 3.9 KB. Opening 5,000 favorite songs takes ten requests and ten replies, about 388 KB in all.
 
 Audio goes directly to the owning device in seekable 256 KiB blocks. The relay never carries
 audio, including on self-hosted servers. For a transfer, open the library on the receiving
@@ -579,16 +600,20 @@ the final position when the output stops.
 The player queues updates in sequence order. A controller ignores an older update from the same
 player, even while looking for a device to follow.
 
-A state goes through the server only to the devices with the profile open that the device does not
-reach on the network. With none open, it costs nothing.
+A state goes through the server only to devices with the profile open that the sender cannot
+reach on the network. A jam host also holds playback updates until a guest is admitted.
+Playback goes directly to each listener while anyone is waiting or has yet to introduce
+themselves. Once the whole room can listen, one broadcast reaches all the listeners.
+A waiting guest gets the current song on admission.
 
-An hour of listening, with another device showing it on screen, costs 19 messages for 20 songs
+An hour of uninterrupted listening, with another device showing it on screen, costs 19 messages for 20 songs
 (`an_hour_of_listening_watched_costs_a_message_a_song` in `crates/core/tests/remote.rs`). The
 octo-fiesta relay this replaced polled and timed for the same hour: about 1,500 requests.
 
 Each state carries the 51 songs around the one playing, so a controller shows the queue without
-asking. It leaves out every field at its default, and goes compressed: the hour's states weigh about
-3 KB each, 62 KB in all sealed, where they weighed 15 KB and 303 KB as JSON-shaped MessagePack
+asking. It skips default fields and compresses the rest. With one pause and resume, that hour
+takes 23 messages. The states weigh about 3 KB each and the hour totals about 62 KB sealed,
+down from 15 KB and 303 KB as JSON-shaped MessagePack
 (`an_hour_of_listening_watched_stays_small`, with a server's real-looking songs).
 
 ### On one network
@@ -705,7 +730,8 @@ A host on the web answers its guests' reads as a native host does.
 
 On a Subsonic profile the guest browses albums, artists, songs and genres, searches, and reads lyrics
 and thumbnails through the host. The server needs no jam endpoints. The host accepts a fixed set of
-catalog reads, strips file paths, ratings and play history, and refuses private Subsonic playlists.
+catalog reads and strips file paths, ratings and play history. Across providers, only public
+playlists appear in guest search or open by ID.
 The guest cannot supply a URL to fetch. The cover loader asks for one thumbnail size and keeps the
 result in memory for the session.
 

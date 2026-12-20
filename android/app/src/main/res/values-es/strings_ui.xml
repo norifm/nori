@@ -340,6 +340,8 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Archivos locales</string>
     <string name="profile_kind_local_no_user">En este dispositivo</string>
+    <string name="profile_kind_local_elsewhere">En otro dispositivo</string>
+    <string name="profile_waiting_for_files">Abre este perfil en el dispositivo donde tienes la música. Mantén activados la sincronización y el control remoto en ambos dispositivos.</string>
     <string name="profile_kind_group">Grupo</string>
     <string name="provider_choose">Elige un proveedor</string>
     <string name="welcome_title">Te damos la bienvenida a nori</string>
@@ -1192,6 +1194,7 @@
     <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
+    <string name="sync_seen_now">Visto ahora mismo</string>
     <string name="sync_seen">Visto %1$s</string>
     <string name="sync_section_devices">Dispositivos</string>
     <string name="sync_section_server">Servidor de sincronización</string>

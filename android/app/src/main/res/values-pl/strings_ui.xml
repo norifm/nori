@@ -348,6 +348,8 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Pliki lokalne</string>
     <string name="profile_kind_local_no_user">Na tym urządzeniu</string>
+    <string name="profile_kind_local_elsewhere">Na innym urządzeniu</string>
+    <string name="profile_waiting_for_files">Otwórz ten profil na urządzeniu, na którym masz muzykę. Włącz synchronizację i pilota na obu urządzeniach.</string>
     <string name="profile_kind_group">Grupa</string>
     <string name="provider_choose">Wybierz dostawcę</string>
     <string name="welcome_title">Witaj w nori</string>
@@ -1236,6 +1238,7 @@
     <string name="sync_remove_failed">Nie udało się odłączyć urządzenia. Sprawdź połączenie i otwórz najnowszą wersję nori na pozostałych urządzeniach. Jeśli masz własny serwer synchronizacji, sprawdź, czy jest dostępna aktualizacja.</string>
     <string name="sync_reset_confirm">Odłącz</string>
     <string name="sync_online">Online</string>
+    <string name="sync_seen_now">Widziano przed chwilą</string>
     <string name="sync_seen">Widziano %1$s</string>
     <string name="sync_section_devices">Urządzenia</string>
     <string name="sync_section_server">Serwer synchronizacji</string>

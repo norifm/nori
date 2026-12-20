@@ -29,7 +29,7 @@
   const none = $derived(!artists.rows.length && !albums.rows.length && !playlists.rows.length && !songs.rows.length);
 </script>
 
-<Page title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
+<Page libraryPage title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
   {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
   {#if d}
     {#if artists.rows.length}<h2 class="section">{W.artists}</h2><Cards artists={artists.rows} row />{/if}

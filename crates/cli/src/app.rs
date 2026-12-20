@@ -70,6 +70,10 @@ pub enum View {
 pub const GO: [View; 9] = [View::Home, View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites, View::Downloads, View::Equalizer, View::Settings];
 
 impl View {
+    pub fn needs_library(self) -> bool {
+        matches!(self, View::Home | View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Favorites | View::Genres)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             View::Search => tr("Search"),
@@ -1846,6 +1850,7 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    pub waiting_for_files: bool,
     /// Remote control or jams are switched on.
     pub on: bool,
     /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
@@ -3019,8 +3024,23 @@ impl App {
         self.read_view(view);
     }
 
+    /// A paired library's first read can wait for its owner. No timer is needed.
+    pub fn files_changed(&mut self, waiting: bool) {
+        if self.devices.waiting_for_files == waiting {
+            return;
+        }
+        self.devices.waiting_for_files = waiting;
+        if !waiting {
+            self.library_changed();
+        }
+        self.dirty = true;
+    }
+
     /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
     fn read_view(&mut self, view: View) {
+        if view.needs_library() && self.devices.waiting_for_files {
+            return;
+        }
         let l = &mut self.library;
         match view {
             View::Home => {

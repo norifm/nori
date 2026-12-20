@@ -118,6 +118,39 @@ try {
   check((await sync()).paired, "the browser is paired");
   check(await desk.until("devices", /Browser:online/), "the terminal lists the browser online");
 
+  // A library on another device needs its owner, never this browser's folder permission.
+  // The two-terminal check in tools/sync-check.py supplies the silent files.
+  const music = process.env.NORI_CHECK_MUSIC;
+  if (music) {
+    await desk.ask(`files Rehearsals ${music}`);
+    check(await until(async () => JSON.parse(await window.ask("profiles")).list.some((p) => p.label === "Rehearsals")), "the desk's local library is available");
+    const openProfile = async (label) => {
+      await page.evaluate(() => (location.hash = "#/settings/Servers"));
+      const button = await page.waitForFunction((name) => [...document.querySelectorAll("#profiles .opens")].find((b) => b.innerText.includes(name) && !b.disabled), {}, label);
+      await button.asElement().click();
+      await button.dispose();
+      await until(() => window.nori.page === "home");
+    };
+    await openProfile("Rehearsals");
+    check(await until(() => document.querySelector(".files-wait a")) && !(await ask("local_waits")), "the closed library points to Your devices without asking for a folder");
+    await shot("files-away");
+    await page.evaluate(() => (location.hash = "#/favorites"));
+    check(await until(() => window.nori.page === "favorites" && document.querySelector(".files-wait")), "favorites wait for the owner too");
+    await desk.ask("sync off");
+    await desk.ask("open");
+    check(await desk.until("like Morning Light", /^like Morning Light$/), "the owner likes a song");
+    check(await desk.until("favorites", /Morning Light/), "the owner keeps the change while sync is off");
+    check(await page.$(".files-wait"), "the library stays private while the owner has sync off");
+    await desk.ask("sync on");
+    check(await until(() => !document.querySelector(".files-wait") && document.body.innerText.includes("Morning Light")), "the owner's favorites open automatically");
+    await page.reload({ waitUntil: "load" });
+    check(await until(() => document.body.innerText.includes("Morning Light"), undefined, 60000), "the paired library also opens on a reload");
+    check(JSON.parse(await ask("profiles")).picks, "the owner's library keeps profile management available");
+    await openProfile("Home");
+    await desk.ask("remove Rehearsals");
+    check(await until(async () => JSON.parse(await window.ask("profiles")).list.length === 1), "switching profiles and removing the library still work");
+  }
+
   // Your devices lists the terminal, in Day and in Night.
   await page.evaluate(() => (location.hash = "#/devices"));
   check(await until(() => [...document.querySelectorAll("#your-devices .group-row")].some((r) => r.textContent.includes("Desk") && r.textContent.includes("Online"))), "Your devices lists the terminal online");
@@ -156,7 +189,7 @@ try {
   await laptop.ask("join");
   check(await laptop.until("pairing", /^pairing Paired/), "the terminal pairs into the browser's group");
   check(await laptop.until("profiles", /^profiles Home$/), "and has the profile");
-  check(await until(() => !document.querySelector("#pair-device .body")), "the sheet closes");
+  check(await until(() => !document.querySelector("#pair-sheet")), "the sheet closes");
 
   // Sync this profile off asks about the other devices; keeping it there, it stays on the terminals.
   const id = JSON.parse(await ask("profiles")).list[0].id;
@@ -205,7 +238,7 @@ try {
   await page.click("#pair-confirm");
   await laptop.until("pairing", /^pairing Join /);
   await laptop.ask("join");
-  check(await until(() => !document.querySelector("#pair-device .body")) && (await laptop.until("devices", /Browser:online/)), "the laptop pairs again");
+  check(await until(() => !document.querySelector("#pair-sheet")) && (await laptop.until("devices", /Browser:online/)), "the laptop pairs again");
   await page.evaluate(() => (location.hash = "#/home"));
   const browserId = (await laptop.ask("device-ids")).match(/([A-Za-z0-9_-]+) "Browser"/)?.[1];
   check(browserId && (await laptop.ask(`unpair ${browserId}`)) === "unpair true", "the laptop unpairs the browser");
@@ -217,16 +250,51 @@ try {
   await shot("unpaired-7s");
   const notice = () => document.querySelector("#unpaired-notice")?.textContent.includes("Laptop unpaired this device.");
   check(await until(notice, undefined, 1000), "the browser still says the laptop unpaired it after a passing note's time");
+  const removed = await sync();
+  check(!removed.paired && removed.state === "Idle", "the removed browser no longer connects on its own");
+  await page.setViewport({ width: 390, height: 844 });
+  check(await until(() => {
+    const title = document.querySelector("main h1")?.getBoundingClientRect();
+    const notice = document.querySelector("#unpaired-notice")?.getBoundingClientRect();
+    return title && notice && title.top >= notice.bottom;
+  }), "the notice leaves the title visible on a phone");
+  await shot("unpaired-phone");
+  await page.setViewport({ width: 1280, height: 800 });
   await page.evaluate(() => (location.hash = "#/devices"));
-  await until(() => document.querySelector("#your-devices"));
+  check(await until(() => document.querySelector("#not-paired")), "Your devices offers pairing again");
   await shot("unpaired-devices");
+  // The last pairing ended on this browser. That result must not close the next sheet on opening.
+  await page.click("#pair-device");
+  check(await until(() => {
+    const heading = document.querySelector("#pair-sheet h2");
+    const box = heading?.getBoundingClientRect();
+    return box && heading.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) && document.querySelector("#pair-short");
+  }), "the first tap reopens pairing above the notice");
+  await shot("unpaired-reopen");
+  await page.setViewport({ width: 320, height: 780 });
+  check(await until(() => {
+    const sheet = document.querySelector("#pair-sheet")?.getBoundingClientRect();
+    const tabs = [...document.querySelectorAll("#pair-sheet [role=tab]")];
+    return sheet && tabs.length === 2 && tabs.every((tab) => {
+      const r = tab.getBoundingClientRect();
+      return r.left >= sheet.left && r.right <= sheet.right;
+    });
+  }), "both ways to pair fit on a narrow phone");
+  // A self-hosted HTTP page has no clipboard. The same link must still be available to copy.
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }); });
+  const againShown = await sync();
+  await page.click("#copy-link");
+  check(await until((link) => document.querySelector("#pair-sheet input[readonly]")?.value === link, againShown.code), "the user can copy the link by hand");
+  await page.keyboard.press("Escape");
+  check(await until(() => !document.querySelector("#pair-sheet") && document.querySelector("#unpaired-notice")), "canceling keeps the notice");
+  await page.setViewport({ width: 1280, height: 800 });
   await page.reload({ waitUntil: "load" });
   check(await until(notice, undefined, 60000), "a reload keeps it");
   await page.click("#unpaired-notice button");
   check(await until(() => !document.querySelector("#unpaired-notice")), "its × closes it");
   await shot("unpaired-closed");
   await page.reload({ waitUntil: "load" });
-  await until(() => document.querySelector("#your-devices"), undefined, 60000);
+  check(await until(() => document.querySelector("#not-paired"), undefined, 60000), "still unpaired after a reload");
   await sleep(2000);
   check(!(await page.$("#unpaired-notice")) && (await sync()).unpairedBy === null, "closed, it stays closed after a reload");
 } catch (e) {

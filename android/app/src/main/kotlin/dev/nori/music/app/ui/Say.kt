@@ -698,6 +698,9 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> null
     }
     val addProfile: String get() = r.getString(R.string.settings_add_server)
+    val waitingForFiles: String get() = r.getString(R.string.profile_waiting_for_files)
+    val pairedDevices: String get() = r.getString(R.string.settings_your_devices)
+    val libraryElsewhere: String get() = r.getString(R.string.profile_kind_local_elsewhere)
     val profileIcon: String get() = r.getString(R.string.profile_icon)
     /** What [icon] is called on the picker: the letter (the [picture] in its place), the provider's ([provider]), or the face. */
     fun profileIconName(icon: dev.nori.music.ffi.settings.ProfileIcon, provider: String, picture: Boolean): String = when (icon) {
@@ -1537,8 +1540,11 @@ class Say(private val r: Resources) {
 
     /** When another device of the group was last there: online now, or how long ago. */
     fun syncSeen(d: dev.nori.music.ffi.sync.Seen, nowMs: Long): String =
-        if (d.online) r.getString(R.string.sync_online)
-        else r.getString(R.string.sync_seen, android.text.format.DateUtils.getRelativeTimeSpanString(d.lastMs, nowMs, android.text.format.DateUtils.MINUTE_IN_MILLIS).toString())
+        when {
+            d.online -> r.getString(R.string.sync_online)
+            nowMs - d.lastMs < android.text.format.DateUtils.MINUTE_IN_MILLIS -> r.getString(R.string.sync_seen_now)
+            else -> r.getString(R.string.sync_seen, android.text.format.DateUtils.getRelativeTimeSpanString(d.lastMs, nowMs, android.text.format.DateUtils.MINUTE_IN_MILLIS).toString())
+        }
 
     /** Where sync stands, in one line; nothing while it does not run. */
     fun syncState(s: dev.nori.music.ffi.sync.SyncState): String = when (s) {

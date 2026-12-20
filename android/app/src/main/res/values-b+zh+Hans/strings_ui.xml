@@ -336,6 +336,8 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">本地文件</string>
     <string name="profile_kind_local_no_user">在此设备上</string>
+    <string name="profile_kind_local_elsewhere">在另一台设备上</string>
+    <string name="profile_waiting_for_files">请在存有音乐的设备上打开此档案，并在两台设备上都开启同步和遥控。</string>
     <string name="profile_kind_group">群组</string>
     <string name="provider_choose">选择提供方</string>
     <string name="welcome_title">欢迎使用 nori</string>
@@ -1170,6 +1172,7 @@
     <string name="sync_remove_failed">无法取消配对。请检查网络连接，然后在要保留的设备上打开最新版 nori。如果你自建了同步服务器，请检查服务器是否有更新。</string>
     <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
+    <string name="sync_seen_now">刚刚在线</string>
     <string name="sync_seen">上次在线：%1$s</string>
     <string name="sync_section_devices">设备</string>
     <string name="sync_section_server">同步服务器</string>

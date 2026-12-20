@@ -95,6 +95,7 @@
   /** What repairing the damaged databases did as they opened (the core's `Repair`): over every page until
    * the user closes it. */
   let repaired = $state.raw<{ lost: string[]; saved: boolean } | null>(null);
+  let noticeHeight = $state(48);
 
   function repairClosed() {
     repaired = null;
@@ -162,7 +163,7 @@
     if (ui.unopened) void gateRead();
   });
   const gateName = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
-  const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
+  const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.user);
 
   /** Another saved profile opened from the gate: the pages show, as at a start; one that doesn't open says so. */
   async function openOther(p: Profile) {
@@ -473,7 +474,7 @@
   {#if gateAdding}<AddProfile close={() => (gateAdding = false)} added={() => ((gateAdding = false), (ui.unopened = null), enter())} />{/if}
   {#if ui.confirming}<Confirm />{/if}
 {:else if phase === "in"}
-  <Shell />
+  <Shell noticeHeight={repaired || sync.view?.unpairedBy ? noticeHeight : 0} />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
 {:else if phase === "login" && publicApp}
   {#if entry === "jam"}
@@ -546,12 +547,12 @@
   </div>
 {/if}
 {#if repaired}
-  <div class="standing" class:under-bar={phase === "in"} role="status">
+  <div class="standing" bind:offsetHeight={noticeHeight} class:under-bar={phase === "in"} role="status">
     <span>{W.repaired(repaired)}</span>
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
   </div>
 {:else if phase === "in" && sync.view?.unpairedBy}
-  <div class="standing under-bar" role="status" id="unpaired-notice">
+  <div class="standing under-bar" bind:offsetHeight={noticeHeight} role="status" id="unpaired-notice">
     <span>{W.syncEvent({ kind: "Unpaired", name: sync.view.unpairedBy })}</span>
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
   </div>
@@ -679,8 +680,11 @@
   }
   .standing.under-bar {
     top: var(--top-h);
+    /* Above the page, under the player and any dialog opened from it. */
+    z-index: 35;
   }
   .standing span {
     padding: 10px 0;
+    overflow-wrap: anywhere;
   }
 </style>

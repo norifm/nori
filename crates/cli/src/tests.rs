@@ -6610,6 +6610,40 @@ fn a_pairing_link_pasted_anywhere_pairs() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Take { link, nearby: false })));
 }
 
+#[test]
+fn the_library_opens_when_the_holder_returns() {
+    let mut a = app();
+    a.files_changed(true);
+    a.go(View::All);
+    let s = draw(&mut a, 96, 25);
+    dump("library-wait", &s);
+    assert!(s.contains("Open this profile on the device"), "{s}");
+    let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Library { .. }))).count();
+    assert_eq!(loads(&a), 0);
+    a.files_changed(false);
+    a.files_changed(false);
+    assert_eq!(loads(&a), 1);
+    a.library.all = crate::app::Load::Ready(Vec::new());
+    a.files_changed(true);
+    a.files_changed(false);
+    assert_eq!(loads(&a), 2, "the owner could edit a page already shown while away");
+}
+
+#[test]
+fn the_profiles_show_which_local_library_is_on_another_device() {
+    let files = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.into(), kind: nori_core::settings::ServerKind::Local, ..Default::default() };
+    let prefs = StoredPrefs { servers: vec![files("Studio"), files("Rehearsals")], active_server_id: "Studio".into(), ..Default::default() };
+    let mut a = syncing_app(prefs, grouped());
+    let local = draw(&mut a, 114, 32);
+    dump("profiles-both-here", &local);
+    assert_eq!(local.matches("on this computer").count(), 2, "{local}");
+    a.sync_shown(crate::pairing::SyncShown { libraries_elsewhere: vec!["Rehearsals".into()], ..grouped() });
+    let shared = draw(&mut a, 114, 32);
+    dump("profiles-elsewhere", &shared);
+    assert_eq!(shared.matches("on this computer").count(), 1, "{shared}");
+    assert!(shared.contains("On another device"), "{shared}");
+}
+
 /// Two profiles that may be one show both, with Merge and Keep both; Sync this profile sits under each
 /// profile, and turning it off on one that syncs asks whether the other devices keep it; removing one
 /// that syncs says it goes from every device.

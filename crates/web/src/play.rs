@@ -993,8 +993,9 @@ impl Nori {
     pub fn devices(&self, kinds: String) -> String {
         let words: Kinds = serde_json::from_str(&kinds).unwrap_or_default();
         self.with(|h| {
+            let waiting = h.core.waiting_for_files();
             let remote = h.remote().filter(|_| !h.guest);
-            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [] }).to_string() };
+            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [], "waitingForFiles": waiting }).to_string() };
             let devices = r.devices();
             let words = nori_core::remote::KindWords { phone: words.phone, desktop: words.desktop, terminal: words.terminal, guest: words.guest, tv: words.tv };
             let names = nori_core::remote::device_names(devices.clone(), r.me(), words);
@@ -1004,7 +1005,7 @@ impl Nori {
                 .map(|(d, name)| json!({ "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused }))
                 .collect();
             let here = matches!(h.destination(), nori_core::destination::Destination::Here { .. });
-            json!({ "on": true, "me": r.id(), "here": here, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
+            json!({ "on": true, "me": r.id(), "here": here, "waitingForFiles": waiting, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
         })
         .unwrap_or_else(|| json!({ "on": false, "here": true, "active": null, "list": [] }).to_string())
     }

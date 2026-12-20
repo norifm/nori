@@ -28,6 +28,8 @@
   import PlaylistPicker from "./PlaylistPicker.svelte";
   import Home from "../pages/Home.svelte";
 
+  let { noticeHeight }: { noticeHeight: number } = $props();
+
   type Loaded = Promise<{ default: Component<any> }>;
   const pages: Record<string, () => Loaded> = {
     row: () => import("../pages/Row.svelte"),
@@ -96,7 +98,7 @@
     ui.side = null;
   };
   /** The page's props, by its address. */
-  const props = $derived.by(() => {
+  const pageProps = $derived.by(() => {
     const a = route.arg;
     switch (route.top) {
       case "albums":
@@ -121,9 +123,9 @@
 <svelte:window oncontextmenucapture={itemMenu} onpointerdown={pressed} onkeydowncapture={escaped} />
 
 <div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
-  <main id="main" bind:this={main}>
+  <main id="main" bind:this={main} style:--top-h={noticeHeight ? `calc(var(--above-page) + ${noticeHeight + 12}px)` : null}>
     {#if pages[route.top]}
-      {#await pages[route.top]() then m}<m.default {...props} />{/await}
+      {#await pages[route.top]() then m}<m.default {...pageProps} />{/await}
     {:else}<Home />{/if}
   </main>
   {#if ui.wide}
@@ -155,6 +157,8 @@
   /* The season's colors, or those a page about one cover lends it (`ui.tint`): the page and the chrome
      cross-fade to them (`recolors`). */
   .shell {
+    /* The standing notice can wrap. Keep page headings and sticky controls below it. */
+    --above-page: var(--top-h);
     position: fixed;
     inset: 0;
     background: var(--page);

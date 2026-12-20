@@ -349,9 +349,10 @@ impl Nori {
     pub fn local_waits(&self) -> Option<String> {
         let prefs = self.app.settings.current().unwrap_or_default();
         let active = prefs.active_server()?.clone();
+        let elsewhere = self.sync.libraries_elsewhere();
         std::iter::once(active.clone())
             .chain(nori_core::settings::group_members(prefs.servers, active))
-            .find(|p| p.kind == nori_core::settings::ServerKind::Local && !self.files.handed(&p.id))
+            .find(|p| p.kind == nori_core::settings::ServerKind::Local && !elsewhere.contains(&p.id) && !self.files.handed(&p.id))
             .map(|p| p.id)
     }
 
@@ -397,11 +398,15 @@ impl Nori {
         let prefs = self.app.settings.current().unwrap_or_default();
         let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
         let kinds = self.kinds();
+        let elsewhere = self.sync.libraries_elsewhere();
         let row_of = |p: &SavedServer| {
             let mut row = profile_row(p, &prefs.active_server_id);
             // A plugin's profile, synced here, which a browser cannot play.
             row["unavailable"] = Value::Bool(kinds.waits(p.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins));
             row["syncOff"] = Value::Bool(p.sync_off);
+            if elsewhere.contains(&p.id) {
+                row["elsewhere"] = Value::Bool(true);
+            }
             row
         };
         let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])

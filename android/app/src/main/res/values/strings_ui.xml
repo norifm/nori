@@ -348,6 +348,8 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Local files</string>
     <string name="profile_kind_local_no_user">On this device</string>
+    <string name="profile_kind_local_elsewhere">On another device</string>
+    <string name="profile_waiting_for_files">Open this profile on the device with your music. Keep sync and remote control on for both devices.</string>
     <string name="profile_kind_group">Group</string>
     <string name="provider_choose">Choose a provider</string>
     <!-- The first run: the welcome, where the music is, then the questions once it connects (nori-settings setup.rs). -->
@@ -1253,6 +1255,7 @@
     <string name="sync_remove_failed">Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.</string>
     <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
+    <string name="sync_seen_now">Seen just now</string>
     <string name="sync_seen">Seen %1$s</string>
     <string name="sync_section_devices">Devices</string>
     <string name="sync_section_server">Sync server</string>

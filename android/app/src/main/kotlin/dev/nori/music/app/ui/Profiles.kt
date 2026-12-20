@@ -249,11 +249,13 @@ fun ProfileLine(
     // A profile whose plugin doesn't run here is dimmed and says so.
     val waits by vm.profileWaits.collectAsStateWithLifecycle()
     val wait = waits[profile.id]
+    val elsewhere by vm.librariesElsewhere.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val who = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
         ServerKind.Group -> dev.nori.music.ffi.settings.groupLine(prefs.servers, profile)?.let { ms ->
             ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it.kind).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
         }.orEmpty()
+        ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile.kind).noUser
         else -> profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
     }
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {

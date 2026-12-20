@@ -8,14 +8,16 @@
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { ui } from "../state/ui.svelte";
+  import { remote } from "../state/remote.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, libraryPage = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
+  const waiting = $derived((libraryPage || !!section) && remote.devices.waitingForFiles);
   let sections = $state<string[]>([]);
   $effect(() => {
     if (section) void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
@@ -75,7 +77,7 @@
       {/if}
     </header>
   {/if}
-  {#if section && sections.length}
+  {#if section && !waiting && sections.length}
     <div class="library-rows">
       <div bind:this={strip} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
@@ -88,12 +90,17 @@
 {/if}
 
 {#snippet body()}
-  <Reads ready={ready || !!error} reading={sketch} />
-  {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
+  <Reads ready={waiting || ready || !!error} reading={sketch} />
+  {#if waiting}
+    <div class="empty files-wait" role="status"><Icon name="computer" />{W.waitingForFiles}<a class="pill quiet" href="#/devices">{W.yourDevices}</a></div>
+  {:else if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
   {:else if ready}{@render children()}{/if}
 {/snippet}
 
 <style>
+  .files-wait { max-width: 46ch; margin-inline: auto; }
+  .files-wait a { margin-top: 16px; }
+
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {
     padding: var(--top-h) var(--gutter) calc(var(--bar-h) + var(--gap-section));

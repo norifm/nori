@@ -134,6 +134,12 @@ fn device_json(d: &RemoteDevice, active: bool) -> Value {
     })
 }
 
+/// Whether the selected local library needs its owner before any of its pages can be read.
+#[no_mangle]
+pub extern "C" fn nori_ios_waiting_for_files() -> i32 {
+    nori_core::door::door(|| with_session(|s| i32::from(s.core.waiting_for_files())).unwrap_or(0))
+}
+
 /// Where the music can play, as JSON to free; NULL while remote control is off: `{"here": this iPod plays,
 /// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "refused"}]}`, `kind` a `DeviceKind`.
 #[no_mangle]

@@ -389,6 +389,7 @@
 "Offline" = "離線";
 "Offline index: %@" = "離線索引：%@";
 "On" = "開啟";
+"On another device" = "在另一部裝置上";
 "One per line, as Name: value." = "每行一個，格式為「名稱: 值」。";
 "Online" = "線上";
 "Online extras" = "線上附加功能";
@@ -396,6 +397,7 @@
 "Only your devices can read it." = "只有你的裝置才能讀取。";
 "Open in browser" = "在瀏覽器中開啟";
 "Open in nori" = "在 nori 中開啟";
+"Open this profile on the device with your music. Keep sync and remote control on for both devices." = "請在存有音樂的裝置上開啟此設定檔，並在兩部裝置上都開啟同步和遙控。";
 "Optional" = "選填";
 "Other" = "其他";
 "Other output" = "其他輸出";

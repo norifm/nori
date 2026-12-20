@@ -115,6 +115,10 @@ enum Where {
     Shelf(i32),
 }
 
+fn needs_library(view: View) -> bool {
+    matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Favorites | View::Genres)
+}
+
 impl Where {
     /// The view it shows.
     fn view(&self) -> View {
@@ -3302,6 +3306,7 @@ impl App {
                 self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (self.review, self.import_link) = (None, None);
                 ui.set_import_progress(-1.0);
+                ui.set_waiting_for_files(s.core.waiting_for_files());
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -3635,9 +3640,26 @@ impl App {
         self.read_view(view, true);
     }
 
+    fn files_changed(&mut self) {
+        let ui = self.ui();
+        let waiting = self.session.as_ref().is_some_and(|s| s.core.waiting_for_files());
+        if ui.get_waiting_for_files() != waiting {
+            ui.set_waiting_for_files(waiting);
+            let view = ui.get_view();
+            if !waiting && needs_library(view) {
+                self.read_view(view, false);
+            }
+        }
+    }
+
     /// Reads what `view` shows, where it is scrolled to and narrowed by left as they are.
     fn read_view(&mut self, view: View, reuse: bool) {
         let ui = self.ui();
+        if ui.get_waiting_for_files() && needs_library(view) {
+            ui.set_loading(false);
+            ui.set_failed("".into());
+            return;
+        }
         let req = match view {
             View::Home => {
                 self.look_for_offer();
@@ -8485,6 +8507,7 @@ impl App {
                 self.output_shown();
             }
             Msg::Remote => {
+                self.files_changed();
                 self.playback_read();
                 self.devices_shown();
                 self.jam_shown();
@@ -9431,7 +9454,7 @@ impl App {
         let wanted = prefs.servers.iter().filter_map(|s| self.plugged.picture_of(s)).collect();
         self.want_pictures(wanted);
         let ui = self.ui();
-        let profiles = crate::settings::profile_items(&self.plugged, &prefs, self.kinds());
+        let profiles = crate::settings::profile_items(&self.plugged, &prefs, self.kinds(), &self.sync.libraries_elsewhere());
         // A group's member in use is listed in its group: its mark shows on the pill all the same.
         if let (Some(t), Some(on)) = (&self.top, prefs.active_server()) {
             t.set_profile_mark(crate::settings::profile_mark(&self.plugged, on, &words::profile_label(on, self.kinds())));
@@ -9464,6 +9487,7 @@ impl App {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         ui.set_can_pair(prefs.sync);
         self.queue_settings_shown();
+        self.files_changed();
         self.devices_shown();
         self.profiles_shown();
         let today = crate::look::Today::now();
@@ -9559,6 +9583,7 @@ impl App {
             devices: self.sync.devices(),
             keeps_copy: self.sync.keeps_copy(),
             offers: self.sync.offers(),
+            libraries_elsewhere: self.sync.libraries_elsewhere(),
             not_restored: self.not_restored && !paired,
             name: nori_host::device_name(),
             needed: self.sync.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, self.plugged.cards.clone(), self.plugged.offers().to_vec()), n.repo.is_none())).collect(),
@@ -17039,6 +17064,35 @@ pub(crate) mod tests {
             .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         v
+    }
+
+    #[test]
+    fn a_library_waits_for_the_device_with_the_files() {
+        use i_slint_backend_testing::ElementHandle;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let (ui, _) = home_section(760.0, ShelfShape::Cards, Some(0));
+        ui.set_greeting(crate::words::listen_now().into());
+        let shown = || ElementHandle::find_by_element_type_name(&ui, "FilesWaitNote").any(|e| e.size().height > 0.0);
+        for (page, name) in [(View::Home, "home"), (View::Favorites, "favorites")] {
+            ui.set_view(page);
+            for (wait, state) in [(false, "before"), (true, "after")] {
+                ui.set_waiting_for_files(wait);
+                settle_home();
+                assert_eq!(shown(), wait, "{name}");
+                if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                    keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-wait-{name}-{state}"));
+                }
+            }
+        }
+        ui.set_view(View::Downloads);
+        settle_home();
+        assert!(!shown(), "downloads are on this device");
+        ui.set_waiting_for_files(false);
+        ui.set_view(View::Home);
+        settle_home();
+        assert!(!shown());
     }
 
     /// Tiles stand two to a column, songs three, the columns as wide as the page allows them at each width.

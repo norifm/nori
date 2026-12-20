@@ -389,6 +389,7 @@
 "Offline" = "Sin conexión";
 "Offline index: %@" = "Índice sin conexión: %@";
 "On" = "Activado";
+"On another device" = "En otro dispositivo";
 "One per line, as Name: value." = "Una por línea, como Nombre: valor.";
 "Online" = "En línea";
 "Online extras" = "Extras en línea";
@@ -396,6 +397,7 @@
 "Only your devices can read it." = "Solo tus dispositivos pueden leerla.";
 "Open in browser" = "Abrir en el navegador";
 "Open in nori" = "Abrir en nori";
+"Open this profile on the device with your music. Keep sync and remote control on for both devices." = "Abre este perfil en el dispositivo donde tienes la música. Mantén activados la sincronización y el control remoto en ambos dispositivos.";
 "Optional" = "Opcional";
 "Other" = "Otro";
 "Other output" = "Otra salida";

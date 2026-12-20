@@ -580,6 +580,8 @@ enum Say {
         default: return L("The picture couldn’t be saved")
         }
     }
+    static var libraryElsewhere: String { L("On another device") }
+    static var waitingForFiles: String { L("Open this profile on the device with your music. Keep sync and remote control on for both devices.") }
     static var profileWaitsNoPlugins: String { L("Plays from a plugin, which can’t run here") }
     static func forgetServer(_ name: String) -> String { LF("Forget %@?", name) }
     static var profilesUnsaved: String { L("Could not save the profiles.") }

@@ -539,6 +539,11 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if !app.pages.is_empty() {
         return page(f, inner, app, t, focused);
     }
+    if app.devices.waiting_for_files && app.view.needs_library() {
+        let title = if app.view == View::Home { crate::text::listen_now() } else { app.view.name() };
+        let body = heading(f, inner, title, tr("On another device"), t);
+        return empty(f, body, t, tr("Open this profile on the device with your music. Keep sync and remote control on for both devices."));
+    }
     match app.view {
         View::Home => home(f, inner, app, t, focused),
         View::Search => search(f, inner, app, t, focused),

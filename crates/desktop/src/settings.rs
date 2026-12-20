@@ -139,6 +139,7 @@ pub struct SyncFacts {
     pub keeps_copy: bool,
     /// Profiles that may be one.
     pub offers: Vec<nori_core::sync::MergeOffer>,
+    pub libraries_elsewhere: Vec<String>,
     /// A backup restored here had a pairing, which it doesn't bring.
     pub not_restored: bool,
     /// This computer's name in the group.
@@ -156,7 +157,7 @@ pub struct SyncFacts {
 
 impl Default for SyncFacts {
     fn default() -> SyncFacts {
-        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, devices: Vec::new(), keeps_copy: false, offers: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0, moved: None }
+        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, devices: Vec::new(), keeps_copy: false, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0, moved: None }
     }
 }
 
@@ -749,6 +750,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
+            let no_user = if f.sync.libraries_elsewhere.contains(&sv.id) { tr("On another device") } else { words.no_user };
             // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
             let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
             if group.is_some_and(|g| f.folded.contains(&g.id)) {
@@ -759,7 +761,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 Some(members) => {
                     let under = match nori_core::settings::member_under(members.clone(), sv.clone()) {
                         nori_core::settings::MemberUnder::Text { text } => text,
-                        nori_core::settings::MemberUnder::NoUser => words.no_user.to_string(),
+                        nori_core::settings::MemberUnder::NoUser => no_user.to_string(),
                         nori_core::settings::MemberUnder::Nothing => String::new(),
                     };
                     (words::member_label(members, sv, kinds), under)
@@ -771,7 +773,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                         true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| words::members_line(&line, kinds)),
                         false => Some(sv.user.clone()),
                     };
-                    let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
+                    let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
                     let mut parts: Vec<String> = Vec::new();
                     parts.extend(who.filter(|w| !w.is_empty()));
                     if !sv.alt_url.trim().is_empty() {
@@ -1887,7 +1889,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
 
 /// The profiles menu's lines: the groups and the profiles in no group, in their saved order, a group's
 /// line its members, the one in use marked where it stands.
-pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<crate::ProfileItem> {
+pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, libraries_elsewhere: &[String]) -> Vec<crate::ProfileItem> {
     nori_core::settings::profiles_listed(prefs.servers.clone())
         .iter()
         .map(|sv| {
@@ -1900,6 +1902,7 @@ pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<cra
                     Some(line) => words::members_line(&line, kinds),
                     None => String::new(),
                 },
+                false if libraries_elsewhere.contains(&sv.id) => tr("On another device").to_string(),
                 false if who == title => where_,
                 false => who,
             };
@@ -2562,8 +2565,8 @@ mod tests {
         let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
         let home = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "l".into()], ..saved("home") };
         let prefs = StoredPrefs { servers: vec![home, saved("a"), local, saved("c")], ..Default::default() };
-        let listed = |folded: &[&str]| {
-            let facts = Facts { rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let listed = |folded: &[&str], elsewhere: Vec<String>| {
+            let facts = Facts { sync: SyncFacts { libraries_elsewhere: elsewhere, ..Default::default() }, rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
             groups(&prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
                 .into_iter()
                 .flat_map(|(_, rs)| rs)
@@ -2575,7 +2578,7 @@ mod tests {
         let row = |id: &str, title: &str, detail: &str, fold, rank, options| (id.to_string(), title.to_string(), detail.to_string(), fold, rank, options);
         let button = |name: &str, title: &str| row(name, title, "", Fold::Loose, 0, vec![]);
         assert_eq!(
-            listed(&[]),
+            listed(&[], Vec::new()),
             [
                 row("home", "home", "", Fold::Open, 0, menu("home", false)),
                 row("a", "a", "API key", Fold::Member, 1, menu("a", true)),
@@ -2584,7 +2587,8 @@ mod tests {
                 button(ADD_SERVER, "Add profile"),
             ]
         );
-        let shut = listed(&["home"]);
+        assert_eq!(listed(&[], vec!["l".into()])[2].2, "On another device");
+        let shut = listed(&["home"], Vec::new());
         assert_eq!((shut[0].2.as_str(), shut[0].3, shut[1].0.as_str(), shut[1].4), ("a, Local files", Fold::Shut, "c", 1), "shut: its members named under it");
         assert_eq!(Act::of("fold:home"), Some(Act::Fold("home".into())));
         let places = |id: &str| move_places(&plugged, &prefs, &kinds, id).into_iter().map(|o| (o.name.to_string(), o.title.to_string())).collect::<Vec<_>>();
@@ -3219,7 +3223,7 @@ mod tests {
     fn the_profiles_menu_keeps_the_saved_order() {
         let sv = |id: &str| SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
         let prefs = StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..Default::default() };
-        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin());
+        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin(), &[]);
         let lines: Vec<(String, bool)> = items.iter().map(|i| (i.title.to_string(), i.on)).collect();
         assert_eq!(lines, [("A".into(), false), ("B".into(), true), ("C".into(), false)]);
     }

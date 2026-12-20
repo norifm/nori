@@ -131,6 +131,7 @@ data class SettingsFacts(
     val backup: BackupUi = BackupUi.Idle,
     /** The groups folded on the profiles page, by id. */
     val folded: Set<String> = emptySet(),
+    val librariesElsewhere: Set<String> = emptySet(),
 )
 
 /** Where making or restoring a backup stands; [restore] tells which row says it. */
@@ -604,7 +605,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             val detail = when {
                 members != null -> when (val under = dev.nori.music.ffi.settings.memberUnder(members, sv)) {
                     is dev.nori.music.ffi.settings.MemberUnder.Text -> under.text
-                    dev.nori.music.ffi.settings.MemberUnder.NoUser -> words(sv).noUser
+                    dev.nori.music.ffi.settings.MemberUnder.NoUser -> noUser(sv)
                     dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
                 }
                 folded == false && sv.members.isNotEmpty() -> ""
@@ -794,6 +795,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
     /** A profile without a name or an address is called by its kind. */
     private fun serverLabel(sv: SavedServer): String = sv.label.ifBlank { words(sv).name }
 
+    private fun noUser(sv: SavedServer) = if (sv.id in f.librariesElsewhere) str(R.string.profile_kind_local_elsewhere) else words(sv).noUser
+
     private fun words(sv: SavedServer) = providerWords(res, sv.kind, (sv.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { f.pluginNames[it.id] })
 
     /** The line under a profile: who signs in (a group's members, unless they are its name), and what is special about it. */
@@ -801,7 +804,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         val who = if (sv.kind != dev.nori.music.ffi.settings.ServerKind.Group) sv.user
         else dev.nori.music.ffi.settings.groupLine(p.servers, sv)?.let { ms -> ms.joinToString(", ") { memberName(ms, it, f.pluginNames) } }
         val parts = mutableListOf<String>()
-        who?.ifEmpty { words(sv).noUser }?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        who?.ifEmpty { noUser(sv) }?.takeIf { it.isNotEmpty() }?.let { parts += it }
         if (sv.wifiOnly) parts += str(R.string.settings_server_wifi_only)
         if (sv.altUrl.isNotBlank()) parts += str(R.string.settings_server_second_address)
         return parts.joinToString(str(R.string.settings_server_separator))

@@ -291,12 +291,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Whether the settings action [action] asks first, and what it says; null for one done at once. */
     fun actionAsks(action: String, res: android.content.res.Resources): ActionAsk? = settingsActionAsks(res, action, settingsFacts.value)
 
+    /** Files a paired device serves. Switching sync off does not move them onto the phone. */
+    val librariesElsewhere = prefs.map { p -> p.servers.filter { it.kind == dev.nori.music.ffi.settings.ServerKind.Local }.map { it.id } }
+        .distinctUntilChanged()
+        .map { ids -> if (ids.isEmpty()) emptySet() else logged("file profiles") { nori.sync.call { it.librariesElsewhere().toSet() } } ?: emptySet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
-        combine(combine(dac, _sync, _storage, _folders, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
+        combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
-                factsOf(dac.value, _sync.value, _storage.value, _folders.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
+                factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
             )
     }
 
@@ -306,11 +312,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Folds group [id] on the profiles page, or opens it again. */
     fun foldGroup(id: String) = _folded.update { if (id in it) it - id else it + id }
 
-    private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>) = SettingsFacts(
+    private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>, elsewhere: Set<String>) = SettingsFacts(
         dac = d,
         sync = s,
         storage = st,
         folders = folders,
+        librariesElsewhere = elsewhere,
     )
 
     /** A row's setting changed: its name and the value picked, which the core reads and applies; false for a name or value it does not take. */

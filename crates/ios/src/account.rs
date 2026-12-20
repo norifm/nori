@@ -106,11 +106,12 @@ const MARK_PX: u32 = 72;
 /// null for none, `own` whether it keeps a picture the user picked. `drops` what dropping it on another row
 /// does (`profile_drop`), by that row's id: `into` its group, or `group` the two. A member's `group` is the
 /// group it is under, empty for none, and its `label` what it is called there (`member_label`). `syncOff`
-/// that Sync this profile is off.
+/// that Sync this profile is off. `elsewhere` marks a local library held by another device.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let prefs = prefs(dir)?;
     let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
     let rows = nori_core::settings::profile_rows(&prefs.servers, &[]);
+    let elsewhere = crate::sync::syncing().map(|s| s.libraries_elsewhere()).unwrap_or_default();
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -140,7 +141,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
                 None => (label(s), s.url.clone()),
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
-                "waits": waits, "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
+                "waits": waits, "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
                 "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources, "syncOff": s.sync_off }))
         })
         .collect())

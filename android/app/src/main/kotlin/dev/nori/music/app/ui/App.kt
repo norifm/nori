@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
@@ -324,7 +323,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
     }
     NoriTheme(prefs, settings::look) {
         dev.nori.music.app.TestLogin(settings)
-        // The room the repair notice takes at the top, which the app's passing messages show under.
+        // A persistent notice needs its own space above the page title and controls.
         val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }
         // A jam guest's profile is the same app over its host's library, started afresh on joining and on leaving.
         val guest = remember(prefs.activeServerId, prefs.server?.apiKey) { prefs.server?.apiKey?.let { dev.nori.music.ffi.remote.isGuestKey(it) } == true }
@@ -335,6 +334,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         // as does one that opens after it did not.
         androidx.compose.animation.Crossfade(
             targetState = Session(prefs.loggedIn, prefs.activeServerId, guest, kind, unopened.takeIf { prefs.loggedIn }),
+            modifier = if (noticeRoom.intValue == 0) Modifier else Modifier.background(MaterialTheme.colorScheme.background)
+                .padding(top = with(LocalDensity.current) { noticeRoom.intValue.toDp() }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
         ) { (loggedIn, _, guest, kind, unopened) ->
@@ -771,8 +772,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               // Top: less in the way of the now-playing bar; swipe or the X dismisses.
               SnackbarHost(
                   snackbar,
-                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp)
-                      .offset { androidx.compose.ui.unit.IntOffset(0, noticeRoom.intValue) }.coversPage(),
+                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).coversPage(),
               ) { data ->
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
@@ -825,8 +825,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
 
 /**
  * nori's data was found damaged at start and repaired (or is kept in memory for the run), or else another
- * device unpaired this one: said over whatever shows, the first run's pages too, whole, until the user
- * closes it. No other message takes its place: they show under it, [room] pixels down.
+ * device unpaired this one. Keep [room] above the page, including during setup, until dismissed.
  */
 @Composable
 private fun StandingNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {

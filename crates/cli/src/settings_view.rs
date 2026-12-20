@@ -1896,7 +1896,8 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 (None, Fold::Open | Fold::Shut) => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| line.iter().map(|s| text::member_label(&line, s, kinds)).collect::<Vec<_>>().join(", ")),
                 (None, _) => Some(sv.user.clone()),
             };
-            let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
+            let no_user = if own.sync.libraries_elsewhere.contains(&sv.id) { tr("On another device") } else { words.no_user };
+            let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
             parts.extend(who.filter(|w| !w.is_empty()));
             parts.push(if active { tr("in use") } else { tr("not in use") }.to_string());

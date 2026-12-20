@@ -425,6 +425,15 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     )
 }
 
+@Composable
+internal fun WaitingForFiles() {
+    val nav = LocalNav.current
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        EmptyNote(say.waitingForFiles, icon = Iconoir.Computer)
+        TextAction(say.pairedDevices, { nav.settingsGroup(dev.nori.music.app.vm.DEVICES) })
+    }
+}
+
 /** Library shortcuts sit beside the title. Only the selected tab loads its content. */
 @Composable
 fun LibraryScreen(actions: ActionsViewModel) {
@@ -433,11 +442,16 @@ fun LibraryScreen(actions: ActionsViewModel) {
     val tabs = remember(sections) { sections.filter { it.onLibraryPage() } }
     val nav = LocalNav.current
     val shown = nav.libraryTab?.takeIf { it in tabs } ?: tabs.firstOrNull()
+    val waiting by actions.waitingForFiles.collectAsStateWithLifecycle()
     Column {
         LargeTitle(say.library) {
             for (place in listOf(LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY)) {
                 if (place in rules.sections) GlyphButton(sectionIcon(place), say.librarySection(place), iconSize = 21.dp) { nav.librarySection(place) }
             }
+        }
+        if (waiting) {
+            WaitingForFiles()
+            return@Column
         }
         SectionStrip(tabs.map(say::librarySection), tabs.indexOf(shown), Modifier.bleedsToEdges().padding(top = 4.dp)) {
             nav.libraryTab = tabs[it]
@@ -621,6 +635,11 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
     val nav = LocalNav.current
     Column {
         LargeTitle(say.librarySection(section))
+        val waiting by actions.waitingForFiles.collectAsStateWithLifecycle()
+        if (waiting) {
+            WaitingForFiles()
+            return@Column
+        }
         when (section) {
             LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }

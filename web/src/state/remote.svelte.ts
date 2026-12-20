@@ -34,8 +34,11 @@ class Remote {
     }
     if (d !== this.keys[1]) {
       this.keys[1] = d;
+      const before = this.devices.waitingForFiles;
       this.devices = JSON.parse(d);
       facts.devices = this.devices;
+      // The owner opened the library after this page first asked for it.
+      if (before && !this.devices.waitingForFiles) library.changed();
     }
   }
 

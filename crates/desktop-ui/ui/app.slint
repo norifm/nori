@@ -5272,6 +5272,20 @@ component EmptyNote inherits VerticalLayout {
     }
 }
 
+component FilesWaitNote inherits EmptyNote {
+    callback devices;
+    icon: Icons.computer;
+    title: L10n.t("On another device");
+    line: L10n.t("Open this profile on the device with your music. Keep sync and remote control on for both devices.");
+    HorizontalLayout {
+        alignment: center;
+        TextButton {
+            text: L10n.t("Your devices");
+            clicked => { root.devices(); }
+        }
+    }
+}
+
 component Field inherits Rectangle {
     in property <string> placeholder;
     in property <Glyph> icon;
@@ -10927,6 +10941,10 @@ export component AppWindow inherits Window {
     pure callback pick-art([string], int) -> image;
 
     in property <[Shelf]> shelves;
+    in property <bool> waiting-for-files;
+    property <bool> waiting-list: root.waiting-for-files && root.list-empty
+        && (root.view == View.all || root.view == View.albums || root.view == View.artists
+            || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
     in property <string> show-all-text;
     in-out property <int> shown-shelf;
     in property <[Pick]> picks;
@@ -12601,6 +12619,14 @@ export component AppWindow inherits Window {
                                 padding-right: home.gutter;
                                 padding-bottom: root.home-filters.length > 0 ? 12px : 22px;
                             }
+                            if root.waiting-for-files: HorizontalLayout {
+                                padding-top: 40px;
+                                alignment: center;
+                                FilesWaitNote {
+                                    width: min(460px, parent.width - 2 * home.gutter);
+                                    devices => { root.setting-action("your-devices"); }
+                                }
+                            }
                             if root.home-filters.length > 0: HorizontalLayout {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
@@ -12773,7 +12799,7 @@ export component AppWindow inherits Window {
                                         home-scroll.reveal(self.y, self.height, Chrome.top-room);
                                     }
                                 }
-                                if !shelf.loaded || shelf.cards.length > 0: section := ShelfView {
+                                if !root.waiting-for-files && (!shelf.loaded || shelf.cards.length > 0): section := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
                                     swing: root.slide-swing;
@@ -15633,7 +15659,12 @@ export component AppWindow inherits Window {
                 }
 
                 // A list that came back empty, or that the filter left nothing of.
-                if !root.loading && root.failed == "" && root.list-empty: EmptyNote {
+                if root.waiting-list: FilesWaitNote {
+                    x: (parent.width - self.width) / 2;
+                    width: min(460px, parent.width * 0.8);
+                    devices => { root.setting-action("your-devices"); }
+                }
+                if !root.waiting-list && !root.loading && root.failed == "" && root.list-empty: EmptyNote {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
@@ -15641,7 +15672,7 @@ export component AppWindow inherits Window {
                     title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
-                if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
+                if !root.waiting-list && !(root.waiting-for-files && root.view == View.home) && root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
                     text: root.failed;
                     color: Theme.dim;
