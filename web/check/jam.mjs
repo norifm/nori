@@ -212,6 +212,8 @@ if (embedded || !only || only.includes("jam")) {
   await join(link);
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
   await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
+  // Home can mount before the host answers. Its shelves must fill without a second visit.
+  await until(guest, () => window.nori?.page === "home" && window.nori.albums > 0 && !!document.querySelector("section[data-row] .shelf-cards"));
   if (embedded) {
     expect(await guest.evaluate(() => location.pathname === "/" && !location.hash.includes("k=") && !JSON.stringify(history.state).includes("k=")), "the guest invitation is removed from browser history");
   }

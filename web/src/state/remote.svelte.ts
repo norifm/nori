@@ -38,7 +38,11 @@ class Remote {
     if (j !== this.keys[0]) {
       this.keys[0] = j;
       const jam = JSON.parse(j) as Jam | null;
+      // Guest pages can open before the host answers the first library request.
+      // The first host state supplies controls even for a guest who only watches.
+      const hostReady = jam?.guest && jam.controls && !this.jam?.controls;
       this.jam = jam;
+      if (hostReady) library.changed();
       facts.jam = jam && { start: jam.start, hosting: jam.hosting, guest: jam.guest, members: jam.members.length, pending: jam.pending.length, listening: jam.listening, link: jam.link };
     }
     if (d !== this.keys[1]) {
