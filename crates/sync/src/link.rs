@@ -79,6 +79,9 @@ const RETRY_MAX_US: i64 = 5 * 60 * 1_000_000;
 const HELD_US: i64 = 30 * 1_000_000;
 /// The wait before that quick try is random between these.
 const QUICK_RETRY_US: (i64, i64) = (100_000, 600_000);
+/// At 16 devices, four messages per ordered pair already make 960 on a simultaneous
+/// reconnect, before clock and copy requests. Spread these over the usual retry window.
+const SPREAD_GROUP_AT: usize = 16;
 /// The wait after too many rooms were opened from this network address.
 const ROOMS_WAIT_US: i64 = 60 * 1_000_000;
 /// How much past midnight UTC a device tries again after the daily wall, at most: spread out, so the
@@ -544,9 +547,12 @@ impl Link {
                 // An urgent probe has already waited. Spread its first retry a little.
                 // A failed new handshake has no outstanding probe and backs off normally.
                 _ if matches!(how, Ended::Dropped) && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us) => between(25_000, 125_000),
-                // The quick try counts as no failure: when it fails, the waits start where they always did.
+                // Losing a healthy connection does not count as a failed handshake.
+                // Only paired groups introduce every device to every other device.
                 (None, None) if held => {
-                    r.state = RoomState::Waiting { until: now + between(QUICK_RETRY_US.0, QUICK_RETRY_US.1), refused: None };
+                    let spread = r.kind == RoomKind::Group && members.len() + 1 >= SPREAD_GROUP_AT;
+                    let (low, high) = if spread { RETRY_US } else { QUICK_RETRY_US };
+                    r.state = RoomState::Waiting { until: now + between(low, high), refused: None };
                     return s.lost(&name, members, None);
                 }
                 _ => r.retry_delay(),

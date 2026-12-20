@@ -71,6 +71,9 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   fails, up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
   A connection that held for 30 seconds gets one earlier try first, after 100 to 600 ms: it was lost
   to its route or to a server restart. A server that welcomes and drops every time never gets it.
+  A group with 16 or more connected devices uses the usual 1 to 5 seconds even after a healthy
+  connection. Every pair introduces itself again, so spreading the attempts limits the burst
+  in that room. A user command can still reconnect immediately. Jams keep the fast retry.
 - A refusal waits with the time to try again, and a client shows it as `SyncState::Refused`. The daily
   wall waits until midnight UTC plus up to 30 minutes, too many rooms a minute, the rest the growing
   wait. Cloudflare's own page for a Worker past its daily requests (error 1027) counts as the daily wall

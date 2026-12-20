@@ -237,6 +237,32 @@ fn a_connection_that_held_is_tried_again_quickly_once_before_the_usual_waits() {
 }
 
 #[test]
+fn a_large_group_spreads_automatic_reconnects_but_an_action_connects_now() {
+    for (kind, size, range) in [
+        (RoomKind::Group, 15, QUICK_RETRY_US),
+        (RoomKind::Group, 16, RETRY_US),
+        (RoomKind::Group, 20, RETRY_US),
+        (RoomKind::Jam, 20, QUICK_RETRY_US),
+    ] {
+        let (link, sockets) = link();
+        let room = room();
+        link.join(&room, kind);
+        let id = opened(&sockets.take());
+        link.frame(id, &welcome(1, (2..=size).collect()));
+        link.at(HELD_US);
+        link.ended(id, Ended::Closed { code: 1012 });
+        let Some(RoomState::Waiting { until, refused: None }) = link.room(&room) else { panic!("waiting") };
+        assert!((range.0..=range.1).contains(&(until - link.now())), "{kind:?} of {size}");
+        link.check_route(Some(1));
+        let next = opened(&sockets.take());
+        assert_ne!(id, next, "the press reopened the socket without waiting");
+        link.ended(next, Ended::Dropped);
+        let wait = link.due_at().unwrap() - link.now();
+        assert!((RETRY_US.0..=RETRY_US.1).contains(&wait), "the first real failure starts the usual backoff");
+    }
+}
+
+#[test]
 fn a_refusal_is_a_state_with_the_time_to_try_again() {
     let room = room();
     let wait = |code: u16| {
