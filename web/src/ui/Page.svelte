@@ -4,17 +4,19 @@
   // If the read failed, it says why. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
+  import { revealTab } from "./revealTab";
+  import FindField from "./FindField.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -22,25 +24,39 @@
   });
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
-  /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
-  const headBelow = $derived(!!section && !ui.wide);
+  let expanded = $state(false);
+  const finding = $derived(!ui.wide && (expanded || !!find));
+  let field = $state<HTMLInputElement>();
+  let trigger = $state<HTMLButtonElement>();
+  async function toggleFind(open: boolean) {
+    expanded = open;
+    if (!open) find = "";
+    await tick();
+    (open ? field : trigger)?.focus();
+  }
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
-  let strip = $state<HTMLDivElement>();
-  $effect(() => {
-    if (!strip || !section || !chips.length) return;
-    // Keep a restored selection visible without scrolling the page underneath the header.
-    const active = strip.querySelector('[aria-selected="true"]');
-    if (!active) return;
-    const box = active.getBoundingClientRect();
-    const row = strip.getBoundingClientRect();
-    const gutter = parseFloat(getComputedStyle(strip).paddingInlineStart);
-    if (box.left < row.left + gutter) strip.scrollLeft += box.left - row.left - gutter;
-    else if (box.right > row.right - gutter) strip.scrollLeft += box.right - row.right + gutter;
-  });
 </script>
 
+{#snippet findControl()}
+  {#if find !== undefined}
+    {#if ui.wide}
+      <FindField bind:value={find} label={findLabel} />
+    {:else if finding}
+      <div class="finding">
+        <FindField bind:value={find} label={findLabel} bind:input={field} close={() => toggleFind(false)} />
+        <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
+      </div>
+    {:else}
+      <button class="glyph quiet find-button" bind:this={trigger} aria-label={findLabel} title={findLabel} onclick={() => toggleFind(true)}><Icon name="search" /></button>
+    {/if}
+  {/if}
+{/snippet}
+
 {#if inner}
-  <div class="section-head inner">{@render lead?.()}{@render head?.()}</div>
+  <div class="section-head">
+    {#if !finding}{@render lead?.()}{/if}
+    {@render findControl()}
+  </div>
   {@render body()}
 {:else}
 <div class="page" class:narrow>
@@ -51,38 +67,39 @@
     </div>
   {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if heading}
-    <header class="page-head" class:library-head={!!section && ui.wide}>
-      <h1>{heading}</h1>
-      {#if !headBelow && ((section && ui.wide && places.length) || head)}
+    <header class="page-head" class:library-head={!!section}>
+      {#if finding}
+        {@render findControl()}
+      {:else}
+        <h1><span>{heading}</span></h1>
         <div class="head-end">
-          {#if section && ui.wide && places.length}
+          {#if section && places.length}
             <div class="places">
-              {#each places as p (p)}<a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
+              {#each places as p (p)}
+                {#if ui.wide}
+                  <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
+                {:else}
+                  <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+                {/if}
+              {/each}
             </div>
           {/if}
           {@render head?.()}
+          {@render findControl()}
         </div>
       {/if}
-      {#if section && !ui.wide && places.length}
-        <div class="places">
-          {#each places as p (p)}
-            <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
-          {/each}
-        </div>
-      {/if}
-      {#if !ui.wide && hostConfig.navidromeUi}
+      {#if !ui.wide && hostConfig.navidromeUi && !finding}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
       {/if}
     </header>
   {/if}
   {#if section && sections.length}
     <div class="library-rows">
-      <div bind:this={strip} class="chips library-chips" role="tablist" aria-label={W.library}>
+      <div use:revealTab={section} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
       </div>
     </div>
   {/if}
-  {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
   {@render body()}
 </div>
 {/if}
@@ -142,6 +159,13 @@
     margin: 6px 0 18px;
     flex-wrap: wrap;
   }
+  .finding {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    gap: 6px;
+  }
   .head-end {
     display: flex;
     align-items: center;
@@ -165,13 +189,14 @@
     font-size: 34px;
     line-height: 42px;
   }
-  /* Leave room for the section controls under the tabs. */
+  /* Literata sits low in its line box. Center the letters on the controls without
+     changing the header height when Find opens or the title wraps. */
+  h1 > span {
+    position: relative;
+    bottom: 0.11em;
+  }
   .library-rows {
-    --rows-gap: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: var(--rows-gap);
-    margin-bottom: var(--rows-gap);
+    margin-bottom: 4px;
   }
   .places {
     display: flex;
@@ -179,14 +204,10 @@
   }
   .section-head {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  /* The page's lead at the start, the list's controls at the end; on a narrow window, wrapped under it. */
-  .section-head.inner {
     justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
   }
   .library-chips {
     padding-block: 0;
@@ -208,13 +229,24 @@
     .page {
       padding-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
     }
-    .places {
+    .head-end, .places {
       margin-inline-start: auto;
       gap: 0;
     }
     h1 {
       font-size: 31px;
       line-height: 40px;
+    }
+  }
+  @media (max-width: 379px) {
+    .library-head {
+      gap: 4px;
+    }
+    .library-head h1 {
+      font-size: 28px;
+    }
+    .library-head .head-end .glyph {
+      width: 40px;
     }
   }
   .page :global(h2.section) {
@@ -229,9 +261,6 @@
     }
     .page-head.library-head {
       margin-bottom: 10px;
-    }
-    .library-rows {
-      margin-bottom: 14px;
     }
     /* A page of one column (Settings) stands its title 8 px higher, as the desktop's. */
     .narrow .page-head {

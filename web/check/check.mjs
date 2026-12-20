@@ -319,7 +319,8 @@ if (!only || only.includes("lists")) {
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
-  await hash("#/library", "all");
+  // The Library shortcut restores the last section, which earlier phases may have changed.
+  await hash("#/all", "all");
   const libraryOrders = await pickOrder("Played", "all");
   expect(libraryOrders.join() === "Favorites,Played,Most played,Name,Random", "All offers Favorites, Played, Most played, Name and Random");
   await pickOrder("Name", "all");
@@ -336,7 +337,8 @@ if (!only || only.includes("lists")) {
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
   await hash("#/playlists", "playlists");
-  // Library itself reopens the section visited last (Playlists): All by its own address.
+  await hash("#/home", "home");
+  await hash("#/library", "playlists");
   await hash("#/all", "all");
   expect(await showsByName(true), "All remembers Name in reverse after leaving the page");
   // A shelf's title opens its section in that section's own order.
@@ -1206,12 +1208,52 @@ if (!only || only.includes("eq")) {
 }
 
 if (!only || only.includes("albumfind")) {
+  const originalViewport = page.viewport();
+  await page.setViewport({ width: 390, height: 844 });
+  await hash("#/folders", "folders");
+  await page.waitForSelector(".page-head .find-button");
+  expect(!(await page.$(".page .find input")), "narrow Library starts with a Find button");
+  await page.click(".find-button");
+  await page.waitForSelector(".find input:focus");
+  await page.keyboard.type("missing folder");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".find-button:focus");
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
+  expect(await page.$eval(".page-head .find input", (input) => !input.value), "closing Find clears the filter across widths");
+
+  // Resizing an already open tab must not strand the active label beyond the right edge.
+  await page.setViewport({ width: 320, height: 720 });
+  await page.waitForFunction(() => {
+    const end = document.querySelector('.library-chips [aria-selected="true"]')?.getBoundingClientRect().right;
+    return end && end <= innerWidth;
+  });
+  // A normal mouse can travel in both directions without changing the selected section.
+  const tabsBox = await page.$eval(".library-chips", (strip) => {
+    const rect = strip.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(tabsBox.x, tabsBox.y);
+  await page.mouse.wheel({ deltaY: -1200 });
+  await page.waitForFunction(() => document.querySelector(".library-chips")?.scrollLeft === 0);
+  await page.mouse.wheel({ deltaY: 1200 });
+  await page.waitForFunction(() => {
+    const strip = document.querySelector(".library-chips");
+    return strip && strip.scrollLeft > 0 && strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  });
+  expect(await page.$('.library-chips [data-section="Folders"][aria-selected="true"]'), "wheeling across the tabs keeps Folders selected");
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
+  const centers = await page.$$eval(".page-head h1, .page-head .places, .page-head .find", (items) =>
+    items.map((item) => { const r = item.getBoundingClientRect(); return r.top + r.height / 2; }));
+  expect(Math.max(...centers) - Math.min(...centers) <= 1, "the wide Library title, shortcuts and Find share one line");
+
   // The Albums page's field keeps the albums whose name or artist has what is typed, as it is typed.
   await hash("#/albums/alphabeticalByName", "albums");
   await page.waitForSelector(".grid .card");
   const all = await page.$$eval(".grid .card", (c) => c.length);
   const want = albums.filter((a) => /second w/i.test(a.name) || /second w/i.test(a.artist)).length;
-  await page.type(".page-head .filter input", "second w");
+  await page.type(".page-head .find input", "second w");
   // Typed a key at a time: until the cards are the whole words', not an answer to the first letters.
   await page.waitForFunction((n) => { const c = [...document.querySelectorAll(".grid .card")]; return c.length === n && c.every((x) => /second w/i.test(x.textContent)); }, { timeout: 10000 }, want).catch(() => {});
   const kept = await page.$$eval(".grid .card", (c) => c.map((x) => x.textContent));

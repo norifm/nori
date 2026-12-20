@@ -629,6 +629,8 @@
     <string name="decade_name">Lata %1$d</string>
     <string name="folder_order">Kolejność w folderze</string>
     <string name="folder_untitled">Folder</string>
+    <string name="no_dated_songs">Brak utworów z podanym rokiem wydania</string>
+    <string name="no_genres">Brak gatunków</string>
     <string name="no_folders">Brak folderów</string>
     <string name="caption_explicit">wulgarne</string>
     <string name="disc_heading">Płyta %1$d</string>

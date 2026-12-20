@@ -703,9 +703,8 @@ export global Frame {
     // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
     out property <length> library-chips-y: Chrome.top-room + 58px + root.lead;
     out property <length> library-head-end: Chrome.top-room + 92px + root.lead;
-    out property <length> library-bar-y: Chrome.top-room + 106px + root.lead;
-    out property <length> library-under-title: Chrome.top-room + 106px + root.lead;
-    out property <length> library-under-bar: Chrome.top-room + 162px + root.lead;
+    out property <length> library-bar-y: root.library-head-end + 4px;
+    out property <length> library-under-bar: root.library-bar-y + 48px;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
@@ -1272,26 +1271,26 @@ component IconButton inherits Rectangle {
     in property <length> icon: 20px;
     in property <color> ink: Theme.text;
     in property <color> base: transparent;
-    out property <bool> hovered: touch.has-hover;
+    out property <bool> hovered: root.enabled && touch.has-hover;
     in property <bool> wheel-enabled;
     callback wheel(int);
     callback clicked;
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: Theme.wash(touch.has-hover, touch.pressed, root.base);
+    background: Theme.wash(root.hovered, root.enabled && touch.pressed, root.base);
     Icon {
         glyph: root.glyph;
         colour: root.lit ? Theme.accent : (root.quiet ? Theme.idle-icon : root.ink);
         width: root.icon;
         height: root.icon;
     }
+    // A disabled icon still owns its hit area above the draggable title strip.
     touch := WheelArea {
-        wheel-enabled: root.wheel-enabled && !self.pressed;
+        wheel-enabled: root.enabled && root.wheel-enabled && !self.pressed;
         wheel(n) => { root.wheel(n); }
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { if root.enabled { root.clicked(); } }
     }
 }
 
@@ -2772,14 +2771,14 @@ component CollectionMenu inherits PopupWindow {
                     icon: Icons.edit-pencil;
                     text: L10n.t("Edit playlist");
                     key-at: root.at-edit;
-                    clicked => { root.close(); root.edit(); }
+                    clicked => { root.edit(); root.close(); }
                 }
                 MenuLine {
                     icon: Icons.trash;
                     text: L10n.t("Delete playlist");
                     key-at: root.at-edit + 1;
                     divider: false;
-                    clicked => { root.close(); root.remove(); }
+                    clicked => { root.remove(); root.close(); }
                 }
             }
         }
@@ -3081,7 +3080,63 @@ component SectionTab inherits Chip {
     accessible-action-default => { self.clicked(); }
 }
 
-component LibraryTab inherits SectionTab {
+// Horizontal tabs can outgrow their page when a window narrows or a translated count changes.
+// Keep the selected tab in view on resize, but allow scrolling away from it to choose another.
+component TabStrip inherits Flickable {
+    in property <length> gap: 4px;
+    property <length> active-left;
+    property <length> active-width;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 34px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    interactive: self.content-width > self.width;
+
+    function follow() {
+        let start = -root.active-left;
+        let end = max(start, start + root.width - root.active-width);
+        root.content-x = clamp(clamp(root.content-x, start, end), root.width - root.content-width, 0px);
+    }
+    public function reveal(left: length, span: length) {
+        root.active-left = left;
+        root.active-width = span;
+        root.follow();
+    }
+    changed width => { root.follow(); }
+    changed content-width => { root.follow(); }
+
+    // Let a mouse wheel traverse the row. At either end, let the page scroll again.
+    TouchArea {
+        width: root.content-width;
+        scroll-event(e) => {
+            let next = clamp(root.content-x + e.delta-y, root.width - root.content-width, 0px);
+            if !root.interactive || e.delta-y == 0 || next == root.content-x { return reject; }
+            root.content-x = next;
+            accept
+        }
+    }
+    row := HorizontalLayout {
+        y: 0px;
+        height: root.height;
+        spacing: root.gap;
+        alignment: start;
+        @children
+    }
+    if root.content-x < 0px: Rectangle {
+        x: -root.content-x;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
+    }
+    if root.content-x + root.content-width > root.width: Rectangle {
+        x: root.width - root.content-x - self.width;
+        width: 10px;
+        background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
+    }
+}
+
+component ScrollingTab inherits SectionTab {
     callback reveal(length, length);
     function follow() {
         if self.lit { self.reveal(self.x, self.width); }
@@ -3232,7 +3287,7 @@ component ListBar inherits HorizontalLayout {
         accessible-role: button;
         accessible-label: L10n.f("Sort by %1$s", root.orders[root.order]);
         accessible-action-default => { self.clicked(); }
-        clicked => { orders-menu.show(); }
+        clicked => { if root.orders.length == 1 { root.ordered(0); } else { orders-menu.show(); } }
         Text {
             text: root.orders[root.order];
             color: Theme.text;
@@ -3511,7 +3566,7 @@ component Grid inherits Remembered {
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
     property <length> head: root.library-head
-        ? (root.orders.length > 0 ? Frame.library-under-bar : Frame.library-under-title)
+        ? (root.orders.length > 0 ? Frame.library-under-bar : Frame.library-bar-y)
         : (root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title);
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
@@ -5283,6 +5338,8 @@ component Field inherits Rectangle {
     callback edited(string);
     callback accepted;
     // Down leaves the field for what it narrows (`down`), where it narrows a list.
+    in property <bool> dismissible;
+    callback dismissed();
     in property <bool> leads-down;
     callback down();
     height: 34px;
@@ -5311,6 +5368,10 @@ component Field inherits Rectangle {
             // Escape lets go of the keys, which the page takes back, and goes on up: a dialog it is in closes.
             FocusScope {
                 capture-key-pressed(e) => {
+                    if root.dismissible && e.text == Key.Escape {
+                        root.dismissed();
+                        return accept;
+                    }
                     if root.leads-down && e.text == Key.DownArrow && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
                         root.down();
                         return accept;
@@ -10593,7 +10654,7 @@ component TopContent inherits Rectangle {
     property <bool> tight: root.room < 560px;
     property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.downloads || root.tabs.history;
     property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
-    // The field's preview shows under it: the field is as wide as the preview.
+    // A narrow field can use the full pill width for its preview.
     in property <bool> previewing;
     // The server has not answered what the field holds yet.
     in property <bool> search-busy;
@@ -10834,7 +10895,6 @@ export component AppWindow inherits Window {
     waiting := Waiting {
         reading: root.loading && (root.list-empty || root.view == View.page || root.view == View.import
             || (root.view == View.shelf && root.shelf-cards.length == 0)
-            || (root.view == View.decades && root.decades.length == 0)
             || (root.view == View.stats && !root.stats-ready));
     }
     in property <string> failed;
@@ -10901,6 +10961,10 @@ export component AppWindow inherits Window {
     in property <[int]> genre-sort-ways;
     in property <int> genre-sort;
     callback genre-sort-chosen(int);
+    in property <bool> oldest-first;
+    in property <bool> folders-descending;
+    callback reverse-decades();
+    callback reverse-folders();
     in property <bool> songs-filter-offered;
     in property <[FilterChip]> songs-filter-chips;
     callback songs-filter-opened();
@@ -11256,6 +11320,7 @@ export component AppWindow inherits Window {
     changed full-player => { root.player-changed(); }
     changed full-panel => { root.player-changed(); }
     changed view => {
+        root.find-open = false;
         root.search-preview-open = false;
         root.player-changed();
     }
@@ -11341,8 +11406,8 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decades.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12066,11 +12131,23 @@ export component AppWindow inherits Window {
         keys.focus();
     }
     // A library list's field that narrows it, at the page's top right.
-    property <bool> list-find-shown: root.list-name != "" && ((root.in-library && root.view != View.decades) || root.view == View.favorites);
+    property <length> find-width: min(Frame.find-width, max(90px, root.page-w - 2 * root.page-gutter - 206px));
+    property <bool> compact-find: root.page-w < 720px;
+    property <length> find-space: !root.compact-find ? root.find-width + 8px : root.finding ? root.find-width + 48px : 40px;
+    property <bool> find-open;
+    property <bool> finding: root.find-open || root.find-text != "";
+    function close-find() {
+        root.find-open = false;
+        root.find-text = "";
+        root.find-edited("");
+        keys.focus();
+    }
+    property <bool> list-find-shown: root.list-name != "" && (root.in-library || root.view == View.favorites);
     // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
     // field, they search (app.rs).
     public function find-in-page() -> bool {
         if keys.has-focus && (root.list-find-shown || (root.view == View.page && root.page-filter-offered)) {
+            if root.list-find-shown && root.compact-find { root.find-open = true; }
             KeyPick.find-asked += 1;
             return true;
         }
@@ -12553,29 +12630,12 @@ export component AppWindow inherits Window {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
                                 padding-bottom: 18px;
-                                filters := Flickable {
-                                    height: 34px;
-                                    content-width: max(self.width, home-choices.preferred-width);
-                                    content-height: self.height;
-                                    interactive: home-choices.preferred-width > self.width;
-                                    home-choices := HorizontalLayout {
-                                        height: 34px;
-                                        spacing: 4px;
-                                        alignment: start;
-                                        for label[i] in root.home-filters: SectionTab {
-                                            text: label;
-                                            lit: i == root.home-filter;
-                                            function reveal() {
-                                                if self.lit {
-                                                    filters.content-x = clamp(filters.content-x, -self.x, max(-self.x, filters.width - self.x - self.width));
-                                                }
-                                            }
-                                            init => { self.reveal(); }
-                                            changed lit => { self.reveal(); }
-                                            changed x => { self.reveal(); }
-                                            changed width => { self.reveal(); }
-                                            clicked => { root.home-filter-picked(i); }
-                                        }
+                                filters := TabStrip {
+                                    for label[i] in root.home-filters: ScrollingTab {
+                                        reveal(left, span) => { filters.reveal(left, span); }
+                                        text: label;
+                                        lit: i == root.home-filter;
+                                        clicked => { root.home-filter-picked(i); }
                                     }
                                 }
                             }
@@ -12967,14 +13027,15 @@ export component AppWindow inherits Window {
                                 }
                                 if root.search-chips.length > 0: HorizontalLayout {
                                     padding-bottom: 24px;
-                                    spacing: 8px;
-                                    for c[i] in root.search-chips: SectionTab {
-                                        text: c.label;
-                                        count: c.count;
-                                        lit: i == root.search-chip;
-                                        clicked => { root.search-chip-picked(i); }
+                                    search-tabs := TabStrip {
+                                        for c[i] in root.search-chips: ScrollingTab {
+                                            reveal(left, span) => { search-tabs.reveal(left, span); }
+                                            text: c.label;
+                                            count: c.count;
+                                            lit: i == root.search-chip;
+                                            clicked => { root.search-chip-picked(i); }
+                                        }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if root.search-note != "": HorizontalLayout {
                                     padding-bottom: 16px;
@@ -13917,7 +13978,7 @@ export component AppWindow inherits Window {
                     PageTitle {
                         x: root.page-gutter;
                         y: Frame.title-y;
-                        width: parent.width - 2 * self.x - (root.list-find-shown ? Frame.find-width + 8px : 0px);
+                        width: parent.width - 2 * self.x - root.find-space;
                         text: L10n.t("Favorites");
                     }
                     favorites-flick := Remembered {
@@ -14058,15 +14119,16 @@ export component AppWindow inherits Window {
                     }
                     lines-list := LineList {
                         pad: root.page-gutter;
-                        if root.view == View.genres && root.genre-sorts.length > 0 && root.genres.length > 0: HorizontalLayout {
+                        if root.view == View.decades || root.genre-sorts.length > 0: HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
-                            padding-bottom: 16px;
+                            height: Frame.library-under-bar - Frame.library-bar-y;
                             ListBar {
-                                orders: root.genre-sorts;
-                                ways: root.genre-sort-ways;
-                                order: root.genre-sort;
-                                ordered(i) => { root.genre-sort-chosen(i); }
+                                property <bool> years: root.view == View.decades;
+                                orders: self.years ? [L10n.t("Year")] : root.genre-sorts;
+                                ways: self.years ? [root.oldest-first ? 1 : -1] : root.genre-sort-ways;
+                                order: self.years ? 0 : root.genre-sort;
+                                ordered(i) => { if self.years { root.reverse-decades(); } else { root.genre-sort-chosen(i); } }
                             }
                         }
                         for g[i] in root.view == View.genres ? root.genres : []: PlainLine {
@@ -14101,11 +14163,19 @@ export component AppWindow inherits Window {
                 // Folders as a two-pane file explorer: collapsible directory tree on the left,
                 // breadcrumbs, compact actions, subfolders and songs on the right.
                 if root.view == View.folders: Fade {
+                    ListBar {
+                        x: root.page-gutter;
+                        y: Frame.library-bar-y;
+                        width: root.browser-w;
+                        orders: [L10n.t("Name")];
+                        ways: [root.folders-descending ? -1 : 1];
+                        ordered(i) => { root.reverse-folders(); }
+                    }
                     folder-wait := Waiting { reading: root.folder-reading; }
                     property <length> list-x: root.page-gutter - 12px;
                     if waiting.sketch > 0: PageSketch {
                         x: parent.list-x;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: root.browser-w;
                         pad: 20px;
                         parts: root.sketch;
@@ -14114,7 +14184,7 @@ export component AppWindow inherits Window {
                     }
                     folders-list := Flickable {
                         x: parent.list-x;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: root.browser-w;
                         height: parent.height - self.y;
                         content-width: self.width;
@@ -14160,7 +14230,7 @@ export component AppWindow inherits Window {
                     }
                     if root.folder-tree.length > 0: Rectangle {
                         x: folders-list.x + folders-list.width;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         height: parent.height - self.y;
                         width: 1px;
                         background: Theme.hairline;
@@ -14168,7 +14238,7 @@ export component AppWindow inherits Window {
                     folder-flick := Flickable {
                         content-width: self.width;
                         x: folders-list.x + folders-list.width + 1px;
-                        y: Frame.library-bar-y;
+                        y: Frame.library-under-bar;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: folder-pane.preferred-height;
@@ -14637,15 +14707,16 @@ export component AppWindow inherits Window {
                         }
                         if root.downloads-chips.length > 0: HorizontalLayout {
                             opacity: waiting.answer;
-                            padding-left: root.page-gutter;
-                            padding-right: root.page-gutter;
+                            padding-left: root.page-gutter - 8px;
+                            padding-right: root.page-gutter - 8px;
                             padding-bottom: 20px;
-                            spacing: 8px;
-                            alignment: start;
-                            for c[i] in root.downloads-chips: SectionTab {
-                                text: c;
-                                lit: i == root.downloads-chip;
-                                clicked => { root.downloads-chip-picked(i); }
+                            download-tabs := TabStrip {
+                                for c[i] in root.downloads-chips: ScrollingTab {
+                                    reveal(left, span) => { download-tabs.reveal(left, span); }
+                                    text: c;
+                                    lit: i == root.downloads-chip;
+                                    clicked => { root.downloads-chip-picked(i); }
+                                }
                             }
                         }
                     }
@@ -15562,9 +15633,9 @@ export component AppWindow inherits Window {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
-                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
-                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
-                    line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
+                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.decades ? Icons.calendar : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
+                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
+                    line: root.find-text != "" ? root.find-note : root.view == View.decades ? L10n.t("No songs with a release year") : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
                 if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
@@ -15601,7 +15672,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     // Clear of the Find field at the line's end.
                     HorizontalLayout {
-                        padding-right: Frame.find-width + 8px;
+                        padding-right: root.find-space;
                         PageTitle {
                             text: root.page-title;
                         }
@@ -15634,12 +15705,12 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.scope-shown: HorizontalLayout {
+                if root.scope-shown: scope-tabs := TabStrip {
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
-                    height: 34px;
-                    alignment: start;
-                    for v[i] in root.scope-views: SectionTab {
+                    width: parent.width - 2 * self.x;
+                    for v[i] in root.scope-views: ScrollingTab {
+                        reveal(left, span) => { scope-tabs.reveal(left, span); }
                         text: v.label;
                         count: v.count;
                         lit: i == root.scope-view;
@@ -15649,16 +15720,19 @@ export component AppWindow inherits Window {
 
                 // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
                 if root.in-library && !root.scope-shown: PageTitle {
+                    height: 46px;
+                    vertical-alignment: center;
                     x: root.page-gutter;
-                    y: Frame.title-y;
-                    width: self.preferred-width;
+                    // Literata's visible middle sits below the middle of its line box.
+                    y: Frame.title-y - 3px;
+                    width: min(self.preferred-width, parent.width - 2 * root.page-gutter - 100px);
                     text: L10n.t("Library");
                 }
                 if root.in-library && !root.scope-shown: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
-                    property <bool> has-find: root.list-name != "" && root.view != View.decades;
+                    visible: !root.compact-find || !root.finding;
                     x: 0;
-                    width: parent.width - root.page-gutter - (self.has-find ? Frame.find-width + 8px : 0px);
+                    width: parent.width - root.page-gutter - root.find-space;
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
@@ -15676,11 +15750,29 @@ export component AppWindow inherits Window {
                         clicked => { root.open-place(View.history); }
                     }
                 }
-                // A field that narrows what the page lists.
-                if root.list-find-shown: Field {
-                    x: parent.width - self.width - root.page-gutter;
+                if root.list-find-shown && root.compact-find: PlaceAction {
+                    x: parent.width - root.page-gutter - self.width;
                     y: Chrome.top-room + 14px;
-                    width: Frame.find-width;
+                    width: 32px;
+                    label: root.finding ? L10n.t("Close") : L10n.f("Find in {value}", root.list-name);
+                    icon: root.finding ? Icons.xmark : Icons.search;
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        if root.finding {
+                            root.close-find();
+                        } else {
+                            root.find-open = true;
+                            KeyPick.find-asked += 1;
+                        }
+                    }
+                }
+                if root.list-find-shown: Field {
+                    visible: !root.compact-find || root.finding;
+                    dismissible: root.compact-find;
+                    dismissed => { root.close-find(); }
+                    x: parent.width - self.width - root.page-gutter - (root.compact-find ? 40px : 0px);
+                    y: Chrome.top-room + 14px;
+                    width: root.find-width;
                     height: 34px;
                     border-radius: 17px;
                     icon: Icons.search;
@@ -15693,90 +15785,67 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library && !root.scope-shown: sections := Flickable {
+                if root.in-library && !root.scope-shown: sections := TabStrip {
                     property <bool> compact: self.width < 740px;
-                    function reveal(left: length, span: length) {
-                        self.content-x = clamp(self.content-x, -left, max(-left, self.width - left - span));
-                    }
                     x: root.page-gutter - 8px;
                     y: Frame.library-chips-y;
                     width: parent.width - 2 * self.x;
-                    height: 34px;
-                    content-width: max(self.width, library-chips.preferred-width);
-                    content-height: self.height;
-                    interactive: library-chips.preferred-width > self.width;
-                    // A mouse's wheel turns them too, where they run past a narrow page.
-                    TouchArea {
-                        width: sections.content-width;
-                        scroll-event(e) => {
-                            if !sections.interactive || e.delta-y == 0 {
-                                return reject;
-                            }
-                            sections.content-x = clamp(sections.content-x + e.delta-y, sections.width - sections.content-width, 0px);
-                            accept
-                        }
+                    gap: self.compact ? 2px : 6px;
+                    if root.library-tabs.all: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("All");
+                        lit: root.view == View.all;
+                        clicked => { root.go(View.all); }
                     }
-                    library-chips := HorizontalLayout {
-                        y: 0;
-                        height: 34px;
-                        spacing: sections.compact ? 2px : 6px;
-                        alignment: start;
-                        if root.library-tabs.all: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("All");
-                            lit: root.view == View.all;
-                            clicked => { root.go(View.all); }
-                        }
-                        if root.library-tabs.albums: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Albums");
-                            lit: root.view == View.albums;
-                            clicked => { root.go(View.albums); }
-                        }
-                        if root.library-tabs.artists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Artists");
-                            lit: root.view == View.artists;
-                            clicked => { root.go(View.artists); }
-                        }
-                        if root.library-tabs.songs: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Songs");
-                            lit: root.view == View.songs;
-                            clicked => { root.go(View.songs); }
-                        }
-                        if root.library-tabs.playlists: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Playlists");
-                            lit: root.view == View.playlists;
-                            clicked => { root.go(View.playlists); }
-                        }
-                        if root.library-tabs.genres: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Genres");
-                            lit: root.view == View.genres;
-                            clicked => { root.go(View.genres); }
-                        }
-                        if root.library-tabs.decades: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Decades");
-                            lit: root.view == View.decades;
-                            clicked => { root.go(View.decades); }
-                        }
-                        if root.library-tabs.folders: LibraryTab {
-                            reveal(left, span) => { sections.reveal(left, span); }
-                            compact: sections.compact;
-                            text: L10n.t("Folders");
-                            lit: root.view == View.folders;
-                            clicked => { root.go(View.folders); }
-                        }
+                    if root.library-tabs.albums: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Albums");
+                        lit: root.view == View.albums;
+                        clicked => { root.go(View.albums); }
+                    }
+                    if root.library-tabs.artists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Artists");
+                        lit: root.view == View.artists;
+                        clicked => { root.go(View.artists); }
+                    }
+                    if root.library-tabs.songs: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Songs");
+                        lit: root.view == View.songs;
+                        clicked => { root.go(View.songs); }
+                    }
+                    if root.library-tabs.playlists: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Playlists");
+                        lit: root.view == View.playlists;
+                        clicked => { root.go(View.playlists); }
+                    }
+                    if root.library-tabs.genres: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Genres");
+                        lit: root.view == View.genres;
+                        clicked => { root.go(View.genres); }
+                    }
+                    if root.library-tabs.decades: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Decades");
+                        lit: root.view == View.decades;
+                        clicked => { root.go(View.decades); }
+                    }
+                    if root.library-tabs.folders: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        compact: sections.compact;
+                        text: L10n.t("Folders");
+                        lit: root.view == View.folders;
+                        clicked => { root.go(View.folders); }
                     }
                 }
             }
@@ -18998,10 +19067,11 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             property <bool> shown: root.search-preview-shown;
-            x: Chrome.top-x + Chrome.top-w - Chrome.search-end - self.width;
+            property <bool> wide-preview: Chrome.search-w < 300px;
+            x: Chrome.top-x + (self.wide-preview ? 0px : Chrome.top-w - Chrome.search-end - self.width);
             y: Chrome.top-room - 12px + (self.shown ? 0px : -6px);
             animate y { duration: Motion.reduced ? 0ms : 160ms; enabled: !Motion.reduced; easing: ease-out; }
-            width: Chrome.search-w;
+            width: self.wide-preview ? Chrome.top-w : Chrome.search-w;
             border-radius: Chrome.top-radius;
             background: Theme.ground;
             border-width: 1px;

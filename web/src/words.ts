@@ -187,7 +187,8 @@ export const W = localized({
   /** The Library's sections, by the core's `LibrarySection`. */
   librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Favourites: "Favorites", History: "History" } as Record<string, string>,
   /** No decades: the offline index is empty. */
-  noIndex: "No songs on this device yet. Settings, then Library and lists, then Update.",
+  noDatedSongs: "No songs with a release year",
+  noGenres: "No genres",
   noFolders: "No folders",
   /** A decade by its first year: "1990s". */
   decade: (start: number) => `${start}s`,

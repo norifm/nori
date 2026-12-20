@@ -607,6 +607,8 @@
     <string name="decade_name">Años %1$d</string>
     <string name="folder_order">Orden de la carpeta</string>
     <string name="folder_untitled">Carpeta</string>
+    <string name="no_dated_songs">No hay canciones con año de lanzamiento</string>
+    <string name="no_genres">Sin géneros</string>
     <string name="no_folders">Sin carpetas</string>
     <string name="caption_explicit">explícita</string>
     <string name="disc_heading">Disco %1$d</string>

@@ -448,6 +448,19 @@ button.group-row:active:enabled {
   margin-bottom: 18px;
 }
 
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+@media (max-width: 539px) {
+  .list-tools button > span {
+    display: none;
+  }
+}
+
 .chip.list-action {
   gap: 6px;
   padding-inline: 8px;
@@ -537,6 +550,16 @@ button.group-row:active:enabled {
 .chips[role="tablist"] {
   gap: 4px;
   padding-inline: calc(var(--gutter) - 8px);
+}
+
+[role="tablist"][data-fade-start] {
+  --fade-start: 10px;
+}
+[role="tablist"][data-fade-end] {
+  --fade-end: 10px;
+}
+[role="tablist"]:is([data-fade-start], [data-fade-end]) {
+  mask-image: linear-gradient(to right, transparent, black var(--fade-start, 0px), black calc(100% - var(--fade-end, 0px)), transparent);
 }
 
 .chips::-webkit-scrollbar {
