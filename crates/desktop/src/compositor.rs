@@ -583,7 +583,7 @@ impl slint::platform::Platform for Platform {
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
         let placement = placement::Placement::load(&self.shared.window_file);
-        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), over: None, touch: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
+        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), hover: Hover::default(), touch: None, wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -1141,6 +1141,25 @@ fn fit_layer(layer: &Layer, size: LogicalSize, scale: f32) {
     }
 }
 
+/// Winit keeps sending drag positions outside the window. Slint treats PointerExited
+/// as cancellation, so defer it until release unless the mouse has already returned.
+#[derive(Default)]
+struct Hover {
+    layer: Option<Role>,
+    outside: bool,
+}
+
+impl Hover {
+    fn left(&mut self, held: Option<Role>) -> Option<Role> {
+        self.outside = true;
+        if held.is_some() { None } else { self.layer.take() }
+    }
+
+    fn released(&mut self) -> Option<Role> {
+        if self.outside { self.layer.take() } else { None }
+    }
+}
+
 struct Runner {
     placement: placement::Placement,
     shared: Rc<Shared>,
@@ -1149,8 +1168,7 @@ struct Runner {
     /// is drawn: a driver that crashes there is passed over on the next run.
     first_frame: Option<nori_core::recovery::Running>,
     pointer: LogicalPosition,
-    /// Layer under the pointer.
-    over: Option<Role>,
+    hover: Hover,
     /// Only the first finger drives Slint's single pointer, until it lifts or is cancelled.
     touch: Option<(DeviceId, u64)>,
     wheel: WheelGesture,
@@ -1244,22 +1262,29 @@ impl Runner {
             if let Some(layer) = self.shared.held.get().and_then(|r| self.layer(r)) {
                 layer.window.dispatch_event(WindowEvent::PointerExited);
             }
+        } else if self.shared.held.get().is_some() {
+            self.leave_layer();
         }
         self.shared.held.set(None);
         self.swallowed = false;
     }
 
     fn leave_layer(&mut self) {
-        if let Some(old) = self.over.take().and_then(|r| self.layer(r)) {
+        let old = self.hover.layer.take();
+        self.exit_layer(old);
+    }
+
+    fn exit_layer(&self, role: Option<Role>) {
+        if let Some(old) = role.and_then(|r| self.layer(r)) {
             old.window.dispatch_event(WindowEvent::PointerExited);
         }
     }
 
     fn pointer(&mut self, event: impl Fn(LogicalPosition) -> WindowEvent) {
         let to = self.shared.held.get().unwrap_or_else(|| self.under(self.pointer));
-        if self.over != Some(to) {
+        if self.hover.layer != Some(to) {
             self.leave_layer();
-            self.over = Some(to);
+            self.hover.layer = Some(to);
         }
         if let Some(l) = self.layer(to) {
             l.window.dispatch_event(event(self.local(to, self.pointer)));
@@ -1748,8 +1773,8 @@ impl Runner {
         self.shared.hidden.set(true);
         // Nothing is drawn while hidden, and the window's thread is not stuck.
         self.first_frame = None;
-        self.over = None;
         self.cancel_press();
+        self.leave_layer();
         self.cancel_wheel();
         self.edge = None;
         set_occluded(&self.shared, true);
@@ -1887,9 +1912,11 @@ impl ApplicationHandler<Wake> for Runner {
                     self.pointer(|position| WindowEvent::PointerMoved { position });
                 }
             }
+            E::CursorEntered { .. } => self.hover.outside = false,
             E::CursorLeft { .. } => {
                 self.edge = None;
-                self.leave_layer();
+                let exited = self.hover.left(self.shared.held.get());
+                self.exit_layer(exited);
             }
             E::MouseInput { state: ElementState::Pressed, button: button @ (MouseButton::Back | MouseButton::Forward), .. } => {
                 self.shared.navigate(button == MouseButton::Forward);
@@ -1920,6 +1947,8 @@ impl ApplicationHandler<Wake> for Runner {
                     ElementState::Released => {
                         self.pointer(|position| WindowEvent::PointerReleased { position, button });
                         self.shared.held.set(None);
+                        let exited = self.hover.released();
+                        self.exit_layer(exited);
                     }
                 }
             }
@@ -2619,17 +2648,51 @@ mod tests {
             in property <length> shelf-width: 1000px;
             out property <int> clicks;
             out property <length> scroll-y: page.content-y;
+            out property <length> scroll-x: shelf.content-x;
             in property <bool> mouse-pan: true;
             page := Flickable {
                 mouse-drag-pan-enabled: root.mouse-pan;
                 content-height: 1000px;
-                Flickable {
+                shelf := Flickable {
                     y: 0;
                     height: 50px;
                     content-width: root.shelf-width;
                     tile := TouchArea { x: 0; width: 50px; clicked => { root.clicks += 1; } }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_mouse_drag_keeps_the_shelf_outside_the_window() {
+        use slint::ComponentHandle;
+        use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+        testing_platform();
+        for returns in [false, true] {
+            let ui = ShelfWindow::new().unwrap();
+            ui.show().unwrap();
+            let at = |x| LogicalPosition::new(x, 20.);
+            let mut hover = Hover { layer: Some(Role::Page), outside: false };
+            let send = |event| { tick(16); ui.window().dispatch_event(event); };
+            send(PointerPressed { position: at(45.), button: Left });
+            tick(124); // The outer page forwards the held press to its shelf.
+            for x in [30., 10.] { send(PointerMoved { position: at(x) }); }
+            let edge = ui.get_scroll_x();
+            if hover.left(Some(Role::Page)).is_some() { send(PointerExited); }
+            for x in [-10., -50., -90.] { send(PointerMoved { position: at(x) }); }
+            assert!(ui.get_scroll_x() < edge - 60., "the shelf follows the mouse outside");
+            let x = if returns {
+                hover.outside = false;
+                send(PointerMoved { position: at(12.) });
+                assert!(ui.get_scroll_x() > edge - 20., "the shelf follows the mouse back");
+                12.
+            } else { -90. };
+            send(PointerReleased { position: at(x), button: Left });
+            let exited = hover.released();
+            assert_eq!(exited.is_some(), !returns);
+            if exited.is_some() { send(PointerExited); }
+            assert_eq!(ui.get_clicks(), 0);
+            assert_eq!(ui.get_scroll_y(), 0.);
         }
     }
 
