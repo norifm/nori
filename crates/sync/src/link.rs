@@ -114,8 +114,8 @@ struct Room {
     queued: Option<Vec<Queued>>,
     /// Connections in a row that failed, which the wait before the next grows with.
     failures: u32,
-    /// When the connection now open was welcomed, on the link's clock.
-    welcomed_us: Option<i64>,
+    /// The welcome time on the link's clock and our member number in that room.
+    welcomed: Option<(i64, u16)>,
     members: BTreeSet<u16>,
     time_requests: Vec<i64>,
     /// The last traffic either way, on the link's clock.
@@ -208,11 +208,20 @@ fn between(low: i64, high: i64) -> i64 {
     low + (u32::from_be_bytes(random()) as i64 % (high - low).max(1))
 }
 
+/// Give each device its own part of the window. Independent random retries
+/// can still bunch up when everyone loses the room together. Keep some jitter
+/// for devices with different views of who else is in the group.
+fn group_delay(first_us: i64, position: usize, total: usize) -> i64 {
+    let width = (RETRY_US.1 - first_us) / total as i64;
+    let start = first_us + position as i64 * width;
+    between(start, start + width)
+}
+
 /// One sync server, as a [`Relay`]: its rooms, each on a socket of its own.
 pub(crate) struct Link {
     server: String,
     sockets: Arc<dyn Sockets>,
-    /// The link's clock (µs, monotonic) less the Unix time: the server's clock is told in Unix time.
+    /// Add this to the link's monotonic clock to get Unix time in microseconds.
     unix_offset_us: i64,
     /// The link's clock now, as its owner last said.
     now: Mutex<i64>,
@@ -449,7 +458,7 @@ impl Link {
                     r.can_retire = w.version >= 3;
                     r.state = RoomState::Open;
                     r.failures = 0;
-                    r.welcomed_us = Some(now);
+                    r.welcomed = Some((now, w.you));
                     r.members = w.members.iter().copied().collect();
                     r.budget = (r.kind == RoomKind::Group).then(|| budget::Budget::new(w.messages_per_minute, w.bytes_per_minute));
                     for frame in r.queued.take().into_iter().flatten() {
@@ -527,7 +536,7 @@ impl Link {
                 return;
             }
             r.time_requests.clear();
-            let held = r.welcomed_us.take().is_some_and(|at| now - at >= HELD_US);
+            let held = r.welcomed.take().filter(|(at, _)| now - at >= HELD_US);
             let members = std::mem::take(&mut r.members);
             let code = match &how {
                 Ended::Closed { code } => Code::of(*code),
@@ -542,13 +551,13 @@ impl Link {
                 return s.heard.push(Heard::Closed { room: name });
             }
             let refused = code.and_then(Code::refusal);
-            let wait = match (code, refused) {
-                (_, Some(stop @ (Refusal::Version | Refusal::Invalid))) => {
+            let wait = match (code, refused, held) {
+                (_, Some(stop @ (Refusal::Version | Refusal::Invalid)), _) => {
                     r.state = RoomState::Stopped(stop);
                     return s.lost(&name, members, Some((room::Asked::Join, stop)));
                 }
-                (Some(Code::TooManyRooms), _) => ROOMS_WAIT_US + between(0, RETRY_US.1),
-                (_, Some(Refusal::DailyWall)) => {
+                (Some(Code::TooManyRooms), _, _) => ROOMS_WAIT_US + between(0, RETRY_US.1),
+                (_, Some(Refusal::DailyWall), _) => {
                     let unix = now + unix_offset;
                     (unix.div_euclid(DAY_US) + 1) * DAY_US - unix + between(0, WALL_SPREAD_US)
                 }
@@ -557,10 +566,13 @@ impl Link {
                 _ if matches!(how, Ended::Dropped) && r.probe.as_ref().is_some_and(|p| p.urgent && now >= p.due_us) => between(25_000, 125_000),
                 // Losing a healthy connection does not count as a failed handshake.
                 // Only paired groups introduce every device to every other device.
-                (None, None) if held => {
-                    let spread = r.kind == RoomKind::Group && members.len() + 1 >= SPREAD_GROUP_AT;
-                    let (low, high) = if spread { RETRY_US } else { QUICK_RETRY_US };
-                    r.state = RoomState::Waiting { until: now + between(low, high), refused: None };
+                (None, None, Some((_, me))) => {
+                    let delay = if r.kind == RoomKind::Group && members.len() + 1 >= SPREAD_GROUP_AT {
+                        group_delay(RETRY_US.0, members.range(..me).count(), members.len() + 1)
+                    } else {
+                        between(QUICK_RETRY_US.0, QUICK_RETRY_US.1)
+                    };
+                    r.state = RoomState::Waiting { until: now + delay, refused: None };
                     return s.lost(&name, members, None);
                 }
                 _ => r.retry_delay(),
@@ -644,26 +656,24 @@ impl From<Asked> for room::Asked {
 impl Link {
     /// A whole group can start together after a power or network outage. Only
     /// count devices seen in the last day, so old installations add no delay.
-    pub(crate) fn restore_group(&self, room: &RoomName, seen: &[crate::Seen]) {
+    pub(crate) fn restore_group(&self, room: &RoomName, me: &str, seen: &[crate::Seen]) {
         let now_ms = (self.now() + self.unix_offset_us) / 1000;
-        let active = seen.iter().filter(|d| d.last_ms.abs_diff(now_ms) <= (DAY_US / 1000) as u64).count();
-        self.open_room(room, RoomKind::Group, active + 1 >= SPREAD_GROUP_AT);
+        let recent = seen.iter().filter(|d| d.device != me && d.last_ms.abs_diff(now_ms) <= (DAY_US / 1000) as u64);
+        let total = recent.clone().count() + 1;
+        let delay = (total >= SPREAD_GROUP_AT).then(|| group_delay(QUICK_RETRY_US.0, recent.filter(|d| d.device.as_str() < me).count(), total));
+        self.open_room(room, RoomKind::Group, delay);
     }
 
-    fn open_room(&self, room: &RoomName, kind: RoomKind, spread: bool) {
+    fn open_room(&self, room: &RoomName, kind: RoomKind, delay: Option<i64>) {
         self.run(|s, now, todo| {
-            let state = if spread {
-                RoomState::Scheduled { until: now + between(QUICK_RETRY_US.0, RETRY_US.1) }
-            } else {
-                RoomState::Opening
-            };
+            let state = delay.map_or(RoomState::Opening, |d| RoomState::Scheduled { until: now + d });
             if let Some(old) = s
                 .rooms
-                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state, queued: Some(Vec::new()), failures: 0, welcomed_us: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
+                .insert(room.clone(), Room { can_retire: false, budget: None, kind, socket: 0, state, queued: Some(Vec::new()), failures: 0, welcomed: None, members: BTreeSet::new(), time_requests: Vec::new(), active_us: now, heard_us: now, probe: None, awaiting: None, probe_wait_us: PROBE_MAX_US })
             {
                 old.close(todo);
             }
-            if !spread {
+            if delay.is_none() {
                 s.connect(&self.server, room, now, todo);
             }
         });
@@ -672,7 +682,7 @@ impl Link {
 
 impl Relay for Link {
     fn join(&self, room: &RoomName, kind: RoomKind) {
-        self.open_room(room, kind, false);
+        self.open_room(room, kind, None);
     }
 
     fn leave(&self, room: &RoomName) {

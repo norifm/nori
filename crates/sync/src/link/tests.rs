@@ -237,6 +237,45 @@ fn a_connection_that_held_is_tried_again_quickly_once_before_the_usual_waits() {
 }
 
 #[test]
+fn a_busy_group_leaves_each_device_its_own_part_of_the_retry_window() {
+    // Member numbers can have gaps and come in any order.
+    let players: Vec<u16> = (0..20).map(|i| 13 + 191 * i).collect();
+    for (i, &me) in players.iter().enumerate() {
+        let others: Vec<_> = players.iter().rev().copied().filter(|n| *n != me).collect();
+        let (link, sockets) = link();
+        let room = room();
+        link.join(&room, RoomKind::Group);
+        let id = opened(&sockets.take());
+        link.frame(id, &welcome(me, others));
+        link.at(HELD_US);
+        link.ended(id, Ended::Dropped);
+        let width = (RETRY_US.1 - RETRY_US.0) / players.len() as i64;
+        let start = RETRY_US.0 + width * i as i64;
+        let delay = link.due_at().unwrap() - link.now();
+        assert!((start..start + width).contains(&delay), "device {i} reconnected after {delay} us");
+    }
+}
+
+#[test]
+fn starting_a_busy_group_uses_the_recent_device_order_even_without_member_numbers() {
+    let ids: Vec<_> = (0..20).map(|i| format!("device-{i:02}")).collect();
+    for (i, me) in ids.iter().enumerate() {
+        let (link, sockets) = link();
+        let room = room();
+        let mut others: Vec<_> = ids.iter().rev().filter(|id| *id != me).map(|id| crate::Seen {
+            device: id.clone(), name: "Player".into(), last_ms: UNIX / 1000, online: false,
+        }).collect();
+        others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), last_ms: 0, online: false });
+        link.restore_group(&room, me, &others);
+        assert!(sockets.take().is_empty());
+        let width = (RETRY_US.1 - QUICK_RETRY_US.0) / ids.len() as i64;
+        let start = QUICK_RETRY_US.0 + width * i as i64;
+        let delay = link.due_at().unwrap() - link.now();
+        assert!((start..start + width).contains(&delay), "device {i} scheduled after {delay} us");
+    }
+}
+
+#[test]
 fn a_large_group_spreads_automatic_reconnects_but_an_action_connects_now() {
     for (kind, size, range) in [
         (RoomKind::Group, 15, QUICK_RETRY_US),

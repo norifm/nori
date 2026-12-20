@@ -657,7 +657,7 @@ impl Syncing {
         let resting = !presence.wants(now) || !self.sync_on();
         if !resting {
             if restoring {
-                link.restore_group(&session.room(), &session.group().seen);
+                link.restore_group(&session.room(), &session.group().device, &session.group().seen);
             } else {
                 session.connect(&link);
             }
