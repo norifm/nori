@@ -45,6 +45,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: ./.github/actions/web-toolchain
       - run: web/build.sh
+      - uses: actions/upload-artifact@v7
+        if: github.repository == 'norifm/nori' && github.ref == 'refs/heads/master'
+        with:
+          name: web-player
+          path: |
+            web/dist/
+            !web/dist/**/*.br
+            !web/dist/**/*.gz
+          if-no-files-found: error
+          retention-days: 1
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -62,3 +72,35 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:latest
             ${{ env.IMAGE }}:${{ github.sha }}
+
+  deploy:
+    needs: build
+    if: github.repository == 'norifm/nori' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment:
+      name: web-production
+      url: https://app.norifm.com
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-player
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check that the public relay supports this player
+        run: |
+          curl -fsS --retry 3 --max-time 10 https://sync.norifm.com/ |
+            grep -E '^nori-sync( v[0-9]+)* v3( v[0-9]+)*$'
+      - name: Deploy the player to app.norifm.com
+        working-directory: web/cloudflare
+        run: npx --yes wrangler@4.167.0 deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

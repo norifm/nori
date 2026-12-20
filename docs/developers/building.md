@@ -464,14 +464,19 @@ For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 
 ### Publish the public web player
 
-Build with `web/build.sh`, then run `npx wrangler deploy` in `web/cloudflare` with access to the
-norifm.com zone. The build hook stages the static client and the Android app associations.
+Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
+that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
+run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+`web-production` GitHub environment and restrict deployments to the `master` branch.
+
+The Cloudflare build hook stages the static client and the Android app associations.
 Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
 keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
 contains no key before the fragment and that an invite for another relay is rejected.
 
-Deploy the matching relay from the nori-sync checkout. A new web build is independent of the
-relay deployment. Both have to speak the same version of the protocol.
+The [relay](https://github.com/norifm/nori-sync) deploys separately from its `main` branch.
+Before removing a protocol version there, verify that the deployed web player can join a jam
+using the new version.
 
 ### Web setup on the first visit
 
@@ -877,7 +882,7 @@ The workflows are in `.github/workflows/`:
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
-| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
+| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
