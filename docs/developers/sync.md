@@ -638,6 +638,9 @@ Remote control sends playback updates only when something changes.
   a single delayed packet from holding up all three samples. States carry the offset in
   `DeviceState::sync_us`. Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
+- Other profiles need to know whether a device is playing. When every peer supports it, a broadcast
+  carries this bit alongside the player state. Without a broadcast the device sends the update on
+  its own within 50 ms. An older peer gets the separate update immediately.
 
 A controller can reconnect halfway through a song and get a position from the start of the song.
 It uses the player's timestamp (`at_us`) and both clock offsets to show what the listener hears now.

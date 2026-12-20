@@ -651,6 +651,57 @@ fn local(d: &Device, url: &str) -> String {
 }
 
 #[test]
+fn the_playing_flag_rides_on_a_broadcast_and_still_reaches_other_profiles() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example"), navidrome("b", "https://other.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let tablet = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    desk.told.events.lock().unwrap().clear();
+    pair(&desk, &tablet);
+    let control = attached(&phone, &local(&phone, "https://music.example"));
+    let other = local(&tablet, "https://other.example");
+    let other_room = attached(&tablet, &other);
+    let player: Arc<dyn RemoteRoom> = attached(&desk, "a");
+    settle(&[&desk, &phone, &tablet]);
+    control.take();
+    other_room.take();
+    let sent = || desk.net.sent.load(Ordering::Relaxed);
+    let playing = || tablet.syncing.remote_elsewhere(&other).into_iter().find(|e| e.remote["id"] == desk.syncing.device().unwrap()).unwrap().playing;
+    assert!(!playing());
+
+    for on in [true, false] {
+        let start = sent();
+        desk.syncing.remote_playing(&player, on);
+        assert!(desk.syncing.remote_say("a", None, serde_json::json!("state")));
+        settle(&[&desk, &phone, &tablet]);
+        assert_eq!(playing(), on);
+        assert!(control.take().iter().any(|m| m.contains("heard")));
+        assert!(!other_room.take().iter().any(|m| m.contains("heard")), "the state stays in its own profile");
+        desk.tasks.pass(Duration::from_secs(1));
+        assert_eq!(sent() - start, 1, "one broadcast covers the state and the profile card");
+    }
+
+    // Only the phone sees the state (for example the others use the LAN). The tablet still
+    // needs a separate announcement, even if the player sends nothing else.
+    let start = sent();
+    desk.syncing.remote_playing(&player, true);
+    assert!(desk.syncing.remote_say("a", phone.syncing.device(), serde_json::json!("direct")));
+    desk.tasks.pass(Duration::from_millis(100));
+    settle(&[&desk, &phone, &tablet]);
+    assert!(playing());
+    assert_eq!(sent() - start, 2);
+
+    let start = sent();
+    desk.syncing.remote_playing(&player, false);
+    desk.syncing.remote_close(&player);
+    desk.tasks.pass(Duration::from_secs(1));
+    settle(&[&desk, &phone, &tablet]);
+    assert!(!tablet.syncing.remote_elsewhere(&other).iter().any(|e| e.remote["id"] == desk.syncing.device().unwrap()));
+    assert_eq!(sent() - start, 1, "closing cancels a stale play update");
+}
+
+#[test]
 fn a_device_with_another_profile_open_is_listed_and_opens_this_one_when_asked() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example"), navidrome("b", "https://other.example")]);

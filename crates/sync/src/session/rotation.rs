@@ -132,6 +132,7 @@ impl Session {
         self.parts.clear();
         self.members.clear();
         self.last_profile = None;
+        self.playing_at.set(None);
         self.on_server = OnServer::Unknown;
         self.too_large = false;
         self.save();

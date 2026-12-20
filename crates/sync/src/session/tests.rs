@@ -332,7 +332,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { compact: false, deflate: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None, held: None };
+    let older = Card { compact: false, deflate: false, plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -615,6 +615,32 @@ fn a_message_in_parts_missing_one_is_dropped_and_the_next_one_still_arrives() {
 }
 
 #[test]
+fn an_older_peer_gets_playback_changes_on_their_own() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut music = Open {
+        profile: pixel.session().sync_id("a").unwrap().to_string(),
+        remote: serde_json::json!({ "id": "player" }),
+        playing: false,
+    };
+    pixel.act(|s, l| s.opened(l, Some(music.clone()), true, true, 0));
+    settle(&mut [&mut pixel, &mut mac], NOW);
+    pixel.act(|s, l| {
+        let card = s.members.values_mut().next().unwrap();
+        let mut old = serde_json::to_value(&*card).unwrap();
+        old.as_object_mut().unwrap().remove("p").unwrap();
+        *card = serde_json::from_value(old).unwrap();
+        music.playing = true;
+        s.opened(l, Some(music.clone()), true, false, 1);
+        assert!(s.playing_at().is_none());
+    });
+    let [message]: [Heard; 1] = mac.link.heard().try_into().expect("a separate update immediately");
+    let out = mac.act(|s, l| s.heard(l, message, &[], &phone(), NOW));
+    assert_eq!(out.remote, [RemoteHeard::Opened]);
+    assert_eq!(mac.session().members.values().next().unwrap().open, Some(music));
+}
+
+#[test]
 fn a_control_message_is_for_one_connection_and_runs_once() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
@@ -806,7 +832,7 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
     let mut changes = s.kept.book.state();
     changes.profiles[0].newer.insert("future".into(), serde_json::json!({"values": [null, true, u64::MAX, "音楽"]}));
     let profile = Said::Profiles { changes, keep: s.group().keep.clone(), whole: true, saving: false };
-    let command = Said::Remote { profile: "a".repeat(22), message: serde_json::json!({
+    let command = Said::Remote { playing: None, profile: "a".repeat(22), message: serde_json::json!({
         "t":"event", "from":"phone", "to":"desktop", "body":{"t":"command", "id":42, "op":{"t":"pause"}}
     }) };
     for (name, said) in [("profile", profile), ("pause", command)] {

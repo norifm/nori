@@ -569,7 +569,7 @@ impl Syncing {
         if inner.running.as_ref().is_some_and(|r| r.pair.is_none() && r.jam.is_none() && (r.paired.is_none() || !sync_on)) {
             self.stop(&mut inner);
         }
-        Syncing::tell_remote(&mut inner, &mut tells);
+        Syncing::tell_remote(&mut inner, &mut tells, now);
         self.tell_nearby(&mut inner, &mut tells);
         if self.shown(&inner, now) != shown {
             tells.push(Tell::Changed);
@@ -667,7 +667,7 @@ impl Syncing {
         let p = &inner.presence;
         let pings = p.pings() == Pings::Timer;
         let link_due = |l: &Link| [l.due_at(), l.urgent_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
-        let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), p.let_go_at()].into_iter().flatten().min());
+        let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), paired.session.playing_at(), p.let_go_at()].into_iter().flatten().min());
         let pair = r.pair.as_ref().map(|pair| {
             let next = match pair {
                 Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
@@ -795,11 +795,11 @@ impl Syncing {
 
     /// Tells remote control where it stands when that changed: in the group room for its profile's
     /// sync identity or no longer, and the LAN key. Entering, it learns the server's clock.
-    fn tell_remote(inner: &mut Inner, tells: &mut Vec<Tell>) {
+    fn tell_remote(inner: &mut Inner, tells: &mut Vec<Tell>, now: i64) {
         if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
             let open = inner.remote.as_ref().and_then(|a| Some(Open { playing: a.playing, profile: p.session.sync_id(&a.local)?.to_string(), remote: a.card.clone() }));
             let in_room = !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open);
-            p.session.opened(&p.link, open, in_room, inner.remote.as_ref().is_some_and(|a| a.in_room.is_none()));
+            p.session.opened(&p.link, open, in_room, inner.remote.as_ref().is_some_and(|a| a.in_room.is_none()), now);
         }
         let paired = inner.running.as_ref().and_then(|r| r.paired.as_ref());
         let open = paired.filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open));

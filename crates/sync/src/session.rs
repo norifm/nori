@@ -40,6 +40,9 @@ struct Card {
     /// says nothing and is sent them whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     deflate: bool,
+    /// It reads a change of playback on a broadcast to the group, even on a different profile.
+    #[serde(default, rename = "p", skip_serializing_if = "std::ops::Not::not")]
+    plays_on_broadcast: bool,
     #[serde(default)]
     contacts: Contacts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,7 +101,13 @@ enum Said {
     /// The device leaves the group.
     Bye,
     /// Remote control's, for the devices with synced profile `profile` open; sync passes it on unread.
-    Remote { profile: String, message: Value },
+    Remote {
+        profile: String,
+        message: Value,
+        /// The one bit other profiles need. Never inferred from remote control's private payload.
+        #[serde(default, rename = "p", skip_serializing_if = "Option::is_none")]
+        playing: Option<bool>,
+    },
     /// The profile the device has open for remote control now, if any.
     Opened {
         open: Option<Open>,
@@ -251,6 +260,8 @@ pub struct Session {
     new: bool,
     /// The profile open here for remote control, as the others are told.
     open: Option<Open>,
+    /// Deadline to tell the group about a play or pause if no broadcast carried it first.
+    playing_at: Cell<Option<i64>>,
     /// Remember the profile across the gap between detaching one remote and opening the next.
     last_profile: Option<String>,
     on_server: OnServer,
@@ -320,6 +331,7 @@ impl Session {
             members: BTreeMap::new(),
             new,
             open: None,
+            playing_at: Cell::new(None),
             last_profile: None,
             on_server: OnServer::Unknown,
             too_large: false,
@@ -437,9 +449,17 @@ impl Session {
     pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: Value,
         defer: impl Fn(usize, usize) -> Option<Value>,
     ) -> bool {
-        let said = Said::Remote { profile: profile.into(), message };
+        let playing = if to.is_none() && self.playing_at.get().is_some() && self.shares_playing() {
+            self.open.as_ref().filter(|o| o.profile == profile).map(|o| o.playing)
+        } else {
+            None
+        };
+        let said = Said::Remote { profile: profile.into(), message, playing };
         let Some(device) = to else {
             self.say(relay, To::Everyone, &said);
+            if playing.is_some() {
+                self.playing_at.set(None);
+            }
             return true;
         };
         let there: Vec<Member> = self.members.iter().filter(|(_, c)| c.device == device).map(|(m, _)| *m).collect();
@@ -454,7 +474,7 @@ impl Session {
                 (plain.len().div_ceil(PART_BYTES), 24 + 16 + 3 + PART_HEAD)
             };
             if let Some(message) = defer(frames, plain.len() + frames * overhead) {
-                self.say(relay, to, &Said::Remote { profile: profile.into(), message });
+                self.say(relay, to, &Said::Remote { profile: profile.into(), message, playing: None });
             } else {
                 self.send_encoded(relay, to, &plain);
             }
@@ -482,6 +502,7 @@ impl Session {
         Card {
             compact: true,
             deflate: true,
+            plays_on_broadcast: true,
             contacts: self.contacts(),
             public: Some(self.group().seed.device_lock().key().text()),
             device: self.group().device.clone(),
@@ -508,10 +529,22 @@ impl Session {
         self.last_profile = None;
     }
 
+    fn shares_playing(&self) -> bool {
+        !self.members.is_empty() && self.peers.len() == self.members.len() && self.members.values().all(|m| m.plays_on_broadcast)
+    }
+
+    pub(crate) fn playing_at(&self) -> Option<i64> {
+        self.playing_at.get()
+    }
+
     /// `open` is the profile open here for remote control now: the others in the room hear of a change,
     /// those who come later from the hello.
-    pub(crate) fn opened(&mut self, relay: &dyn Relay, open: Option<Open>, in_room: bool, attached: bool) {
-        if self.open == open && !attached {
+    pub(crate) fn opened(&mut self, relay: &dyn Relay, open: Option<Open>, in_room: bool, attached: bool, now: i64) {
+        if !in_room {
+            self.playing_at.set(None);
+        }
+        let due = self.playing_at.get().is_some_and(|at| now >= at);
+        if self.open == open && !attached && !due {
             return;
         }
         let previous = if let Some(o) = &open {
@@ -522,10 +555,18 @@ impl Session {
             }
             None
         };
-        if self.open == open { return }
+        if self.open == open && !due { return }
+        let only_playing = self.open.as_ref().zip(open.as_ref()).is_some_and(|(a, b)| a.profile == b.profile && a.remote == b.remote);
         self.open = open;
-        if in_room {
-            self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), previous });
+        // The player normally queues its state in the same turn. A direct LAN send doesn't
+        // reach the whole group, so fall back to a separate announcement within 50 ms.
+        if in_room && !attached && !due && only_playing && self.shares_playing() {
+            self.playing_at.set(Some(self.playing_at.get().unwrap_or(now + 50_000)));
+        } else {
+            self.playing_at.set(None);
+            if in_room {
+                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), previous });
+            }
         }
     }
 
@@ -722,6 +763,7 @@ impl Session {
             Heard::Joined { room: r, members, .. } if r == room => {
                 self.removing = None;
                 self.connection = random();
+                self.playing_at.set(None);
                 self.peers.clear();
                 self.members.clear();
                 self.parts.clear();
@@ -943,8 +985,14 @@ impl Session {
                     }
                 }
             }
-            Said::Remote { profile, message } => {
-                if let Some(card) = self.members.get(&from) {
+            Said::Remote { profile, message, playing } => {
+                if let Some(card) = self.members.get_mut(&from) {
+                    if let (Some(now), Some(open)) = (playing, card.open.as_mut().filter(|o| o.profile == profile)) {
+                        if open.playing != now {
+                            open.playing = now;
+                            out.remote.push(RemoteHeard::Opened);
+                        }
+                    }
                     out.remote.push(RemoteHeard::Said { device: card.device.clone(), profile, message });
                 }
             }
@@ -1107,6 +1155,7 @@ impl Session {
         self.peers.clear();
         self.parts.clear();
         self.on_server = OnServer::Unknown;
+        self.playing_at.set(None);
         self.members.clear();
         self.save();
         self.connect(relay);

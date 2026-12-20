@@ -132,7 +132,7 @@ mod tests {
         assert!(decode(flags, body).is_none());
         frame[1] |= 0x80;
         assert!(header(&frame).is_none());
-        let oversized = Said::Remote { profile: "x".into(), message: serde_json::json!({"t":"catalogPage","data":"x".repeat(MAX_INFLATED)}) };
+        let oversized = Said::Remote { playing: None, profile: "x".into(), message: serde_json::json!({"t":"catalogPage","data":"x".repeat(MAX_INFLATED)}) };
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&rmp_serde::to_vec_named(&oversized).unwrap(), 1);
         assert!(decode(DEFLATED, &compressed).is_none());
     }
@@ -144,6 +144,7 @@ mod tests {
         let live = Live { sender: [1; 16], target: None, sequence: 3 };
         let entries: Vec<_> = (0..50).map(|n| serde_json::json!({"id": format!("tr-{n}"), "title": "a song", "album": "an album"})).collect();
         let here = |jam: serde_json::Value| Said::Remote {
+            playing: None,
             profile: "p".into(),
             message: serde_json::json!({"t": "here", "member": {"id": "m", "state": {"seq": 1, "entries": entries, "jam": jam}}}),
         };
@@ -156,7 +157,7 @@ mod tests {
         assert!(!deflated(&encode(&state, &live, false).unwrap()), "an older device gets it whole");
         let jam = here(serde_json::json!({"music": {"shared": [{"index": 0, "state": {"t": "ready", "url": "https://music.example/share/secret"}}]}}));
         assert!(!deflated(&encode(&jam, &live, true).unwrap()), "a jam's share addresses stay out");
-        let other = Said::Remote { profile: "p".into(), message: serde_json::json!({"t": "event", "body": {"t": "command"}}) };
+        let other = Said::Remote { playing: None, profile: "p".into(), message: serde_json::json!({"t": "event", "body": {"t": "command"}}) };
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&rmp_serde::to_vec_named(&other).unwrap(), 1);
         assert!(decode(DEFLATED, &compressed).is_none());
     }
