@@ -86,7 +86,12 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     // A loop, a bend, a duck or beat-by-beat rates nori placed for its own plan don't fit another: the bend's tempo
     // change goes after it.
     t.unbend();
-    // A ride targets the audio at the original cues.
+    // The original cues determined where a pitch shift could end before
+    // the first word and which part of the ending was safe to slow down.
+    t.in_key = None;
+    t.out_glide = None;
+    t.brake = None;
+    t.out_tail = None;
     t.fader_ride = None;
     t.room_tail_ms = 0;
     t.opening = None;
@@ -94,9 +99,9 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.in_rates.clear();
     t.out_rates.clear();
     if p.kind == Proposed::Gapless {
-        let d = 0;
         t.kind = TransitionKind::Gapless;
-        (t.out_start_ms, t.in_start_ms, t.duration_ms, t.tempo_ratio, t.tempo_ramp_beats, t.tempo_ramp_ms) = (out_ms.max(0), 0, d, 1.0, 0, 0);
+        t.in_delay_ms = 0;
+        (t.out_start_ms, t.in_start_ms, t.duration_ms, t.tempo_ratio, t.tempo_ramp_beats, t.tempo_ramp_ms) = (out_ms.max(0), 0, 0, 1.0, 0, 0);
         (t.out_fade_start_ms, t.out_fade_end_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (0, 0, 0, 0);
         (t.bass_swap, t.low_pass, t.high_pass, t.echo) = (None, None, None, None);
         (t.in_low_pass, t.in_high_pass, t.mid_dip, t.reverb) = (None, None, None, None);
@@ -107,7 +112,7 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     let tempo_off = (tempo - 1.0).abs() * 100.0;
     let holds = (MIN_MS..=MAX_MS).contains(&d)
         && p.out_start_ms >= 0
-        && p.out_start_ms + d <= out_ms
+        && p.out_start_ms.checked_add(d).is_some_and(|end| end <= out_ms)
         && p.in_start_ms >= 0
         && p.in_start_ms as f64 + d as f64 * tempo <= in_ms as f64
         && tempo > 0.0
@@ -201,6 +206,7 @@ mod tests {
         assert_eq!((ok.out_fade_end_ms, ok.in_fade_end_ms), (4_000, 2_000), "nori's fades, stretched to its length");
         let cases = [
             ("past the outgoing end", proposal(Proposed::Crossfade, 198_000, 4_000, 0, 1.0)),
+            ("invalid outgoing cue", proposal(Proposed::Crossfade, i64::MAX, 4_000, 0, 1.0)),
             ("past the incoming end", proposal(Proposed::Crossfade, 100_000, 4_000, 198_000, 1.0)),
             ("too long", proposal(Proposed::Crossfade, 100_000, 61_000, 0, 1.0)),
             ("too short", proposal(Proposed::Crossfade, 100_000, 5, 0, 1.0)),
@@ -221,12 +227,25 @@ mod tests {
         let dj = TransitionPlan { in_loop: Some(nori_player::types::InLoop { ms: 2_000, repeats: 1 }), bend: Some(nori_player::types::Bend { start_ms: 4_000, end_ms: 8_000 }), ..nori() };
         let p = adopt(&dj, proposal(Proposed::BeatMatched, 100_000, 8_000, 0, 1.04), 200_000, 200_000, 6.0).unwrap();
         assert_eq!((p.in_loop, p.bend, p.tempo_ramp_ms), (None, None, 4_000));
-        let warped = TransitionPlan { in_rates: rates.clone(), out_rates: rates, ..nori() };
+        let warped = TransitionPlan { in_rates: rates.clone(), out_rates: rates, in_delay_ms: 1000, ..nori() };
         let p = adopt(&warped, proposal(Proposed::Gapless, 0, 0, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
-        assert!(p.in_rates.is_empty() && p.out_rates.is_empty(), "{p:?}");
-        // nori's effects keep their place in the plugin's length; the echo's delay is a beat, so it stays.
-        use nori_player::types::{Duck, Echo, FaderRide, MidDip, Reverb, Window};
+        assert!(p.in_rates.is_empty() && p.out_rates.is_empty() && p.in_delay_ms == 0, "{p:?}");
+        use nori_player::types::{Brake, DrumsIn, Duck, Echo, FaderRide, Glide, KeyShift, MidDip, Reverb, Tail, Window};
         let w = |start_ms, end_ms| Window { start_ms, end_ms };
+        let ride = TransitionPlan {
+            kind: TransitionKind::FilterRide,
+            in_key: Some(KeyShift { semitones: 1.0, ramp_ms: 16_000 }),
+            drums_in: Some(DrumsIn { at_ms: 4000, db: -24.0 }),
+            out_tail: Some(Tail { db: -12.0, end_ms: 7500 }),
+            out_glide: Some(Glide { window: w(3000, 5000), to: 0.95 }),
+            ..nori()
+        };
+        let verse = adopt(&ride, proposal(Proposed::Crossfade, 180_000, 4_000, 20_000, 1.0), 200_000, 200_000, 6.0).unwrap();
+        assert_eq!((verse.in_key, verse.drums_in, verse.out_tail, verse.out_glide), (None, None, None, None));
+        let stop = TransitionPlan { kind: TransitionKind::Brake, brake: Some(Brake { start_ms: 1000, len_ms: 2000 }), ..nori() };
+        let fade = adopt(&stop, proposal(Proposed::Crossfade, 180_000, 4_000, 0, 1.0), 200_000, 200_000, 6.0).unwrap();
+        assert_eq!(fade.brake, None);
+        // nori's relative effects keep their place. An echo's delay stays a beat.
         let fx = TransitionPlan {
             kind: TransitionKind::EchoOut,
             room_tail_ms: 1200,
