@@ -557,6 +557,13 @@ Playlist pages keep repeated entries in order. An edit between pages invalidates
 the reader cannot combine two versions. The picker sends selected row numbers and gets one bit
 per selection per playlist. An older owner can still answer the original read without a selection.
 
+When rechecking a complete favorites list, the reader sends the version it still has in memory.
+An unchanged list gets a short confirmation. For a small edit the owner sends only the changed
+range in each category. It remembers one change and at most 16,384 row fingerprints per open
+library, shared by all readers. A larger list, an older version or an edit that would resend
+more than 64 records can use the regular pages. A change between pages restarts the read once
+to avoid hiding or repeating a song. Closing the profile drops the in-memory versions.
+
 A like or playlist edit goes to the owner in one request. On confirmation, a known song enters
 or leaves the displayed favorites without another read of the list. A playlist's own favorite
 mark stays on the device that set it. An owner that recognizes repeated writes advertises
@@ -580,7 +587,9 @@ A jam guest sees neither the private lists nor the owner's favorites.
 The paired-library tests in [remote.rs](../../crates/core/tests/remote.rs) count the sealed frames
 in both directions. A like takes about 200 bytes plus a 170-byte reply. Adding 1,000 songs takes
 about 3.9 KB. Moving one song in a 1,052-song playlist takes about 420 bytes including the
-reply. Opening 5,000 favorite songs takes ten requests and ten replies, about 388 KB in all.
+reply. Opening 5,000 favorite songs takes ten requests and ten replies, about 389 KB in all.
+When the owner returns, validating the same list takes about 420 bytes. In this test, adding
+or removing one favorite on the owner while away takes less than 1 KB to catch up.
 
 Audio goes directly to the owning device in seekable 256 KiB blocks. The relay never carries
 audio, including on self-hosted servers. For a transfer, open the library on the receiving

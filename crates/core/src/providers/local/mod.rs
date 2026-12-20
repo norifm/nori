@@ -3,6 +3,8 @@
 //! no account and nothing is streamed: a song plays from its file ([`Provider::file`]). Its favorites
 //! are the index's, so they follow a song that moved; playlist edits stay in the profile database.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod favorites;
 mod playlists;
 pub(crate) use playlists::edit_row;
 pub(crate) mod reads;

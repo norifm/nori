@@ -424,6 +424,7 @@ pub(crate) struct Kept {
     pub(crate) page: Page,
     pub(crate) at: i64,
     digest: u64,
+    version: Option<u64>,
 }
 
 /// The songs, albums and artists `page` shows.
@@ -690,6 +691,19 @@ impl Client {
         })
     }
 
+    /// Version and page must stay together. The old page can be evicted during a network read.
+    pub(crate) fn kept_version(&self, read: &Read) -> Option<u64> {
+        let (key, _) = self.kept_key(read)?;
+        self.core.kept.lock().get(&key)?.version
+    }
+
+    pub(crate) fn checked_page(&self, read: &Read, version: u64) -> Option<Page> {
+        let (key, _) = self.kept_key(read)?;
+        let pages = self.core.kept.lock();
+        let kept = pages.get(&key)?;
+        (kept.version == Some(version)).then(|| kept.page.clone())
+    }
+
     /// The key `read`'s page is kept under, the source's scope included, and how long it is fresh.
     fn kept_key(&self, read: &Read) -> Option<(String, i64)> {
         kept_as(read).map(|(key, window)| (key + &self.core.provider().scope(self, read), window))
@@ -786,7 +800,7 @@ impl Client {
             None => provider.read(self, read.clone()).await?,
         };
         let page = match answer {
-            Some(Answer::Page(page)) => *page,
+            Some(Answer::Page(page) | Answer::Versioned(page, _)) => *page,
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,
         };
@@ -905,7 +919,7 @@ impl Client {
         let saved = serde_json::to_vec(&v);
         let page = Page::Feed { v };
         let kept = page_digest(&page);
-        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept });
+        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept, version: None });
         if let Ok(body) = saved {
             self.core.cache_put(h.saved_key(), body)?;
         }
@@ -962,16 +976,22 @@ impl Client {
                 page
             }
             answer => {
-                let page = match answer {
-                    Some(Answer::Page(page)) => *page,
-                    _ => empty(&read)?,
+                let (page, version) = match answer {
+                    Some(Answer::Versioned(page, version)) => (*page, Some(version)),
+                    Some(Answer::Page(page)) => (*page, None),
+                    _ => (empty(&read)?, None),
                 };
-                self.index(&page, folders)?;
-                let digest = page_digest(&page);
-                if let Some(saved) = SavedPage::of(&read, &page) {
-                    self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
-                }
-                self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest }, revision);
+                let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
+                    known
+                } else {
+                    self.index(&page, folders)?;
+                    let digest = page_digest(&page);
+                    if let Some(saved) = SavedPage::of(&read, &page) {
+                        self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
+                    }
+                    self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest, version }, revision);
+                    digest
+                };
                 let changed = Some(digest) != stored_digest || marks.is_some_and(|before| before != *self.core.stars.lock());
                 changed.then_some(page)
             }
@@ -1029,6 +1049,17 @@ impl crate::Core {
         let mut home = self.home.lock();
         *home = None;
         self.cache_evict(HOME.into())
+    }
+
+    /// A matching version confirms the existing records. No need to index them all again.
+    fn confirm_kept(&self, key: &str, version: u64, revision: u64) -> Option<u64> {
+        let settling = self.settling(key);
+        let mut pages = self.kept.lock();
+        let kept = pages.get_mut(key).filter(|p| p.version == Some(version))?;
+        if !settling && revision == self.cache_revision.load(std::sync::atomic::Ordering::Relaxed) {
+            kept.at = crate::db::now_ms();
+        }
+        Some(kept.digest)
     }
 
     /// Keeps `kept` under `key` unless a write since `revision` made what it shows stale.

@@ -267,6 +267,8 @@ const STATE_CHECK_EVERY_MS: i64 = 60 * 60 * 1000;
 pub enum Answer {
     /// Its page, kept in memory for the session.
     Page(Box<Page>),
+    /// A complete page the provider can validate on the next visit.
+    Versioned(Box<Page>, u64),
     /// Its answer as it came, kept on disk and parsed again on every read ([`Provider::parse`]), so a
     /// page reads as the current parser makes it.
     Raw(Vec<u8>),

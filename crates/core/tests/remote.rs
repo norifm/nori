@@ -1201,6 +1201,39 @@ fn a_paired_library_keeps_its_favorites_and_playlists_on_its_own_device() {
     relay.close();
 }
 
+/// A removal on the first page moves the first item of the second page onto it.
+/// Joining the two answers by offset would keep the removed song and skip another.
+#[test]
+fn a_paired_library_never_splices_favorites_from_two_orders() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    let (relay, desk, phone, _dir) = paired_lists();
+    let db = desk.core.session.db.get().unwrap();
+    let count = nori_core::providers::FAVORITES_PAGE + 2;
+    let songs = (0..count).map(|i| Song {
+        id: format!("local-{}", 10 + i), title: format!("Favorite {i:04}"), starred: true, ..Default::default()
+    }).collect::<Vec<_>>();
+    nori_core::db::index(&mut db.lock(), &[], &[], &songs).unwrap();
+    let mut edited = false;
+    relay.sync.lose(move |payload| {
+        if payload.len() > 1024 {
+            let c = db.lock();
+            if !edited {
+                assert_eq!(c.execute("UPDATE items SET starred=0 WHERE server=sid() AND kind=2 AND id='local-10'", []).unwrap(), 1);
+                edited = true;
+            }
+            // Unrelated writes while a page is in flight must not keep restarting it.
+            nori_core::db::kv_put(&c, "test-playback", "saved").unwrap();
+        }
+        false
+    });
+    let page = phone.sim.run("read changing favorites", phone.client.read_now(PageRead::StarredItems)).unwrap();
+    let Page::StarredPage { v } = page else { panic!("no favorites") };
+    assert_eq!(v.songs.len(), songs.len() - 1);
+    assert_eq!(v.songs[0].id, songs[1].id);
+    assert!(v.songs.iter().map(|s| &s.id).eq(songs[1..].iter().map(|s| &s.id)));
+    relay.close();
+}
+
 /// The server receives a page only when the phone asks for it. Measure the actual sealed
 /// frames, including every request, the last full page, and artwork ids.
 #[test]
@@ -1268,6 +1301,37 @@ fn a_paired_library_pages_all_three_kinds_of_favorites_and_just_the_shelf_reques
     assert_eq!(got.songs.iter().map(|s| &s.id).collect::<std::collections::HashSet<_>>().len(), records.len());
     assert_eq!(sizes.len(), pages * 2, "one request and one reply per page, no empty page");
     assert!(sizes.iter().all(|n| *n <= nori_sync::hub::FRAME_BYTES));
+
+    // On return the reader checks the original page. Saving playback state on
+    // the same connection must not force another ten pages across the relay.
+    desk.remote.clone().serve(false);
+    nori_core::db::kv_put(&db.lock(), "test-playback", "saved").unwrap();
+    phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
+    desk.remote.clone().serve(true);
+    phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+    sent.lock().clear();
+    assert_eq!(shown().songs, got.songs);
+    let unchanged = std::mem::take(&mut *sent.lock());
+    println!("unchanged 5000 likes on return: {unchanged:?}");
+    assert_eq!(unchanged.len(), 2);
+    assert!(unchanged.iter().sum::<usize>() <= 512);
+
+    // One edit while the computer is away should not cost another ten pages.
+    for on in [false, true] {
+        desk.remote.clone().serve(false);
+        phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
+        let id = got.songs[512].id.clone();
+        desk.sim.run("edit the owner's list", desk.client.star(Starrable::Song, id.clone(), on, Arc::new(NoMarks))).unwrap();
+        desk.remote.clone().serve(true);
+        phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+        sent.lock().clear();
+        let now = shown();
+        assert!(now.songs.iter().eq(got.songs.iter().filter(|s| on || s.id != id)));
+        let frames = std::mem::take(&mut *sent.lock());
+        println!("owner like {on} on return to 5000: {frames:?}");
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().sum::<usize>() <= 1024);
+    }
 
     // A real screen reads the list again after the mark moves. It already has all the
     // records needed for both presses and must not download those ten pages again.

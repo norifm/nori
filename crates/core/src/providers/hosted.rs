@@ -84,19 +84,27 @@ impl Provider for HostedProvider {
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let before = self.files.then(|| self.likes.try_lock().map(|n| *n)).flatten();
-        let mut page = match if self.files { paired_read(client, &read).await? } else { None } {
-            Some(page) => page,
-            None => {
-                let Some(asked) = host_read(&read, &self.kind) else { return Ok(None) };
-                page_of(&read, guest_page(client, asked).await?)?
-            }
+        let (mut page, version) = if self.files && matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+            paired_favorites(client, &read).await?
+        } else {
+            let page = match if self.files { paired_read(client, &read).await? } else { None } {
+                Some(page) => page,
+                None => {
+                    let Some(asked) = host_read(&read, &self.kind) else { return Ok(None) };
+                    page_of(&read, guest_page(client, asked).await?)?
+                }
+            };
+            (page, None)
         };
         if let Some(n) = before {
             if let Some(_unchanged) = self.likes.try_lock().filter(|now| **now == n) {
                 owner_marks(&client.core, &mut page);
             }
         }
-        Ok(Some(Answer::Page(Box::new(page))))
+        Ok(Some(match version {
+            Some(v) => Answer::Versioned(Box::new(page), v),
+            None => Answer::Page(Box::new(page)),
+        }))
     }
 
     /// A paired library's device takes the change; a jam guest changes nothing.
@@ -191,35 +199,60 @@ pub(crate) fn playlist_detail(mut playlist: crate::Playlist, songs: Vec<Song>) -
     PlaylistDetail::new(playlist, songs)
 }
 
-/// A paired library pages large lists. An older owner ignores the selection and sends its
-/// original answer: a whole playlist, or just songs paged, with albums and artists up front.
+/// An older owner ignores selections and pages only songs, with albums and artists up front.
+async fn paired_favorites(client: &Client, read: &Read) -> NetResult<(Page, Option<u64>)> {
+    let shelf = match read { Read::FavouriteAlbums { size } => Some((*size).max(0) as usize), _ => None };
+    let mut known = client.kept_version(read);
+    // An edit can shift every later page. Retry once from the beginning with no
+    // condition, also covering eviction of a page while the request was in flight.
+    'attempt: for _ in 0..2 {
+        let (mut songs, mut albums, mut artists) = (Vec::new(), Vec::new(), Vec::new());
+        let mut version = None;
+        while shelf.is_none_or(|size| albums.len() < size) {
+            let first = songs.is_empty() && albums.is_empty() && artists.is_empty();
+            let check = known.take();
+            let (count, selection) = if let Some(size) = shelf {
+                (0, CatalogSelection::Albums { offset: albums.len() as u32, count: FAVORITES_PAGE.min((size - albums.len()) as u32) })
+            } else {
+                (FAVORITES_PAGE, CatalogSelection::Favorites { albums: albums.len() as u32, artists: artists.len() as u32, known: check })
+            };
+            let page = selected(client, HostRead::Favorites { offset: songs.len() as u32, count }, Some(selection)).await?;
+            if let (HostPage::Unchanged, Some(v)) = (&page, check) {
+                if let Some(kept) = client.checked_page(read, v) { return Ok((kept, Some(v))) }
+                continue 'attempt;
+            }
+            let HostPage::Favorites { songs: s, albums: a, artists: r, more, version: actual, edit } = page else { return Err(nowhere("paired favorites")) };
+            if let Some(edit) = edit {
+                let Some(v) = check.filter(|_| first && more == Some(false) && actual.is_some()) else { return Err(nowhere("favorites edit")) };
+                let Some(Page::StarredPage { mut v }) = client.checked_page(read, v) else { continue 'attempt };
+                if !edit.replace(0, &mut v.songs, s) || !edit.replace(1, &mut v.albums, a) || !edit.replace(2, &mut v.artists, r) {
+                    continue 'attempt;
+                }
+                return Ok((Page::StarredPage { v: crate::Starred::new(v.artists, v.albums, v.songs) }, actual));
+            }
+            if first {
+                version = actual;
+            } else if version != actual {
+                continue 'attempt;
+            }
+            let again = more.unwrap_or(shelf.is_none() && s.len() == FAVORITES_PAGE as usize);
+            if again && a.is_empty() && (shelf.is_some() || s.is_empty() && r.is_empty()) { return Err(nowhere("paired favorites")) }
+            songs.extend(s);
+            albums.extend(a);
+            artists.extend(r);
+            if !again { break }
+        }
+        if let Some(size) = shelf {
+            albums.truncate(size);
+            return Ok((Page::Albums { v: albums }, None));
+        }
+        return Ok((Page::StarredPage { v: crate::Starred::new(artists, albums, songs) }, version));
+    }
+    Err(nowhere("consistent favorites"))
+}
+
 async fn paired_read(client: &Client, read: &Read) -> NetResult<Option<Page>> {
     Ok(Some(match read {
-        Read::StarredItems | Read::FavouriteAlbums { .. } => {
-            let shelf = match read { Read::FavouriteAlbums { size } => Some((*size).max(0) as usize), _ => None };
-            let (mut songs, mut albums, mut artists) = (Vec::new(), Vec::new(), Vec::new());
-            while shelf.is_none_or(|size| albums.len() < size) {
-                let (count, selection) = if let Some(size) = shelf {
-                    (0, CatalogSelection::Albums { offset: albums.len() as u32, count: FAVORITES_PAGE.min((size - albums.len()) as u32) })
-                } else {
-                    (FAVORITES_PAGE, CatalogSelection::Favorites { albums: albums.len() as u32, artists: artists.len() as u32 })
-                };
-                let page = selected(client, HostRead::Favorites { offset: songs.len() as u32, count }, Some(selection)).await?;
-                let HostPage::Favorites { songs: s, albums: a, artists: r, more } = page else { return Err(nowhere("paired favorites")) };
-                let again = more.unwrap_or(shelf.is_none() && s.len() == FAVORITES_PAGE as usize);
-                if again && a.is_empty() && (shelf.is_some() || s.is_empty() && r.is_empty()) { return Err(nowhere("paired favorites")) }
-                songs.extend(s);
-                albums.extend(a);
-                artists.extend(r);
-                if !again { break }
-            }
-            if let Some(size) = shelf {
-                albums.truncate(size);
-                Page::Albums { v: albums }
-            } else {
-                Page::StarredPage { v: crate::Starred::new(artists, albums, songs) }
-            }
-        }
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
             let mut songs = Vec::new();
             let mut after = None;
@@ -345,7 +378,7 @@ fn host_read(read: &Read, kind: &ServerKind) -> Option<HostRead> {
 /// The page `read` asked for, from the host's answer.
 fn page_of(read: &Read, page: HostPage) -> NetResult<Page> {
     Ok(match (read, page) {
-        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged) => return Err(nowhere("library page")),
+        (_, HostPage::Cover { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Unchanged) => return Err(nowhere("library page")),
         (_, HostPage::Favorites { songs, albums, artists, .. }) => Page::StarredPage { v: crate::Starred::new(artists, albums, songs) },
         (_, HostPage::Playlists { playlists, .. }) => Page::Playlists { v: playlists },
         (Read::AlbumSongs { .. }, HostPage::Album { songs, .. }) | (Read::PlaylistSongs { .. }, HostPage::Playlist { songs, .. }) | (Read::TopSongs { .. }, HostPage::Artist { top_songs: songs, .. }) => Page::Songs { v: songs },
@@ -490,7 +523,7 @@ pub(crate) fn host_song(s: Song) -> Song {
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.
 pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
     let songs = match page {
-        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged => return false,
+        HostPage::Cover { .. } | HostPage::Albums { .. } | HostPage::Artists { .. } | HostPage::Genres { .. } | HostPage::About { .. } | HostPage::Lyrics { .. } | HostPage::Playlists { .. } | HostPage::Written | HostPage::PlaylistChanged | HostPage::Unchanged => return false,
         HostPage::Songs { songs } | HostPage::Found { songs, .. } | HostPage::Favorites { songs, .. } | HostPage::Album { songs, .. } | HostPage::Playlist { songs, .. } => songs.as_slice(),
         HostPage::Artist { top_songs, .. } => top_songs.as_slice(),
         HostPage::Song { song } => song.as_deref().map_or(&[][..], std::slice::from_ref),
@@ -560,7 +593,9 @@ fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
 /// Only an owned local profile can answer this request. A jam guest never enters here.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selection: Option<CatalogSelection>, limit: usize) -> NetResult<HostPage> {
-    use super::local::reads;
+    use super::local::{favorites, reads};
+    let mut version = None;
+    let mut edit = None;
     let (page, more, next) = match (read, selection) {
         (HostRead::Playlists, selection) => {
             let rows = match selection {
@@ -576,12 +611,32 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
             let (v, next) = reads::playlist_page(&client.core.db.lock(), id, after, limit)?.ok_or_else(|| nowhere("unchanged playlist"))?;
             (Page::PlaylistPage { v }, None, next)
         }
-        (HostRead::Favorites { offset, count }, Some(CatalogSelection::Favorites { albums, artists })) => {
-            let (v, more) = reads::favorites_page(&client.core.db.lock(), [offset, albums, artists], limit.min(count as usize), false)?;
+        (HostRead::Favorites { offset, count }, Some(CatalogSelection::Favorites { albums, artists, known })) => {
+            let mut db = client.core.db.lock();
+            // The version and rows must describe the same snapshot, including when a
+            // different connection to this profile commits while this page is read.
+            let tx = db.transaction()?;
+            let offset = [offset, albums, artists];
+            let limit = limit.min(count as usize);
+            let mut versions = client.core.favorites_version.lock();
+            let current = versions.get_or_insert_default();
+            version = Some(current.read(&tx)?);
+            let change = match known.filter(|_| offset == [0; 3]) {
+                Some(base) if Some(base) == version => return Ok(HostPage::Unchanged),
+                Some(base) => current.edit(&tx, base, limit)?,
+                None => None,
+            };
+            let (v, more) = if let Some((v, patch)) = change {
+                edit = Some(patch);
+                (v, false)
+            } else {
+                current.page(&tx, offset, limit)?
+            };
+            tx.commit()?;
             (Page::StarredPage { v }, Some(more), None)
         }
         (HostRead::Favorites { .. }, Some(CatalogSelection::Albums { offset, count })) => {
-            let (v, more) = reads::favorites_page(&client.core.db.lock(), [0, offset, 0], limit.min(count as usize), true)?;
+            let (v, more) = favorites::page(&client.core.db.lock(), [0, offset, 0], limit.min(count as usize), true)?;
             (Page::StarredPage { v }, Some(more), None)
         }
         (HostRead::Favorites { offset, count }, None) => {
@@ -596,7 +651,11 @@ pub(crate) async fn answer_catalog(client: &Arc<Client>, read: HostRead, selecti
     };
     let mut reply = host_page(client, page, true)?;
     match &mut reply {
-        HostPage::Favorites { more: flag, .. } => *flag = more,
+        HostPage::Favorites { more: flag, version: stamp, edit: patch, .. } => {
+            *flag = more;
+            *stamp = version;
+            *patch = edit;
+        }
         HostPage::Playlist { next: cursor, .. } => *cursor = next,
         _ => unreachable!(),
     }
@@ -720,7 +779,7 @@ fn host_page(client: &Client, mut page: Page, paired: bool) -> NetResult<HostPag
         Page::PlaylistPage { v } if paired || v.playlist.public => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs), next: None },
         Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(paired_song(s))) },
         Page::StarredPage { v } if paired => HostPage::Favorites {
-            songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), more: None,
+            songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), more: None, version: None, edit: None,
         },
         _ => return Err(nowhere("guest page")),
     })

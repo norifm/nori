@@ -207,6 +207,9 @@ pub struct Core {
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     cache_revision: AtomicU64,
+    /// Scopes paired-library validators to this open database.
+    #[cfg(not(target_arch = "wasm32"))]
+    favorites_version: Mutex<Option<Box<providers::local::favorites::FavoritesVersion>>>,
     /// A provider's answers this session, by cache key, with when they came ([`Client::kept_stored`]).
     kept: Mutex<std::collections::HashMap<String, cache_policy::Kept>>,
     asking: cache_policy::Asking,
@@ -422,6 +425,8 @@ impl Core {
             ratings: Mutex::default(),
             remote: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            favorites_version: Default::default(),
             kept: Mutex::default(),
             asking: Default::default(),
             home: Mutex::default(),

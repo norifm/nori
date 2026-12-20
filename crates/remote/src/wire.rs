@@ -846,7 +846,13 @@ pub enum HostRead {
 #[serde(rename_all = "camelCase")]
 pub enum CatalogSelection {
     /// Up to one page of favorites across all three kinds. The song offset is in the read.
-    Favorites { albums: u32, artists: u32 },
+    Favorites {
+        albums: u32,
+        artists: u32,
+        /// On the first page, the version of a complete list still held by the reader.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<u64>,
+    },
     /// Just the shelf of favorite albums.
     Albums { offset: u32, count: u32 },
     /// A playlist in order, repeated entries included.
@@ -906,6 +912,28 @@ impl HostWrite {
     }
 }
 
+/// A small replacement in each list, in song, album, artist order. A checked reader
+/// accepts this only for the complete version it named and the original row counts.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FavoritesEdit {
+    pub before: [u32; 3],
+    pub at: [u32; 3],
+    pub remove: [u32; 3],
+}
+
+impl FavoritesEdit {
+    /// The range to replace in one list. Never interpret an overflowing or stale range
+    /// as permission to remove a different record.
+    pub fn replace<T>(&self, kind: usize, list: &mut Vec<T>, with: Vec<T>) -> bool {
+        if self.before.get(kind).copied().map(|n| n as usize) != Some(list.len()) { return false }
+        let from = self.at[kind] as usize;
+        let Some(end) = from.checked_add(self.remove[kind] as usize) else { return false };
+        if end > list.len() { return false }
+        list.splice(from..end, with);
+        true
+    }
+}
+
 /// The host's answer to a [`HostRead`], as its provider gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -931,7 +959,13 @@ pub enum HostPage {
         songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         more: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<FavoritesEdit>,
     },
+    /// A conditional read matched the complete list the reader already has.
+    Unchanged,
     Playlists {
         playlists: Vec<nori_model::Playlist>,
         /// When asked, one bit per selection per playlist, in selection order.

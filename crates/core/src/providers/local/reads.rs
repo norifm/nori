@@ -19,17 +19,17 @@ const FOLDER: &str = "dir:";
 /// What separates the folders of a path the scan kept: the platform's own.
 const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
-fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
+pub(super) fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
     let sql = format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Song as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?, "local songs")
 }
 
-fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
+pub(super) fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Album as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
 }
 
-fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
+pub(super) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
 }
@@ -159,37 +159,6 @@ fn album_songs(c: &Connection, id: &str) -> rusqlite::Result<Vec<Song>> {
 fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i {PLAYED} WHERE i.server=sid() AND i.kind={} ORDER BY {order} DESC LIMIT ?1 OFFSET ?2", ItemKind::Album as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
-}
-
-/// A paired reader only needs up to one page of records, even for a shelf of thousands.
-/// Look ahead one row to avoid an extra request when the last page is exactly full.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn favorites_page(c: &Connection, offset: [u32; 3], mut left: usize, albums_only: bool) -> Result<(Starred, bool)> {
-    let by_name = "AND starred=1 ORDER BY name_key, id LIMIT ?1 OFFSET ?2";
-    let by_title = "AND starred=1 ORDER BY title_key, id LIMIT ?1 OFFSET ?2";
-    let mut out = Starred::default();
-    if !albums_only {
-        out.songs = songs(c, by_title, params![left as u32 + 1, offset[0]])?;
-        if out.songs.len() > left {
-            out.songs.pop();
-            return Ok((out, true));
-        }
-        left -= out.songs.len();
-    }
-    out.albums = albums(c, by_name, params![left as u32 + 1, offset[1]])?;
-    if out.albums.len() > left {
-        out.albums.pop();
-        return Ok((out, true));
-    }
-    if !albums_only {
-        left -= out.albums.len();
-        out.artists = artists(c, by_name, params![left as u32 + 1, offset[2]])?;
-        if out.artists.len() > left {
-            out.artists.pop();
-            return Ok((out, true));
-        }
-    }
-    Ok((out, false))
 }
 
 /// Offsets count entries in the saved list. Missing files are skipped, duplicates are kept.
