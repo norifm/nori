@@ -621,7 +621,7 @@ impl RemoteRoom for RoomLog {
         self.0.lock().unwrap().push("ready".into());
     }
     fn in_room(&self, now: InRoom) {
-        self.0.lock().unwrap().push(match now { InRoom::Entered => "in", InRoom::Renamed => "renamed", InRoom::Left => "out", InRoom::Dropped => "dropped" }.into());
+        self.0.lock().unwrap().push(match now { InRoom::Entered { .. } => "in", InRoom::Renamed => "renamed", InRoom::Left => "out", InRoom::Dropped => "dropped" }.into());
     }
     fn keyed(&self) {}
     fn clock_changed(&self) {}

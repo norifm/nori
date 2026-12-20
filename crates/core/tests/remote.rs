@@ -2002,7 +2002,11 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
             relay.sim.pass(Duration::from_secs(21));
         }
         // Its client opens the profile again, and its remote says it is there.
+        let previous = phone.heard.lock().len();
         phone.opened(&phone.profile.clone());
+        eventually(&relay, "a late profile hears the desktop's state", || {
+            phone.heard.lock()[previous..].iter().any(|said| matches!(said, GroupSaid::Here { member, .. } if member.id == desk.remote.id() && member.state.is_some()))
+        });
         let handed = || phone.commands().into_iter().any(|(_, _, op)| matches!(op, Op::Replace { ref songs, .. } if songs.len() == 2));
         if late {
             relay.sim.pass(Duration::from_secs(5));
@@ -4618,6 +4622,36 @@ fn a_device_handed_the_queue_does_not_follow_the_one_that_handed_it() {
     relay.close();
 }
 
+#[test]
+fn the_first_greeting_picks_up_changes_since_introduction() {
+    for changed in [false, true] {
+        let relay = Relay::new();
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        desk.playing(&["one"], 0);
+        desk.remote.clone().serve(true);
+        let phone = Puppet::new(&relay, "phone");
+        relay.sim.settle();
+        phone.heard.lock().clear();
+        // This time the phone takes its time introducing its remote.
+        phone.net.drop_all();
+        relay.sim.pass(Duration::from_secs(8));
+        let volumes = || phone.heard.lock().iter().filter_map(|said| match said {
+            GroupSaid::Here { member, .. } => member.state.as_ref()?.volume,
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(volumes(), [40]);
+        if changed {
+            desk.remote.clone().volume_changed(Some(42));
+        }
+        relay.sim.settle();
+        assert_eq!(volumes(), [40], "no route for the new state yet");
+        phone.here(DeviceState::default());
+        relay.sim.settle();
+        assert_eq!(volumes(), if changed { vec![40, 42] } else { vec![40] });
+        relay.close();
+    }
+}
+
 /// Count the real group connection with the remote active, including time requests and
 /// presence. A reconnect should not turn into a periodic exchange while both devices sit idle.
 #[test]
@@ -4662,7 +4696,7 @@ fn reconnecting_a_controller_does_not_start_a_timer_on_the_relay() {
     assert!(listed(&phone, &desk) && listed(&desk, &phone));
     let both = billed() - before;
     println!("reconnect with both devices serving: {both}");
-    assert!(reconnect <= 10 && both <= 11);
+    assert!(reconnect <= 9 && both <= 9, "each device should introduce itself just once");
     relay.close();
 }
 

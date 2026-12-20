@@ -1287,6 +1287,8 @@ struct Inner {
     /// The group id of each device heard in the group's room, by its remote's id: where to say what
     /// is for it.
     routes: HashMap<String, String>,
+    /// Playback sequence sent at introduction, until this peer says which remote is open.
+    introduced: HashMap<String, u64>,
     /// The devices of `group` out of reach for the moment, each with when it stops being listed, on
     /// this device's clock ([`AWAY_US`]).
     away: HashMap<String, i64>,
@@ -3798,6 +3800,8 @@ impl Remote {
             i.door = None;
             if serving { i.door = self.open_door(); }
         }
+        // An introduction sent on the old door can name an obsolete address.
+        i.introduced.clear();
         i.library.clear();
         i.catalogs.offered = if serving { self.offered_catalogs() } else { Vec::new() };
         i.file_routes.clear();
@@ -5075,8 +5079,13 @@ impl Remote {
     /// Tells `to` (a group id), or every device with this profile open, who this device is: with its
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
-        let i = self.inner.lock();
+        let mut i = self.inner.lock();
         let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(&i, DeviceState { library: i.library.clone(), ..s.clone() }));
+        if let (Some(device), Some(s)) = (&to, &state) {
+            if !i.routes.values().any(|d| d == device) {
+                i.introduced.insert(device.clone(), s.seq);
+            }
+        }
         self.out(Out::Group { to, said: Box::new(GroupSaid::Here { member: Box::new(Member { state, ..self.member() }), ask, instance: self.instance, catalogs: i.catalogs.offered.clone() }) });
     }
 
@@ -5116,7 +5125,7 @@ impl Remote {
     }
 
     /// Where this device stands in the group's room: in it afresh or out of it, the devices heard
-    /// there before are gone. In it, it says who it is, with a state just made, and asks the others.
+    /// there before are gone. Ask peers already present for their state. The rest hear us on arrival.
     /// Out of it while the room stays open (its profile stopped syncing), it says it is gone.
     fn group_room(self: &Arc<Self>, now: InRoom) {
         let open = !matches!(now, InRoom::Left | InRoom::Dropped);
@@ -5131,7 +5140,7 @@ impl Remote {
                     i.set_away(all, at);
                 }
                 // Back in the room: the devices kept through the drop say they are here again, or go.
-                InRoom::Entered => {
+                InRoom::Entered { .. } => {
                     let i = &mut *i;
                     i.away.retain(|_, until| *until > at);
                     i.away.values_mut().for_each(|until| *until = (*until).max(at + BACK_US));
@@ -5146,6 +5155,7 @@ impl Remote {
             }
             if now != InRoom::Renamed {
                 i.routes.clear();
+                i.introduced.clear();
                 i.catalogs.disconnected();
                 i.file_routes.clear();
             }
@@ -5160,7 +5170,9 @@ impl Remote {
         self.library_ready.notify();
         match now {
             InRoom::Left => self.out(Out::Group { to: None, said: Box::new(GroupSaid::Gone { id: self.id.clone(), instance: self.instance }) }),
-            InRoom::Dropped => {}
+            // Decide when joining. By the time the outbox runs, a new peer may
+            // already have received the directed greeting from ready().
+            InRoom::Dropped | InRoom::Entered { peers_ready: false } => {}
             _ => self.say_here(None, true),
         }
         self.end_away();
@@ -5276,14 +5288,18 @@ impl Remote {
                     if member.state.is_some() {
                         i.group.push(*member);
                     }
-                    // The other profile can open after ready() and miss our initial state.
-                    answer = ask || new && i.serving;
+                    // A device can start serving or change tracks between ready() and the
+                    // first greeting, before there is a route for playback updates. A profile
+                    // that opens later asks explicitly, even if it missed that introduction.
+                    let sent = i.introduced.remove(&device);
+                    answer = ask || (new && i.serving && sent != Some(i.seq));
                 }
                 GroupSaid::Gone { id, instance } => {
                     if i.older(&id, instance) {
                         return;
                     }
                     i.forget_far(&id);
+                    i.introduced.remove(&device);
                     if i.routes.get(&id) == Some(&device) {
                         i.catalogs.left(&device);
                         i.routes.remove(&id);
@@ -5340,6 +5356,7 @@ impl Remote {
             }
             i.file_routes.retain(|(id, _), _| !gone.contains(id));
             i.routes.retain(|_, d| d != device);
+            i.introduced.remove(device);
             i.catalogs.left(device);
         }
         self.library_ready.notify();

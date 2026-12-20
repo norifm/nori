@@ -511,9 +511,13 @@ then tells it, through `RemoteRoom`:
 
 When the remote enters, it announces itself (`GroupSaid::Here`) to peers that can already hear
 it and asks for their state. A peer still joining gets the current state from `ready`. If all peers
-are joining, the initial broadcast can be skipped. Renamed, the remote announces itself again
-and keeps the devices it heard: they hear it once their own identity changed too. Left, every device
-heard there is gone. Keyed, the LAN door admits and announces by the new key.
+are joining, the initial broadcast can be skipped. The player remembers which playback sequence
+it sent each device at introduction. When that device first announces itself, the player sends
+any newer state. A profile that opens later can still ask explicitly for the current state.
+
+When renamed, the remote announces itself again and keeps the devices it heard. They hear it
+once their own identity changes too. Leaving the room removes all devices heard there. A change
+of key updates LAN admission and discovery.
 
 A reconnect takes a second or two, and happens on every network change and whenever the server
 restarts. The remote rides through it. After `in_room(Dropped)` or a device's `left`, the devices

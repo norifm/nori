@@ -80,8 +80,9 @@ pub trait RemoteRoom: Send + Sync {
 /// Where a device stands in its group's room, as remote control is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InRoom {
-    /// In the room afresh: what was heard there before is gone.
-    Entered,
+    /// In the room afresh. With no peers ready, each will get its own greeting
+    /// through [`RemoteRoom::ready`] after completing its introduction.
+    Entered { peers_ready: bool },
     /// Still in it, but the profile's sync identity changed (two profiles found to be one): the
     /// devices heard stay, and they hear this one again once they changed too.
     Renamed,
@@ -817,16 +818,17 @@ impl Syncing {
                 !p.resting && retried && p.session.room() == was.1 && p.session.sync_id(&a.local) == Some(was.0.as_str())
             })
         };
+        let entered = || InRoom::Entered { peers_ready: open.is_some_and(|p| p.session.has_members()) };
         let now = match (&a.in_room, &in_room) {
-            (None, Some(_)) => Some(InRoom::Entered),
-            (Some((_, was)), Some((_, room))) if was != room => Some(InRoom::Entered),
+            (None, Some(_)) => Some(entered()),
+            (Some((_, was)), Some((_, room))) if was != room => Some(entered()),
             (Some((was, _)), Some((id, _))) if was != id => Some(InRoom::Renamed),
             (Some(was), None) if returning(was) => Some(InRoom::Dropped),
             (Some(_), None) => Some(InRoom::Left),
             _ => None,
         };
         if let Some(now) = now {
-            if let (Some(p), InRoom::Entered, None) = (open, now, inner.clock) {
+            if let (Some(p), InRoom::Entered { .. }, None) = (open, now, inner.clock) {
                 p.link.sample_group_clock(&p.session.room(), 1);
             }
             tells.push(Tell::Remote(a.room.clone(), ToRemote::InRoom(now)));

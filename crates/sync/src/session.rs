@@ -535,6 +535,11 @@ impl Session {
         self.last_profile = None;
     }
 
+    /// A peer has finished its introduction and can already read remote commands.
+    pub(crate) fn has_members(&self) -> bool {
+        !self.members.is_empty()
+    }
+
     fn shares_playing(&self, to: Option<&str>) -> bool {
         !self.members.is_empty() && self.peers.len() == self.members.len()
             && self.members.values().all(|m| m.plays_on_broadcast && to.is_none_or(|id| m.device == id))
