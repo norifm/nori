@@ -12,7 +12,6 @@
   import type { ImportList, Playlist } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
@@ -64,14 +63,14 @@
   const shared = $derived(kept.rows.filter((p) => p.shared));
 </script>
 
-<Page section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
-  {#snippet head()}
-    <button class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>
-    <button class="chip list-action" id="import-playlist" onclick={importFrom}><Icon name="download" />{W.importPlaylist}</button>
-    <FindField bind:value={find} label={W.find} />
-    <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
-  {/snippet}
-  <CollectionOrder {page} />
+<Page bind:find section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
+  <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
+  <CollectionOrder {page}>
+    <div class="list-tools">
+      <button aria-label={W.newPlaylist} title={W.newPlaylist} class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" /><span>{W.newPlaylist}</span></button>
+      <button aria-label={W.importPlaylist} title={W.importPlaylist} class="chip list-action" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>
+    </div>
+  </CollectionOrder>
   {#if page.data?.length && !kept.rows.length}
     <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
   {:else if !page.data?.length}

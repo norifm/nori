@@ -888,7 +888,7 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
         val scroll = rememberLazyListState()
         val folders = found(roots, find) { listOf(it.name) }
         Column {
-            if (roots.size > 1) DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
+            if (roots.isNotEmpty()) DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
                 else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }

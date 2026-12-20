@@ -4,17 +4,18 @@
   // If the read failed, it says why. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
+  import FindField from "./FindField.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -24,6 +25,16 @@
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
   /** On a phone a Library section's own controls go under the chips, the rows staying first, as Android's. */
   const headBelow = $derived(!!section && !ui.wide);
+  let expanded = $state(false);
+  const finding = $derived(headBelow && (expanded || !!find));
+  let field = $state<HTMLInputElement>();
+  let trigger = $state<HTMLButtonElement>();
+  async function toggleFind(open: boolean) {
+    expanded = open;
+    if (!open) find = "";
+    await tick();
+    (open ? field : trigger)?.focus();
+  }
   const chips = $derived(sections.filter((s) => !PLACES.includes(s)));
   let strip = $state<HTMLDivElement>();
   $effect(() => {
@@ -52,25 +63,46 @@
   {:else if back && !ui.wide}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if heading}
     <header class="page-head" class:library-head={!!section && ui.wide}>
-      <h1>{heading}</h1>
-      {#if !headBelow && ((section && ui.wide && places.length) || head)}
+      {#if !headBelow || !finding}<h1>{heading}</h1>{/if}
+      {#if section && finding}
+        <div class="finding">
+          <label class="field search-field find">
+            <Icon name="search" />
+            <input type="search" bind:this={field} bind:value={find} aria-label={findLabel} placeholder={findLabel}
+              onkeydown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void toggleFind(false);
+                }
+              }} />
+          </label>
+          <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
+        </div>
+      {:else if section || head}
         <div class="head-end">
-          {#if section && ui.wide && places.length}
+          {#if section && places.length}
             <div class="places">
-              {#each places as p (p)}<a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>{/each}
+              {#each places as p (p)}
+                {#if ui.wide}
+                  <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
+                {:else}
+                  <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+                {/if}
+              {/each}
             </div>
           {/if}
-          {@render head?.()}
+          {#if !headBelow}{@render head?.()}{/if}
+          {#if section && find !== undefined}
+            {#if ui.wide}
+              <FindField bind:value={find} label={findLabel} />
+            {:else}
+              <button class="glyph quiet find-button" bind:this={trigger} aria-label={findLabel} title={findLabel} onclick={() => toggleFind(true)}><Icon name="search" /></button>
+            {/if}
+          {/if}
         </div>
       {/if}
-      {#if section && !ui.wide && places.length}
-        <div class="places">
-          {#each places as p (p)}
-            <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
-          {/each}
-        </div>
-      {/if}
-      {#if !ui.wide && hostConfig.navidromeUi}
+      {#if !ui.wide && hostConfig.navidromeUi && !finding}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
       {/if}
     </header>
@@ -142,6 +174,19 @@
     margin: 6px 0 18px;
     flex-wrap: wrap;
   }
+  .page-head .find {
+    flex: 1;
+    min-width: 0;
+  }
+  .section-head:empty {
+    display: none;
+  }
+  .finding {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    gap: 6px;
+  }
   .head-end {
     display: flex;
     align-items: center;
@@ -165,13 +210,8 @@
     font-size: 34px;
     line-height: 42px;
   }
-  /* Leave room for the section controls under the tabs. */
   .library-rows {
-    --rows-gap: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: var(--rows-gap);
-    margin-bottom: var(--rows-gap);
+    margin-bottom: 4px;
   }
   .places {
     display: flex;
@@ -208,7 +248,7 @@
     .page {
       padding-bottom: calc(var(--bar-h) + var(--gap-section) + env(safe-area-inset-bottom));
     }
-    .places {
+    .head-end, .places {
       margin-inline-start: auto;
       gap: 0;
     }
@@ -229,9 +269,6 @@
     }
     .page-head.library-head {
       margin-bottom: 10px;
-    }
-    .library-rows {
-      margin-bottom: 14px;
     }
     /* A page of one column (Settings) stands its title 8 px higher, as the desktop's. */
     .narrow .page-head {

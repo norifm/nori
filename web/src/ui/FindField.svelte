@@ -9,7 +9,8 @@
 
 <style>
   .find {
-    width: min(226px, 100%);
+    width: 226px;
+    max-width: 100%;
     flex: none;
   }
 </style>

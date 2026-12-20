@@ -448,6 +448,19 @@ button.group-row:active:enabled {
   margin-bottom: 18px;
 }
 
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+@media (max-width: 539px) {
+  .list-tools button > span {
+    display: none;
+  }
+}
+
 .chip.list-action {
   gap: 6px;
   padding-inline: 8px;

@@ -11534,6 +11534,25 @@ pub(crate) mod tests {
         assert_eq!(Spot::of(&ui), left, "back where it was left");
     }
 
+    #[test]
+    fn library_find_opens_from_the_button_and_escape_clears_the_filter() {
+        use slint::platform::Key;
+        let rig = super::search_tests::rig(502.0, 900.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        ui.set_view(View::Decades);
+        rig.settle();
+        let find = i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, "Find in Decades").next().unwrap();
+        click_middle(ui, &find);
+        rig.settle();
+        chord(ui, &[], "2");
+        assert_eq!(ui.get_find_text(), "2");
+        chord(ui, &[], Key::Escape);
+        rig.settle();
+        assert_eq!(ui.get_find_text(), "");
+        assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, "Find in Decades").next().is_some());
+    }
+
     /// `/` takes the list's Find field (and from it, searches); Down there, or Enter, goes on to the first of
     /// what it found, where the keys move on.
     #[test]
@@ -16378,11 +16397,11 @@ pub(crate) mod tests {
             (at.x.round(), at.y.round(), size.width.round())
         };
         for (view, width, want, why) in [
-            (View::Albums, 1728, (144.0, 238.0, 161.0), "eight across 1440 in the middle, under the library head and the bar"),
-            (View::Albums, 1280, (40.0, 238.0, 153.0), "seven across"),
-            (View::Albums, 760, (32.0, 238.0, 158.0), "four across"),
-            (View::Playlists, 1728, (144.0, 182.0, 161.0), "under the library head alone"),
-            (View::Playlists, 760, (32.0, 182.0, 158.0), "under the library head alone, narrow"),
+            (View::Albums, 1728, (144.0, 220.0, 161.0), "eight across 1440 in the middle, under the library head and the bar"),
+            (View::Albums, 1280, (40.0, 220.0, 153.0), "seven across"),
+            (View::Albums, 760, (32.0, 220.0, 158.0), "four across"),
+            (View::Playlists, 1728, (144.0, 172.0, 161.0), "under the library head alone"),
+            (View::Playlists, 760, (32.0, 172.0, 158.0), "under the library head alone, narrow"),
         ] {
             assert_eq!(first(view, width), want, "{view:?} at {width}: {why}");
         }
@@ -18616,7 +18635,7 @@ pub(crate) mod tests {
                 let bar = ElementHandle::find_by_element_type_name(&ui, "ListBar").next().unwrap();
                 let kind = if view == View::Folders { "FolderTreeLine" } else { "PlainLine" };
                 let row = ElementHandle::find_by_element_type_name(&ui, kind).next().unwrap();
-                assert!((top(&row) - top(&bar) - 56.).abs() <= 1., "{name} keeps the first row under the order");
+                assert!((top(&row) - top(&bar) - 48.).abs() <= 1., "{name} keeps the first row under the order");
             }
             // Every Library hub section starts at the same gap below the section chips row.
             let chips_end = ElementHandle::find_by_element_type_name(&ui, "Chip").map(|e| top(&e) + e.size().height).next().unwrap();
