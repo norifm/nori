@@ -2521,6 +2521,52 @@ fn room_settings_replace_the_invite() {
 }
 
 #[test]
+fn a_hidden_library_cannot_take_keys_for_the_song_it_used_to_show() {
+    let mut a = app();
+    a.go(View::Favorites);
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(vec![song("one", "First", 100)]))));
+    assert!(a.selected().is_some());
+    a.files_changed(true);
+    a.cmds.clear();
+    let shown = draw(&mut a, 96, 25);
+    for code in [KeyCode::Char('m'), KeyCode::Char('f'), KeyCode::Char('x'), KeyCode::Enter] {
+        key(&mut a, code);
+        assert!(a.overlay.is_none() && a.cmds.is_empty(), "the waiting screen cannot act on a hidden song with {code:?}");
+    }
+    assert!(a.selected().is_none());
+    assert!(!shown.contains("First") && !shown.contains("enter open"), "{shown}");
+    key(&mut a, KeyCode::Char('9'));
+    assert_eq!(a.view, View::Settings, "settings stay reachable");
+}
+
+#[test]
+fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
+    use crate::app::DeviceRow;
+    use nori_core::remote::wire::DeviceKind;
+    let mut a = app();
+    a.devices.on = true;
+    key(&mut a, KeyCode::Char('C'));
+    key(&mut a, KeyCode::Down);
+    let highlighted = |a: &App| a.devices.rows()[a.devices.sel.at];
+    assert_eq!(highlighted(&a), DeviceRow::Pair);
+    let phone = |id| device(id, "Phone", DeviceKind::Phone, None);
+    a.update_devices(|d| d.list.push(phone("one")));
+    a.update_devices(|d| d.targets.push(nori_plugins::CastTarget {
+        plugin: "speaker".into(), id: "room".into(), name: "Kitchen".into(), look: Default::default(),
+    }));
+    assert_eq!(highlighted(&a), DeviceRow::Pair, "Enter must still pair, even after discovery");
+
+    key(&mut a, KeyCode::Up);
+    assert_eq!(highlighted(&a), DeviceRow::Device(0));
+    a.update_devices(|d| d.list.insert(0, phone("two")));
+    assert_eq!(highlighted(&a), DeviceRow::Device(1), "names can be the same");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("one".into()))));
+    a.update_devices(|d| d.list.retain(|d| d.id != "one"));
+    assert_eq!(highlighted(&a), DeviceRow::Here, "losing a device never selects another one");
+}
+
+#[test]
 fn devices_panel() {
     use nori_core::remote::wire::DeviceKind;
     let mut a = app();

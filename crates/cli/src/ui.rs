@@ -490,6 +490,9 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Playing => h::PLAYING,
         };
     }
+    if app.waiting_for_files() {
+        return h::FILES_AWAY;
+    }
     let filtering = app.page().is_none() && app.library.find.typing || app.page().and_then(Page::find).is_some_and(|f| f.typing);
     if filtering {
         return h::FILTERING;
@@ -541,7 +544,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if !app.pages.is_empty() {
         return page(f, inner, app, t, focused);
     }
-    if app.devices.waiting_for_files && app.view.needs_library(app.home.offline) {
+    if app.waiting_for_files() {
         let title = if app.view == View::Home { crate::text::listen_now() } else { app.view.name() };
         let body = heading(f, inner, title, tr("On another device"), t);
         return empty(f, body, t, tr("Open this profile on the device with your music. Keep sync and remote control on for both devices."));

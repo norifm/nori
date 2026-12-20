@@ -1650,6 +1650,7 @@ pub fn search_fallback(reason: Option<&str>) -> String {
 /// The keys the bottom line shows, as (key, what it does, a word of the catalog), by what has them.
 pub mod hints {
     type Hints = &'static [(&'static str, &'static str)];
+    pub const FILES_AWAY: Hints = &[("C", "Devices"), ("9", "Settings"), ("?", "keys")];
     pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
     pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("F", "player"), ("?", "keys")];
     pub const ALBUMS: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("[ ]", "section"), ("/", "find"), ("F", "player"), ("?", "keys")];

@@ -1983,6 +1983,21 @@ impl Devices {
         nori_core::destination::destination_of(guest, self.active.as_ref().map(|(_, name)| name.clone()), self.cast.as_ref().map(Into::into), hosting)
     }
 
+    /// A row across two reads of the open panel. Device names need not be unique.
+    fn identity(&self, row: DeviceRow) -> (std::mem::Discriminant<DeviceRow>, &str, &str) {
+        use DeviceRow::*;
+        let (source, id): (&str, &str) = match row {
+            Device(i) | Playing(i) => ("", &self.list[i].id),
+            Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
+            Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
+            Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            PluginName(i) => (&self.plugins[i].id, ""),
+            Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
+            Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
+        };
+        (std::mem::discriminant(&row), source, id)
+    }
+
     /// The panel's rows, the plugins' last.
     pub fn rows(&self) -> Vec<DeviceRow> {
         let mut rows = Vec::new();
@@ -3046,6 +3061,11 @@ impl App {
         self.read_view(view);
     }
 
+    /// The waiting notice replaces the list, including its menu and keyboard shortcuts.
+    pub fn waiting_for_files(&self) -> bool {
+        self.pages.is_empty() && self.devices.waiting_for_files && self.view.needs_library(self.home.offline)
+    }
+
     /// A paired library's first read can wait for its owner. No timer is needed.
     pub fn files_changed(&mut self, waiting: bool) {
         if self.devices.waiting_for_files == waiting {
@@ -3425,6 +3445,30 @@ impl App {
         self.pages.last_mut()
     }
 
+    /// A device arriving between Down and Enter must not turn Pair into a cast or a transfer.
+    pub fn update_devices(&mut self, update: impl FnOnce(&mut Devices)) {
+        let d = &mut self.devices;
+        if !self.full || self.panel != Panel::Devices {
+            return update(d);
+        }
+        let selected = d.rows().get(d.sel.at).map(|&row| {
+            let (kind, source, id) = d.identity(row);
+            (kind, source.to_owned(), id.to_owned())
+        });
+        update(d);
+        if let Some((kind, source, id)) = selected {
+            let rows = d.rows();
+            let at = rows.iter().position(|&r| d.identity(r) == (kind, source.as_str(), id.as_str()));
+            if let Some(at) = at {
+                d.sel.across = (at, d.sel.across());
+                d.sel.at = at;
+            } else {
+                d.sel = Sel::on(rows.iter().position(|&r| r == DeviceRow::Here).unwrap_or(0));
+                d.settle(true);
+            }
+        }
+    }
+
     /// Opens the full player on panel `p`; the same again closes it. The queue, lyrics and devices take
     /// the keys.
     pub fn set_panel(&mut self, p: Panel) {
@@ -3584,7 +3628,7 @@ impl App {
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
-            Msg::Cast(c) => self.devices.cast = c,
+            Msg::Cast(c) => self.update_devices(|d| d.cast = c),
             Msg::PlaylistDeleted(req) => {
                 if self.page().and_then(Page::req).as_ref() == Some(&req) {
                     self.back();
@@ -4237,6 +4281,7 @@ impl App {
             // A plugin's row changes its value as a setting does.
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
+            Focus::Main if self.waiting_for_files() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
             Focus::Main => match self.view {
                 View::Downloads | View::Home => &[Scope::Edit, Scope::List, Scope::Global],
@@ -4393,7 +4438,7 @@ impl App {
     /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), a
     /// genre's or a decade's, or the library's.
     pub fn filter_mut(&mut self) -> Option<&mut Filter> {
-        if self.full || self.focus != Focus::Main || self.overlay.is_some() {
+        if self.full || self.focus != Focus::Main || self.overlay.is_some() || self.waiting_for_files() {
             return None;
         }
         if !self.pages.is_empty() {
@@ -6138,6 +6183,9 @@ impl App {
                 Panel::Lyrics | Panel::Devices | Panel::Playing => return None,
             };
             return q.songs.get(i).cloned().map(|s| Item::Song(vec![s], 0));
+        }
+        if self.waiting_for_files() {
+            return None;
         }
         if let Some(p) = self.page() {
             return match p {

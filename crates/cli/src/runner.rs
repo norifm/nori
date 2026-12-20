@@ -678,11 +678,13 @@ impl Runner {
         let mut shown = host.device_cards(lang.into());
         shown.retain(|c| !controlled.iter().any(|d| d.card.id == c.id));
         own.off.extend(plugged.watched.as_said(&mut shown));
-        app.devices.plugins = shown;
-        app.devices.targets = host.cast_targets();
-        app.devices.finds = host.finds_outputs();
         own.controlled = controlled.clone();
-        app.devices.controlled = controlled;
+        app.update_devices(|d| {
+            d.plugins = shown;
+            d.targets = host.cast_targets();
+            d.finds = host.finds_outputs();
+            d.controlled = controlled;
+        });
         app.settings.invalidate();
         if app.settings.device_gone() | app.settings.pages_gone() {
             app.over_player_left();
@@ -1070,21 +1072,23 @@ impl Runner {
         let guest = s.guest;
         app.files_changed(s.core.waiting_for_files());
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
-        let d = &mut app.devices;
-        // A guest's music is the jam's: it moves to no other device.
-        d.on = remote.is_some() && !guest;
-        d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
-            JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
-            start => start,
+        app.update_devices(|d| {
+            // A guest's music is the jam's: it moves to no other device.
+            d.on = remote.is_some() && !guest;
+            d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
+                JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
+                start => start,
+            });
+            d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
+            d.reached = remote.as_ref().filter(|_| d.on).map(|r| r.outputs()).unwrap_or_default();
+            if let Some(r) = &remote {
+                let names = nori_core::remote::device_names(d.list.clone(), r.me(), crate::text::kind_words());
+                d.list.iter_mut().zip(names).for_each(|(x, name)| x.name = name);
+            }
+            let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
+            (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
         });
-        d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
-        d.reached = remote.as_ref().filter(|_| d.on).map(|r| r.outputs()).unwrap_or_default();
-        if let Some(r) = &remote {
-            let names = nori_core::remote::device_names(d.list.clone(), r.me(), crate::text::kind_words());
-            d.list.iter_mut().zip(names).for_each(|(x, name)| x.name = name);
-        }
-        let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
-        (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
+        let d = &mut app.devices;
         d.remote_songs_offered = d.jam.as_ref().is_some_and(|j| j.hosting) && remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered());
         let playback = s.playback();
         let e = playback.mirrored();
