@@ -96,8 +96,8 @@ final class SettingsPage: CardsPage {
     }
 }
 
-/// One group of the settings: its title, its line on the root, its icon, and the iPod's sections in it
-/// (`Say.settings`' titles) with the rows of its own (`SettingsGroupPage.extras`).
+/// One group of the settings: its title, its line on the root, its icon, and its sections (`Say.settings`'
+/// ids) in order, as `settings_pages.rs` has them for the other clients, less what the iPod can't do.
 struct SettingsGroup {
     let id: String
     let title: String
@@ -119,13 +119,15 @@ struct SettingsGroup {
     static var all: [SettingsGroup] {
         [
             SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
-                          sections: ["Playback", "Queue"]),
-            SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Volume", "Output"]),
+                          sections: ["Between", "Autoplay", "Queue"]),
+            SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider,
+                          sections: ["Equalizer", "Effects", "Volume", "Output"]),
             SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
-            SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
-            SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
-            SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads"]),
-            SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
+            SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Display", "Sources"]),
+            SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList,
+                          sections: ["Lists", "Search", "Online"]),
+            SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Devices"]),
+            SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads", "Storage"]),
             SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
         ]
     }
@@ -165,42 +167,35 @@ final class SettingsGroupPage: CardsPage {
     private func lay() {
         var views: [UIView] = []
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
-        // The group's own rows first: what opens a page of its own.
-        switch group.id {
-        case "sound":
-            let eq = (values["eq"]?["value"] as? String) == "true" ? Say.on : Say.off
-            views.append(GroupCard([
-                GroupRow(Say.equalizer, value: eq, chevron: true) { push(EqualizerPage()) },
-                GroupRow(Say.devices, chevron: true) { push(SoundPage()) },
-            ]))
-        case "library":
-            let songs = facts["songs"] as? Int ?? 0
-            views.append(GroupCard([GroupRow(Say.refreshIndex, value: Say.songs(songs)) {
-                if Core.shared.rules.settings.contains(1) { nori_ios_sync() }
-            }]))
-        case "downloads":
-            views.append(GroupCard([
-                GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)),
-            ]))
-        case "about":
+        if group.id == "about" {
             views.append(GroupCard([
                 GroupRow(Say.version, value: String(cString: nori_ios_version())),
                 GroupRow(Say.freeSoftware, value: "AGPL-3.0"),
                 GroupRow(Say.licences, chevron: true) { push(CreditsPage()) },
             ]))
-        default:
-            break
         }
-        let shown = { (name: String) in
-            self.values[name] != nil && Say.shownWhen[name].map { !["false", "OFF"].contains(self.values[$0]?["value"] as? String ?? "false") } ?? true
-        }
-        for s in Say.settings where group.sections.contains(s.id) {
-            var rows = s.rows.filter { shown($0.name) }.map { row($0.name, $0.label) }
-            if s.id == "Remote control" {
+        let sections = Say.settings
+        for s in group.sections.compactMap({ id in sections.first { $0.id == id } }) {
+            var rows = s.rows.filter { values[$0.name] != nil }.map { row($0.name, $0.label) }
+            // The iPod's own rows in a section: a page it opens, an action or a figure.
+            switch s.id {
+            case "Equalizer":
+                let eq = (values["eq"]?["value"] as? String) == "true" ? Say.on : Say.off
+                rows.append(GroupRow(Say.equalizer, value: eq, chevron: true) { push(EqualizerPage()) })
+                rows.append(GroupRow(Say.devices, chevron: true) { push(SoundPage()) })
+            case "Search":
+                rows.append(GroupRow(Say.refreshIndex, value: Say.songs(facts["songs"] as? Int ?? 0)) {
+                    if Core.shared.rules.settings.contains(1) { nori_ios_sync() }
+                })
+            case "Devices":
                 rows.append(GroupRow(Say.joinJam, chevron: true) { [weak self] in
                     guard let self else { return }
                     JamJoin.ask(from: self)
                 })
+            case "Storage":
+                rows.append(GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)))
+            default:
+                break
             }
             guard !rows.isEmpty else { continue }
             views.append(GroupLabel(s.section))
@@ -209,21 +204,40 @@ final class SettingsGroupPage: CardsPage {
         set(views)
     }
 
+    /// Whether a setting applies now, as `settings_pages.rs` decides for the other clients: a row that waits
+    /// on another stays in view, dimmed, and keeps its value.
+    private func live(_ name: String) -> Bool {
+        let value = { (name: String) in self.values[name]?["value"] as? String ?? "" }
+        let on = { (name: String) in !["", "0", "false", "off"].contains(value(name).lowercased()) }
+        switch name {
+        // Automix plans its own transitions, so the plain crossfade gives way to it.
+        case "crossfadeSec": return !on("autoMix")
+        case "crossfadeKeepAlbums": return on("autoMix") || on("crossfadeSec")
+        case "autoFillBasis", "autoFillRemote", "autoFillLive": return on("autoFill")
+        case "loudnessLevel": return on("replayGain")
+        case "lyricsPreferWords": return on("lyricsOnline")
+        default: return true
+        }
+    }
+
     /// One setting's row: a switch, or its value and a sheet of the others.
     private func row(_ name: String, _ label: String) -> GroupRow {
         let spec = values[name] ?? [:]
         let value = spec["value"] as? String ?? ""
+        let detail = Say.settingDetail(name)
+        let r: GroupRow
         if spec["kind"] as? String == "switch" {
             let toggle = UISwitch()
             toggle.isOn = value == "true"
             toggle.onTintColor = Theme.switchOn
             toggle.addAction { [weak self] in self?.set(name, toggle.isOn ? "true" : "false") }
-            let r = GroupRow(label, trailing: toggle)
-            r.title.numberOfLines = 2
-            return r
+            toggle.isEnabled = live(name)
+            r = GroupRow(label, subtitle: detail, trailing: toggle)
+        } else {
+            r = GroupRow(label, subtitle: detail, value: Say.choice(name, value), chevron: true) { [weak self] in self?.choose(name, label, spec) }
         }
-        let r = GroupRow(label, value: Say.choice(name, value), chevron: true) { [weak self] in self?.choose(name, label, spec) }
         r.title.numberOfLines = 2
+        r.isEnabled = live(name)
         return r
     }
 

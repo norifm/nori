@@ -9,6 +9,7 @@
 "%@ ended the jam" = "%@ 結束了 Jam";
 "%@ is on %@, so it takes only songs from there" = "%@ 位於 %@，因此只接受來自那裡的歌曲";
 "%@ left" = "剩餘 %@";
+"%@ s" = "%@ 秒";
 "%@ turned the code down. Paste the one it shows now." = "%@ 拒絕了此配對碼。請貼上它現在顯示的配對碼。";
 "%@ uses an incompatible version of nori. Update both devices." = "%@ 使用不相容的 nori 版本。請更新兩部裝置。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
@@ -86,6 +87,7 @@
 "Automix" = "Automix";
 "Automix mixes songs best once they're analyzed." = "歌曲分析後 Automix 混音效果最好。";
 "Automix's analysis changed in this update." = "此次更新改進了 Automix 的分析。";
+"Autoplay" = "自動播放";
 "Autumn" = "秋季";
 "BPM" = "BPM";
 "Back" = "返回";
@@ -103,8 +105,8 @@
 "Cancel" = "取消";
 "Card and receipts" = "卡片與收據";
 "Choose an amount" = "選擇金額";
+"Choose by" = "選擇依據";
 "Choose picture" = "選擇圖片";
-"Chosen by" = "依據";
 "Clear" = "清除";
 "Clear history" = "清除紀錄";
 "Cleartext HTTP was refused; use https://" = "已拒絕明文 HTTP，請使用 https://";
@@ -149,8 +151,7 @@
 "Create" = "建立";
 "Create playlist" = "建立播放清單";
 "Created %@" = "已建立 %@";
-"Crossfade (seconds)" = "淡入淡出（秒）";
-"Crossfade, Automix, queue" = "淡入淡出、Automix、播放佇列";
+"Crossfade" = "淡入淡出";
 "Currency" = "貨幣";
 "Custom order" = "自訂順序";
 "Czech Koruna" = "捷克克朗";
@@ -163,6 +164,7 @@
 "Detecting beats for %@…" = "正在偵測%@的節拍…";
 "Devices" = "裝置";
 "Discover" = "探索";
+"Display" = "顯示";
 "Display and sources" = "顯示與來源";
 "Done" = "完成";
 "Download" = "下載";
@@ -183,10 +185,11 @@
 "EPs" = "EP";
 "Edit" = "編輯";
 "Edit playlist" = "編輯播放清單";
+"Effects" = "音效";
 "End of track" = "本曲結束時";
 "Ends %@" = "%@ 結束";
 "Equalizer" = "等化器";
-"Equalizer, volume, output" = "等化器、音量、輸出";
+"Equalizer, effects and output" = "等化器、音效與輸出";
 "Euro" = "歐元";
 "Every month" = "每月";
 "Exclude from mixes" = "從合輯中排除";
@@ -287,13 +290,13 @@
 "Listen again" = "再聽一次";
 "Listening" = "收聽";
 "Listening stats" = "收聽統計";
-"Lists, search, history" = "清單、搜尋、紀錄";
+"Lists and search" = "清單和搜尋";
 "Live" = "直播";
 "Local files" = "本機檔案";
 "Local network jams require the nori app." = "區域網路 Jam 需要 nori 應用程式。";
 "Long tracks" = "長曲目";
 "Longest" = "最長";
-"Look up artist info and lyrics online" = "線上查詢藝人資訊和歌詞";
+"Look things up online" = "線上查詢資訊";
 "Looking for lyrics…" = "正在尋找歌詞…";
 "Looking up" = "抬頭看";
 "Loops, tempo bends and drops, like a DJ" = "循環、變速和 Drop，像 DJ 一樣";
@@ -365,10 +368,13 @@
 "On" = "開啟";
 "One per line, as Name: value." = "每行一個，格式為「名稱: 值」。";
 "Online extras" = "線上附加功能";
+"Online lyrics" = "線上歌詞";
+"Online services" = "線上服務";
 "Only SOCKS5 proxies work here." = "此處僅支援 SOCKS5 Proxy。";
 "Open in browser" = "在瀏覽器中開啟";
 "Optional" = "選填";
 "Other" = "其他";
+"Other devices" = "其他裝置";
 "Other output" = "其他輸出";
 "Others" = "其他";
 "Output" = "輸出";
@@ -405,7 +411,7 @@
 "Plays go to each one that’s on, whatever this profile plays from." = "播放記錄會傳送到每個已開啟的服務，無論此設定檔從哪裡播放。";
 "Plugin" = "外掛";
 "Polish Zloty" = "波蘭茲羅提";
-"Prefer word-timed lyrics" = "優先使用逐字歌詞";
+"Prefer word-by-word lyrics" = "優先使用逐字歌詞";
 "Presets" = "預設";
 "Previous" = "上一首";
 "Profile" = "設定檔";
@@ -419,8 +425,8 @@
 "Recently played" = "最近播放";
 "Refresh list" = "重新整理清單";
 "Refresh the offline index" = "重新整理離線索引";
+"Remember sound per device" = "依裝置記住音效";
 "Remixes" = "混音版";
-"Remote control" = "遙控";
 "Remote control and jams" = "遙控和 Jam";
 "Remove" = "移除";
 "Remove certificate" = "移除憑證";
@@ -464,6 +470,7 @@
 "Share link" = "分享連結";
 "Shared playlists" = "共享播放清單";
 "Shared secret" = "共用密鑰";
+"Shares artist and song names" = "會分享藝人和歌名";
 "Show profiles" = "顯示設定檔";
 "Show sources" = "顯示來源";
 "Show translations" = "顯示翻譯";
@@ -484,7 +491,7 @@
 "Smart playlists" = "智慧播放清單";
 "Smiling" = "微笑";
 "Song" = "歌曲";
-"Song rows" = "歌曲列";
+"Song actions" = "歌曲操作";
 "Songs" = "歌曲";
 "Songs copied to nori" = "複製到 nori 的歌曲";
 "Songs play whole, one after another" = "歌曲完整播放，一首接一首";
@@ -492,7 +499,6 @@
 "Sort" = "排序";
 "Sort by" = "排序方式";
 "Sound" = "聲音";
-"Sound profile per output" = "依輸出設定音效設定檔";
 "Sound tuned for these headphones" = "已為這款耳機調校音效";
 "Soundtracks" = "原聲帶";
 "Speaker" = "喇叭";
@@ -502,6 +508,7 @@
 "Start listening" = "開始收聽";
 "Stop" = "停止";
 "Stop download" = "停止下載";
+"Storage" = "儲存空間";
 "Streamed music" = "串流音樂快取";
 "Summer" = "夏季";
 "Sundays" = "週日";
@@ -564,7 +571,7 @@
 "The server's certificate was not accepted." = "伺服器憑證未被接受。";
 "The sound curve has no usable filters." = "音效曲線沒有可用的濾波器。";
 "The support service didn't answer" = "支持服務未回應";
-"Theme, colors, size" = "主題、顏色、大小";
+"Theme and layout" = "主題與版面";
 "They take about %@, more than the %@ free on this iPod." = "約佔用 %@，超過此 iPod 剩餘的 %@。";
 "They take about %@." = "約佔用 %@。";
 "They take about %@; this iPod has %@ free." = "約佔用 %@；此 iPod 剩餘 %@。";
@@ -596,6 +603,7 @@
 "Top result" = "最佳結果";
 "Top songs" = "熱門歌曲";
 "Track" = "曲目";
+"Transitions, queue and autoplay" = "轉場、播放佇列與自動播放";
 "Treble boost" = "高音增強";
 "Treble cut" = "高音削減";
 "Try Again" = "再試一次";
@@ -612,7 +620,7 @@
 "User token" = "使用者權杖";
 "Uses a matching AutoEQ curve when one is known" = "已知相符的 AutoEQ 曲線時使用它";
 "Version" = "版本";
-"Version, updates, licenses" = "版本、更新、授權";
+"Version, licenses" = "版本、授權";
 "Vocal boost" = "人聲增強";
 "Volume" = "音量";
 "Volume leveling" = "音量平衡";

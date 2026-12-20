@@ -9,6 +9,7 @@
 "%@ ended the jam" = "%@ 结束了 Jam";
 "%@ is on %@, so it takes only songs from there" = "%@ 位于 %@，因此只接受来自那里的歌曲";
 "%@ left" = "剩余 %@";
+"%@ s" = "%@ 秒";
 "%@ turned the code down. Paste the one it shows now." = "%@ 拒绝了此配对码。请粘贴它现在显示的配对码。";
 "%@ uses an incompatible version of nori. Update both devices." = "%@ 使用不兼容的 nori 版本。请更新两台设备。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
@@ -86,6 +87,7 @@
 "Automix" = "Automix";
 "Automix mixes songs best once they're analyzed." = "歌曲分析后 Automix 混音效果最好。";
 "Automix's analysis changed in this update." = "此次更新改进了 Automix 的分析。";
+"Autoplay" = "自动播放";
 "Autumn" = "秋季";
 "BPM" = "BPM";
 "Back" = "返回";
@@ -103,8 +105,8 @@
 "Cancel" = "取消";
 "Card and receipts" = "银行卡和收据";
 "Choose an amount" = "选择金额";
+"Choose by" = "选择依据";
 "Choose picture" = "选择图片";
-"Chosen by" = "依据";
 "Clear" = "清除";
 "Clear history" = "清除历史";
 "Cleartext HTTP was refused; use https://" = "已拒绝明文 HTTP，请使用 https://";
@@ -149,8 +151,7 @@
 "Create" = "创建";
 "Create playlist" = "创建歌单";
 "Created %@" = "已创建 %@";
-"Crossfade (seconds)" = "淡入淡出（秒）";
-"Crossfade, Automix, queue" = "淡入淡出、Automix、播放队列";
+"Crossfade" = "淡入淡出";
 "Currency" = "货币";
 "Custom order" = "自定义顺序";
 "Czech Koruna" = "捷克克朗";
@@ -163,6 +164,7 @@
 "Detecting beats for %@…" = "正在检测%@的节拍…";
 "Devices" = "设备";
 "Discover" = "发现";
+"Display" = "显示";
 "Display and sources" = "显示和来源";
 "Done" = "完成";
 "Download" = "下载";
@@ -183,10 +185,11 @@
 "EPs" = "EP";
 "Edit" = "编辑";
 "Edit playlist" = "编辑歌单";
+"Effects" = "音效";
 "End of track" = "本曲结束时";
 "Ends %@" = "%@ 结束";
 "Equalizer" = "均衡器";
-"Equalizer, volume, output" = "均衡器、音量、输出";
+"Equalizer, effects and output" = "均衡器、音效和输出";
 "Euro" = "欧元";
 "Every month" = "每月";
 "Exclude from mixes" = "从合辑中排除";
@@ -287,13 +290,13 @@
 "Listen again" = "再听一次";
 "Listening" = "收听";
 "Listening stats" = "收听统计";
-"Lists, search, history" = "列表、搜索、历史";
+"Lists and search" = "列表和搜索";
 "Live" = "直播";
 "Local files" = "本地文件";
 "Local network jams require the nori app." = "局域网 Jam 需要 nori 应用。";
 "Long tracks" = "长曲目";
 "Longest" = "最长";
-"Look up artist info and lyrics online" = "在线查询艺人信息和歌词";
+"Look things up online" = "在线查询信息";
 "Looking for lyrics…" = "正在查找歌词…";
 "Looking up" = "抬头看";
 "Loops, tempo bends and drops, like a DJ" = "循环、变速和 Drop，像 DJ 一样";
@@ -365,10 +368,13 @@
 "On" = "开启";
 "One per line, as Name: value." = "每行一个，格式为“名称: 值”。";
 "Online extras" = "在线附加功能";
+"Online lyrics" = "在线歌词";
+"Online services" = "在线服务";
 "Only SOCKS5 proxies work here." = "此处仅支持 SOCKS5 代理。";
 "Open in browser" = "在浏览器中打开";
 "Optional" = "可选";
 "Other" = "其他";
+"Other devices" = "其他设备";
 "Other output" = "其他输出";
 "Others" = "其他";
 "Output" = "输出";
@@ -405,7 +411,7 @@
 "Plays go to each one that’s on, whatever this profile plays from." = "播放记录会发送到每个已开启的服务，无论此档案从哪里播放。";
 "Plugin" = "插件";
 "Polish Zloty" = "波兰兹罗提";
-"Prefer word-timed lyrics" = "优先逐字歌词";
+"Prefer word-by-word lyrics" = "优先逐字歌词";
 "Presets" = "预设";
 "Previous" = "上一首";
 "Profile" = "档案";
@@ -419,8 +425,8 @@
 "Recently played" = "最近播放";
 "Refresh list" = "刷新列表";
 "Refresh the offline index" = "刷新离线索引";
+"Remember sound per device" = "按设备记住音效";
 "Remixes" = "混音版";
-"Remote control" = "遥控";
 "Remote control and jams" = "遥控和 Jam";
 "Remove" = "移除";
 "Remove certificate" = "移除证书";
@@ -464,6 +470,7 @@
 "Share link" = "分享链接";
 "Shared playlists" = "共享歌单";
 "Shared secret" = "共享密钥";
+"Shares artist and song names" = "会分享艺人和歌名";
 "Show profiles" = "显示档案";
 "Show sources" = "显示来源";
 "Show translations" = "显示翻译";
@@ -484,7 +491,7 @@
 "Smart playlists" = "智能歌单";
 "Smiling" = "微笑";
 "Song" = "歌曲";
-"Song rows" = "歌曲行";
+"Song actions" = "歌曲操作";
 "Songs" = "歌曲";
 "Songs copied to nori" = "复制到 nori 的歌曲";
 "Songs play whole, one after another" = "歌曲完整播放，一首接一首";
@@ -492,7 +499,6 @@
 "Sort" = "排序";
 "Sort by" = "排序方式";
 "Sound" = "声音";
-"Sound profile per output" = "按输出设置音效配置";
 "Sound tuned for these headphones" = "已为这款耳机调校音效";
 "Soundtracks" = "原声带";
 "Speaker" = "扬声器";
@@ -502,6 +508,7 @@
 "Start listening" = "开始收听";
 "Stop" = "停止";
 "Stop download" = "停止下载";
+"Storage" = "存储";
 "Streamed music" = "在线播放缓存";
 "Summer" = "夏季";
 "Sundays" = "周日";
@@ -564,7 +571,7 @@
 "The server's certificate was not accepted." = "服务器证书未被接受。";
 "The sound curve has no usable filters." = "音效曲线没有可用的滤波器。";
 "The support service didn't answer" = "支持服务未响应";
-"Theme, colors, size" = "主题、颜色、大小";
+"Theme and layout" = "主题和布局";
 "They take about %@, more than the %@ free on this iPod." = "约占用 %@，超过此 iPod 剩余的 %@。";
 "They take about %@." = "约占用 %@。";
 "They take about %@; this iPod has %@ free." = "约占用 %@；此 iPod 剩余 %@。";
@@ -596,6 +603,7 @@
 "Top result" = "最佳结果";
 "Top songs" = "热门歌曲";
 "Track" = "音轨";
+"Transitions, queue and autoplay" = "过渡、播放队列和自动播放";
 "Treble boost" = "高音增强";
 "Treble cut" = "高音削减";
 "Try Again" = "重试";
@@ -612,7 +620,7 @@
 "User token" = "用户令牌";
 "Uses a matching AutoEQ curve when one is known" = "已知匹配的 AutoEQ 曲线时使用它";
 "Version" = "版本";
-"Version, updates, licenses" = "版本、更新、许可证";
+"Version, licenses" = "版本、许可证";
 "Vocal boost" = "人声增强";
 "Volume" = "音量";
 "Volume leveling" = "音量均衡";

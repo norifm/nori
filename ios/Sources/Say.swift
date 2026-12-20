@@ -319,53 +319,70 @@ enum Say {
         }
     }
 
-    /// Setting names this client shows, in its order, with their labels.
+    /// The settings this client shows by section, in its order, with their labels: the other clients' sections
+    /// (`SectionId` in `crates/settings/src/settings_pages.rs`) in Android's words. One with no settings here
+    /// holds only rows of the iPod's own (`SettingsGroupPage.lay`).
     static var settings: [(id: String, section: String, rows: [(name: String, label: String)])] {
         [
-            ("Playback", L("Playback"), [
-                ("crossfadeSec", L("Crossfade (seconds)")),
+            ("Between", L("Between songs"), [
                 ("autoMix", L("Automix")),
+                ("crossfadeSec", L("Crossfade")),
                 ("crossfadeKeepAlbums", L("Keep albums gapless")),
             ]),
-            ("Queue", L("Queue"), [
-                ("skipExplicit", L("Skip explicit songs")),
+            ("Autoplay", L("Autoplay"), [
                 ("autoFill", L("When the queue ends")),
-                ("autoFillBasis", L("Chosen by")),
+                ("autoFillBasis", L("Choose by")),
                 ("autoFillRemote", L("Include remote songs")),
                 ("autoFillLive", L("Include live songs")),
             ]),
-            ("Downloads", downloads, [
-                ("bridgeOffline", L("Play downloads when offline")),
+            ("Queue", L("Queue"), [
+                ("skipExplicit", L("Skip explicit songs")),
+            ]),
+            ("Equalizer", equalizer, []),
+            ("Effects", L("Effects"), [
+                ("headphoneSound", L("Headphone sound")),
+                ("compressor", L("Compressor")),
             ]),
             ("Volume", volume, [
                 ("replayGain", L("Volume leveling")),
                 ("loudnessLevel", L("Level")),
             ]),
+            // Mono and the limiter are on the phone's equalizer screen; the iPod's compact one has no room.
             ("Output", output, [
-                ("headphoneSound", L("Headphone sound")),
+                ("profilePerOutput", L("Remember sound per device")),
                 ("mono", L("Mono")),
                 ("limiter", L("Limiter")),
-                ("compressor", L("Compressor")),
-                ("profilePerOutput", L("Sound profile per output")),
             ]),
-            ("Lyrics", L("Lyrics"), [
-                ("lyricsOnline", L("Find missing lyrics online")),
+            ("Display", L("Display"), [
                 ("lyricsTranslation", L("Show translations")),
-                ("lyricsPreferWords", L("Prefer word-timed lyrics")),
             ]),
-            ("Song rows", L("Song rows"), [
+            ("Sources", L("Online lyrics"), [
+                ("lyricsOnline", L("Find missing lyrics online")),
+                ("lyricsPreferWords", L("Prefer word-by-word lyrics")),
+            ]),
+            ("Lists", L("Song actions"), [
                 ("swipeRight", L("Swipe right")),
                 ("swipeLeft", L("Swipe left")),
             ]),
-            ("Remote control", L("Remote control"), [
-                ("remoteControl", L("Remote control and jams")),
-            ]),
-            ("Server", L("Server"), [
-                ("thirdPartyLookups", L("Look up artist info and lyrics online")),
+            ("Search", search, []),
+            ("Online", L("Online services"), [
+                ("thirdPartyLookups", L("Look things up online")),
                 ("similarListenBrainz", L("Similar music from ListenBrainz")),
                 ("updateImports", L("Sync imported playlists")),
             ]),
+            ("Devices", L("Other devices"), [
+                ("remoteControl", L("Remote control and jams")),
+            ]),
+            ("Downloads", downloads, [
+                ("bridgeOffline", L("Play downloads when offline")),
+            ]),
+            ("Storage", L("Storage"), []),
         ]
+    }
+
+    /// The line under a setting, as Android's: what it shares with an online service.
+    static func settingDetail(_ name: String) -> String? {
+        name == "similarListenBrainz" ? L("Shares artist and song names") : nil
     }
 
     // Screens. Android's strings.xml where it has the phrase; the rest are this client's own (servers,
@@ -691,12 +708,14 @@ enum Say {
 
     // The settings' groups, from Android's strings.xml (settings_group_*).
     static var groupPlaying: String { L("Playback") }
-    static var groupPlayingSummary: String { L("Crossfade, Automix, queue") }
-    static var groupSoundSummary: String { L("Equalizer, volume, output") }
-    static var lookSummary: String { L("Theme, colors, size") }
+    // The iPod's own where it lacks something: Appearance has no screen settings, Library no listening
+    // history and About no updates (the app is installed by hand).
+    static var groupPlayingSummary: String { L("Transitions, queue and autoplay") }
+    static var groupSoundSummary: String { L("Equalizer, effects and output") }
+    static var lookSummary: String { L("Theme and layout") }
     static var groupLyricsSummary: String { L("Display and sources") }
-    static var groupLibrarySummary: String { L("Lists, search, history") }
-    static var groupAboutSummary: String { L("Version, updates, licenses") }
+    static var groupLibrarySummary: String { L("Lists and search") }
+    static var groupAboutSummary: String { L("Version, licenses") }
     /// A season by the core's number (0 spring to 3 winter).
     static var seasons: [(String, String)] { [(L("Spring"), "春"), (L("Summer"), "夏"), (L("Autumn"), "秋"), (L("Winter"), "冬")] }
 
@@ -1135,15 +1154,11 @@ enum Say {
         LF("What music played through %@ sounds like. It switches by itself whenever the device connects.", kind.map { LF("this %@ device", $0) } ?? L("this"))
     }
 
-    /// Rows shown only while the setting they refine is on, as on Android: how autofill chooses, only
-    /// while it adds something.
-    static let shownWhen: [String: String] = [
-        "autoFillBasis": "autoFill", "autoFillRemote": "autoFill", "autoFillLive": "autoFill",
-    ]
-
     /// A setting's value in words; the few whose names say too little have their own.
     static func choice(_ name: String, _ value: String) -> String {
         switch (name, value) {
+        case ("crossfadeSec", "0"): return L("Off")
+        case ("crossfadeSec", _): return LF("%@ s", value)
         case ("autoFill", "OFF"): return L("Stop")
         case ("autoFill", "SONGS"): return L("Add songs")
         case ("autoFill", "ALBUMS"): return L("Add albums")
