@@ -751,6 +751,10 @@ pub struct TransitionPlan {
     /// a `bend`, `out_glide` or `out_loop`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub out_rates: Vec<Rate>,
+    /// Where the incoming song takes the foreground, in overlap time. Older
+    /// plans and unmeasured tracks use the crossing of the two faders.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub takeover_ms: Option<i64>,
     /// Why this plan, for logs.
     pub reason: String,
 }
@@ -769,6 +773,7 @@ impl TransitionPlan {
             // The new handoff no longer lands at the measured rest.
             self.room_tail_ms = 0;
             self.opening = None;
+            self.takeover_ms = None;
         }
         let k = duration_ms as f64 / self.duration_ms.max(1) as f64;
         let at = |ms: &mut i64| *ms = (*ms as f64 * k).round() as i64;
@@ -846,13 +851,14 @@ impl TransitionPlan {
         self.duration_ms = to_ms;
     }
 
-    /// Whether both plans mix the same audio: equal but for `kind`, `reason` and `tempo_ramp_beats`
+    /// Whether both plans mix the same audio: equal but for `kind`, `reason`, `takeover_ms` and `tempo_ramp_beats`
     /// (`tempo_ramp_ms` is what runs).
     pub fn sounds_same(&self, o: &TransitionPlan) -> bool {
         let TransitionPlan {
             kind: _,
             reason: _,
             tempo_ramp_beats: _,
+            takeover_ms: _,
             out_start_ms,
             in_start_ms,
             duration_ms,

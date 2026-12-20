@@ -2,7 +2,7 @@
 //! forecast here. The mixer listens for the actual drop and recovery.
 
 use super::{Room, sings_after, sings_before, vocal_release};
-use crate::automix::mixer::{deck_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::automix::mixer::{deck_gains, fader_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
 use crate::types::{Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -30,6 +30,60 @@ impl<'a> Levels<'a> {
         }
         Some((10.0 * (sum / blocks as f64).log10()) as f32)
     }
+}
+
+/// The title changes once. Pick the split that puts the most of each
+/// deck's audible lead on its own side, not the first isolated hit.
+/// Both faders can be fully open for bars while only one song leads.
+pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let mut at = m.in_heard_ms();
+    let end = m.out_heard_until_ms().round() as i64;
+    if end - at < 5 * STEP {
+        return None;
+    }
+    // The recordings are leveled either by ReplayGain or by the mixer.
+    // Model that difference once, whichever path applies the gain.
+    let gains = fader_gains(m, m.out_gain_db, super::loudness_gap(a, b));
+    let (mut best, mut peak, mut sum, mut evidence) = (at, 0.0, 0.0, 0.0);
+    while at < end {
+        let next = (at + STEP).min(end);
+        let ms = (at + next) / 2;
+        let t = ms as f64;
+        let (x, y) = gains(t);
+        let mut out = x * x * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64)?;
+        let entry = m.in_start_ms + m.in_song_ms(t) as i64;
+        let mut inc = y * y * head.power(entry)?;
+        // A held band leaves the rest of the deck audible. Estimate up
+        // to 6 dB of attenuation, following the swap and duck releases.
+        let held = |amount: f64| (1.0 - 0.5 * amount).powi(2);
+        let mut low_cut = 0.0;
+        if let Some(s) = m.bass_swap {
+            let swapped = ((ms - s.at_ms) as f64 / s.len_ms.max(1) as f64).clamp(0.0, 1.0);
+            out *= held(swapped * (y / SWAP_HEARD).min(1.0));
+            low_cut = (1.0 - swapped) * (x / SWAP_HEARD).min(1.0);
+        }
+        if m.drums_in.is_some_and(|d| ms < d.at_ms) {
+            inc *= held(low_cut) * held(1.0);
+        } else {
+            // In a layered mix the new bass can already lead while the
+            // vocal band is still down. The duck doesn't touch the lows.
+            let bass = bass_fraction(b, entry).unwrap_or(0.5);
+            let duck = m.vocal_duck.map_or(0.0, |d| ((d.until_ms - ms) as f64 / d.release_ms.max(1) as f64).clamp(0.0, 1.0));
+            inc *= bass * (1.0 - low_cut).powi(2) + (1.0 - bass) * held(duck);
+        }
+        // Relative power limits a loud hit to one vote. Quiet gaps
+        // carry little weight, and missing measurements use the faders.
+        let lead = (out - inc) / (out + inc + 1e-4) * (next - at) as f64;
+        evidence += lead.abs();
+        sum += lead;
+        if sum > peak {
+            (best, peak) = (next, sum);
+        }
+        at = next;
+    }
+    (evidence > 1.5 * STEP as f64).then_some(best)
 }
 
 /// How far the band comes up out of a quiet pickup at a section
@@ -333,11 +387,12 @@ fn ease_rise(m: &TransitionPlan, head: &Levels, tail: &Levels, before: f32, b: &
 fn bass_share(m: &TransitionPlan, b: &TrackAnalysis) -> f64 {
     let Some(swap) = m.bass_swap.filter(|s| s.len_ms <= 2000) else { return 0.75 };
     let at = m.in_start_ms + m.in_song_ms((swap.at_ms + swap.len_ms / 2) as f64) as i64;
-    let share = b.head.as_ref().and_then(|h| h.bass_percent.get((at / STEP) as usize));
-    match share {
-        Some(&pct) if pct <= 100 => (f64::from(pct) / 100.0).min(0.94),
-        _ => 0.75,
-    }
+    bass_fraction(b, at).unwrap_or(0.75)
+}
+
+fn bass_fraction(b: &TrackAnalysis, ms: i64) -> Option<f64> {
+    let &pct = b.head.as_ref()?.bass_percent.get((ms / STEP) as usize)?;
+    (pct <= 100).then(|| (f64::from(pct) / 100.0).min(0.94))
 }
 
 fn bass_remaining(m: &TransitionPlan, t: i64, outgoing: f64, share: f64) -> f64 {
@@ -1108,6 +1163,46 @@ pub(super) fn support(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
 mod tests {
     use super::*;
     use crate::types::BarProfile;
+
+    #[test]
+    fn two_open_faders_hand_over_with_the_bass() {
+        let edge = Some(Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() });
+        let song = TrackAnalysis { duration_ms: 60_000, head: edge.clone(), tail: edge, ..TrackAnalysis::default() };
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 50_000, 0, 10_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms) = (1000, 9000);
+        m.bass_swap = Some(crate::types::BassSwap { at_ms: 6000, len_ms: 2000, cut_hz: 180.0 });
+        assert!(takeover(&m, &song, &song).unwrap().abs_diff(7000) <= STEP as u64);
+
+        let mut bass = song.clone();
+        bass.head.as_mut().unwrap().bass_percent = vec![90; Edge::LEVELS];
+        m.vocal_duck = Some(crate::types::VocalDuck { until_ms: 9500, release_ms: 500, db: -18.0, hz: 1000.0 });
+        let transfer = takeover(&m, &song, &bass).unwrap();
+        assert!((7000..8000).contains(&transfer), "bass takes over at {transfer}");
+    }
+
+    #[test]
+    fn a_single_hit_does_not_take_the_title_during_a_long_blend() {
+        let edge = |level| Some(Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() });
+        let a = TrackAnalysis { duration_ms: 60_000, lufs: -12.0, tail: edge(32), ..TrackAnalysis::default() };
+        let mut b = TrackAnalysis { lufs: -18.0, head: edge(66), ..TrackAnalysis::default() };
+        let levels = &mut b.head.as_mut().unwrap().levels;
+        levels[7] = 4;
+        levels[30..].fill(32);
+        let mut m = super::super::blank(TransitionKind::LayeredMix, 50_000, 0, 10_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms) = (1000, 9000);
+        for trim in [0.0, 6.0] {
+            m.in_gain_db = trim;
+            m.takeover_ms = takeover(&m, &a, &b);
+            assert_eq!(crate::automix::mixer::crossover_ms(&m), 6000);
+        }
+        b.head.as_mut().unwrap().levels.clear();
+        assert_eq!(takeover(&m, &a, &b), None);
+        let mut other = m.clone();
+        other.takeover_ms = None;
+        assert!(m.sounds_same(&other));
+        m.squeeze(8000);
+        assert_eq!(m.takeover_ms, None);
+    }
 
     #[test]
     fn a_quiet_beat_is_still_an_echo_source_unless_the_music_has_faded() {

@@ -46,9 +46,12 @@ const COMB_SWING_STEP: usize = 32;
 const HIGHS_HZ: f64 = 8000.0;
 const HIGHS_DECAY_SHARE: f64 = 0.36;
 
-/// Where in a transition the incoming song becomes the louder of the two, ms from its start, in 10 ms steps
-/// (from the gain curves only); the whole transition when it never does.
+/// The planned handoff or, without level measurements, the first point
+/// where the incoming fader is at least as high as the outgoing one.
 pub(crate) fn crossover_ms(p: &TransitionPlan) -> i64 {
+    if let Some(at) = p.takeover_ms.filter(|at| (p.in_heard_ms()..=p.duration_ms).contains(at)) {
+        return at;
+    }
     let gains = deck_gains(p);
     for ms in (0..p.duration_ms).step_by(10) {
         let (out, inc) = gains(ms as f64);
@@ -2076,6 +2079,7 @@ mod tests {
             in_key: None,
             in_rates: Vec::new(),
             out_rates: Vec::new(),
+            takeover_ms: None,
             reason: String::new(),
         }
     }

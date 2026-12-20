@@ -230,8 +230,9 @@ two times give the first and last word.
 `nori-player` tries sections of the two recordings against each other. It can start
 both decks early to keep a pickup on the incoming song. It checks where the voices
 meet after a loop or tempo change. A key change needs enough time to return to the
-recorded pitch before the first line. In a layered mix the incoming kick determines
-when the bass can change hands.
+recorded pitch before the first line and the next transition. If the next cue
+arrives earlier than expected, the engine shortens the return. In a layered mix
+the incoming kick determines when the bass can change hands.
 
 A bar can hide a short rest. During the same analysis pass, the player measures
 stereo power every 200 ms at each end of the song. The planner follows both decks
@@ -239,6 +240,12 @@ through the fade to find a rest. With effects enabled, it can let the last chord
 ring until the next phrase. The mixer listens for the actual drop and turns
 the reverb down when the music returns. Older measurements still work without
 these levels.
+
+The same levels help the player decide when to change the title and seek bar.
+Both faders can stay open for several bars. The planner follows the two songs
+through the bass swap and picks one handoff for the whole blend. Without level
+measurements, the faders decide. The player keeps each handoff until the output
+plays it, even if the decoder has already started another transition.
 
 The [word timing checks](../research/automix-vocals.md)
 measure how well the app aligns lyrics and how often two voices compete.

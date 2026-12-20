@@ -99,6 +99,7 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         in_key: None,
         in_rates: Vec::new(),
         out_rates: Vec::new(),
+        takeover_ms: None,
         reason,
     }
 }
@@ -534,9 +535,13 @@ fn on_its_stop(a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &Aut
 
 fn loudness_trim(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, s: &AutoMixSettings) -> f32 {
     match (a, b) {
-        (Some(a), Some(b)) if s.match_loudness && a.lufs > -60.0 && b.lufs > -60.0 => (a.lufs - b.lufs).clamp(-9.0, 9.0),
+        (Some(a), Some(b)) if s.match_loudness => loudness_gap(a, b),
         _ => 0.0,
     }
+}
+
+fn loudness_gap(a: &TrackAnalysis, b: &TrackAnalysis) -> f32 {
+    if a.lufs > -60.0 && b.lufs > -60.0 { (a.lufs - b.lufs).clamp(-9.0, 9.0) } else { 0.0 }
 }
 
 /// How the two tracks sound together, from the stored overlap windows.
@@ -954,6 +959,7 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
                     let overlap = moves::lead_overlap(&p, a, b);
                     if cut <= 0.0 && overlap <= 0.0 && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
                         finish_mix(&mut p, a, b, room, s);
+                        p.takeover_ms = bridge::takeover(&p, a, b);
                         return p;
                     }
                     why_not = format!("beat match loses {cut:.1} s of singing, overlaps {overlap:.1} s of lead vocals");
@@ -1024,7 +1030,9 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
             best = Some((net, m.plan));
         }
     }
-    best.expect("a fade is always a candidate").1
+    let mut p = best.expect("a fade is always a candidate").1;
+    p.takeover_ms = a.zip(b).and_then(|(a, b)| bridge::takeover(&p, a, b));
+    p
 }
 
 /// A scored move made ready to play: its ending played out, the voices' faders, the lead cleared and the levels
