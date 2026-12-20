@@ -268,9 +268,9 @@
         {/if}
       </div>
       <div class="preset-row">
-        <button class="group-row preset" onclick={choosePreset}>
-          <span class="words">{W.eq.presets}</span>
-          <span>{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
+        <button class="preset" aria-haspopup="menu" onclick={choosePreset}>
+          <span>{W.eq.presets}</span>
+          <span class="clip">{eq.preset == null ? W.eq.custom : W.eq.presetNames[eq.presets[eq.preset]] ?? eq.presets[eq.preset]}</span>
           <Icon name="nav-arrow-down" />
         </button>
         <button class="glyph quiet" id="open-headphones" title={W.eq.headphones} aria-label={W.eq.headphones} onclick={() => picker = "headphones"}><Icon name="headset" /></button>
@@ -457,11 +457,36 @@
     align-items: center;
     gap: 6px;
   }
-  .plate .preset {
+  .preset, #open-headphones {
+    height: 40px;
+    background: var(--hover);
+    border-radius: 12px;
+    color: var(--ink);
+  }
+  .preset {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex: 1;
     min-width: 0;
-    padding-inline: var(--chip-inset, 14px);
-    background: transparent;
+    padding-inline: 12px;
+    font-weight: 500;
+  }
+  .preset span:first-child {
+    color: var(--ink2);
+    margin-inline-end: auto;
+  }
+  .preset :global(.icon) {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--ink2);
+  }
+  #open-headphones {
+    width: 40px;
+  }
+  .preset:hover, #open-headphones:hover {
+    background: var(--line);
   }
   .chips-line {
     display: flex;
@@ -485,12 +510,12 @@
       justify-content: space-between;
       gap: 2px;
     }
-    .plate .chip, .plate .preset, .plate .reset {
+    .plate .chip, .plate .reset {
       --chip-inset: 5px;
     }
   }
   @container (max-width: 290px) {
-    .plate .chip, .plate .preset, .plate .reset {
+    .plate .chip, .plate .reset {
       --chip-inset: 2px;
       font-size: 13px;
     }

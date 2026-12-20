@@ -1,6 +1,8 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Arrangement
@@ -125,23 +127,37 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         }
         val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
         var open by remember { mutableStateOf(false) }
-        GroupCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val selected = current?.let { vm.presets.getOrNull(it) }
-                GroupRow(say.presets, { open = true }, Modifier.weight(1f), value = selected?.let { say.preset(it.kind) } ?: say.customCurve, chevron = true, divider = false,
-                    trailing = {
-                        NoriPopover(open, { open = false }) {
-                            vm.presets.forEachIndexed { index, preset ->
-                                PopoverItem(say.preset(preset.kind), chosen = current == index) {
-                                    open = false
-                                    vm.applyPreset(preset)
-                                }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val shape = RoundedCornerShape(12.dp)
+            val color = MaterialTheme.colorScheme.surfaceContainer
+            Surface(onClick = { open = true }, modifier = Modifier.weight(1f).height(44.dp), shape = shape, color = color) {
+                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(say.presets, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val selected = current?.let { vm.presets.getOrNull(it) }
+                    Text(
+                        selected?.let { say.preset(it.kind) } ?: say.customCurve, Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                    Icon(Iconoir.NavArrowDown, null, Modifier.size(18.dp))
+                    NoriPopover(open, { open = false }) {
+                        vm.presets.forEachIndexed { index, preset ->
+                            PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                open = false
+                                vm.applyPreset(preset)
                             }
                         }
-                    },
-                )
-                GlyphButton(Iconoir.Headset, say.headphonePresets, iconSize = 22.dp, onClick = nav::autoEq)
-                GlyphButton(Iconoir.Copy, say.pastePreset, iconSize = 22.dp) { importing = true }
+                    }
+                }
+            }
+            Surface(onClick = nav::autoEq, modifier = Modifier.size(44.dp), shape = shape, color = color) {
+                Icon(Iconoir.Headset, say.headphonePresets, Modifier.padding(11.dp))
+            }
+            Surface(onClick = { importing = true }, modifier = Modifier.size(44.dp), shape = shape, color = color) {
+                Icon(Iconoir.Copy, say.pastePreset, Modifier.padding(11.dp))
             }
         }
         Spacer(Modifier.height(8.dp))
