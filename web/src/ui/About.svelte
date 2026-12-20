@@ -10,13 +10,13 @@
 
   let { version }: { version: string } = $props();
   const title = $derived(W.aboutTitle(version));
-  const build = W.aboutBuild(navigator.userAgent);
-  const lines: [string, string][] = [
+  const build = $derived(W.aboutBuild(navigator.userAgent));
+  const lines: [string, string][] = $derived([
     [W.playback, W.aboutPlayback],
     [W.libraryAndSearch, W.aboutLibrary],
     [W.automix, W.aboutAutomix],
     [W.interfaceTitle, W.aboutUi],
-  ];
+  ]);
 
   async function copy() {
     try {
@@ -31,8 +31,8 @@
 
 <div class="group-label">nori</div>
 <div class="group" id="about">
-  <button class="group-row" data-row="version" onclick={() => void copy()}
-    ><span class="words"><span>{title}</span><span class="sub">{build}</span></span><span class="value">{W.copyIt}</span></button
+  <button class="group-row" data-row="version" title={build} onclick={() => void copy()}
+    ><span class="words"><span>{title}</span><span class="sub">{W.creditGroups.web}</span></span><span class="value">{W.copyIt}</span></button
   >
 </div>
 <div class="group-label">{W.underTheHood}</div>
@@ -52,5 +52,10 @@
 <style>
   .group {
     margin: 0 -4px;
+  }
+  .group-row .words > span:first-child {
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
   }
 </style>

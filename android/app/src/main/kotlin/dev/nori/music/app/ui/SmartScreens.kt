@@ -254,7 +254,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
         item { ActionRow(say.newSmartPlaylist, Iconoir.Plus, { nav.smartEdit("") }) }
         items(saved, key = { it.id }) { p ->
             NavRow(
-                remember(p) { say.smartName(p) }, { nav.smart(p.id) },
+                remember(p, say) { say.smartName(p) }, { nav.smart(p.id) },
                 action = {
                     TextAction(say.edit, { nav.smartEdit(p.id) })
                     IconButton({ deleting = p }, Modifier.size(40.dp)) { Icon(Iconoir.Xmark, say.delete, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -263,7 +263,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
         }
         item { SectionTitle(say.readyMade) }
         items(vm.defaults, key = { it.id }) { p ->
-            NavRow(remember(p) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) })
+            NavRow(remember(p, say) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) })
         }
         item { Text(noteText(Note.SMART_HELP), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
@@ -284,11 +284,11 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
         val any = page.songs.isNotEmpty()
         HeroPage(
             coverUrl = null,
-            title = remember(playlist) { playlist?.let(say::smartName) ?: say.smartPlaylist },
+            title = remember(playlist, say) { playlist?.let(say::smartName) ?: say.smartPlaylist },
             onPlay = if (any) { { actions.play(page.songs, from = from) } } else null,
             onShuffle = if (any) { { actions.shuffle(page.songs, from) } } else null,
             queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
-            headLabel = if (any) remember(page) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
+            headLabel = if (any) remember(page, say) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
             headActions = {
                 PageActionGlyphs(
                     dev.nori.music.ffi.library.PageKind.Smart, page.songs, list.downloaded, actions,

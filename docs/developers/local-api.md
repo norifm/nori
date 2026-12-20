@@ -1,6 +1,6 @@
 # Control nori from a launcher or script
 
-Open a profile in the macOS or Linux desktop app and turn on **Settings → Library → Local API**.
+Open a profile in the macOS or Linux desktop app and turn on **Settings → Devices → Local API**.
 Run this Python 3 example to read listening time in milliseconds and play count on this device
 over the last seven days. An empty history returns `{"data":{"ms":0,"plays":0}}`.
 

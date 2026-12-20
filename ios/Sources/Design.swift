@@ -65,6 +65,42 @@ enum Fonts {
     }
 }
 
+func searchField(placeholder: String) -> UITextField {
+    let search = UITextField()
+    search.returnKeyType = .search
+    search.autocapitalizationType = .none
+    search.autocorrectionType = .no
+    search.keyboardAppearance = Theme.keyboard
+    search.tintColor = Theme.accent
+    search.textColor = Theme.label
+    search.font = Fonts.font(16)
+    search.adjustsFontForContentSizeCategory = true
+    search.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: Theme.secondary])
+    search.accessibilityLabel = Say.search
+    search.backgroundColor = Theme.row
+    search.layer.cornerRadius = 22
+    search.layer.borderColor = Theme.hairline.cgColor
+    search.layer.borderWidth = hairlineWidth
+    search.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let glass = UIImageView(image: Glyph.search)
+    glass.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+    glass.contentMode = .center
+    glass.widthAnchor.constraint(equalToConstant: 44).isActive = true
+    glass.tintColor = Theme.idle
+    search.leftView = glass
+    search.leftViewMode = .always
+    let clear = GlyphButton(Glyph.xmark, Say.clear, quiet: true, side: 44)
+    clear.frame = glass.frame
+    clear.tapped = { [weak search] in
+        search?.text = ""
+        search?.sendActions(for: .editingChanged)
+        search?.becomeFirstResponder()
+    }
+    search.rightView = clear
+    search.rightViewMode = .never
+    return search
+}
+
 func hairlineView(_ color: UIColor = Theme.hairline) -> UIView {
     let v = UIView()
     v.backgroundColor = color

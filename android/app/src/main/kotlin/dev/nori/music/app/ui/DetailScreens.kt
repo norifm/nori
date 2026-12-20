@@ -193,7 +193,7 @@ private fun Biography(text: String, modifier: Modifier) {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
         val width = constraints.maxWidth
-        val folded = remember(text, width, style, link) { foldedBiography(text, width, style, link, say.more, measurer) }
+        val folded = remember(text, width, style, link, say) { foldedBiography(text, width, style, link, say.more, measurer) }
         Text(
             if (open || folded == null) androidx.compose.ui.text.AnnotatedString(text) else folded,
             Modifier.fillMaxWidth().clickable(enabled = folded != null) { open = !open }.animateContentSize(),
@@ -303,7 +303,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     val changedRow by vm.changedRow.collectAsStateWithLifecycle(initialValue = null)
     val arrival = rememberArrival(detail != null)
     // The list head's year, count, length and quality once the songs are read; until then what the row that opened the page knew.
-    val captions = remember(detail, album) {
+    val captions = remember(detail, album, say) {
         detail?.let(say::albumCaptions) ?: AlbumCaptions(say.albumHintCaption(album.year.toInt(), album.songCount.toInt(), album.duration.toLong()))
     }
     // A queue started here - its Play, Shuffle or a row - is the album's; its song played from anywhere else is not.
@@ -346,7 +346,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
                 // `pages::album_discs`) and never narrowed. A row each: only the ones on screen are composed.
                 detail.discs.forEachIndexed { n, disc ->
                     // Only an album of several discs heads them (the core leaves the one disc's empty).
-                    if (disc.headed) item(key = "disc-$n", contentType = "disc") { SectionTitle(remember(disc) { say.discHeading(disc) }, Modifier.arriving(arrival), compact = true) }
+                    if (disc.headed) item(key = "disc-$n", contentType = "disc") { SectionTitle(remember(disc, say) { say.discHeading(disc) }, Modifier.arriving(arrival), compact = true) }
                     songRows(
                         sealed, actions, list,
                         numbered = true, rows = disc.songs, lines = disc.lines, changedRow = changedRow, arrival = arrival, from = from, pageWhole = whole, keys = keys,
@@ -419,7 +419,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
     val topFrom = rememberOrigin(OriginKind.ARTIST_TOP, artist.id, artist.source)
     var allSongs by remember(artist.id) { mutableStateOf(false) }
     // "14 releases · 162 songs"; until the albums are read, the count the row that opened the page knew.
-    val head = remember(ui?.detail, artist.albumCount) {
+    val head = remember(ui?.detail, artist.albumCount, say) {
         val albums = ui?.detail?.albums
         if (albums != null) listOfNotNull(
             say.releases(albums.size).takeIf { albums.isNotEmpty() },
@@ -567,7 +567,7 @@ private fun PlaylistPage(
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val list = rememberSongListState(actions)
     val arrival = rememberArrival(detail != null)
-    val head = remember(detail, playlist) {
+    val head = remember(detail, playlist, say) {
         // Filling, as many as its source says, its length still unknown.
         val count = detail?.total?.toInt() ?: playlist.songCount?.toInt() ?: 0
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
@@ -663,7 +663,7 @@ private fun PlaylistBar(
         if (findOffered) FilterField(count, filter, onFilter)
         return
     }
-    val names = remember(sorts) { sorts.map { say.playlistSongSort(it) } }
+    val names = remember(sorts, say) { sorts.map { say.playlistSongSort(it) } }
     val way = remember(order) { dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.playlistSongSortDirection(order.sort), order.reversed) }
     OrderBar(names, sorts.indexOf(order.sort).coerceAtLeast(0), way, { onOrder(sorts[it]) }, find = filter.takeIf { findOffered }, onFind = onFilter)
 }
@@ -679,5 +679,5 @@ fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = vi
 @Composable
 fun DecadeScreen(start: Int, actions: ActionsViewModel, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel()) {
     LaunchedEffect(start) { vm.open("$start", source = null) }
-    ScopeScreen(remember(start) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, "decade:$start"), actions, vm)
+    ScopeScreen(remember(start, say) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, "decade:$start"), actions, vm)
 }

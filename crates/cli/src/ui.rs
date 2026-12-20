@@ -2053,7 +2053,7 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
         _ => settings_view::row_value(row),
     };
     let mut left = vec![Span::styled(format!("    {title}"), text_style)];
-    if !detail.is_empty() {
+    if !detail.is_empty() && (across.is_some() || !matches!(row, settings_view::Row::Ranked { .. })) {
         left.push(Span::styled(format!("  {detail}"), t.dim()));
     }
     let switched = matches!(row, settings_view::Row::Toggle { on: true, .. } | settings_view::Row::Ranked { on: true, .. } | settings_view::Row::Plugin { on: true, .. });

@@ -1807,7 +1807,7 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
-    /// Offline mode's switch is offered (`Client::offline_mode_offered`): its row closes the panel.
+    /// Offline mode is available outside a guest session.
     pub show_offline: bool,
     /// Remote control or jams are switched on.
     pub on: bool,

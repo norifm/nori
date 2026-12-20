@@ -54,8 +54,11 @@ Use the same word for the same thing everywhere:
 | Favorites | Ulubione | Favoritos | 收藏 | 收藏 |
 | Profile | profil | perfil | 档案 | 設定檔 |
 | Plugin | wtyczka | plugin | 插件 | 外掛 |
-| Equalizer | korektor | ecualizador | 均衡器 | 等化器 |
-| Jam | Jam | Jam | Jam | Jam |
+| Equalizer | EQ | ecualizador | 均衡器 | 等化器 |
+| Filter type (EQ) | typ filtra | tipo de filtro | 滤波器类型 | 濾波器類型 |
+| Audio channel | kanał | canal de audio | 声道 | 聲道 |
+| Remote control | zdalne sterowanie | control remoto | 遥控 | 遙控 |
+| Jam | sesja Jam | Jam | Jam | Jam |
 
 Use each language's own quotation marks (`„…”`, `«…»`, `“…”`, `「…」`) and full-width punctuation in
 Chinese, with a space between Chinese and Latin text or numbers.

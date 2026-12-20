@@ -91,16 +91,14 @@ data class SetupUi(
 )
 
 /**
- * The AutoEQ list: how many headphones it holds ([countWords] and [searchWords] say so), the query and
+ * The AutoEQ list: how many headphones it holds, the query and
  * its hits, and whether the query is still too short to search (the core's `autoeq_too_short`).
  */
 data class AutoEqUi(
     val count: Int = 0,
     val query: String = "",
-    val hits: List<AutoEqHit> = emptyList(),
+    val hits: List<AutoEqEntry> = emptyList(),
     val tooShort: Boolean = true,
-    val countWords: String = "",
-    val searchWords: String = "",
     /** The list's download or a curve being applied: one at a time, with how the last one ended. */
     val task: AutoEqTask = AutoEqTask.Idle,
 ) {
@@ -123,16 +121,23 @@ sealed interface AutoEqTask {
     data class Failed(val error: String) : AutoEqTask
 }
 
-/**
- * One output device in the equalizer's device list: [name] is what it calls itself, [kind] where it is
- * plugged in, [sound] what it gets (a profile's name, "Flat", "Automatic", "Leave as is").
- */
-data class DeviceRow(val output: String, val name: String, val kind: String?, val current: Boolean, val sound: String, val choice: DeviceSound.Choice)
-
-/** One AutoEQ curve with the lines under it, in the app's words: [caption] in the browser, [short] in a device's sheet. */
-data class AutoEqHit(val entry: dev.nori.music.ffi.model.AutoEqEntry, val caption: String, val short: String) {
-    companion object {
-        fun of(e: dev.nori.music.ffi.model.AutoEqEntry) = AutoEqHit(e, dev.nori.music.app.ui.say.autoeqCaption(e), dev.nori.music.app.ui.say.autoeqShort(e))
+/** Keep the output and choice across language changes. Resolve their display names in the current locale. */
+data class DeviceRow(
+    val output: String,
+    val port: dev.nori.music.ffi.devices.OutputPort,
+    val reportedName: String?,
+    val current: Boolean,
+    val choice: DeviceSound.Choice,
+) {
+    val name: String get() = say.outputName(port, reportedName)
+    val kind: String? get() = say.outputKind(port)
+    val sound: String get() = when (choice) {
+        DeviceSound.Choice.Automatic -> say.automatic
+        DeviceSound.Choice.Quiet -> say.leaveAsIs
+        DeviceSound.Choice.Flat -> say.flat
+        DeviceSound.Choice.Bypass -> say.noProcessing
+        is DeviceSound.Choice.Profile -> choice.name
+        is DeviceSound.Choice.Curve -> choice.entry.name
     }
 }
 
@@ -271,15 +276,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The groups the root of Settings lists, in [res]'s language. */
     fun settingsGroups(res: android.content.res.Resources): List<SettingsGroup> = dev.nori.music.app.vm.settingsGroups(res, nori.rules.settings)
 
-    private var search: Triple<android.content.res.Resources, List<dev.nori.music.ffi.settings.SettingsPart>, SettingsSearch>? = null
-
-    /** The rows whose title (first) or words (after) contain [query]; the index is built once per [res] and the parts the rules open. */
-    fun searchSettings(query: String, res: android.content.res.Resources): List<SettingsHit> {
-        val parts = nori.rules.settings
-        val s = search?.takeIf { it.first === res && it.second == parts }?.third
-            ?: SettingsSearch(res, prefs.value, nori.settings.core.settingsState(false, false), settingsFacts.value, parts).also { search = Triple(res, parts, it) }
-        return s.find(query)
-    }
+    /** Use the same profile rules and output state as the pages the results open. */
+    fun settingsSearch(res: android.content.res.Resources, p: StoredPrefs, facts: SettingsFacts): SettingsSearch =
+        SettingsSearch(res, p, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), facts, nori.rules.settings)
 
     /**
      * One group's page for settings [p] and [facts], in [res]'s language: one call into the core for what
@@ -536,10 +535,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The plugins whose rows show on the devices sheet too: with any, the output button opens that sheet. */
     val pluginDevices = nori.plugins.deviceCards
-
-    /** Whether this phone holds finished downloads: the devices sheet then offers offline mode. */
-    val hasDownloads: StateFlow<Boolean> = nori.downloads.state.map { it.doneCount > 0 }.distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, nori.downloads.state.value.doneCount > 0)
 
     /** A plugin's cast while one runs: the devices sheet lists its device. */
     val pluginCast = nori.plugins.cast
@@ -855,7 +850,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private fun profilesChange(change: suspend () -> Unit) = viewModelScope.launch {
         try {
             change()
-        } catch (e: dev.nori.music.ffi.model.CoreException) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
             dev.nori.music.NoriLog.w("could not save the profiles", e)
             _profilesUnsaved.emit(say.profilesUnsaved)
         }
@@ -1029,6 +1026,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     // The edits themselves (a preset's pre-amp of 0 meaning automatic, the new band's defaults, the
     // graphic bands coming back when the last one goes) are the core's (settings.rs), made where it keeps
     // the settings (settings_store::settings_sound_tool).
+    suspend fun presetIndex(p: StoredPrefs): Int? = withContext(Dispatchers.Default) {
+        dev.nori.music.ffi.settings.eqPresetIndex(p.eqMode, p.eqGraphic, p.eqBands)?.toInt()
+    }
+
     fun applyPreset(p: NamedPreset) { nori.settings.soundTool(SoundTool.Preset(p)) }
 
     /** One band changed, held in the equalizer's ranges by the core; on every step of a drag, so edited in place there. */
@@ -1097,7 +1098,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         // Filled from the start, so the list is there on the screen's first frame rather than popping in.
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), deviceRowsOf(nori.outputs.known.value, currentOutput.value, profiles.value, devices.quiet.value))
 
-    /** The rows are the core's (nori_player::device::rows); their words are Say's, made once per change of the list. */
+    /** The rows are the core's (nori_player::device::rows). */
     private fun deviceRowsOf(known: List<String>, current: String, profiles: List<SoundProfile>, quiet: List<String>): List<DeviceRow> =
         (logged("device rows") { deviceRows(known, current, profiles, quiet) } ?: emptyList()).map { r ->
             val choice = when (r.choice) {
@@ -1107,15 +1108,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 ChoiceKind.BYPASS -> DeviceSound.Choice.Bypass
                 ChoiceKind.PROFILE -> DeviceSound.Choice.Profile(r.profile.orEmpty())
             }
-            val say = dev.nori.music.app.ui.say
-            val sound = when (r.choice) {
-                ChoiceKind.AUTOMATIC -> say.automatic
-                ChoiceKind.QUIET -> say.leaveAsIs
-                ChoiceKind.FLAT -> say.flat
-                ChoiceKind.BYPASS -> say.noProcessing
-                ChoiceKind.PROFILE -> r.profile.orEmpty()
-            }
-            DeviceRow(r.output, say.outputName(r.port, r.name), say.outputKind(r.port), r.current, sound, choice)
+            DeviceRow(r.output, r.port, r.name, r.current, choice)
         }
 
     private val _assigning = MutableStateFlow<String?>(null)
@@ -1189,16 +1182,16 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** Saves the sound settings as they are now under [name]. */
-    fun saveProfile(name: String) = viewModelScope.launch {
+    fun saveProfile(name: String) = profilesChange {
         val sound = prefs.value.sound()
         // Saving over a profile keeps the devices it is chosen for (the core's profile_save_sound).
-        withContext(Dispatchers.IO) { runCatching { nori.core.profileSaveSound(name, sound) } }
+        withContext(Dispatchers.IO) { nori.core.profileSaveSound(name, sound) }
         refreshProfiles()
     }
 
     fun applyProfile(p: SoundProfile) = soundFromJson(p.json)?.let { s -> update { it.withSound(s) } }
-    fun deleteProfile(name: String) = viewModelScope.launch {
-        withContext(Dispatchers.IO) { runCatching { nori.core.profileDelete(name) } }
+    fun deleteProfile(name: String) = profilesChange {
+        withContext(Dispatchers.IO) { nori.core.profileDelete(name) }
         refreshProfiles()
     }
 
@@ -1207,15 +1200,16 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     init { viewModelScope.launch(Dispatchers.IO) { val n = runCatching { nori.core.autoeqCount() }.getOrDefault(0u); _autoEq.update { it.counted(n) } } }
 
-    private fun AutoEqUi.counted(n: UInt) = copy(count = n.toInt(), countWords = dev.nori.music.app.ui.say.autoeqCount(n.toInt()), searchWords = dev.nori.music.app.ui.say.autoeqSearch(n.toInt()))
+    private fun AutoEqUi.counted(n: UInt) = copy(count = n.toInt())
 
     /**
      * Downloads the AutoEQ index (850 kB) now so searching is local afterwards; the core otherwise keeps
      * it by itself on Wi-Fi (Nori.keepAutoEqList).
      */
     fun downloadAutoEqIndex() = viewModelScope.launch {
+        if (_autoEq.value.busy) return@launch
         // Asked for by name, with a button: that is the consent, on any network. The lookups switch and
-        // "Keep the AutoEQ list" are for what the app fetches on its own, not for a download the user started.
+        // "AutoEQ list updates" are for what the app fetches on its own, not for a download the user started.
         _autoEq.update { it.copy(task = AutoEqTask.Downloading(it.applied)) }
         try {
             val n = withContext(Dispatchers.IO) { nori.client.autoeqUpdate(true, nori.http.metered) }
@@ -1233,7 +1227,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         _autoEq.update { it.copy(query = query) }
         // Too short a query, the limit and the lines under each hit are the core's (autoeq_browse).
         val found = withContext(Dispatchers.IO) { runCatching { nori.core.autoeqBrowse(query) }.getOrNull() }
-        _autoEq.update { if (it.query == query) it.copy(hits = found?.hits.orEmpty().map(AutoEqHit::of), tooShort = found?.tooShort ?: true) else it }
+        _autoEq.update { if (it.query == query) it.copy(hits = found?.hits.orEmpty(), tooShort = found?.tooShort ?: true) else it }
     }
 
     /**
@@ -1241,10 +1235,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      * "Sony WH-1000XM5". Empty when the index is not downloaded or the name says nothing (the speaker, a
      * generic "USB Audio").
      */
-    suspend fun autoEqFor(output: String): List<AutoEqHit> = devices.curvesFor(output).map(AutoEqHit::of)
+    suspend fun autoEqFor(output: String): List<AutoEqEntry> = devices.curvesFor(output)
 
     /** Fetches one headphone's parametric preset and makes it the current curve. */
     fun applyAutoEq(entry: AutoEqEntry) = viewModelScope.launch {
+        if (_autoEq.value.busy) return@launch
         _autoEq.update { it.copy(task = AutoEqTask.Applying(it.applied)) }
         try {
             // The parametric preset, or the graphic curve fitted with parametric filters when that is all

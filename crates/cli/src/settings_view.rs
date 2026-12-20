@@ -72,17 +72,17 @@ pub struct Group {
 /// (only in a build with a support service, `groups`).
 macro_rules! settings_groups {
     ($(($id:expr, tr($title:literal), tr($summary:literal))),* $(,)?) => {
-        pub const GROUPS: [Group; 11] = [
+        pub const GROUPS: [Group; 12] = [
             $(Group { id: $id, title: $title, summary: $summary }),*
         ];
 
-        fn localized_groups() -> &'static [Group; 11] {
+        fn localized_groups() -> &'static [Group; 12] {
             use std::sync::OnceLock;
 
-            static ES: OnceLock<[Group; 11]> = OnceLock::new();
-            static PL: OnceLock<[Group; 11]> = OnceLock::new();
-            static ZH_HANS: OnceLock<[Group; 11]> = OnceLock::new();
-            static ZH_HANT: OnceLock<[Group; 11]> = OnceLock::new();
+            static ES: OnceLock<[Group; 12]> = OnceLock::new();
+            static PL: OnceLock<[Group; 12]> = OnceLock::new();
+            static ZH_HANS: OnceLock<[Group; 12]> = OnceLock::new();
+            static ZH_HANT: OnceLock<[Group; 12]> = OnceLock::new();
             let groups = match crate::i18n_gen::language() {
                 "es" => &ES,
                 "pl" => &PL,
@@ -103,6 +103,7 @@ settings_groups! {
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
     (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
+    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and jams")),
     (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),
@@ -878,7 +879,9 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
             rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
             rows.extend(identities);
         }
-        sections.push(section(section_title(sec.id), rows));
+        if !rows.is_empty() {
+            sections.push(section(section_title(sec.id), rows));
+        }
     }
     sections
 }
@@ -1411,6 +1414,7 @@ fn section_title(id: SectionId) -> &'static str {
         MusicFolders | ThisServer => tr("This server"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
+        Autoplay => tr("Autoplay"),
         Equalizer => tr("Equalizer"),
         Effects => tr("Effects"),
         Volume => tr("Volume"),
@@ -1424,7 +1428,7 @@ fn section_title(id: SectionId) -> &'static str {
         Motion => tr("Motion"),
         Display => tr("Display"),
         Sources => tr("Sources"),
-        AskedOrder => tr("In the order they're asked"),
+        AskedOrder => tr("Source order"),
         Lists => tr("Songs in lists"),
         Search => tr("Search"),
         History => tr("Listening history"),
@@ -1502,7 +1506,7 @@ fn key_input(id: &str, title: &str) -> Opened {
 fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
-        ("crossfadeSec", v) => off_or(v, &|v| format!("{v} s")),
+        ("crossfadeSec", v) => off_or(v, &|v| tr("%1$s s").replace("%1$s", v)),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", v) => season_tiles().iter().find(|t| t.2 == v).map_or(v, |t| t.0).into(),
         ("theme", "SYSTEM") => tr("System").into(),
@@ -1657,7 +1661,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 EqStatus::On => tr("On"),
                 EqStatus::Off => tr("Off"),
             };
-            Row::Link { title: tr("Equalizer and crossfeed").into(), status: status.into(), action: Act::Equalizer }
+            Row::Link { title: tr("Equalizer").into(), status: status.into(), action: Act::Equalizer }
         }
         RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
         RowItem::Link { to: SettingsLink::Downloads } => {
@@ -1684,7 +1688,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), Chore::DownloadLibrary),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
-                SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
+                SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
                 SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
@@ -2191,6 +2195,9 @@ mod tests {
             let pages = GROUPS.iter().map(|g| page(g.id, &prefs, &state, &facts, &Own::default(), DAY));
             pages.flat_map(|p| p.sections.into_iter().flat_map(|s| std::iter::once(s.title.clone()).chain(s.rows.iter().map(|r| row_words(r).0)).collect::<Vec<_>>())).collect()
         };
+        let ordinary = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let servers = page(Gid::Core(SettingsPage::Servers), &prefs, &state, &ordinary, &Own::default(), DAY);
+        assert!(servers.sections.iter().all(|section| !section.rows.is_empty()));
         let account = titles(nori_core::browse::profile_rules(false));
         let guest = titles(nori_core::browse::profile_rules(true));
         for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {

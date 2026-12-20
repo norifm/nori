@@ -66,7 +66,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             focusKey = taps, onSearch = { vm.remember() },
         )
         (ui.answer as? SearchShown.Failed)?.let { f ->
-            val said = remember(f) { say.searchFallback(f.fallback.reason) }
+            val said = remember(f, say) { say.searchFallback(f.fallback.reason) }
             Text(said, Modifier.padding(horizontal = Space.gutter), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
 
@@ -120,7 +120,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 if (browse.decades.isNotEmpty()) item(key = "decades") {
                     SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
                     LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(browse.decades, key = { it.start.toInt() }) { d -> Chip(remember(d.start) { say.decade(d.start.toInt()) }, selected = true, outlined = true) { nav.decade(d.start.toInt()) } }
+                        items(browse.decades, key = { it.start.toInt() }) { d -> Chip(remember(d.start, say) { say.decade(d.start.toInt()) }, selected = true, outlined = true) { nav.decade(d.start.toInt()) } }
                     }
                 }
             }
@@ -294,7 +294,7 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
                 Column {
                     Text(
-                        remember(t.kind) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
+                        remember(t.kind, say) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
                         color = ink.copy(alpha = 0.65f),
                     )
                     RemoteLine(
@@ -346,7 +346,7 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
     ArtistCard(
-        a.name, remember(a.albumCount) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
+        a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
         onClick = { vm.remember(); nav.artist(a.id, a) }, modifier = modifier.then(cloud.style(a.isExternal)), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
         mark = a.source, enabled = cloud.enabled(a.isExternal),
     )
@@ -357,7 +357,7 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
 private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewModel, cloud: CloudResults, modifier: Modifier, fill: Boolean = false) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
-    val line = remember(p.songCount, p.comment) { p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty() }
+    val line = remember(p.songCount, p.comment, say) { p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty() }
     val remote = remember(p.id) { isProviderId(p.id) }
     CoverCard(
         p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) },
@@ -385,7 +385,7 @@ internal fun GenreCard(name: String, songCount: UInt, cover: String?, onClick: (
                     name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                Text(remember(songCount) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                Text(remember(songCount, say) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }
         }
     }
