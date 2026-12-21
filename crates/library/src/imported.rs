@@ -3,10 +3,10 @@
 //! and added at the playlist's end, and songs gone from it leave the playlist where the import put
 //! them there. Songs added by hand and the playlist's order stay.
 
-use nori_model::model::{M3uEntry, Song};
+use nori_model::model::{is_provider_id, M3uEntry, Song};
 use serde::{Deserialize, Serialize};
 
-use crate::m3u::ImportPick;
+use crate::m3u::{fits, ImportPick};
 
 /// One song of an imported list and what stands for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,15 +87,26 @@ pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>
         kept.extend(left.iter_mut().filter_map(Option::take));
     }
     let mut taken = vec![false; playlist.len()];
-    let mut take = |stands: &Stands| {
-        let row = (0..playlist.len()).find(|&r| !taken[r] && stands.is(&playlist[r]))?;
+    // A provider's song added to a playlist is downloaded and stands in it by the library's id from then
+    // on: a provider id the playlist does not hold takes the library song its entry names, and is that
+    // song from now on. Otherwise it would never leave the playlist when the list drops it.
+    let mut take = |i: &mut Imported| {
+        let row = (0..playlist.len()).find(|&r| !taken[r] && i.stands.is(&playlist[r])).or_else(|| {
+            let Stands::Song { id, .. } = &i.stands else { return None };
+            if !is_provider_id(id) {
+                return None;
+            }
+            let row = (0..playlist.len()).find(|&r| !taken[r] && !is_provider_id(&playlist[r].id) && fits(&playlist[r], &i.entry))?;
+            i.stands = Stands::of(&playlist[row]);
+            Some(row)
+        })?;
         taken[row] = true;
         Some(row as u32)
     };
-    for i in &kept {
-        take(&i.stands);
+    for i in &mut kept {
+        take(i);
     }
-    let mut removed: Vec<u32> = left.iter().flatten().filter_map(|gone| take(&gone.stands)).collect();
+    let mut removed: Vec<u32> = left.iter_mut().flatten().filter_map(take).collect();
     removed.sort_unstable_by(|a, b| b.cmp(a));
     let look = kept.iter().enumerate().filter(|(_, i)| matches!(i.stands, Stands::Missing { .. })).map(|(at, _)| at).collect();
     UpdatePlan { kept, removed, look }
@@ -191,6 +202,22 @@ mod tests {
         assert_eq!(plan.look, [0, 3], "the new song and the one not found");
         let stands: Vec<_> = plan.kept.iter().map(|i| i.stands.clone()).collect();
         assert_eq!(stands, [Stands::Missing { asked: false }, on("a"), Stands::LeftOut, Stands::Missing { asked: true }]);
+    }
+
+    /// A provider's song, downloaded once the playlist took it, stands there by the library's id: the
+    /// update knows it by its entry, and takes it out when the list drops it.
+    #[test]
+    fn a_downloaded_provider_song_is_known_by_its_library_id() {
+        let before = vec![standing("Kept", on("ext-bridge-song-1")), standing("Gone", on("ext-bridge-song-2"))];
+        let copy = |title: &str| Song { id: format!("lib-{title}"), title: title.into(), artist: "Band".into(), duration: 200, ..Default::default() };
+        let playlist = [copy("Gone"), song("mine"), copy("Kept")];
+        let plan = update_plan(before, &playlist, vec![entry("Kept")], true);
+        assert_eq!(plan.removed, [0], "the dropped song's library copy");
+        assert!(plan.look.is_empty(), "nothing looked for again, so nothing added twice");
+        assert_eq!(plan.kept[0].stands, on("lib-Kept"), "remembered by its library id");
+        // Not yet downloaded: the provider song stands where it is, and nothing else is taken for it.
+        let plan = update_plan(vec![standing("Kept", on("ext-bridge-song-1"))], &[song("mine")], vec![entry("Kept")], true);
+        assert_eq!(plan.kept[0].stands, on("ext-bridge-song-1"));
     }
 
     /// A song the list names twice stands on two rows: one leaving takes one row, not the other's.
