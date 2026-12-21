@@ -1638,6 +1638,14 @@ fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event:
     })
 }
 
+/// Whether a synthetic key event is a key pressed before the window had the focus. X11 and Windows send a
+/// press for each key held as the focus comes, on X11 before the modifiers: Super+5, switching to nori's
+/// workspace, would come as a 5 typed alone. The modifiers pass, as Slint counts them from their presses.
+fn held_from_before(key: &WKey, state: ElementState) -> bool {
+    let modifier = matches!(key, WKey::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta));
+    state == ElementState::Pressed && !modifier
+}
+
 /// Maps a winit key to Slint's key text. On macOS, Command maps to Control and Control to Meta, as in
 /// Slint's own macOS backend.
 fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
@@ -2110,6 +2118,7 @@ impl ApplicationHandler<Wake> for Runner {
                         self.shared.navigate(key == NamedKey::BrowserForward);
                     }
                 }
+                _ if is_synthetic && held_from_before(&event.logical_key, event.state) => {}
                 _ => self.key(&event),
             },
             E::Ime(ime) => {
@@ -2274,6 +2283,17 @@ fn macos_window(window: &WinitWindow, shared: &Rc<Shared>) -> Option<swipe::Moni
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Super+5 back to nori's workspace on X11: the 5 still held comes as the focus does, ahead of Super.
+    #[test]
+    fn keys_held_as_the_focus_comes_are_not_typed() {
+        let five = WKey::Character("5".into());
+        assert!(held_from_before(&five, ElementState::Pressed));
+        assert!(!held_from_before(&five, ElementState::Released), "let go as the focus leaves");
+        for m in [NamedKey::Super, NamedKey::Control, NamedKey::Shift, NamedKey::Alt] {
+            assert!(!held_from_before(&WKey::Named(m), ElementState::Pressed), "{m:?} counts for the next key");
+        }
+    }
 
     #[test]
     fn the_first_window_fits_the_screen() {
