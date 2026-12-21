@@ -53,7 +53,7 @@ const SIDE: f32 = 16.0;
 const TRAFFIC: f32 = 92.0;
 /// The caption buttons nori draws in the top right corner (`CaptionBar`), and the gap the top pill keeps from
 /// them.
-const CAPTION_W: f32 = 128.0;
+pub(crate) const CAPTION_W: f32 = 128.0;
 const CAPTION_H: f32 = TOP_Y + TOP_H;
 #[cfg(any(test, not(target_os = "macos")))]
 const CAPTION_GAP: f32 = 12.0;
@@ -844,7 +844,7 @@ impl Compositor {
         let player = pill_rect(Role::Player, size, corner, sidebar);
         // A page's column lines up with the player pill, whose edges the top pill shares on its open side.
         let (wide, narrow) = (pill_rect(Role::Player, size, corner, 0.0), pill_rect(Role::Player, size, corner, panel));
-        PillLayout { top: (top.x, top.w), player: (player.x, player.w), wide: wide.w, narrow: narrow.w }
+        PillLayout { top: (top.x, top.w), player: (player.x, player.w), top_y: top.y, player_y: player.y, wide: wide.w, narrow: narrow.w }
     }
 
     /// Gives the sidebar at the window's right edge `width`, sliding to it when `smooth`: the pills centre on
@@ -1029,6 +1029,9 @@ fn redraw(s: &Shared) {
 pub(super) struct PillLayout {
     pub top: (f32, f32),
     pub player: (f32, f32),
+    /// The pills' tops, where their hints are placed from.
+    pub top_y: f32,
+    pub player_y: f32,
     pub wide: f32,
     pub narrow: f32,
 }

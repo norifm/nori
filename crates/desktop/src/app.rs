@@ -1355,6 +1355,35 @@ pub(crate) fn over_pill(m: &AppWindow, x: f32) -> (f32, f32) {
     (chrome.get_player_x() + x, chrome.get_window_height() - chrome.get_bottom_room())
 }
 
+/// Which pill a button's hint comes from: the pills are windows only their own size, so the page draws
+/// their hints ([PillHint] in app.slint), from the pill's corner in the main window, above the player
+/// pill's buttons and under the others'.
+#[derive(Clone, Copy)]
+enum HintFrom {
+    Top,
+    Player,
+    Caption,
+}
+
+fn pill_hints(ui: &AppWindow, from: HintFrom) -> impl Fn(SharedString, f32, f32, f32, f32) + 'static {
+    let main = ui.as_weak();
+    move |label, x, y, w, h| {
+        let Some(m) = main.upgrade() else { return };
+        let chrome = m.global::<crate::Chrome>();
+        let (origin, above) = match from {
+            HintFrom::Top => ((chrome.get_top_x(), chrome.get_top_y()), false),
+            HintFrom::Player => ((chrome.get_player_x(), chrome.get_player_y()), true),
+            HintFrom::Caption => ((chrome.get_window_width() - crate::compositor::CAPTION_W, 0.0), false),
+        };
+        m.set_pill_hint_x(origin.0 + x);
+        m.set_pill_hint_y(origin.1 + y);
+        m.set_pill_hint_w(w);
+        m.set_pill_hint_h(h);
+        m.set_pill_hint_above(above);
+        m.set_pill_hint(label);
+    }
+}
+
 /// Every item's right press (`Go.card-menu`): a song card opens its song's menu, as a row's (list 5), any
 /// other card its own.
 fn card_menus(ui: &AppWindow, h: &AppHandle) {
@@ -1390,6 +1419,8 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
 /// The player pill's window; its buttons forward to the main window.
 fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) -> Option<PlayerBar> {
     let bar = PlayerBar::new().map_err(|e| nori_core::alog::info(&format!("no player window: {e}"))).ok()?;
+    bar.global::<crate::PillHint>().set_elsewhere(true);
+    bar.on_hint(pill_hints(ui, HintFrom::Player));
     bar.global::<Motion>().set_move(ui.global::<Motion>().get_move());
     words::bind(bar.global::<crate::L10n>());
     bar.on_art(move |id, size, _rev| art(id, size));
@@ -1541,11 +1572,13 @@ fn first_library_section(tabs: &LibraryTabs) -> View {
 }
 
 /// The caption buttons' window on Windows and Linux; macOS keeps its traffic lights.
-fn caption(compositor: &Compositor) -> Option<CaptionBar> {
+fn caption(ui: &AppWindow, compositor: &Compositor) -> Option<CaptionBar> {
     if cfg!(target_os = "macos") {
         return None;
     }
     let bar = CaptionBar::new().map_err(|e| nori_core::alog::info(&format!("no caption buttons: {e}"))).ok()?;
+    bar.global::<crate::PillHint>().set_elsewhere(true);
+    bar.on_hint(pill_hints(ui, HintFrom::Caption));
     words::bind(bar.global::<crate::L10n>());
     let c = compositor.clone();
     bar.on_minimize_window(move || c.minimize_window());
@@ -1570,6 +1603,8 @@ fn place_progress(ui: &AppWindow, bar: &TopBar) {
 
 fn top(ui: &AppWindow) -> Option<TopBar> {
     let bar = TopBar::new().map_err(|e| nori_core::alog::info(&format!("no top pill: {e}"))).ok()?;
+    bar.global::<crate::PillHint>().set_elsewhere(true);
+    bar.on_hint(pill_hints(ui, HintFrom::Top));
     words::bind(bar.global::<crate::L10n>());
     bar.on_go(to_main_with(ui, |m, v| m.invoke_go(v)));
     bar.on_open_library(to_main(ui, |m| m.invoke_open_library()));
@@ -1833,7 +1868,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             ui: ui.as_weak(),
             top: top(ui),
             player: player(ui, art_cb(&art)),
-            caption: caption(&compositor),
+            caption: caption(ui, &compositor),
             me,
             compositor,
             tx,
@@ -2113,7 +2148,15 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
-    [ui.get_dialog_open().then(|| raised(over.get_dialog())), (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work()))].into_iter().flatten().collect()
+    [
+        ui.get_dialog_open().then(|| raised(over.get_dialog())),
+        (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work())),
+        // A pill's hint lies beside it, where the page fades under the pill.
+        over.get_hint_shown().then(|| raised(over.get_hint())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Where Now Playing's synced lyrics are sharp: the band of the line they are scrolled to, the next one before the
@@ -6805,7 +6848,7 @@ impl App {
     }
 
     /// The page is in playlist order. Use the two positions, including when a song appears twice.
-    fn move_playlist_song(&self, from: i32, to: i32) {
+    fn move_playlist_song(&mut self, from: i32, to: i32) {
         let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return };
         if !self.can_reorder_playlist() || from == to || from.max(to) as usize >= self.page_songs.len() {
             return;
@@ -6814,6 +6857,14 @@ impl App {
         let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
         let change = PlaylistChange::Changed(playlist_ask(&p));
         let edit = nori_core::sources::PlaylistChange::Move { songs, from, to };
+        // The dropped row stays where it was let go: the page takes the new order now, before the
+        // server answers, and its reread then finds every row already in place. A failed write reads
+        // the page again (`Msg::PlaylistUnchanged`).
+        let mut moved = self.page_songs.clone();
+        let song = moved.remove(from as usize);
+        moved.insert(to as usize, song);
+        self.newer_songs(moved);
+        self.show_page_rows(&[]);
         self.playlist_change(move |h| h.playlist_change(p, edit), words::moved().into(), change);
     }
 
@@ -6854,8 +6905,14 @@ impl App {
         nori_host::spawn("nori-playlist-write", move || {
             let note = match change_it(&handle) {
                 Ok(PlaylistChanged::Done { .. }) => Msg::Playlist { text: done, change },
-                Ok(PlaylistChanged::Refused { why }) => Msg::PlaylistRefused(why),
-                Err(e) => Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true },
+                Ok(PlaylistChanged::Refused { why }) => {
+                    tx.send(Msg::PlaylistRefused(why));
+                    Msg::PlaylistUnchanged(change)
+                }
+                Err(e) => {
+                    tx.send(Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true });
+                    Msg::PlaylistUnchanged(change)
+                }
             };
             tx.send(note);
         });
@@ -6882,6 +6939,12 @@ impl App {
                 s.search_server(ui.get_search_query().to_string());
             }
         });
+        self.reread_playlist_page(change);
+    }
+
+    /// Reads the playlist page shown again in place when `change` was to it, or leaves it when deleted.
+    fn reread_playlist_page(&mut self, change: PlaylistChange) {
+        let view = self.ui().get_view();
         let shown = self.page_playlist().filter(|_| view == View::Page).map(playlist_ask);
         match change {
             PlaylistChange::Changed(ask) if shown.as_ref() == Some(&ask) => {
@@ -8420,6 +8483,7 @@ impl App {
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
+            Msg::PlaylistUnchanged(change) => self.reread_playlist_page(change),
             Msg::Shared(Some(link)) => {
                 self.ui().set_share_open(false);
                 self.copy(link, words::link_copied());
@@ -9016,7 +9080,9 @@ impl App {
         self.compositor.show_pills(shown && self.top.is_some(), shown && self.player.is_some(), !ui.global::<Motion>().get_reduced());
         self.compositor.set_sidebar(ui.get_dock_w(), !ui.global::<Motion>().get_reduced());
         let chrome = ui.global::<crate::Chrome>();
-        let crate::compositor::PillLayout { top, player, wide, narrow } = self.compositor.pills(ui.global::<crate::Theme>().get_panel_w());
+        let crate::compositor::PillLayout { top, player, top_y, player_y, wide, narrow } = self.compositor.pills(ui.global::<crate::Theme>().get_panel_w());
+        chrome.set_top_y(top_y);
+        chrome.set_player_y(player_y);
         chrome.set_wide_column(wide);
         chrome.set_narrow_column(narrow);
         chrome.set_top_x(top.0);
@@ -13883,7 +13949,14 @@ pub(crate) mod tests {
                 let box_left = left + 260.0 - 6.0 - (glyphs - n) as f32 * 32.0;
                 let mid = (box_left + 16.0, centre);
                 ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: point(mid.0, mid.1) });
-                let shot = settle();
+                // The plate fades in at once; its hint opens over it only after 500 ms.
+                let shot = {
+                    for _ in 0..12 {
+                        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+                        slint::platform::update_timers_and_animations();
+                    }
+                    ui.window().take_snapshot().unwrap()
+                };
                 let w = shot.width() as usize;
                 let px = |x: isize, y: isize| shot.as_slice()[y as usize * w + x as usize];
                 let panel = px((left + 260.0 - 3.0) as isize, centre as isize);
@@ -18060,7 +18133,16 @@ pub(crate) mod tests {
         ui.set_page_songs(ModelRc::new(VecModel::from(rows)));
         let moves = Rc::new(RefCell::new(Vec::new()));
         let seen = moves.clone();
-        ui.on_move_playlist_song(move |from, to| seen.borrow_mut().push((from, to)));
+        // As the app does (`App::move_playlist_song`): the page takes the new order before the server answers.
+        let page = ui.as_weak();
+        ui.on_move_playlist_song(move |from, to| {
+            seen.borrow_mut().push((from, to));
+            let ui = page.upgrade().unwrap();
+            let mut rows: Vec<SongRow> = ui.get_page_songs().iter().collect();
+            let row = rows.remove(from as usize);
+            rows.insert(to as usize, row);
+            show_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+        });
         let plays = Rc::new(std::cell::Cell::new(0));
         let seen = plays.clone();
         ui.on_song(move |_, _, _, _| seen.set(seen.get() + 1));
@@ -18081,7 +18163,13 @@ pub(crate) mod tests {
             if i % 10 == 0 { ui.window().take_snapshot().unwrap(); }
         }
         assert!(moves.borrow().is_empty());
+        let first = middle(&ui, "Track 00").unwrap().1;
         send(PointerReleased { position: at(82.), button: Left });
+        // The next frame shows the song where it was let go, not back where it was before the server answers.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        slint::platform::update_timers_and_animations();
+        let dropped = middle(&ui, "Track 31").unwrap().1;
+        assert!(dropped < first + 8., "the dropped song stays at the top: {dropped} vs {first}");
         settled(&ui);
         assert_eq!(*moves.borrow(), [(31, 0)]);
         assert_eq!(plays.get(), 0, "letting go should not play a song");
@@ -19550,5 +19638,83 @@ pub(crate) mod tests {
         rig.settle();
         assert_eq!((filter_y(ui), shuffles(ui)), (library, 1));
         assert!(middle(ui, "Playlists").is_some());
+    }
+
+    /// A hint opens over a button the pointer rests on. Its `Tooltip` is the button's last child: the
+    /// compiler puts the area that watches the pointer where the `Tooltip` is, and under the button's
+    /// own touch area it never saw the pointer, so no hint opened (1.3.7).
+    #[test]
+    fn hovering_an_icon_button_shows_its_hint() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_inspector(Panel::Queue);
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        let buttons: Vec<_> = i_slint_backend_testing::ElementQuery::from_root(&ui).match_inherits("QueuePill").find_all().into_iter()
+            .filter(|b| b.size().width > 0.0 && b.absolute_position().x >= 0.0 && b.absolute_position().y >= 0.0 && b.absolute_position().x < 1280.0 && b.absolute_position().y < 820.0)
+            .collect();
+        assert!(!buttons.is_empty());
+        let b = &buttons[0];
+        let at = slint::LogicalPosition::new(b.absolute_position().x + b.size().width / 2.0, b.absolute_position().y + b.size().height / 2.0);
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(at.x + 1.0, at.y) });
+        for _ in 0..30 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+            slint::platform::update_timers_and_animations();
+        }
+        let popups = i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
+        assert_eq!(popups, 1, "the hint opens over the button");
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len(), 0, "and closes as the pointer leaves");
+    }
+
+    /// A pill is a window only its own size, where a hint under a button has no room: the top pill says
+    /// which button is hovered, and the page draws its hint under it after the usual wait.
+    #[test]
+    fn a_pill_buttons_hint_is_drawn_by_the_page() {
+        use i_slint_backend_testing::ElementHandle;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let chrome = ui.global::<crate::Chrome>();
+        chrome.set_top_x(100.);
+        chrome.set_top_y(12.);
+        ui.show().unwrap();
+        let bar = top(&ui).unwrap();
+        bar.window().set_size(slint::LogicalSize::new(900., 48.));
+        bar.set_room(900.);
+        bar.set_view(View::Search);
+        bar.show().unwrap();
+        let tick = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        tick(500);
+        let back = ElementHandle::find_by_accessible_label(&bar, "Back").next().unwrap();
+        let (at, size) = (back.absolute_position(), back.size());
+        let middle = slint::LogicalPosition::new(at.x + size.width / 2., at.y + size.height / 2.);
+        bar.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: middle });
+        tick(16);
+        assert_eq!(i_slint_core::window::WindowInner::from_pub(bar.window()).active_popups().len(), 0, "no hint in the pill");
+        assert_eq!(ui.get_pill_hint(), "Back");
+        let over = ui.global::<crate::OverPage>();
+        tick(200);
+        assert!(!over.get_hint_shown(), "not before the wait");
+        tick(400);
+        assert!(over.get_hint_shown(), "the page shows it");
+        let hint = over.get_hint();
+        assert!(hint.y >= 12. + at.y + size.height, "under the button: {hint:?}");
+        assert!((hint.x + hint.width / 2. - (100. + at.x + size.width / 2.)).abs() < 1., "centered on it: {hint:?}");
+        bar.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        tick(16);
+        assert_eq!(ui.get_pill_hint(), "");
+        assert!(!over.get_hint_shown(), "and hides as the pointer leaves");
     }
 }

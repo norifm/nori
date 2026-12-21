@@ -646,6 +646,8 @@ export global Chrome {
     // The top pill's and the player pill's places in the window (app.rs fills them from the compositor).
     in property <length> top-x;
     in property <length> top-w;
+    in property <length> top-y;
+    in property <length> player-y;
     // The player pill's width with the sidebar shut and open: the column of a page narrower than the window.
     in property <length> wide-column: self.top-w;
     in property <length> narrow-column: self.top-w;
@@ -1294,6 +1296,32 @@ component WheelArea inherits TouchArea {
     changed has-hover => { root.pending = 0px; }
 }
 
+// A pill's hints. The top and player pills are windows only the pill's size, where a hint below or above
+// a button has no room, so their buttons say here which is hovered and the page draws the hint (app.rs,
+// `pill-hint`).
+export global PillHint {
+    // Set in the pills' windows: their buttons use this, not a `Tooltip`.
+    in property <bool> elsewhere;
+    out property <string> label;
+    // The button hovered, in its pill.
+    out property <length> x;
+    out property <length> y;
+    out property <length> w;
+    out property <length> h;
+    // A button's hint as it changes: shown for `label`, or hidden ("") if it is the one showing.
+    public function hint(label: string, x: length, y: length, w: length, h: length) {
+        if label != "" {
+            self.x = x;
+            self.y = y;
+            self.w = w;
+            self.h = h;
+            self.label = label;
+        } else if self.x == x && self.y == y {
+            self.label = "";
+        }
+    }
+}
+
 component Hint inherits Rectangle {
     in property <string> label;
     width: label == "" ? 0px : min(260px, words.preferred-width + 20px);
@@ -1314,7 +1342,6 @@ component Hint inherits Rectangle {
 
 component IconButton inherits Rectangle {
     accessible-role: button;
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <bool> lit;
     in property <bool> quiet;
@@ -1345,6 +1372,10 @@ component IconButton inherits Rectangle {
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => { if root.enabled { root.clicked(); } }
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && root.hovered ? root.accessible-label : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // A page head's stop control while songs from the page are downloading or waiting: a 24 px ring with a
@@ -1361,7 +1392,6 @@ global PageLabels {
 component PageStopButton inherits Rectangle {
     accessible-role: button;
     accessible-label: L10n.t("Stop download");
-    Tooltip { Hint { label: root.accessible-label; } }
     callback clicked;
     width: 44px;
     height: 44px;
@@ -1388,6 +1418,7 @@ component PageStopButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // Small capitals over a list, in the quiet ink: the page's captions. Give it the words in capitals.
@@ -1401,7 +1432,6 @@ component Caption inherits Text {
 // A word that does something (Clear, Undo): the ink, or `ink` (rose for removing), and a faint plate under
 // the pointer.
 component TextButton inherits Rectangle {
-    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <color> ink: Theme.text;
     callback clicked;
@@ -1419,11 +1449,11 @@ component TextButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.text; } }
 }
 
 // A tab of the top pill: its glyph and, when named, its name; the current one lit in the accent and bold.
 component TabButton inherits Rectangle {
-    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <Glyph> icon;
     in property <bool> current;
@@ -1478,12 +1508,15 @@ component TabButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.text : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.text; } }
 }
 
 // Play and pause: the bare glyph, the two cross-fading by 180 ms with a scale from .8. While
 // the player waits, a spinner takes the glyph's place, but only after 300 ms.
 component PlayPause inherits Rectangle {
-    Tooltip { Hint { label: root.playing ? L10n.t("Pause") : L10n.t("Play"); } }
     in property <bool> playing;
     in property <bool> waiting;
     in property <length> size: 44px;
@@ -1544,12 +1577,15 @@ component PlayPause inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? (root.playing ? L10n.t("Pause") : L10n.t("Play")) : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.playing ? L10n.t("Pause") : L10n.t("Play"); } }
 }
 
 // The headphones' noise control, as Android's: one glyph, a press moves it to the next mode. It opens its width
 // and fades in, and goes the same way, holding its last mode as it leaves.
 component NoiseButton inherits Rectangle {
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <bool> on;
     in property <int> mode;
     in property <string> label;
@@ -1571,7 +1607,7 @@ component NoiseButton inherits Rectangle {
     opacity: root.open;
     accessible-role: button;
     accessible-label: root.on ? root.label : "";
-    TouchArea {
+    touch := TouchArea {
         enabled: root.on;
         clicked => { root.clicked(); }
     }
@@ -1583,6 +1619,10 @@ component NoiseButton inherits Rectangle {
         width: root.size;
         height: root.size;
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.accessible-label : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // A favorite is the seal. Not liked: its outline, upright, in the ink of the icons beside it. Liked: filled with the accent,
@@ -1593,7 +1633,6 @@ component Seal inherits Rectangle {
     accessible-role: button;
     accessible-label: root.liked ? L10n.t("Remove from favorites") : L10n.t("Add to favorites");
     accessible-action-default => { root.clicked(); }
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <length> size: 26px;
     // The outline's ink while not liked.
     in property <color> muted: Theme.text;
@@ -1634,6 +1673,10 @@ component Seal inherits Rectangle {
             root.clicked();
         }
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.accessible-label : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // A page as it comes on screen, a change of page: a tab's root fades in; a page pushed over another (an
@@ -2188,6 +2231,9 @@ export global OverPage {
     in-out property <Pane> dialog;
     // The downloads' card in the window's corner.
     in-out property <Pane> work;
+    // A pill's hint, kept clear of the fade beside the pill; `hint-shown` while it shows.
+    in-out property <Pane> hint;
+    in-out property <bool> hint-shown;
 }
 
 // A dialog over the dimmed page: its title, then what it holds (groups, a field, its buttons at the end).
@@ -3063,11 +3109,11 @@ component CardView inherits Moving {
             }
         }
         play-touch := TouchArea {
-            Tooltip { Hint { label: L10n.t("Play"); } }
             mouse-cursor: pointer;
             enabled: parent.opacity > 0.5;
             clicked => { root.play(); }
             changed has-hover => { root.on-play = self.has-hover; }
+            Tooltip { Hint { label: L10n.t("Play"); } }
         }
     }
 }
@@ -3110,7 +3156,6 @@ component RollingCount inherits Rectangle {
 
 // Underline the selected choice.
 component Chip inherits Rectangle {
-    Tooltip { Hint { label: root.text; } }
     in property <string> count;
     in property <string> text;
     in property <bool> lit;
@@ -3155,6 +3200,7 @@ component Chip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.text; } }
 }
 
 component SectionTab inherits Chip {
@@ -3235,7 +3281,6 @@ component ScrollingTab inherits SectionTab {
 
 // List actions extend into the gutter so the first label lines up with the covers.
 component BarAction inherits Rectangle {
-    Tooltip { Hint { label: root.accessible-label; } }
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
@@ -3251,6 +3296,7 @@ component BarAction inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.accessible-label; } }
 }
 
 component PlaceAction inherits BarAction {
@@ -3520,9 +3566,23 @@ component SlimScrollBar inherits Rectangle {
     property <length> travel: max(1px, root.track - root.thumb-h);
     property <length> thumb-y: 4px + root.travel * clamp(-root.content-y / max(1px, root.max-scroll), 0, 1);
     property <bool> active: ta.has-hover || ta.pressed;
+    // Whether the pointer is over the list: the bar shows then, while it scrolls and while held, and fades
+    // out otherwise. Faded out, it takes no clicks, so the rows' buttons under it stay reachable.
+    in property <bool> shown: true;
+    property <bool> scrolled;
+    property <bool> lit: root.shown || root.active || root.scrolled;
+    changed content-y => { root.scrolled = true; }
+    Timer {
+        interval: 900ms;
+        running: root.scrolled && !root.active;
+        triggered => { root.scrolled = false; }
+    }
     visible: root.max-scroll > 1px && root.height > 24px;
-    width: 14px;
+    // Narrow, so a row's buttons at its end stay clear of the thumb's grip.
+    width: 11px;
     background: transparent;
+    opacity: root.lit ? 1 : 0;
+    animate opacity { duration: Motion.reduced ? 0ms : root.lit ? 120ms : 400ms; easing: ease-out; }
     Rectangle {
         x: parent.width - self.width - 3px;
         y: root.thumb-y;
@@ -3533,23 +3593,24 @@ component SlimScrollBar inherits Rectangle {
         animate width { duration: Motion.reduced ? 0ms : 120ms; easing: ease-out; }
         animate background { duration: Motion.reduced || ta.pressed ? 0ms : 120ms; easing: ease-out; }
     }
+    // Only the thumb is held: the bar lies over the rows' ends, whose buttons stay clickable beside it.
     ta := TouchArea {
+        enabled: root.lit;
         property <length> start-scroll;
         property <length> start-max;
         property <length> start-y;
+        y: root.thumb-y - 4px;
         width: parent.width;
-        height: parent.height;
+        height: root.thumb-h + 8px;
+        // The pointer in the bar, from the thumb's place, which moves under it while dragged.
+        property <length> at: self.y + self.mouse-y;
         function anchor() {
             self.start-scroll = -root.content-y;
             self.start-max = root.max-scroll;
-            self.start-y = self.mouse-y;
+            self.start-y = self.at;
         }
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                if self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-h {
-                    let ratio = clamp((self.mouse-y - 4px - root.thumb-h / 2) / root.travel, 0, 1);
-                    root.content-y = -ratio * root.max-scroll;
-                }
                 self.anchor();
             }
         }
@@ -3558,7 +3619,7 @@ component SlimScrollBar inherits Rectangle {
                 if self.start-max != root.max-scroll {
                     self.anchor();
                 }
-                let next = clamp(self.start-scroll + (self.mouse-y - self.start-y) * (root.max-scroll / root.travel), 0px, root.max-scroll);
+                let next = clamp(self.start-scroll + (self.at - self.start-y) * (root.max-scroll / root.travel), 0px, root.max-scroll);
                 root.content-y = -next;
             }
         }
@@ -3602,6 +3663,7 @@ component Remembered inherits Flickable {
     // Up and down only: a long title or row is cut to the page, never scrolled sideways.
     content-width: self.width;
     in property <bool> remember: true;
+    in property <bool> scroll-bar: true;
     property <bool> placed;
     property <int> asked: Scroll.asked;
     function place() {
@@ -3623,6 +3685,25 @@ component Remembered inherits Flickable {
     }
     flicked => {
         root.placed = true;
+    }
+    // Only notes where the pointer is: the content's own buttons and drags take every event as before.
+    zone := TouchArea {
+        width: root.content-width;
+        height: root.content-height;
+        @children
+    }
+    // An overlay scroll bar, kept in place while the content scrolls under it and clear of the top pill and
+    // the player pill where the list runs under them. It shows while the pointer is over the list.
+    if root.scroll-bar: SlimScrollBar {
+        property <length> top: max(4px, Chrome.top-room - root.absolute-position.y);
+        property <length> bottom: max(4px, root.absolute-position.y + root.height - (Chrome.window-height - Chrome.bottom-room));
+        x: root.content-width - self.width;
+        y: -root.content-y + self.top;
+        height: max(0px, root.height - self.top - self.bottom);
+        content-height: root.content-height;
+        visible-height: root.height;
+        content-y <=> root.content-y;
+        shown: zone.has-hover;
     }
     // Scrolls as little as it takes for the stretch of its content `h` high at `top` to show whole, clear of
     // `over` at its top (the top pill, or a page's head that stays) and the player pill. Not before that stretch
@@ -3936,11 +4017,11 @@ component FolderTreeLine inherits Rectangle {
                             height: 13px;
                         }
                         fold-touch := TouchArea {
-                            Tooltip { Hint { label: fold-touch.accessible-label; } }
                             mouse-cursor: pointer;
                             accessible-role: button;
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
                             clicked => { root.toggled(); }
+                            Tooltip { Hint { label: fold-touch.accessible-label; } }
                         }
                     }
                 }
@@ -4463,7 +4544,6 @@ component ShelfView inherits VerticalLayout {
         for b[i] in [{ by: -1, glyph: Icons.nav-arrow-left }, { by: 1, glyph: Icons.nav-arrow-right }]: Rectangle {
             accessible-role: button;
             accessible-label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next");
-            Tooltip { Hint { label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next"); } }
             property <bool> shown: hover.has-hover && (b.by < 0 ? flick.content-x < 0 : flick.content-x > root.end);
             // In the gutter beside the row, clear of its first and last cards.
             x: b.by < 0 ? (root.pad - self.width) / 2 : root.width - (root.pad + self.width) / 2;
@@ -4489,6 +4569,7 @@ component ShelfView inherits VerticalLayout {
                 enabled: parent.shown;
                 clicked => { root.page(b.by); }
             }
+            Tooltip { Hint { label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next"); } }
         }
     }
     settle := Timer {
@@ -5144,9 +5225,9 @@ component TopResult inherits ResultFace {
                     }
                 }
                 play-touch := TouchArea {
-                    Tooltip { Hint { label: L10n.t("Play"); } }
                     mouse-cursor: pointer;
                     clicked => { root.play(); }
+                    Tooltip { Hint { label: L10n.t("Play"); } }
                 }
             }
         }
@@ -6027,7 +6108,6 @@ component PlayerControls inherits Rectangle {
 
 // A small rounded button of the Mac's.
 component SmallButton inherits Rectangle {
-    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked;
@@ -6045,6 +6125,7 @@ component SmallButton inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.text; } }
 }
 
 // A row of the devices panel: its glyph in a disc (lit in the accent for what is chosen), a title and a
@@ -6120,7 +6201,6 @@ component PanelRule inherits Rectangle {
 // A round button in a panel's row: a quiet grey one, or the accent's for the yes.
 component RoundButton inherits Rectangle {
     accessible-role: button;
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <bool> lit;
     callback clicked;
@@ -6140,6 +6220,7 @@ component RoundButton inherits Rectangle {
     rt := TouchArea {
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // A switch in the Mac's own manner.
@@ -6889,7 +6970,6 @@ component ChoiceMenu inherits PopupWindow {
 
 // Queue modes use the accent while active and a background only under the pointer.
 component QueuePill inherits Rectangle {
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <string> label;
     in property <bool> on;
@@ -6927,6 +7007,7 @@ component QueuePill inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // Keep the menu inside the row even when the sidebar is narrow.
@@ -7291,152 +7372,163 @@ component QueueView inherits Rectangle {
         list-box := Rectangle {
             width: root.width - 24px;
             vertical-stretch: 1;
-            queue-scroll := ListView {
-                // The style's ScrollView insets its rows by 2 px: the list reaches past the box by as much, so
-                // that its rows fill the box, on the edges the lines above are aligned to.
-                x: -2px;
-                y: -2px;
-                width: parent.width + 4px;
-                height: parent.height + 4px;
-                // A mouse's press and drag moves a song; the wheel and touch still scroll.
-                mouse-drag-pan-enabled: false;
-                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                scrolled => {
-                    root.browsed = true;
-                    root.pin = false;
-                }
-                for s[i] in root.queue: qrow := Rectangle {
-                    // Where it is in sight. Not from `y`: a ListView row's `y` is in content the list estimates
-                    // from the rows it has made, and it moves with `content-y` before the list places the rows.
-                    property <length> top: self.absolute-position.y - list-box.absolute-position.y;
-                    // A row put in opens from nothing; one leaving folds away (app.rs takes it out after).
-                    property <bool> opened: !s.fresh;
-                    // A caption over the first song played, and over the first after the one playing.
-                    property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
-                    property <length> caption-h: self.caption == "" ? 0 : 34px;
-                    // Room under the last song to keep it clear of the fade and the undo button.
-                    property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
-                    height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
-                    opacity: s.leaving || !self.opened ? 0 : 1;
-                    animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
-                    clip: s.leaving || !self.opened;
-                    property <bool> is-playing: s.playing;
-                    changed is-playing => {
-                        if self.is-playing {
-                            root.pin = true;
-                            self.follow();
-                        }
-                    }
-                    changed height => {
-                        if i < root.playing-row {
-                            root.pin = true;
-                        }
-                    }
-                    // Where a drag puts this row: the dragged one under the pointer, those it passes a row aside.
-                    property <length> shift: root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? -54px
-                        : root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? 54px : 0;
-                    // Once the model has moved, the drag offsets must disappear on the next paint.
-                    animate shift { duration: 160ms; enabled: root.drag-from >= 0 && !Motion.reduced; easing: ease-out; }
-                    // Opened once: the list makes a row again each time it scrolls back into sight.
-                    Timer {
-                        interval: 16ms;
-                        running: !parent.opened;
-                        triggered => { s.fresh = false; }
-                    }
-                    // The song playing goes to the top until the last row is in view, once the list has placed
-                    // its row, unless the list was scrolled away from it.
-                    function follow() {
-                        if !s.playing {
-                            return;
-                        }
+            queue-zone := TouchArea {
+                // Notes where the pointer is, for the scroll bar; the rows take every event as before.
+                queue-scroll := ListView {
+                    // The style's ScrollView insets its rows by 2 px: the list reaches past the box by as much, so
+                    // that its rows fill the box, on the edges the lines above are aligned to.
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
+                    // A mouse's press and drag moves a song; the wheel and touch still scroll.
+                    mouse-drag-pan-enabled: false;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    scrolled => {
+                        root.browsed = true;
                         root.pin = false;
-                        if root.browsed && !root.at-end() {
-                            return;
-                        }
-                        root.browsed = false;
-                        let at = self.top + self.caption-h;
-                        queue-scroll.content-y = -max(0px, min(at - queue-scroll.content-y, queue-scroll.content-height - queue-scroll.visible-height));
                     }
-                    // The row moved: put back at the top if the song moved, else (scrolled by hand) it says how far
-                    // the list is from it. Not from `init`: the list places a row after making it.
-                    changed top => {
-                        if root.pin {
-                            self.follow();
-                        } else if s.playing {
-                            root.browsed = abs(self.top + self.caption-h) >= 27px && !root.at-end();
-                        }
-                    }
-                    if i > 0 && qrow.caption != "" && root.from != "": Text {
-                        x: parent.width - self.width - 7px;
-                        width: min(self.preferred-width, parent.width / 2);
-                        y: 10px;
-                        height: 20px;
-                        text: root.next;
-                        font-size: 12px;
-                        color: Theme.dim;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        opacity: root.edge(qrow.top + self.y, self.height);
-                    }
-                    if qrow.caption != "": Caption {
-                        x: 7px;
-                        y: 10px;
-                        height: 20px;
-                        text: qrow.caption;
-                        vertical-alignment: center;
-                        opacity: root.edge(qrow.top + self.y, self.height);
-                    }
-                    SlidingRow {
-                        song: s;
-                        step: 54px;
-                        property <length> top-inset: qrow.caption-h;
-                        animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
-                        y: self.top-inset + qrow.shift + self.dy;
-                        height: 54px;
-                        // Concentric with the cover: its 8 px corner and the 7 px around it.
-                        border-radius: 15px;
-                        background: Theme.wash(qt.has-hover, qt.pressed, transparent);
-                        opacity: i == root.drag-from && (root.dragging || root.dropping) ? 0
-                            : (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
-                        // The row's content inside it, so the row stays hovered over its links and buttons.
-                        // A click plays it. A song still to come is dragged to another place: pressed, it follows the
-                        // pointer once it has moved a few pixels, and lands on the row it is let go over. A click comes
-                        // before the release's pointer event, so a drag is still `dragging` there.
-                        qt := TouchArea {
-                            clicked => {
-                                if !root.dragging {
-                                    root.jump(s.index);
-                                }
+                    for s[i] in root.queue: qrow := Rectangle {
+                        // Where it is in sight. Not from `y`: a ListView row's `y` is in content the list estimates
+                        // from the rows it has made, and it moves with `content-y` before the list places the rows.
+                        property <length> top: self.absolute-position.y - list-box.absolute-position.y;
+                        // A row put in opens from nothing; one leaving folds away (app.rs takes it out after).
+                        property <bool> opened: !s.fresh;
+                        // A caption over the first song played, and over the first after the one playing.
+                        property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
+                        property <length> caption-h: self.caption == "" ? 0 : 34px;
+                        // Room under the last song to keep it clear of the fade and the undo button.
+                        property <length> foot: i == root.queue.length - 1 ? 60px + root.foot : 0;
+                        height: (s.leaving || !self.opened ? 0 : self.caption-h + 54px) + self.foot;
+                        opacity: s.leaving || !self.opened ? 0 : 1;
+                        animate height, opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
+                        clip: s.leaving || !self.opened;
+                        property <bool> is-playing: s.playing;
+                        changed is-playing => {
+                            if self.is-playing {
+                                root.pin = true;
+                                self.follow();
                             }
-                            pointer-event(e) => {
-                                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                    root.menu(s, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                                }
-                                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.editable && !root.dropping && !s.played && !s.playing {
-                                    root.drag-index = s.index;
-                                    root.drag-from = i;
-                                    root.drag-scroll = queue-scroll.content-y;
-                                    root.drag-top = self.absolute-position.y - list-box.absolute-position.y;
-                                    root.drag-start = root.drag-top + self.mouse-y;
-                                    root.drag-y = root.drag-start;
-                                } else if root.drag-from == i && !root.dropping {
-                                    root.drag-event(e, self.absolute-position.y + self.mouse-y);
-                                }
+                        }
+                        changed height => {
+                            if i < root.playing-row {
+                                root.pin = true;
                             }
-                            QueueSong {
-                                padding-left: root.artwork-inset;
-                                song: s;
-                                cover: root.art(s.art, 0, root.covers-rev);
-                                show-bars: qrow.top + qrow.height > 0px && qrow.top < queue-scroll.visible-height;
-                                editable: root.editable;
-                                hot: qt.has-hover;
-                                remove(index) => { root.remove(index); }
+                        }
+                        // Where a drag puts this row: the dragged one under the pointer, those it passes a row aside.
+                        property <length> shift: root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? -54px
+                            : root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? 54px : 0;
+                        // Once the model has moved, the drag offsets must disappear on the next paint.
+                        animate shift { duration: 160ms; enabled: root.drag-from >= 0 && !Motion.reduced; easing: ease-out; }
+                        // Opened once: the list makes a row again each time it scrolls back into sight.
+                        Timer {
+                            interval: 16ms;
+                            running: !parent.opened;
+                            triggered => { s.fresh = false; }
+                        }
+                        // The song playing goes to the top until the last row is in view, once the list has placed
+                        // its row, unless the list was scrolled away from it.
+                        function follow() {
+                            if !s.playing {
+                                return;
+                            }
+                            root.pin = false;
+                            if root.browsed && !root.at-end() {
+                                return;
+                            }
+                            root.browsed = false;
+                            let at = self.top + self.caption-h;
+                            queue-scroll.content-y = -max(0px, min(at - queue-scroll.content-y, queue-scroll.content-height - queue-scroll.visible-height));
+                        }
+                        // The row moved: put back at the top if the song moved, else (scrolled by hand) it says how far
+                        // the list is from it. Not from `init`: the list places a row after making it.
+                        changed top => {
+                            if root.pin {
+                                self.follow();
+                            } else if s.playing {
+                                root.browsed = abs(self.top + self.caption-h) >= 27px && !root.at-end();
+                            }
+                        }
+                        if i > 0 && qrow.caption != "" && root.from != "": Text {
+                            x: parent.width - self.width - 7px;
+                            width: min(self.preferred-width, parent.width / 2);
+                            y: 10px;
+                            height: 20px;
+                            text: root.next;
+                            font-size: 12px;
+                            color: Theme.dim;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            opacity: root.edge(qrow.top + self.y, self.height);
+                        }
+                        if qrow.caption != "": Caption {
+                            x: 7px;
+                            y: 10px;
+                            height: 20px;
+                            text: qrow.caption;
+                            vertical-alignment: center;
+                            opacity: root.edge(qrow.top + self.y, self.height);
+                        }
+                        SlidingRow {
+                            song: s;
+                            step: 54px;
+                            property <length> top-inset: qrow.caption-h;
+                            animate top-inset { duration: 160ms; enabled: !Motion.reduced; easing: ease-out; }
+                            y: self.top-inset + qrow.shift + self.dy;
+                            height: 54px;
+                            // Concentric with the cover: its 8 px corner and the 7 px around it.
+                            border-radius: 15px;
+                            background: Theme.wash(qt.has-hover, qt.pressed, transparent);
+                            opacity: i == root.drag-from && (root.dragging || root.dropping) ? 0
+                                : (s.played ? 0.45 : 1) * root.edge(qrow.top + self.y, self.height);
+                            // The row's content inside it, so the row stays hovered over its links and buttons.
+                            // A click plays it. A song still to come is dragged to another place: pressed, it follows the
+                            // pointer once it has moved a few pixels, and lands on the row it is let go over. A click comes
+                            // before the release's pointer event, so a drag is still `dragging` there.
+                            qt := TouchArea {
+                                clicked => {
+                                    if !root.dragging {
+                                        root.jump(s.index);
+                                    }
+                                }
+                                pointer-event(e) => {
+                                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                        root.menu(s, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.editable && !root.dropping && !s.played && !s.playing {
+                                        root.drag-index = s.index;
+                                        root.drag-from = i;
+                                        root.drag-scroll = queue-scroll.content-y;
+                                        root.drag-top = self.absolute-position.y - list-box.absolute-position.y;
+                                        root.drag-start = root.drag-top + self.mouse-y;
+                                        root.drag-y = root.drag-start;
+                                    } else if root.drag-from == i && !root.dropping {
+                                        root.drag-event(e, self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                                QueueSong {
+                                    padding-left: root.artwork-inset;
+                                    song: s;
+                                    cover: root.art(s.art, 0, root.covers-rev);
+                                    show-bars: qrow.top + qrow.height > 0px && qrow.top < queue-scroll.visible-height;
+                                    editable: root.editable;
+                                    hot: qt.has-hover;
+                                    remove(index) => { root.remove(index); }
+                                }
                             }
                         }
                     }
                 }
+            }
+            SlimScrollBar {
+                x: parent.width - self.width;
+                height: parent.height;
+                content-height: queue-scroll.content-height;
+                visible-height: queue-scroll.visible-height;
+                content-y <=> queue-scroll.content-y;
+                shown: queue-zone.has-hover;
             }
         }
     }
@@ -8072,10 +8164,10 @@ component ProfileCircle inherits Rectangle {
         pop.show();
     }
     ta := TouchArea {
-        Tooltip { Hint { label: root.pickable ? L10n.t("Choose picture") : ""; } }
         enabled: root.pickable;
         mouse-cursor: pointer;
         clicked => { root.open-picker(); }
+        Tooltip { Hint { label: root.pickable ? L10n.t("Choose picture") : ""; } }
     }
     pop := PopupWindow {
         x: 0;
@@ -10495,7 +10587,6 @@ component ShowAllLink inherits Text {
 
 // Show all under a list cut short: a plate with its words in the page's ink, as the page's other buttons.
 component ShowAllButton inherits Rectangle {
-    Tooltip { Hint { label: root.text; } }
     in property <string> text;
     callback clicked;
     height: 34px;
@@ -10514,6 +10605,7 @@ component ShowAllButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Tooltip { Hint { label: root.text; } }
 }
 
 // A page's buttons, as Android's: Shuffle and the seal bare glyphs either side of Play, an ink pill on the page's
@@ -10571,10 +10663,10 @@ component PageActions inherits HorizontalLayout {
             }
         }
         pt := TouchArea {
-            Tooltip { Hint { label: root.pausing ? L10n.t("Pause") : L10n.t("Play"); } }
             enabled: root.on;
             mouse-cursor: pointer;
             clicked => { root.play(false); }
+            Tooltip { Hint { label: root.pausing ? L10n.t("Pause") : L10n.t("Play"); } }
         }
     }
     if root.seal: Seal {
@@ -11102,7 +11194,6 @@ component TopContent inherits Rectangle {
             accessible-label: L10n.t("Downloads");
             accessible-value: root.work.title + " · " + root.work.line;
             accessible-action-default => { root.go(View.downloads); }
-            Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
             WorkRing {
                 width: parent.width;
                 height: parent.height;
@@ -11112,6 +11203,10 @@ component TopContent inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { root.go(View.downloads); }
             }
+            // In the top pill, the page draws the hint ([PillHint]).
+            property <string> pill-hint: PillHint.elsewhere && progress.has-hover ? (root.work.title + "\n" + root.work.line) : "";
+            changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+            if !PillHint.elsewhere: Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
         }
         // The search field, a filled capsule 6 px in from the pill (its corner the pill's less that). It widens
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
@@ -11134,7 +11229,6 @@ component TopContent inherits Rectangle {
             border-color: input.focused || root.previewing ? Theme.hairline.mix(Theme.accent, sweep.opacity) : Theme.hairline;
             // Try the longer prompt, then the short name, then a centered search icon.
             property <bool> icon-only: !input.focused && root.search-text == "" && self.width < 47px + short-prompt.preferred-width;
-            Tooltip { Hint { label: field.icon-only ? L10n.t("Search") : ""; } }
             // Clicks on the icon or padding also focus search. The field handles its own presses.
             touch-search := TouchArea {
                 enabled: !input.focused;
@@ -11232,6 +11326,10 @@ component TopContent inherits Rectangle {
                     }
                 }
             }
+            // In the top pill, the page draws the hint ([PillHint]).
+            property <string> pill-hint: PillHint.elsewhere && touch-search.has-hover && field.icon-only ? L10n.t("Search") : "";
+            changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+            if !PillHint.elsewhere: Tooltip { Hint { label: field.icon-only ? L10n.t("Search") : ""; } }
         }
         if root.writing: IconButton {
             y: (parent.height - self.height) / 2;
@@ -11255,7 +11353,6 @@ component TopContent inherits Rectangle {
             height: 36px;
             border-radius: 18px;
             background: Theme.wash(mark.has-hover, mark.pressed, transparent);
-            Tooltip { Hint { label: L10n.t("Profiles"); } }
             PluginTile {
                 side: 28px;
                 round: true;
@@ -11269,6 +11366,10 @@ component TopContent inherits Rectangle {
             mark := TouchArea {
                 clicked => { root.open-profiles(); }
             }
+            // In the top pill, the page draws the hint ([PillHint]).
+            property <string> pill-hint: PillHint.elsewhere && mark.has-hover ? L10n.t("Profiles") : "";
+            changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+            if !PillHint.elsewhere: Tooltip { Hint { label: L10n.t("Profiles"); } }
         }
     }
 }
@@ -11277,6 +11378,14 @@ component TopContent inherits Rectangle {
 export component AppWindow inherits Window {
     // The window's corner holds macOS's traffic lights.
     in property <bool> traffic-lights;
+    // The hint of the pill button hovered ([PillHint]): its words, the button's place in the window, and
+    // whether the hint goes above it (the player pill) or under it (the top pill).
+    in property <string> pill-hint;
+    in property <length> pill-hint-x;
+    in property <length> pill-hint-y;
+    in property <length> pill-hint-w;
+    in property <length> pill-hint-h;
+    in property <bool> pill-hint-above;
     // nori draws the window's caption buttons, at its top right (`CaptionBar`).
     in property <bool> caption-buttons;
     init => {
@@ -14118,79 +14227,82 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
-                    artists-list := ListView {
+                    artists-zone := TouchArea {
+                        // Notes where the pointer is, for the scroll bar; the rows take every event as before.
                         x: parent.list-x;
                         y: Frame.library-bar-y + 44px;
                         width: root.browser-w;
                         height: parent.height - self.y;
-                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                        opacity: waiting.answer;
-                        // The row the keys chose comes into view.
-                        property <int> picked: KeyPick.section == 0 ? KeyPick.at : -1;
-                        changed picked => {
-                            if self.picked >= 0 {
-                                self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
-                            }
-                        }
-                        for a[i] in root.artists: artists-row := Rectangle {
-                            height: 56px;
-                            // The keys' region 0 is the artists; their releases beside are the next.
-                            property <bool> picked: KeyPick.section == 0 && KeyPick.at == i;
-                            accessible-role: list-item;
-                            accessible-item-selected: self.picked;
-                            // The row the keys chose opens its menu when asked, as a right click does.
-                            property <int> menu-asked: KeyPick.menu-asked;
-                            changed menu-asked => {
-                                if self.picked {
-                                    Go.card-menu(a, @image-url(""), self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                        artists-list := ListView {
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            opacity: waiting.answer;
+                            // The row the keys chose comes into view.
+                            property <int> picked: KeyPick.section == 0 ? KeyPick.at : -1;
+                            changed picked => {
+                                if self.picked >= 0 {
+                                    self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
                                 }
                             }
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                // The one chosen is raised, a step of paper and a hairline, never filled; the one the
-                                // keys chose is outlined in the accent.
-                                Rectangle {
-                                    border-radius: 9px;
-                                    background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || artists-row.picked, ar.pressed, transparent);
-                                    border-width: root.artist-chosen == a.id || artists-row.picked ? 1px : 0;
-                                    border-color: artists-row.picked ? Theme.accent : Theme.hairline;
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        spacing: 12px;
-                                        Art {
-                                            y: (parent.height - self.height) / 2;
-                                            width: 40px;
-                                            height: 40px;
-                                            border-radius: 20px;
-                                            source: root.art(a.art, 0, root.covers-rev);
-                                        }
-                                        // The name, and how many albums under it, as Android's rows.
-                                        VerticalLayout {
-                                            alignment: center;
-                                            spacing: 1px;
-                                            Text {
-                                                text: a.title;
-                                                color: Theme.text;
-                                                font-size: 13px;
-                                                overflow: elide;
-                                            }
-                                            if a.sub != "": Text {
-                                                text: a.sub;
-                                                color: Theme.dim;
-                                                font-size: 12px;
-                                                overflow: elide;
-                                            }
-                                        }
+                            for a[i] in root.artists: artists-row := Rectangle {
+                                height: 56px;
+                                // The keys' region 0 is the artists; their releases beside are the next.
+                                property <bool> picked: KeyPick.section == 0 && KeyPick.at == i;
+                                accessible-role: list-item;
+                                accessible-item-selected: self.picked;
+                                // The row the keys chose opens its menu when asked, as a right click does.
+                                property <int> menu-asked: KeyPick.menu-asked;
+                                changed menu-asked => {
+                                    if self.picked {
+                                        Go.card-menu(a, @image-url(""), self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
                                     }
-                                    ar := TouchArea {
-                                        clicked => { root.choose-artist(a.id, a.source); }
-                                        double-clicked => { root.open-artist(a); }
-                                        pointer-event(e) => {
-                                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                                Go.card-menu(a, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    // The one chosen is raised, a step of paper and a hairline, never filled; the one the
+                                    // keys chose is outlined in the accent.
+                                    Rectangle {
+                                        border-radius: 9px;
+                                        background: root.artist-chosen == a.id ? Theme.panel : Theme.wash(ar.has-hover || artists-row.picked, ar.pressed, transparent);
+                                        border-width: root.artist-chosen == a.id || artists-row.picked ? 1px : 0;
+                                        border-color: artists-row.picked ? Theme.accent : Theme.hairline;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 12px;
+                                            Art {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 40px;
+                                                height: 40px;
+                                                border-radius: 20px;
+                                                source: root.art(a.art, 0, root.covers-rev);
+                                            }
+                                            // The name, and how many albums under it, as Android's rows.
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: a.title;
+                                                    color: Theme.text;
+                                                    font-size: 13px;
+                                                    overflow: elide;
+                                                }
+                                                if a.sub != "": Text {
+                                                    text: a.sub;
+                                                    color: Theme.dim;
+                                                    font-size: 12px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        ar := TouchArea {
+                                            clicked => { root.choose-artist(a.id, a.source); }
+                                            double-clicked => { root.open-artist(a); }
+                                            pointer-event(e) => {
+                                                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                                    Go.card-menu(a, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                                }
                                             }
                                         }
                                     }
@@ -14199,21 +14311,22 @@ export component AppWindow inherits Window {
                         }
                     }
                     Veil {
-                        x: artists-list.x;
-                        y: artists-list.y;
-                        width: artists-list.width;
+                        x: artists-zone.x;
+                        y: artists-zone.y;
+                        width: artists-zone.width;
                         scrolled: -artists-list.content-y;
                     }
                     SlimScrollBar {
-                        x: artists-list.x + artists-list.width - self.width;
-                        y: artists-list.y;
-                        height: max(0px, artists-list.height - Chrome.bottom-room);
+                        x: artists-zone.x + artists-zone.width - self.width;
+                        y: artists-zone.y;
+                        height: max(0px, artists-zone.height - Chrome.bottom-room);
                         content-height: artists-list.content-height;
                         visible-height: artists-list.visible-height;
                         content-y <=> artists-list.content-y;
+                        shown: artists-zone.has-hover;
                     }
                     Rectangle {
-                        x: artists-list.x + artists-list.width;
+                        x: artists-zone.x + artists-zone.width;
                         y: Frame.library-bar-y;
                         height: parent.height - self.y;
                         width: 1px;
@@ -14222,7 +14335,7 @@ export component AppWindow inherits Window {
                     // Its words end at the frame's margin.
                     chosen-flick := Flickable {
                         content-width: self.width;
-                        x: artists-list.x + artists-list.width + 1px;
+                        x: artists-zone.x + artists-zone.width + 1px;
                         y: Frame.library-bar-y;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
@@ -14355,43 +14468,46 @@ export component AppWindow inherits Window {
                                 fill: parent.height;
                                 opacity: waiting.sketch;
                             }
-                            songs-list := ListView {
-                                // The row the keys chose comes into view.
-                                property <int> picked: KeyPick.at;
-                                changed picked => {
-                                    if self.picked >= 0 {
-                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                            songs-zone := TouchArea {
+                                // Notes where the pointer is, for the scroll bar; the rows take every event as before.
+                                songs-list := ListView {
+                                    // The row the keys chose comes into view.
+                                    property <int> picked: KeyPick.at;
+                                    changed picked => {
+                                        if self.picked >= 0 {
+                                            self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                        }
                                     }
-                                }
-                                width: parent.width;
-                                height: parent.height;
-                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                                opacity: waiting.answer;
-                                // The next page is asked for as the end comes within a screen, or when the rows
-                                // do not fill the list.
-                                function near-end() {
-                                    if root.more-songs && self.content-height + self.content-y < self.visible-height * 2 {
-                                        root.more();
+                                    width: parent.width;
+                                    height: parent.height;
+                                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                    opacity: waiting.answer;
+                                    // The next page is asked for as the end comes within a screen, or when the rows
+                                    // do not fill the list.
+                                    function near-end() {
+                                        if root.more-songs && self.content-height + self.content-y < self.visible-height * 2 {
+                                            root.more();
+                                        }
                                     }
-                                }
-                                changed content-y => { self.near-end(); }
-                                changed content-height => { self.near-end(); }
-                                // Each row inside the margins, the list's scroll bar at the window's edge.
-                                for s[i] in root.songs: Rectangle {
-                                    height: 56px;
-                                    SongLine {
-                                        x: root.page-gutter - 8px;
-                                        width: parent.width - 2 * self.x;
-                                        song: s;
-                                        number: i + 1;
-                                        table: true;
-                                        thumb: true;
-                                        picture: root.art(s.art, 0, root.covers-rev);
-                                        picked: KeyPick.at == i;
-                                        play => { root.song(1, i, s.id, -1); }
-                                        menu => { return root.song-menu(1, i, s.id); }
-                                        act(kind, id) => { root.song(1, i, s.id, kind); }
+                                    changed content-y => { self.near-end(); }
+                                    changed content-height => { self.near-end(); }
+                                    // Each row inside the margins, the list's scroll bar at the window's edge.
+                                    for s[i] in root.songs: Rectangle {
+                                        height: 56px;
+                                        SongLine {
+                                            x: root.page-gutter - 8px;
+                                            width: parent.width - 2 * self.x;
+                                            song: s;
+                                            number: i + 1;
+                                            table: true;
+                                            thumb: true;
+                                            picture: root.art(s.art, 0, root.covers-rev);
+                                            picked: KeyPick.at == i;
+                                            play => { root.song(1, i, s.id, -1); }
+                                            menu => { return root.song-menu(1, i, s.id); }
+                                            act(kind, id) => { root.song(1, i, s.id, kind); }
+                                        }
                                     }
                                 }
                             }
@@ -14405,6 +14521,7 @@ export component AppWindow inherits Window {
                                 content-height: songs-list.content-height;
                                 visible-height: songs-list.visible-height;
                                 content-y <=> songs-list.content-y;
+                                shown: songs-zone.has-hover;
                             }
                         }
                     }
@@ -14626,54 +14743,58 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
-                    folders-list := Flickable {
+                    folders-zone := TouchArea {
+                        // Notes where the pointer is, for the scroll bar; the rows take every event as before.
                         x: parent.list-x;
                         y: Frame.library-under-bar;
                         width: root.browser-w;
                         height: parent.height - self.y;
-                        content-width: self.width;
-                        content-height: tree-rows.preferred-height;
-                        opacity: waiting.answer;
-                        tree-rows := VerticalLayout {
-                            width: parent.width;
-                            padding-bottom: 100px;
-                            for node[i] in root.folder-tree: FolderTreeLine {
-                                node: node;
-                                // The keys' section 0 is the tree; the line they chose comes into view.
-                                picked: KeyPick.section == 0 && KeyPick.at == i;
-                                changed picked => {
-                                    if self.picked {
-                                        folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, self.y, self.height, 0, Chrome.bottom-room);
+                        folders-list := Flickable {
+                            content-width: self.width;
+                            content-height: tree-rows.preferred-height;
+                            opacity: waiting.answer;
+                            tree-rows := VerticalLayout {
+                                width: parent.width;
+                                padding-bottom: 100px;
+                                for node[i] in root.folder-tree: FolderTreeLine {
+                                    node: node;
+                                    // The keys' section 0 is the tree; the line they chose comes into view.
+                                    picked: KeyPick.section == 0 && KeyPick.at == i;
+                                    changed picked => {
+                                        if self.picked {
+                                            folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, self.y, self.height, 0, Chrome.bottom-room);
+                                        }
                                     }
-                                }
-                                chosen => { root.choose-folder(node.id, node.source); }
-                                toggled => { root.toggle-folder(node.id, node.source); }
-                                expanded => {
-                                    root.choose-folder(node.id, node.source);
-                                    if node.has-children && !node.expanded {
-                                        root.toggle-folder(node.id, node.source);
+                                    chosen => { root.choose-folder(node.id, node.source); }
+                                    toggled => { root.toggle-folder(node.id, node.source); }
+                                    expanded => {
+                                        root.choose-folder(node.id, node.source);
+                                        if node.has-children && !node.expanded {
+                                            root.toggle-folder(node.id, node.source);
+                                        }
                                     }
+                                    menu(x, y) => { Go.card-menu({ kind: 7, id: node.id, source: node.source, title: node.name }, @image-url(""), x, y); }
                                 }
-                                menu(x, y) => { Go.card-menu({ kind: 7, id: node.id, source: node.source, title: node.name }, @image-url(""), x, y); }
                             }
                         }
                     }
                     Veil {
-                        x: folders-list.x;
-                        y: folders-list.y;
-                        width: folders-list.width;
+                        x: folders-zone.x;
+                        y: folders-zone.y;
+                        width: folders-zone.width;
                         scrolled: -folders-list.content-y;
                     }
                     SlimScrollBar {
-                        x: folders-list.x + folders-list.width - self.width;
-                        y: folders-list.y;
-                        height: max(0px, folders-list.height - Chrome.bottom-room);
+                        x: folders-zone.x + folders-zone.width - self.width;
+                        y: folders-zone.y;
+                        height: max(0px, folders-zone.height - Chrome.bottom-room);
                         content-height: folders-list.content-height;
                         visible-height: folders-list.height;
                         content-y <=> folders-list.content-y;
+                        shown: folders-zone.has-hover;
                     }
                     if root.folder-tree.length > 0: Rectangle {
-                        x: folders-list.x + folders-list.width;
+                        x: folders-zone.x + folders-zone.width;
                         y: Frame.library-under-bar;
                         height: parent.height - self.y;
                         width: 1px;
@@ -14681,7 +14802,7 @@ export component AppWindow inherits Window {
                     }
                     folder-flick := Flickable {
                         content-width: self.width;
-                        x: folders-list.x + folders-list.width + 1px;
+                        x: folders-zone.x + folders-zone.width + 1px;
                         y: Frame.library-under-bar;
                         width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
@@ -14882,41 +15003,44 @@ export component AppWindow inherits Window {
                                 fill: parent.height;
                                 opacity: waiting.sketch;
                             }
-                            history-list := ListView {
-                                // The row the keys chose comes into view.
-                                property <int> picked: KeyPick.at;
-                                changed picked => {
-                                    if self.picked >= 0 {
-                                        self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                            history-zone := TouchArea {
+                                // Notes where the pointer is, for the scroll bar; the rows take every event as before.
+                                history-list := ListView {
+                                    // The row the keys chose comes into view.
+                                    property <int> picked: KeyPick.at;
+                                    changed picked => {
+                                        if self.picked >= 0 {
+                                            self.content-y = KeyPick.shown-at(self.content-y, self.visible-height, self.content-height, self.picked * 56px, 56px, 0, Chrome.bottom-room);
+                                        }
                                     }
-                                }
-                                opacity: waiting.answer;
-                                width: parent.width;
-                                height: parent.height;
-                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                                // The next page is asked for as the end comes within a screen.
-                                function near-end() {
-                                    if root.more-songs && self.content-height + self.content-y < self.visible-height * 2 {
-                                        root.more();
+                                    opacity: waiting.answer;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                    // The next page is asked for as the end comes within a screen.
+                                    function near-end() {
+                                        if root.more-songs && self.content-height + self.content-y < self.visible-height * 2 {
+                                            root.more();
+                                        }
                                     }
-                                }
-                                changed content-y => { self.near-end(); }
-                                changed content-height => { self.near-end(); }
-                                for s[i] in root.songs: Rectangle {
-                                    height: 56px;
-                                    SongLine {
-                                        x: root.page-gutter - 8px;
-                                        width: parent.width - 2 * self.x;
-                                        song: s;
-                                        number: i + 1;
-                                        table: true;
-                                        thumb: true;
-                                        picture: root.art(s.art, 0, root.covers-rev);
-                                        picked: KeyPick.at == i;
-                                        play => { root.song(1, i, s.id, -1); }
-                                        menu => { return root.song-menu(1, i, s.id); }
-                                        act(kind, id) => { root.song(1, i, s.id, kind); }
+                                    changed content-y => { self.near-end(); }
+                                    changed content-height => { self.near-end(); }
+                                    for s[i] in root.songs: Rectangle {
+                                        height: 56px;
+                                        SongLine {
+                                            x: root.page-gutter - 8px;
+                                            width: parent.width - 2 * self.x;
+                                            song: s;
+                                            number: i + 1;
+                                            table: true;
+                                            thumb: true;
+                                            picture: root.art(s.art, 0, root.covers-rev);
+                                            picked: KeyPick.at == i;
+                                            play => { root.song(1, i, s.id, -1); }
+                                            menu => { return root.song-menu(1, i, s.id); }
+                                            act(kind, id) => { root.song(1, i, s.id, kind); }
+                                        }
                                     }
                                 }
                             }
@@ -14927,6 +15051,7 @@ export component AppWindow inherits Window {
                                 content-height: history-list.content-height;
                                 visible-height: history-list.visible-height;
                                 content-y <=> history-list.content-y;
+                                shown: history-zone.has-hover;
                             }
                         }
                     }
@@ -16397,7 +16522,6 @@ export component AppWindow inherits Window {
                 accessible-role: progress-indicator;
                 accessible-label: root.work.title;
                 accessible-value: root.work.line;
-                Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.go(View.downloads); }
@@ -16483,6 +16607,7 @@ export component AppWindow inherits Window {
                         clicked => { root.downloads-stop-all(); }
                     }
                 }
+                Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
             }
 
             // The sidebar: the lyrics sung line by line, what plays next, or the other devices, under their tabs.
@@ -18546,6 +18671,9 @@ export component AppWindow inherits Window {
                         height: 24px;
                     }
                     Image {
+                        // Sized to the plate: unsized, it draws at the picture's own size and shows only its middle.
+                        width: 100%;
+                        height: 100%;
                         source: root.picked-cover.width > 0 ? root.picked-cover : root.art(root.asked-playlist.art, 0, root.covers-rev);
                         image-fit: cover;
                     }
@@ -19988,11 +20116,37 @@ export component AppWindow inherits Window {
             }
         }
     }
+    // A pill's hint, after the pointer rests on its button as long as a page's hint waits (500 ms), over
+    // everything on the page.
+    pill-tip := Hint {
+        property <bool> due;
+        property <string> asked: root.pill-hint;
+        changed asked => { self.due = false; }
+        label: root.pill-hint;
+        visible: self.due && root.pill-hint != "";
+        x: clamp(root.pill-hint-x + root.pill-hint-w / 2 - self.width / 2, 8px, max(8px, root.width - self.width - 8px));
+        y: root.pill-hint-above ? root.pill-hint-y - self.height - 8px : root.pill-hint-y + root.pill-hint-h + 8px;
+        property <Pane> pane: { x: self.x, y: self.y, width: self.width, height: self.height, radius: self.border-radius };
+        changed pane => { OverPage.hint = self.pane; }
+        changed visible => {
+            OverPage.hint = self.pane;
+            OverPage.hint-shown = self.visible;
+        }
+        Timer {
+            interval: 500ms;
+            running: root.pill-hint != "" && !pill-tip.due;
+            triggered => { pill-tip.due = true; }
+        }
+    }
 }
 
 // The player as its own window, composited as a glass layer over the page (compositor.rs).
 // The player pill as a window of its own, laid over the blurred page by the compositor (compositor.rs).
 export component PlayerBar inherits Window {
+    // Its buttons' hints, which the page draws ([PillHint]).
+    callback hint(/* label */ string, /* x */ length, /* y */ length, /* width */ length, /* height */ length);
+    property <string> hint-label: PillHint.label;
+    changed hint-label => { root.hint(PillHint.label, PillHint.x, PillHint.y, PillHint.w, PillHint.h); }
     title: "nori player";
     out property <length> seek-width: controls.seek-width;
     no-frame: true;
@@ -20118,6 +20272,10 @@ export component PlayerBar inherits Window {
 
 // The top pill as a window of its own, laid over the blurred page by the compositor (compositor.rs).
 export component TopBar inherits Window {
+    // Its buttons' hints, which the page draws ([PillHint]).
+    callback hint(/* label */ string, /* x */ length, /* y */ length, /* width */ length, /* height */ length);
+    property <string> hint-label: PillHint.label;
+    changed hint-label => { root.hint(PillHint.label, PillHint.x, PillHint.y, PillHint.w, PillHint.h); }
     in property <bool> show-work;
     in property <WorkCard> work;
     title: "nori";
@@ -20201,7 +20359,6 @@ export component TopBar inherits Window {
 }
 
 component CaptionButton inherits TouchArea {
-    Tooltip { Hint { label: root.accessible-label; } }
     in property <Glyph> glyph;
     in property <length> middle;
     in property <string> label;
@@ -20225,11 +20382,19 @@ component CaptionButton inherits TouchArea {
             height: 16px;
         }
     }
+    // In a pill, the page draws the hint ([PillHint]).
+    property <string> pill-hint: PillHint.elsewhere && root.has-hover ? root.accessible-label : "";
+    changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
 }
 
 // The window's minimize, maximize and close where the system draws none (Windows, Linux): at its top right, over
 // the page and the pills. The compositor's `CAPTION_W` by `CAPTION_H`.
 export component CaptionBar inherits Window {
+    // Its buttons' hints, which the page draws ([PillHint]).
+    callback hint(/* label */ string, /* x */ length, /* y */ length, /* width */ length, /* height */ length);
+    property <string> hint-label: PillHint.label;
+    changed hint-label => { root.hint(PillHint.label, PillHint.x, PillHint.y, PillHint.w, PillHint.h); }
     title: "nori";
     no-frame: true;
     preferred-width: 128px;
