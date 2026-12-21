@@ -653,7 +653,10 @@ fn through_line(a: &TrackAnalysis) -> i64 {
 /// its last word: the song ends itself), as the incoming song, risen under it, takes over; that one's voice band is cut
 /// until then so the line stays clear, and the outgoing song is darkened only once it has sung. A line sung past the
 /// fade's end lengthens it, within `max_len`.
-fn hold_through_line(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, s: &AutoMixSettings, max_len: i64, release: i64) {
+fn hold_through_line(
+    p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>,
+    s: &AutoMixSettings, max_len: i64, release: i64,
+) {
     let Some(a) = a.filter(|a| a.vocal_end_ms > 0) else {
         return;
     };
@@ -674,10 +677,15 @@ fn hold_through_line(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, s: &Auto
         p.lengthen((sung + fall).min(room));
     }
     let hold = sung.min(p.duration_ms - fall);
+    let end = p.out_fade_end_ms.max(hold + fall);
+    // When the line runs right up to the end of the fade, a full bar
+    // can put the next singer over it. Keep the same end and start later.
+    let hold = b.and_then(|b| voice_crossfade_ms(a, b, p.in_start_ms))
+        .map_or(hold, |cross| hold.max(sung.min(end - cross)));
     if hold <= p.out_fade_start_ms {
         return;
     }
-    (p.out_fade_start_ms, p.out_fade_end_ms) = (hold, p.out_fade_end_ms.max(hold + fall));
+    (p.out_fade_start_ms, p.out_fade_end_ms) = (hold, end);
     if let Some(l) = p.low_pass.as_mut() {
         (l.start_ms, l.end_ms) = (l.start_ms.max(hold), l.end_ms.max(p.out_fade_end_ms));
     }
@@ -685,6 +693,22 @@ fn hold_through_line(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, s: &Auto
         p.vocal_duck = Some(VocalDuck { until_ms: hold, release_ms: (p.duration_ms - hold).min(500), db: VOCAL_DUCK_DB, hz: VOCAL_DUCK_HZ });
     }
     p.reason += ", held through its last line";
+}
+
+/// If the next song opens with a sustained voice, allow one beat together
+/// after its pickup. A soft entrance still needs time to fade in. Skip this
+/// estimate when either track has timed words.
+fn voice_crossfade_ms(a: &TrackAnalysis, b: &TrackAnalysis, cue: i64) -> Option<i64> {
+    if !a.vocals.is_empty() || !b.vocals.is_empty() || b.vocal_end_ms <= cue {
+        return None;
+    }
+    let pickup = (b.vocal_start_ms - cue).max(0);
+    let voice = b.intro_bars.first()?.voice * bar_beats(b) as f32;
+    if pickup > bar_ms(b) as i64 || voice < 1.0 || !sung_ending(a) {
+        return None;
+    }
+    let beat = (bar_ms(a) / bar_beats(a) as f64).round() as i64;
+    Some((pickup + beat.clamp(400, 600)).max(900))
 }
 
 /// A plain fade's voices and bass.
@@ -701,7 +725,7 @@ fn shape_fade(mut p: TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&Track
             a.vocal_end_ms
         }
     });
-    hold_through_line(&mut p, a, s, max_len, release);
+    hold_through_line(&mut p, a, b, s, max_len, release);
     // Keep the instrumental part of the opening under the last line. Delay the deck itself
     // so the first word still plays, even with the filters switched off.
     if let Some(pickup) = pickup.filter(|_| release > 0) {
@@ -3455,6 +3479,46 @@ mod tests {
     }
 
     #[test]
+    fn two_spoken_lines_cross_quickly_only_if_the_opening_can_carry_the_fade() {
+        let edge = |level| Edge { levels: vec![level; Edge::LEVELS], ..Edge::default() };
+        let mut tail = edge(28);
+        tail.levels[Edge::LEVELS - 10..].fill(120);
+        let a = sung_bars(TrackAnalysis {
+            tail: Some(tail), stop_ms: 238_000, mixramp_end_ms: 238_200, vocal_start_ms: 5_000,
+            vocal_end_ms: 238_200, bpm_confidence: 0.0, ..track(110.0)
+        });
+        for (level, range) in [(28, 800..=1100), (54, 1600..=2300)] {
+            let b = sung_bars(TrackAnalysis {
+                head: Some(edge(level)), silence_start_ms: 400, vocal_start_ms: 700, vocal_end_ms: 230_000,
+                bpm_confidence: 0.0, ..track(170.0)
+            });
+            for s in [AutoMixSettings::default(), dj()] {
+                let p = plan(Some(&a), Some(&b), a.duration_ms, b.duration_ms, &s);
+                let crossing = a.stop_ms - p.out_start_ms - p.in_fade_start_ms;
+                assert!(range.contains(&crossing), "{level}: {crossing} {p:?}");
+                assert!(p.out_start_ms + p.out_fade_end_ms >= a.vocal_end_ms);
+                assert_eq!(p.in_start_ms, b.silence_start_ms);
+            }
+        }
+    }
+
+    #[test]
+    fn two_spoken_lines_keep_the_pickup_and_share_a_beat_when_the_fade_cannot_grow() {
+        let a = sung_bars(TrackAnalysis {
+            stop_ms: 236_000, vocal_start_ms: 5_000, vocal_end_ms: 236_000, ..track(120.0)
+        });
+        let b = sung_bars(TrackAnalysis { vocal_start_ms: 600, vocal_end_ms: 230_000, ..track(120.0) });
+        let p = blank(TransitionKind::MixRampFade, 228_000, b.silence_start_ms, 8000, String::new());
+        let p = shape_fade(p, Some(&a), Some(&b), &dj(), true, 8000);
+        let first = p.out_start_ms + p.in_delay_ms + b.vocal_start_ms - p.in_start_ms;
+        assert!(first >= a.vocal_end_ms - 500, "{p:?}");
+        assert_eq!(p.in_start_ms, b.silence_start_ms);
+        assert!(p.in_fade_end_ms >= p.in_fade_start_ms + 900);
+        assert_eq!(p.out_start_ms + p.out_fade_end_ms, a.vocal_end_ms);
+        assert_eq!(p.duration_ms, 8000);
+    }
+
+    #[test]
     fn two_lead_singers_on_an_immediate_attack_share_at_most_one_beat() {
         let edge = || Edge { levels: vec![28; Edge::LEVELS], ..Edge::default() };
         let mut tail = edge();
@@ -5459,7 +5523,7 @@ mod tests {
         // audible to 236 s. There is no full bar after its estimated end.
         let fade = |max_len| {
             let mut p = blank(TransitionKind::MixRampFade, 228_000, 0, 6_000, String::new());
-            hold_through_line(&mut p, Some(&a), &AutoMixSettings::default(), max_len, a.vocal_end_ms);
+            hold_through_line(&mut p, Some(&a), None, &AutoMixSettings::default(), max_len, a.vocal_end_ms);
             p
         };
         let p = fade(12_000);

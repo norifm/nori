@@ -272,6 +272,14 @@ pub(in super::super) fn blend_before_stop(
         let beat = (bar / plan::bar_beats(a)).clamp(400, 600);
         over = over.min((room_for_voices + beat).max(400));
     }
+    // Spoken lines may have no attack to align. Cross sooner only if
+    // the opening can carry the music without a loudness boost.
+    if let Some(cross) = plan::voice_crossfade_ms(a, b, cue).filter(|_| over > room_for_voices) {
+        let target = cross + (a.stop_ms - a.vocal_end_ms).max(0);
+        if target < over && head.db(cue + target - 4 * STEP, 4).is_some_and(|db| db + trim.min(0.0) >= last - 6.0) {
+            over = target;
+        }
+    }
     let voice = plan::sings_after(a, (a.stop_ms - over) as f64);
     let length = over + release;
     let blocks = (over / STEP).min(5);
