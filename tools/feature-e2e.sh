@@ -2112,7 +2112,7 @@ sync_checks() {
   peer_stop() { if [ -n "${sync_peer:-}" ]; then printf 'quit\n' >&7 2>/dev/null; exec 7>&- 8<&-; wait "$sync_peer" 2>/dev/null; sync_peer=; fi; }
   app_profiles() { "$app" sync profiles; }
   app_has() { [[ ",$(app_profiles | sed 's/^profiles //')," == *",$1,"* ]]; }
-  devices_page() { "$app" open home >/dev/null; "$app" open settings/devices >/dev/null; wait_until 10 on_screen 'text="Your devices"'; }
+  devices_page() { "$app" open home >/dev/null; "$app" open settings/your-devices >/dev/null; wait_until 10 on_screen 'text="Your devices"'; }
   # The editor of saved profile $1, from the Profiles page: its More button is its place in the list.
   edit_profile() {
     local at; at=$(app_profiles | sed 's/^profiles //' | tr ',' '\n' | grep -nx -- "$1" | cut -d: -f1)

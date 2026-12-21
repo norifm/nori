@@ -72,6 +72,7 @@ import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
+import dev.nori.music.app.vm.YOUR_DEVICES
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import dev.nori.music.ffi.settings.KeyAction
@@ -425,6 +426,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
                             SettingsLink.HOME_ROWS -> nav.homeRows()
                             SettingsLink.LYRICS_SOURCES -> nav.settingsGroup("lyrics-sources")
                             SettingsLink.DOWNLOADS -> nav.downloads()
+                            SettingsLink.YOUR_DEVICES -> nav.settingsGroup(YOUR_DEVICES)
                             // Let the user open Android's effects panel from the matching row.
                             SettingsLink.SYSTEM_EFFECTS, null -> if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
                         }
@@ -493,7 +495,7 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
                     page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
                 }
                 "licences" -> LicencesContent { title, content -> Section(title, content) }
-                dev.nori.music.app.vm.YOUR_DEVICES -> YourDevices(vm)
+                YOUR_DEVICES -> YourDevices(vm)
                 // Profiles that may be one account, over the profiles themselves.
                 "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) } }
                 else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
