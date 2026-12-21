@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -eo pipefail
+tree="$HOME/apt-tree.tar.zst"
+if [[ "${UNPACKED:-}" == true ]]; then
+  zstd -dc "$tree" | sudo tar --numeric-owner -xpf - -C /
+  rm "$tree"
+  exit 0
+fi
 # man-db rebuilds its index after every install, which takes minutes on a runner.
 sudo rm -f /var/lib/man-db/auto-update
 sources=(/etc/apt/sources.list.d)
@@ -48,7 +54,16 @@ if [[ "${WARM:-}" == true ]]; then
   echo "Incomplete package cache. Refreshing Ubuntu indexes."
 fi
 "${apt[@]}" -o APT::Update::Error-Mode=any update
+echo "index=$INDEX-$(cat "$dir"/lists/*_InRelease | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+touch "$dir/before"
 "${apt[@]}" install -y --no-install-recommends "${requested[@]}"
+if [[ "${ARCHIVE:-}" == true ]]; then
+  # dpkg keeps the packages' own times, so what it wrote shows in the change times. This includes what the
+  # packages' scripts generated: the library and font caches, the GTK schemas, and dpkg's own database.
+  sudo find /usr /etc /opt /var/lib /var/cache/fontconfig -xdev -newercm "$dir/before" -print0 |
+    sudo tar --null --no-recursion --numeric-owner -T - -cf - | zstd -q -T0 -9 --long=27 -o "$tree"
+  echo "archived=true" >> "$GITHUB_OUTPUT"
+fi
 if [[ "$GITHUB_REF" == refs/heads/master ]]; then
   "${apt[@]}" autoclean
   sudo find "$debs" -maxdepth 1 -name '*.deb' -exec chmod a+r {} +

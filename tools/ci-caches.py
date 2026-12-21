@@ -7,10 +7,15 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 MASTER = "refs/heads/master"
 PULL = re.compile(r"refs/pull/([1-9][0-9]*)/merge")
+# Gradle's action saves these under a hash of their contents on every run of master and never removes the
+# old ones. A saved home names the ones it restores, so keep the pair a run in progress may still ask for.
+GRADLE = re.compile(r"gradle-(home-v\d+\|[^|]*\|[^\[]*|(?:transforms|build-cache|kotlin-dsl|groovy-dsl|instrumented-jars|dependencies)-v\d+)")
+GRADLE_KEEP = 2
 # Caches their own actions look after.
 OWN = ("gradle-", "node-cache-")
 BRANCH_UNUSED = timedelta(days=1)
@@ -22,6 +27,8 @@ def family(key):
     environment and lockfile hashes. cargo-cache ends with the Rust version hash and commit.
     Fixtures include the producer version and the hash of the inputs."""
     parts = key.split("-")
+    if key.startswith("apt-tree-"):
+        return None  # One per runner image. Two images are in use while GitHub rolls out the next.
     if key.startswith(("v0-rust-", "cargo-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-2])
     if key.startswith(("apt-", "ipod-", "dev-music-", "registry-", "nix-", "nextest-")):
@@ -45,12 +52,19 @@ def closed_pr_refs(caches):
 def stale(caches, now, closed=frozenset()):
     """The caches to delete."""
     newest = set()
+    gradle = Counter()
     gone = []
     for c in sorted(caches, key=lambda c: c["createdAt"], reverse=True):
         ref = c["ref"]
         if ref in closed and PULL.fullmatch(ref):
             gone.append(c)
             continue
+        match = GRADLE.match(c["key"])
+        if match:
+            slot = (ref, match[1])
+            gradle[slot] += 1
+            if gradle[slot] > GRADLE_KEEP:
+                gone.append(c)
         if c["key"].startswith(OWN):
             continue
         unused = now - datetime.fromisoformat(c["lastAccessedAt"])
