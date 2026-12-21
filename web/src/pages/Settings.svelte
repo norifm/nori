@@ -475,7 +475,8 @@
     {@const it = r.item}
     {#if it.type === "Switch"}
       <label class="group-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
-        <span class="words">{label(it.name)}</span>
+        {#if W.settingLines[it.name]}<span class="words"><span>{label(it.name)}</span><span class="sub">{W.settingLines[it.name]}</span></span>
+        {:else}<span class="words">{label(it.name)}</span>{/if}
         <input type="checkbox" class="switch" aria-label={label(it.name)} checked={it.value === "true"} disabled={!r.enabled} onchange={(e) => void set(it.name, e.currentTarget.checked ? "true" : "false")} />
       </label>
     {:else if it.type === "Choice" && it.chips}

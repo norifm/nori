@@ -2833,6 +2833,21 @@
     "No equalizer or AutoMix. The device must reach your server": "Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor",
     "Offline mode": "Modo sin conexión",
     "Offline mode: downloads only": "Sin conexión: solo descargas",
-    "Turn off": "Desactivar"
+    "Turn off": "Desactivar",
+    "Accounts and music folders": "Cuentas y carpetas de música",
+    "Buffering": "Búfer",
+    "Choose by": "Elegir según",
+    "Equalizer, effects and output": "Ecualizador, efectos y salida",
+    "Online lyrics": "Letras en línea",
+    "Online services": "Servicios en línea",
+    "Quality, downloads and space": "Calidad, descargas y espacio",
+    "Resume when Bluetooth connects": "Reanudar al conectar Bluetooth",
+    "Screen protection": "Protección de pantalla",
+    "Shares artist and song names": "Comparte artistas y títulos de canciones",
+    "Song actions": "Acciones de canciones",
+    "Takes effect the next time nori starts": "Se aplica la próxima vez que se inicie nori",
+    "Theme and layout": "Tema y diseño",
+    "Theme, layout and screen": "Tema, diseño y pantalla",
+    "Transitions, queue and autoplay": "Transiciones, cola y autorreproducción"
   }
 }

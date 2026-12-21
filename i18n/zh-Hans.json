@@ -2787,6 +2787,21 @@
     "No equalizer or AutoMix. The device must reach your server": "不使用均衡器和 AutoMix。设备必须能访问你的服务器",
     "Offline mode": "离线模式",
     "Offline mode: downloads only": "离线模式：仅限已下载",
-    "Turn off": "关闭"
+    "Turn off": "关闭",
+    "Accounts and music folders": "账户和音乐文件夹",
+    "Buffering": "缓冲",
+    "Choose by": "选择依据",
+    "Equalizer, effects and output": "均衡器、音效和输出",
+    "Online lyrics": "在线歌词",
+    "Online services": "在线服务",
+    "Quality, downloads and space": "音质、下载和空间",
+    "Resume when Bluetooth connects": "连接蓝牙时继续播放",
+    "Screen protection": "屏幕保护",
+    "Shares artist and song names": "会分享艺人和歌名",
+    "Song actions": "歌曲操作",
+    "Takes effect the next time nori starts": "nori 下次启动时生效",
+    "Theme and layout": "主题和布局",
+    "Theme, layout and screen": "主题、布局和屏幕",
+    "Transitions, queue and autoplay": "过渡、播放队列和自动播放"
   }
 }

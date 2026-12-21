@@ -2787,6 +2787,21 @@
     "No equalizer or AutoMix. The device must reach your server": "不使用等化器和 AutoMix。裝置必須能連到你的伺服器",
     "Offline mode": "離線模式",
     "Offline mode: downloads only": "離線模式：僅限已下載",
-    "Turn off": "關閉"
+    "Turn off": "關閉",
+    "Accounts and music folders": "帳戶與音樂資料夾",
+    "Buffering": "緩衝",
+    "Choose by": "選擇依據",
+    "Equalizer, effects and output": "等化器、音效與輸出",
+    "Online lyrics": "線上歌詞",
+    "Online services": "線上服務",
+    "Quality, downloads and space": "音質、下載與空間",
+    "Resume when Bluetooth connects": "連接藍牙時繼續播放",
+    "Screen protection": "螢幕保護",
+    "Shares artist and song names": "會分享藝人和歌名",
+    "Song actions": "歌曲操作",
+    "Takes effect the next time nori starts": "nori 下次啟動時生效",
+    "Theme and layout": "主題與版面",
+    "Theme, layout and screen": "主題、版面與螢幕",
+    "Transitions, queue and autoplay": "轉場、播放佇列與自動播放"
   }
 }

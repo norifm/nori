@@ -511,7 +511,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
     fun str(id: Int, vararg args: Any) = res.getString(id, *args)
 
     fun sectionTitle(id: SectionId): Int = when (id) {
-        SectionId.ACCOUNTS -> R.string.settings_section_accounts
+        SectionId.ACCOUNTS -> R.string.settings_group_servers
         SectionId.MUSIC_FOLDERS, SectionId.THIS_SERVER -> R.string.settings_section_this_server
         SectionId.BETWEEN -> R.string.settings_section_between
         SectionId.AUTOPLAY -> R.string.queue_autoplay
@@ -525,6 +525,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.HOME_ROWS -> R.string.settings_home_rows
         SectionId.HOME_HIDDEN -> R.string.not_shown
         SectionId.SCREEN -> R.string.settings_section_screen
+        SectionId.SCREEN_PROTECTION -> R.string.settings_section_screen_protection
         SectionId.MOTION -> R.string.settings_section_motion
         SectionId.DISPLAY -> R.string.settings_section_display
         SectionId.SOURCES -> R.string.settings_section_sources
@@ -535,6 +536,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.ONLINE -> R.string.settings_section_online
         SectionId.DEVICES -> R.string.settings_section_devices
         SectionId.STREAMING -> R.string.settings_section_streaming
+        SectionId.BUFFERING -> R.string.settings_section_buffering
         SectionId.DOWNLOADS -> R.string.settings_section_downloads
         SectionId.STORAGE -> R.string.settings_section_storage
         SectionId.BACKUP -> R.string.settings_section_backup
@@ -573,9 +575,14 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
     }
 
-    /** The line under a setting: only where it says how things stand now, never what the setting does. */
+    /**
+     * The line under a setting: only where it says how things stand now, or a cost or what leaves the phone,
+     * never what the setting does.
+     */
     fun detail(name: String): String = when (name) {
         "autoMix" -> if (s.usesBeatModel) str(R.string.settings_beat_model_cost) else ""
+        "similarListenBrainz" -> str(R.string.settings_similar_listenbrainz_detail)
+        "castOriginal" -> str(R.string.settings_hint_cast_original)
         "bitPerfect" -> bitPerfectWords(f.dac)
         "offload" -> if (f.dac.device != null) str(R.string.settings_offload_usb) else if (s.offloadPaused) str(R.string.settings_offload_paused) else ""
         else -> ""

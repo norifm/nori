@@ -34,7 +34,7 @@ pub enum SettingsPart {
     Lyrics,
     /// The account's lists, playlists, search, history, scrobbling and remote control.
     Library,
-    /// Streaming quality.
+    /// Streaming quality, the songs prepared ahead and the space for streamed music.
     Streaming,
     Downloads,
     /// The caches on this device.
@@ -91,16 +91,22 @@ pub enum SectionId {
     HomeHidden,
     /// The phone's screen; the desktop app's window.
     Screen,
+    /// Burn-in protection and the dimming under it.
+    ScreenProtection,
     Motion,
     Display,
+    /// Lyrics found online.
     Sources,
     AskedOrder,
+    /// What a tap and a swipe do to a song in a list.
     Lists,
     Search,
     History,
     Online,
     Devices,
     Streaming,
+    /// Songs prepared ahead and the space for streamed music.
+    Buffering,
     Downloads,
     Storage,
     /// Making a backup and restoring one.
@@ -435,28 +441,27 @@ impl Page<'_> {
         let mut out = vec![(SectionId::Theme, theme)];
         if self.phone() {
             use crate::settings::DimIdle;
-            let mut screen = vec![
-                self.setting("hideStatusBar"),
-                self.setting("keepAwake"),
-                self.setting("burnInProtection"),
-                self.chips("dimWhenIdle").under().enabled(p.burn_in_protection),
-                self.chips("dimLevel").under().enabled(p.burn_in_protection && p.dim_when_idle != DimIdle::Never),
-            ];
+            let mut screen = vec![self.setting("hideStatusBar"), self.setting("keepAwake")];
             // Only on a car's own screen, the only place it changes anything.
             if self.f.car {
                 screen.push(self.chips("controlsSide"));
             }
-            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::Motion, vec![self.chips("motion")])]);
+            let protection = vec![
+                self.setting("burnInProtection"),
+                self.chips("dimWhenIdle").under().enabled(p.burn_in_protection),
+                self.chips("dimLevel").under().enabled(p.burn_in_protection && p.dim_when_idle != DimIdle::Never),
+            ];
+            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::ScreenProtection, protection), (SectionId::Motion, vec![self.chips("motion")])]);
         }
         out
     }
 
     fn lyrics(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let mut display = vec![self.setting("lyricsSweep")];
+        let mut display = Vec::new();
         if self.phone() {
             display.push(self.setting("lyricsSize"));
         }
-        display.push(self.setting("lyricsTranslation"));
+        display.extend([self.setting("lyricsSweep"), self.setting("lyricsTranslation")]);
         if self.phone() {
             display.push(self.setting("lyricsKeepScreenOn"));
         }
@@ -550,16 +555,16 @@ impl Page<'_> {
         if self.phone() {
             streaming.push(self.setting("mobile"));
         }
-        streaming.push(self.setting("songsAheadWifi"));
+        let mut buffering = vec![self.setting("songsAheadWifi")];
         if self.phone() {
-            streaming.push(self.setting("songsAheadMobile").under());
+            buffering.push(self.setting("songsAheadMobile").under());
         }
-        streaming.push(self.setting("cacheMb"));
+        buffering.push(self.setting("cacheMb"));
         let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
-        // What is kept and what clears it, no settings: the cache's size is streaming's.
+        // What is kept and what clears it, no settings: the cache's size is buffering's.
         let mut storage = vec![
             row(RowItem::Stored),
             unsent,
@@ -571,7 +576,7 @@ impl Page<'_> {
             storage.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
         let backup = vec![row(RowItem::Action { action: SettingsAction::MakeBackup }), row(RowItem::Action { action: SettingsAction::RestoreBackup })];
-        vec![(SectionId::Streaming, streaming), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
+        vec![(SectionId::Streaming, streaming), (SectionId::Buffering, buffering), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
     }
 
     /// Updates: every client a release installs, the web's always the newest and a store's its store's.
@@ -595,6 +600,7 @@ fn section_part(page: SettingsPage, id: SectionId) -> SettingsPart {
         (SettingsPage::Servers, _) => ServerOptions,
         (SettingsPage::Data, SectionId::Downloads) => Downloads,
         (SettingsPage::Data, SectionId::Storage | SectionId::Backup) => Storage,
+        // Streaming quality and Buffering: what streaming fetches and keeps.
         (SettingsPage::Data, _) => Streaming,
         _ => page_parts(page)[0],
     }
@@ -719,6 +725,51 @@ mod tests {
         assert!(live(&d, "loudnessLevel") && !live(&StoredPrefs { replay_gain: GainMode::Off, ..d.clone() }, "loudnessLevel"));
         assert!(!live(&d, "dimLevel") && live(&StoredPrefs { burn_in_protection: true, dim_when_idle: crate::settings::DimIdle::Minute, ..d.clone() }, "dimLevel"));
         assert!(!live(&StoredPrefs { lyrics_online: false, ..d.clone() }, "lyricsPreferWords"));
+    }
+
+    /// Page `pg`'s sections on `client`, each with its settings' names (a link or an action as `>` and its kind).
+    fn layout(pg: SettingsPage, client: SettingsClient, f: &PageFacts) -> Vec<(SectionId, Vec<String>)> {
+        let d = StoredPrefs::default();
+        page(pg, client, &d, &state(&d, Output::default()), f)
+            .into_iter()
+            .map(|sec| {
+                let rows = sec.rows.iter().filter_map(|r| match &r.item {
+                    RowItem::Setting { spec, .. } => Some(format!("{}{}", "  ".repeat(r.depth as usize), spec.name)),
+                    RowItem::Link { to } => Some(format!(">{to:?}")),
+                    RowItem::Action { action } => Some(format!(">{action:?}")),
+                    _ => None,
+                });
+                (sec.id, rows.collect())
+            })
+            .collect()
+    }
+
+    /// Screen protection, lyrics display order, and buffering stay grouped by purpose across clients.
+    #[test]
+    fn sections_group_rows_by_purpose() {
+        use SectionId::*;
+        let s = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        let look = layout(SettingsPage::Look, SettingsClient::Phone, &facts());
+        assert_eq!(look[2..], [
+            (Screen, s(&["hideStatusBar", "keepAwake", "controlsSide"])),
+            (ScreenProtection, s(&["burnInProtection", "  dimWhenIdle", "  dimLevel"])),
+            (Motion, s(&["motion"])),
+        ]);
+
+        let lyrics = layout(SettingsPage::Lyrics, SettingsClient::Phone, &facts());
+        assert_eq!(lyrics[0], (Display, s(&["lyricsSize", "lyricsSweep", "lyricsTranslation", "lyricsKeepScreenOn"])));
+
+        let data = layout(SettingsPage::Data, SettingsClient::Phone, &facts());
+        assert_eq!(data[..2], [(Streaming, s(&["wifi", "mobile"])), (Buffering, s(&["songsAheadWifi", "  songsAheadMobile", "cacheMb"]))]);
+        for client in [SettingsClient::Desktop, SettingsClient::Terminal] {
+            let data = layout(SettingsPage::Data, client, &facts());
+            assert_eq!(data[..2], [(Streaming, s(&["wifi"])), (Buffering, s(&["songsAheadWifi", "cacheMb"]))], "{client:?}");
+        }
+        // Buffering is streaming's: a profile that streams nothing has neither.
+        let no_streaming = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| *p != SettingsPart::Streaming).collect(), ..facts() };
+        let ids: Vec<_> = layout(SettingsPage::Data, SettingsClient::Phone, &no_streaming).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [Downloads, Storage, Backup]);
     }
 
     #[test]
@@ -867,7 +918,7 @@ mod tests {
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
         assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })));
         let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
-        assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
+        assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Buffering, SectionId::Storage, SectionId::Backup]);
     }
 
     /// The profiles page lists the groups and the profiles in no group, a group's members under it, one step in.
@@ -888,8 +939,8 @@ mod tests {
             let data = page(SettingsPage::Data, client, &d, &s, &facts());
             let storage = data.iter().find(|s| s.id == SectionId::Storage).unwrap();
             assert!(!storage.rows.iter().any(|r| matches!(r.item, RowItem::Setting { .. })), "{client:?}");
-            let streaming = data.iter().find(|s| s.id == SectionId::Streaming).unwrap();
-            assert!(streaming.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "cacheMb")), "{client:?}");
+            let buffering = data.iter().find(|s| s.id == SectionId::Buffering).unwrap();
+            assert!(buffering.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "cacheMb")), "{client:?}");
         }
     }
 

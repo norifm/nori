@@ -96,15 +96,15 @@ macro_rules! settings_groups {
 }
 
 settings_groups! {
-    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folder")),
-    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, Automix, queue")),
-    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, volume, output")),
-    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme, colors, size")),
+    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folders")),
+    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Transitions, queue and autoplay")),
+    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, effects and output")),
+    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme and layout")),
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
-    (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
+    (Gid::Core(SettingsPage::Library), tr("Library"), tr("History, lookups, playlists")),
     (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and jams")),
-    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
+    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads and space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),
     (Gid::Support, tr("Support nori"), tr("")),
@@ -1410,8 +1410,8 @@ fn info(title: &str, detail: String) -> Row {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
-        MusicFolders | ThisServer => tr("This server"),
+        Accounts => tr("Profiles"),
+        MusicFolders | ThisServer => tr("This profile"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
         Autoplay => tr("Autoplay"),
@@ -1425,16 +1425,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => "",
         HomeHidden => tr("Not shown"),
         Screen => tr("Screen"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => tr("Other devices"),
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -1454,18 +1456,20 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
             let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
             return ("Automix".into(), detail.into());
         }
+        // What leaves the computer, and what casting the file skips, said where they are switched.
+        "similarListenBrainz" => return (tr("Similar music from ListenBrainz").into(), tr("Shares artist and song names").into()),
+        "castOriginal" => return (tr("Cast the original file").into(), tr("No equalizer or AutoMix. The device must reach your server").into()),
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),
         "autoFill" => tr("When the queue ends"),
-        "autoFillBasis" => tr("Chosen by"),
+        "autoFillBasis" => tr("Choose by"),
         "autoFillRemote" => tr("Include remote songs"),
         "autoFillLive" => tr("Include live songs"),
-        "similarListenBrainz" => tr("Similar music from ListenBrainz"),
         "updateCheck" => tr("Check for updates automatically"),
         "updateBeta" => tr("Beta updates"),
         "offlineMode" => tr("Offline mode"),
         "bridgeOffline" => tr("Play downloads when offline"),
-        "playOnBluetooth" => tr("Play when Bluetooth connects"),
+        "playOnBluetooth" => tr("Resume when Bluetooth connects"),
         "headphoneSound" => tr("Headphone sound"),
         "compressor" => tr("Compressor"),
         "replayGain" => tr("Volume leveling"),
@@ -1487,7 +1491,6 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateImports" => tr("Sync imported playlists"),
         "remoteControl" => tr("Remote control and jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
-        "castOriginal" => tr("Cast the original file"),
         "castVolumeStep" => tr("Volume key step"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
@@ -2203,7 +2206,7 @@ mod tests {
         assert!(servers.sections.iter().all(|section| !section.rows.is_empty()));
         let account = titles(nori_core::browse::profile_rules(false));
         let guest = titles(nori_core::browse::profile_rules(true));
-        for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {
+        for kept in ["Profiles", "Streaming quality", "Streamed music", "Appearance"] {
             assert!(account.iter().any(|t| t == kept) && guest.iter().any(|t| t == kept), "{kept}");
         }
         for gone in ["Quality for downloads", "Downloads"] {
