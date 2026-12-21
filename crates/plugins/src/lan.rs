@@ -64,11 +64,15 @@ pub(crate) fn public(host: &str) -> bool {
     })
 }
 
-/// This device's address on the LAN: the one a route to a LAN address leaves from (no packet is sent).
-pub(crate) fn lan_ip() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+/// This device's address on the LAN: the one a route to `facing` leaves from, else to any other network
+/// (no packet is sent). The two differ under a VPN, whose own address no device on the LAN reaches.
+pub(crate) fn lan_ip(facing: Option<IpAddr>) -> Option<IpAddr> {
+    let from = |to: IpAddr| {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect((to, 9)).ok()?;
+        socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+    };
+    facing.filter(IpAddr::is_ipv4).and_then(from).or_else(|| from(IpAddr::from([192, 0, 2, 1])))
 }
 
 /// A cast the host owns while a plugin runs one.
@@ -164,6 +168,8 @@ struct Inner {
     audio: Option<Audio>,
     cast: Option<Cast>,
     door: Option<Door>,
+    /// The device last cast to: the door's URLs are at the address it reaches this device at.
+    facing: Option<IpAddr>,
 }
 
 /// A plugin's sink that nori's music plays into.
@@ -363,8 +369,15 @@ impl Lan {
 
     /// The door's base URL, once it is open.
     pub(crate) fn base(&self) -> Option<String> {
-        let port = self.inner().door.as_ref()?.port();
-        Some(format!("http://{}", SocketAddr::new(lan_ip()?, port)))
+        let i = self.inner();
+        let (port, facing) = (i.door.as_ref()?.port(), i.facing);
+        drop(i);
+        Some(format!("http://{}", SocketAddr::new(lan_ip(facing)?, port)))
+    }
+
+    /// The door's URLs are for the device at `host` from now on.
+    pub(crate) fn face(&self, host: &str) {
+        self.inner().facing = private_addresses(host, 0).and_then(|all| all.into_iter().map(|a| a.ip()).find(IpAddr::is_ipv4));
     }
 
     /// Opens the door when it is wanted and is not open; closes it when it is not wanted.
@@ -410,7 +423,8 @@ impl Lan {
 
     /// The track owns this URL. A failed load, replacement or stop releases its file.
     pub(crate) fn relay(&self, fetch: crate::door::Fetch) -> Option<SongUrl> {
-        let ip = lan_ip()?;
+        let facing = self.inner().facing;
+        let ip = lan_ip(facing)?;
         let mut i = self.inner();
         let at = i.next_relay;
         i.next_relay += 1;
@@ -681,6 +695,8 @@ impl Lan {
                     relay.readers.push(Arc::downgrade(&conn));
                     Some(relay.fetch.clone())
                 });
+                // A renderer that won't play a song is told apart by what it asked: a few lines a song.
+                nori_model::alog::info(&format!("door: {} {path} {} (known: {})", request.method, request.header("range").unwrap_or("whole"), fetch.is_some()));
                 match fetch {
                     Some(fetch) => crate::door::relay(&fetch, &request, &conn),
                     None => respond(&conn, &Response::status(404)),

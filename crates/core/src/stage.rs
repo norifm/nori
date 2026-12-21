@@ -176,7 +176,16 @@ pub fn wheel_seek(position_ms: i64, steps: i32, duration_ms: i64) -> i64 {
 }
 
 pub fn wheel_volume(level: f32, steps: i32) -> f32 {
-    (level + steps as f32 * 0.05).clamp(0.0, 1.0)
+    volume_by(level, steps * VOLUME_STEP)
+}
+
+/// What a volume key or a wheel's notch changes the volume by, of 100. A cast's has a setting of its own
+/// (`castVolumeStep`).
+pub const VOLUME_STEP: i32 = 5;
+
+/// `level` moved by `percent` of 100, on a whole percent: small steps must not drift off a cast's scale.
+pub fn volume_by(level: f32, percent: i32) -> f32 {
+    ((level * 100.0).round() + percent as f32).clamp(0.0, 100.0) / 100.0
 }
 
 /// How far a remote's Left or Right moves the song while its seek bar is focused (a TV's D-pad).
@@ -293,6 +302,7 @@ mod tests {
         assert_eq!(wheel_seek(58_000, 1, 60_000), 59_000);
         assert_eq!(wheel_volume(0.98, 1), 1.0);
         assert_eq!(wheel_volume(0.05, -2), 0.0);
+        assert_eq!((0..30).fold(0.4, |v, _| volume_by(v, 1)), 0.7, "one percent at a time, on whole percents");
         assert_eq!(remote_seek(60_000, true, 200_000), 75_000);
         assert_eq!(remote_seek(60_000, false, 200_000), 45_000);
         // Not before the start, and a second short of the end, so a step forward does not skip the song.

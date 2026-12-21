@@ -1062,6 +1062,9 @@ pub struct StoredPrefs {
     /// is open (nori_plugins' casters).
     #[setting("castDevices", FLAG, default = true, show = K::Switch)]
     pub cast_devices: bool,
+    /// What a volume key changes a cast's volume by, of 100 (nori_plugins' `cast_volume_step`).
+    #[setting("castVolumeStep", within(1, 10), default = 5, show = K::Choice(&["1", "2", "3", "5", "10"]))]
+    pub cast_volume_step: i32,
     /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
     /// sound: the phone does almost no work, without the equalizer and AutoMix. On by default: the device
     /// then shows the song, its cover and its timeline, and pauses and seeks at once.

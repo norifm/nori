@@ -35,9 +35,10 @@ const ALL: [&str; 2] = [DLNA, CHROMECAST];
 pub(crate) const DEVICES: &str = "castDevices";
 /// The setting that sends the songs' own files instead of nori's sound.
 pub(crate) const ORIGINAL: &str = "castOriginal";
-/// The plugin the DLNA caster came from: while it is on, it finds the same renderers, and this one
-/// stands aside.
-const DLNA_PLUGIN: &str = "community.dlna";
+/// The plugin the DLNA caster came from. It is turned off when nori starts ([`crate::Plugins::open`]):
+/// left on by an update, it would keep the caster from ever running. Turned on again, until nori next
+/// starts, it finds the same renderers and the caster stands aside.
+pub(crate) const DLNA_PLUGIN: &str = "community.dlna";
 
 /// What nori's sound is sent at, whatever each song's own: one stream keeps one format. A renderer
 /// reads a WAV header (or L16's type) once; the engine resamples each song to it.
@@ -84,9 +85,6 @@ fn file_fetch(file: Box<dyn crate::SongBytes>, content_type: &str) -> crate::doo
     })
 }
 
-/// What a volume key changes, of 100, as for a deep sink.
-pub(crate) const VOLUME_STEP: i32 = 5;
-
 pub(crate) fn builtin(id: &str) -> bool {
     ALL.contains(&id)
 }
@@ -100,6 +98,10 @@ pub(crate) enum Job {
     Heard(u64, castv2::Message),
     /// The connection `0` closed.
     Closed(u64),
+    /// A renderer a search found.
+    Found(upnp::Renderer),
+    /// The search ended; the ids of the renderers that answered it, None when it couldn't ask.
+    Searched(Option<Vec<String>>),
     Quit,
 }
 
@@ -267,6 +269,18 @@ impl Cx {
         *crate::held(&self.plugins()?.casters.search_to)
     }
 
+    /// This caster's reach of nori for a thread of its own beside the caster's: no timers, no cast.
+    pub(crate) fn apart(&self) -> Cx {
+        Cx { id: self.id, plugins: self.plugins.clone(), me: self.me.clone(), timers: BTreeMap::new(), started: None }
+    }
+
+    /// What nori serves is for the device at `host` from now on ([`crate::lan::Lan::face`]).
+    pub(crate) fn face(&self, host: &str) {
+        if let Some(p) = self.plugins() {
+            p.lan.face(host);
+        }
+    }
+
     pub(crate) fn sender(&self) -> Sender<Job> {
         self.me.clone()
     }
@@ -335,6 +349,11 @@ impl Cx {
         self.plugins().is_some_and(|p| !matches!(p.side.stored(ORIGINAL), Some(Value::Switch(false))))
     }
 
+    /// What a volume key changes the device's volume by, of 100.
+    pub(crate) fn volume_step(&self) -> i32 {
+        self.plugins().map_or(5, |p| p.cast_volume_step())
+    }
+
     pub(crate) fn failed(&self, device: &str) {
         if let Some(p) = self.plugins() {
             p.side.notice(self.id, true, "failed", &[device.to_string()]);
@@ -353,27 +372,28 @@ impl Cx {
 
     /// `song`'s file at a URL a device on the LAN fetches. A file on this device is served at nori's
     /// door. A song on a server: at the server's own URL when `direct` (a device that fetches as a
-    /// browser does), else served at the door ([`Cx::relayed_stream_url`]).
-    pub(crate) fn song_url(&self, song: &Song, direct: bool) -> Result<SongUrl, String> {
+    /// browser does), else served at the door ([`Cx::relayed_stream_url`]). The door says its type is
+    /// `kind`, or what its server says it is.
+    pub(crate) fn song_url(&self, song: &Song, direct: bool, kind: Option<&'static str>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let media = p.lan.media().ok_or("no profile open")?;
         let key = song.key();
         let id = key.text();
         if let Some(file) = media.file(&id) {
-            return p.lan.relay(file_fetch(file, &song.content_type)).ok_or_else(|| "not on a LAN".to_string());
+            return p.lan.relay(file_fetch(file, kind.unwrap_or(&song.content_type))).ok_or_else(|| "not on a LAN".to_string());
         }
         let url = media.stream_url(&id).ok_or_else(|| format!("no stream for {key}"))?;
         if direct {
             p.lan.reachable_url(self.id, url).map(SongUrl::direct).map_err(|(_, why)| why.to_string())
         } else {
-            self.relayed_stream_url(url)
+            self.relayed_stream_url(url, kind)
         }
     }
 
     /// A song served at nori's door, fetched from its server through nori's own HTTP (the
     /// profile's TLS, proxy and login), for a device that can't take the server's URL as it is: DLNA
     /// renderers ask HEAD first, which a Subsonic API refuses.
-    fn relayed_stream_url(&self, url: String) -> Result<SongUrl, String> {
+    fn relayed_stream_url(&self, url: String, kind: Option<&'static str>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let plugins = self.plugins.clone();
         let fetch: crate::door::Fetch = Arc::new(move |range: &str| {
@@ -387,7 +407,12 @@ impl Cx {
                 ..Default::default()
             };
             let r = nori_tasks::block_on(transport.send(exchange)).map_err(|e| e.to_string())?;
-            Ok(crate::door::Fetched { status: r.status, headers: r.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), h.value)).collect(), body: r.body })
+            let mut headers: Vec<_> = r.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), h.value)).collect();
+            if let Some(kind) = kind {
+                headers.retain(|(name, _)| name != "content-type");
+                headers.push(("content-type".into(), kind.into()));
+            }
+            Ok(crate::door::Fetched { status: r.status, headers, body: r.body })
         });
         p.lan.relay(fetch).ok_or_else(|| "not on a LAN".to_string())
     }

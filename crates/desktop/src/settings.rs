@@ -476,6 +476,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "remoteControl" => (tr("Remote control and jams"), ""),
         "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
+        "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),
         "songsAheadWifi" => (tr("Prepare songs ahead"), ""),
@@ -490,6 +491,7 @@ fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
         ("crossfadeSec", "0") => tr("Off").into(),
         ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
+        ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", "SPRING") => tr("Spring").into(),
         ("season", "SUMMER") => tr("Summer").into(),

@@ -4209,6 +4209,11 @@ fn the_devices_panel_lists_a_plugins_cast() {
     let s = draw(&mut a, 160, 30);
     dump("devices-cast", &s);
     assert!(s.contains("✓ Kitchen") && s.contains("Casting · 40 %") && !s.contains("✓ This computer"), "{s}");
+    // The volume keys move the cast's volume by its own setting.
+    a.volume = 0.4;
+    a.effective.cast_volume_step = 1;
+    key(&mut a, KeyCode::Char('+'));
+    assert_eq!(a.cmds.pop(), Some(Cmd::Volume(0.41)));
     a.devices.sel.at = 0;
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::EndCast)));

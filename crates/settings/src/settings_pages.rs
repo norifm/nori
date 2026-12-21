@@ -528,6 +528,7 @@ impl Page<'_> {
             groups.push((SectionId::Output, vec![
                 self.setting("castDevices"),
                 self.setting("castOriginal").under().enabled(self.p.cast_devices),
+                self.setting("castVolumeStep").under().enabled(self.p.cast_devices),
                 self.setting("playOnBluetooth"),
             ]));
         }
