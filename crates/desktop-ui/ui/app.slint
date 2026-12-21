@@ -3108,32 +3108,93 @@ component RollingCount inherits Rectangle {
     }
 }
 
-// Underline the selected choice.
+// One accent underline that glides smoothly between choices in a group or strip.
+component SlidingLine inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> animate-move;
+    in property <length> target-x;
+    in property <length> target-y;
+    in property <length> target-w;
+    x: root.target-x;
+    y: root.target-y;
+    width: root.target-w;
+    height: 2px;
+    border-radius: 1px;
+    background: Theme.accent;
+    visible: root.shown && root.target-w > 0px;
+    animate x { duration: Motion.move; enabled: !Motion.reduced && root.animate-move; easing: Curves.move; }
+    animate y { duration: Motion.move; enabled: !Motion.reduced && root.animate-move; easing: Curves.move; }
+    animate width { duration: Motion.move; enabled: !Motion.reduced && root.animate-move; easing: Curves.move; }
+}
+
+// Holds one travelling underline shared by the single-choice chips inside it.
+component UnderlineGroup inherits Rectangle {
+    in property <bool> has-active: true;
+    property <bool> line-ready;
+    property <bool> line-animate;
+    property <length> line-x;
+    property <length> line-y;
+    property <length> line-w;
+    public function mark(left: length, top: length, span: length, animate: bool) {
+        root.line-animate = animate && root.line-ready;
+        root.line-x = left;
+        root.line-y = top;
+        root.line-w = span;
+        root.line-ready = true;
+    }
+    @children
+    SlidingLine {
+        shown: root.has-active && root.line-ready;
+        animate-move: root.line-animate;
+        target-x: root.line-x;
+        target-y: root.line-y;
+        target-w: root.line-w;
+    }
+}
+
+// Underline the selected choice. Single-choice groups share one travelling underline (`shared-line`);
+// independent toggles animate their own underline in and out.
 component Chip inherits Rectangle {
     Tooltip { Hint { label: root.text; } }
     in property <string> count;
     in property <string> text;
     in property <bool> lit;
-    // Only independent toggles, links and pickers use a plate.
-    in property <bool> edged;
+    in property <bool> shared-line;
+    in property <length> origin-x;
+    in property <length> origin-y;
     callback clicked;
+    callback mark(length, length, length, bool);
     in property <bool> compact;
     in property <bool> section;
     // Its width where nothing else sets it.
     out property <length> natural: cl.preferred-width + (root.section ? 16px : root.compact ? 14px : 28px);
+    out property <length> line-width: min(self.width, cl.preferred-width);
+    out property <length> line-left: root.origin-x + self.x + (self.width - self.line-width) / 2;
+    out property <length> line-top: root.origin-y + self.y + self.height / 2 + 10px;
     height: 34px;
     width: root.natural;
-    border-radius: self.height / 2;
-    background: root.edged && root.lit ? Theme.panel : Theme.wash(ch.has-hover, ch.pressed, transparent);
-    border-width: root.edged ? 1px : 0;
-    border-color: Theme.hairline;
+    background: transparent;
+    function report(animate: bool) {
+        if root.shared-line && root.lit {
+            root.mark(root.line-left, root.line-top, root.line-width, animate);
+        }
+    }
+    init => { self.report(false); }
+    changed lit => { self.report(true); }
+    changed x => { self.report(false); }
+    changed y => { self.report(false); }
+    changed width => { self.report(false); }
+    changed line-width => { self.report(false); }
+    changed origin-x => { self.report(false); }
+    changed origin-y => { self.report(false); }
     cl := HorizontalLayout {
         width: self.preferred-width;
         x: (parent.width - self.width) / 2;
         spacing: 5px;
         Text {
             text: root.text;
-            color: root.lit ? Theme.text : Theme.dim;
+            color: root.lit ? Theme.text : ch.has-hover ? Theme.text : Theme.dim;
+            animate color { duration: Motion.fade-in; easing: ease-out; }
             font-size: root.compact ? 13px : root.section ? 15px : 14px;
             font-weight: root.section ? 600 : 500;
             vertical-alignment: center;
@@ -3143,12 +3204,15 @@ component Chip inherits Rectangle {
             ink: root.lit ? Theme.accent : Theme.dim;
         }
     }
-    if root.lit && !root.edged: Rectangle {
-        width: min(parent.width, cl.preferred-width);
+    if !root.shared-line: Rectangle {
+        property <float> progress: root.lit ? 1 : 0;
+        animate progress { duration: Motion.reduced ? 0ms : Motion.move; easing: cubic-bezier(0.2, 0.9, 0.2, 1.0); }
+        width: root.line-width * self.progress;
         height: 2px;
         x: (parent.width - self.width) / 2;
         y: parent.height / 2 + 10px;
         background: Theme.accent;
+        opacity: self.progress;
         border-radius: 1px;
     }
     ch := TouchArea {
@@ -3172,6 +3236,11 @@ component TabStrip inherits Flickable {
     in property <length> gap: 4px;
     property <length> active-left;
     property <length> active-width;
+    property <bool> line-ready;
+    property <bool> line-animate;
+    property <length> line-x;
+    property <length> line-y;
+    property <length> line-w;
     horizontal-stretch: 1;
     min-width: 0px;
     preferred-width: 0px;
@@ -3189,6 +3258,13 @@ component TabStrip inherits Flickable {
         root.active-left = left;
         root.active-width = span;
         root.follow();
+    }
+    public function mark(left: length, top: length, span: length, animate: bool) {
+        root.line-animate = animate && root.line-ready;
+        root.line-x = left;
+        root.line-y = top;
+        root.line-w = span;
+        root.line-ready = true;
     }
     changed width => { root.follow(); }
     changed content-width => { root.follow(); }
@@ -3210,6 +3286,13 @@ component TabStrip inherits Flickable {
         alignment: start;
         @children
     }
+    SlidingLine {
+        shown: root.line-ready;
+        animate-move: root.line-animate;
+        target-x: root.line-x;
+        target-y: root.line-y;
+        target-w: root.line-w;
+    }
     if root.content-x < 0px: Rectangle {
         x: -root.content-x;
         width: 10px;
@@ -3223,6 +3306,7 @@ component TabStrip inherits Flickable {
 }
 
 component ScrollingTab inherits SectionTab {
+    shared-line: true;
     callback reveal(length, length);
     function follow() {
         if self.lit { self.reveal(self.x, self.width); }
@@ -4149,6 +4233,49 @@ component GenreTile inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
+    }
+}
+
+// A decade stop on Search's horizontal timeline axis: Literata year above a hairline and crossing tick.
+component DecadeStop inherits Rectangle {
+    in property <DecadeLine> decade;
+    in property <bool> last;
+    accessible-role: button;
+    accessible-label: root.decade.name;
+    accessible-action-default => { root.clicked(); }
+    callback clicked;
+    property <bool> lit: touch.has-hover || touch.pressed;
+    height: 40px;
+    width: label.preferred-width + (root.last ? 0px : 28px);
+    background: transparent;
+    label := Text {
+        x: 0px;
+        y: 2px;
+        text: root.decade.name;
+        color: root.lit ? Theme.accent : Theme.text;
+        animate color { duration: Motion.fade-in; easing: ease-out; }
+        font-family: Type.title;
+        font-size: 17px;
+        font-weight: 600;
+    }
+    Rectangle {
+        x: 0px;
+        y: parent.height - 6px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.hairline;
+    }
+    Rectangle {
+        x: 0px;
+        y: parent.height - 9px;
+        width: root.lit ? 2px : 1px;
+        height: 7px;
+        background: root.lit ? Theme.accent : Theme.dim;
+        animate background { duration: Motion.fade-in; easing: ease-out; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -8616,13 +8743,20 @@ component SettingLine inherits VerticalLayout {
                 }
             }
             // The four modes, as chips under their title, the same room above and below them.
-            if root.item.kind == 14: HorizontalLayout {
-                alignment: start;
-                spacing: 6px;
-                for o[i] in root.item.options: Chip {
-                    text: o;
-                    lit: i == root.item.chosen;
-                    clicked => { root.chosen(root.item.name, i); }
+            if root.item.kind == 14: mode-group := UnderlineGroup {
+                has-active: root.item.chosen >= 0;
+                height: mode-row.preferred-height;
+                mode-row := HorizontalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 6px;
+                    for o[i] in root.item.options: Chip {
+                        shared-line: true;
+                        text: o;
+                        lit: i == root.item.chosen;
+                        mark(l, t, w, a) => { mode-group.mark(l, t, w, a); }
+                        clicked => { root.chosen(root.item.name, i); }
+                    }
                 }
             }
             // What is stored, by kind: one bar split in the parts' colors, then a line per part.
@@ -8755,23 +8889,31 @@ component SettingLine inherits VerticalLayout {
                     font-size: 12px;
                 }
             }
-            HorizontalLayout {
-                spacing: 6px;
+            choices-group := UnderlineGroup {
+                has-active: root.item.kind == 23 && root.item.chosen >= 0;
+                height: choices-row.preferred-height;
                 opacity: root.item.enabled ? 1 : 0.45;
-                for o[i] in root.item.options: Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: chip.natural - 16px;
-                    height: chip.height;
-                    chip := Chip {
-                        width: parent.width;
-                        text: o;
-                        edged: root.item.kind == 24;
-                        lit: root.item.kind == 24 ? root.item.lit[i] : i == root.item.chosen;
-                        clicked => {
-                            if root.item.enabled && root.item.kind == 24 {
-                                root.toggled(root.item.values[i], !root.item.lit[i]);
-                            } else if root.item.enabled && i != root.item.chosen {
-                                root.chosen(root.item.name, i);
+                choices-row := HorizontalLayout {
+                    width: parent.width;
+                    spacing: 6px;
+                    for o[i] in root.item.options: Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: chip.natural - 16px;
+                        height: chip.height;
+                        chip := Chip {
+                            width: parent.width;
+                            text: o;
+                            shared-line: root.item.kind == 23;
+                            origin-x: parent.x;
+                            origin-y: parent.y;
+                            lit: root.item.kind == 24 ? root.item.lit[i] : i == root.item.chosen;
+                            mark(l, t, w, a) => { choices-group.mark(l, t, w, a); }
+                            clicked => {
+                                if root.item.enabled && root.item.kind == 24 {
+                                    root.toggled(root.item.values[i], !root.item.lit[i]);
+                                } else if root.item.enabled && i != root.item.chosen {
+                                    root.chosen(root.item.name, i);
+                                }
                             }
                         }
                     }
@@ -9084,22 +9226,34 @@ component PluginHead inherits VerticalLayout {
             edited(t) => { root.typed("plugin-search", t); }
         }
     }
-    if root.top.chips.length > 0: HorizontalLayout {
-        alignment: start;
-        spacing: 4px;
-        for c[i] in root.top.chips: SectionTab {
-            text: c;
-            lit: i == root.top.chip;
-            clicked => { root.chosen("plugin-chip", i); }
+    if root.top.chips.length > 0: plugin-chips := UnderlineGroup {
+        height: plugin-chips-row.preferred-height;
+        plugin-chips-row := HorizontalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 4px;
+            for c[i] in root.top.chips: SectionTab {
+                shared-line: true;
+                text: c;
+                lit: i == root.top.chip;
+                mark(l, t, w, a) => { plugin-chips.mark(l, t, w, a); }
+                clicked => { root.chosen("plugin-chip", i); }
+            }
         }
     }
-    if root.top.categories.length > 0: HorizontalLayout {
-        alignment: start;
-        spacing: 4px;
-        for c[i] in root.top.categories: SectionTab {
-            text: c;
-            lit: i == root.top.category;
-            clicked => { root.chosen("plugin-category", i); }
+    if root.top.categories.length > 0: plugin-cats := UnderlineGroup {
+        height: plugin-cats-row.preferred-height;
+        plugin-cats-row := HorizontalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 4px;
+            for c[i] in root.top.categories: SectionTab {
+                shared-line: true;
+                text: c;
+                lit: i == root.top.category;
+                mark(l, t, w, a) => { plugin-cats.mark(l, t, w, a); }
+                clicked => { root.chosen("plugin-category", i); }
+            }
         }
     }
 }
@@ -9393,10 +9547,19 @@ component EqualizerPage inherits Flickable {
         EqPlate {
             HorizontalLayout {
                 spacing: 6px;
-                for mode[i] in [L10n.t("Graphic"), L10n.t("Parametric")]: SectionTab {
-                    text: mode;
-                    lit: root.graphic == (i == 0);
-                    clicked => { root.set("eqMode", i == 0 ? "GRAPHIC" : "PARAMETRIC"); }
+                eq-modes := UnderlineGroup {
+                    width: eq-modes-row.preferred-width;
+                    height: eq-modes-row.preferred-height;
+                    eq-modes-row := HorizontalLayout {
+                        spacing: 6px;
+                        for mode[i] in [L10n.t("Graphic"), L10n.t("Parametric")]: SectionTab {
+                            shared-line: true;
+                            text: mode;
+                            lit: root.graphic == (i == 0);
+                            mark(l, t, w, a) => { eq-modes.mark(l, t, w, a); }
+                            clicked => { root.set("eqMode", i == 0 ? "GRAPHIC" : "PARAMETRIC"); }
+                        }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 TextButton {
@@ -9404,13 +9567,19 @@ component EqualizerPage inherits Flickable {
                     clicked => { root.tool("reset", 0); root.chosen = -1; }
                 }
             }
-            if root.graphic: FlexboxLayout {
-                alignment: start;
-                spacing: 4px;
-                for n in root.layouts: SectionTab {
-                    text: L10n.f("{value} bands", n);
-                    lit: root.count == n;
-                    clicked => { root.set("eqLayout", n); }
+            if root.graphic: eq-layouts := UnderlineGroup {
+                height: eq-layouts-flow.preferred-height;
+                eq-layouts-flow := FlexboxLayout {
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 4px;
+                    for n in root.layouts: SectionTab {
+                        shared-line: true;
+                        text: L10n.f("{value} bands", n);
+                        lit: root.count == n;
+                        mark(l, t, w, a) => { eq-layouts.mark(l, t, w, a); }
+                        clicked => { root.set("eqLayout", n); }
+                    }
                 }
             }
             HorizontalLayout {
@@ -10383,18 +10552,26 @@ component SupportPage inherits Rectangle {
                             color: Theme.text;
                             font-size: 15px;
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            for a[i] in root.amounts: Chip {
-                                text: a;
-                                lit: root.pick == i;
-                                clicked => { root.picked(i); }
-                            }
-                            Chip {
-                                text: L10n.t("Other");
-                                lit: root.pick == -1;
-                                clicked => { root.picked(-1); }
+                        support-amounts := UnderlineGroup {
+                            height: support-amounts-row.preferred-height;
+                            support-amounts-row := HorizontalLayout {
+                                width: parent.width;
+                                alignment: start;
+                                spacing: 6px;
+                                for a[i] in root.amounts: Chip {
+                                    shared-line: true;
+                                    text: a;
+                                    lit: root.pick == i;
+                                    mark(l, t, w, anim) => { support-amounts.mark(l, t, w, anim); }
+                                    clicked => { root.picked(i); }
+                                }
+                                Chip {
+                                    shared-line: true;
+                                    text: L10n.t("Other");
+                                    lit: root.pick == -1;
+                                    mark(l, t, w, anim) => { support-amounts.mark(l, t, w, anim); }
+                                    clicked => { root.picked(-1); }
+                                }
                             }
                         }
                     }
@@ -10833,33 +11010,18 @@ component StatsView inherits Rectangle {
                 picked(i) => { root.source-chosen(i); }
             }
         }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 28px;
-            padding-bottom: 12px;
-            for p[i] in root.periods: Rectangle {
-                height: 40px;
-                width: label.preferred-width;
-                accessible-role: tab;
-                accessible-label: p;
-                accessible-checkable: true;
-                accessible-checked: i == root.period;
-                accessible-action-default => { root.period-chosen(i); }
-                label := Text {
+        stats-periods := UnderlineGroup {
+            height: stats-periods-row.preferred-height;
+            stats-periods-row := HorizontalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: 12px;
+                padding-bottom: 12px;
+                for p[i] in root.periods: SectionTab {
+                    shared-line: true;
                     text: p;
-                    color: i == root.period ? Theme.accent : hit.has-hover ? Theme.text : Theme.dim;
-                    font-size: 15px;
-                    font-weight: 600;
-                }
-                if i == root.period: Rectangle {
-                    y: parent.height - self.height;
-                    width: 30px;
-                    height: 3px;
-                    border-radius: 1.5px;
-                    background: Theme.accent;
-                }
-                hit := TouchArea {
-                    mouse-cursor: pointer;
+                    lit: i == root.period;
+                    mark(l, t, w, a) => { stats-periods.mark(l, t, w, a); }
                     clicked => { root.period-chosen(i); }
                 }
             }
@@ -13074,6 +13236,7 @@ export component AppWindow inherits Window {
                                 filters := TabStrip {
                                     for label[i] in root.home-filters: ScrollingTab {
                                         reveal(left, span) => { filters.reveal(left, span); }
+                                        mark(l, t, w, a) => { filters.mark(l, t, w, a); }
                                         text: label;
                                         lit: i == root.home-filter;
                                         clicked => { root.home-filter-picked(i); }
@@ -13442,7 +13605,7 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        // The decades as chips; the arrow lists them all.
+                                        // The decades on a hairline timeline axis; the arrow lists them all.
                                         if root.decades.length > 0: VerticalLayout {
                                             spacing: 10px;
                                             HorizontalLayout {
@@ -13454,14 +13617,38 @@ export component AppWindow inherits Window {
                                                     clicked => { root.go(View.decades); }
                                                 }
                                             }
-                                            HorizontalLayout {
-                                                spacing: 8px;
-                                                alignment: start;
-                                                for d in root.decades: Chip {
-                                                    edged: true;
-                                                    text: d.name;
-                                                    lit: true;
-                                                    clicked => { root.open-decade(d.start); }
+                                            decades-strip := Flickable {
+                                                height: 40px;
+                                                content-width: max(self.width, decades-row.preferred-width);
+                                                content-height: self.height;
+                                                interactive: self.content-width > self.width;
+                                                TouchArea {
+                                                    width: decades-strip.content-width;
+                                                    scroll-event(e) => {
+                                                        let next = clamp(decades-strip.content-x + e.delta-y, decades-strip.width - decades-strip.content-width, 0px);
+                                                        if !decades-strip.interactive || e.delta-y == 0 || next == decades-strip.content-x { return reject; }
+                                                        decades-strip.content-x = next;
+                                                        accept
+                                                    }
+                                                }
+                                                decades-row := HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    alignment: start;
+                                                    for d[i] in root.decades: DecadeStop {
+                                                        decade: d;
+                                                        last: i == root.decades.length - 1;
+                                                        clicked => { root.open-decade(d.start); }
+                                                    }
+                                                }
+                                                if decades-strip.content-x < 0px: Rectangle {
+                                                    x: -decades-strip.content-x;
+                                                    width: 14px;
+                                                    background: @linear-gradient(90deg, Theme.ground, Theme.ground.with-alpha(0));
+                                                }
+                                                if decades-strip.content-x + decades-strip.content-width > decades-strip.width: Rectangle {
+                                                    x: decades-strip.width - decades-strip.content-x - self.width;
+                                                    width: 18px;
+                                                    background: @linear-gradient(90deg, Theme.ground.with-alpha(0), Theme.ground);
                                                 }
                                             }
                                         }
@@ -13472,6 +13659,7 @@ export component AppWindow inherits Window {
                                     search-tabs := TabStrip {
                                         for c[i] in root.search-chips: ScrollingTab {
                                             reveal(left, span) => { search-tabs.reveal(left, span); }
+                                            mark(l, t, w, a) => { search-tabs.mark(l, t, w, a); }
                                             text: c.label;
                                             count: c.count;
                                             lit: i == root.search-chip;
@@ -15157,6 +15345,7 @@ export component AppWindow inherits Window {
                             download-tabs := TabStrip {
                                 for c[i] in root.downloads-chips: ScrollingTab {
                                     reveal(left, span) => { download-tabs.reveal(left, span); }
+                                    mark(l, t, w, a) => { download-tabs.mark(l, t, w, a); }
                                     text: c;
                                     lit: i == root.downloads-chip;
                                     clicked => { root.downloads-chip-picked(i); }
@@ -15929,18 +16118,24 @@ export component AppWindow inherits Window {
                         height: settings-page.whole || settings-page.finding ? 0px : chips.height * (1 - settings-page.rail);
                         visible: self.height > 0px;
                         opacity: max(0, 1 - settings-page.rail * 2);
-                        chips := FlexboxLayout {
+                        chips := UnderlineGroup {
                             x: settings-page.column-x + categories.inset;
                             y: 0px;
                             width: settings-page.column-w - 2 * categories.inset;
-                            height: self.preferred-height;
-                            alignment: start;
-                            spacing: categories.compact ? 2px : 4px;
-                            for t[i] in root.settings-tabs: Chip {
-                                text: t;
-                                compact: categories.compact;
-                                lit: i == root.settings-tab;
-                                clicked => { root.settings-tab-chosen(i); }
+                            height: chips-flow.preferred-height;
+                            chips-flow := FlexboxLayout {
+                                width: parent.width;
+                                height: self.preferred-height;
+                                alignment: start;
+                                spacing: categories.compact ? 2px : 4px;
+                                for t[i] in root.settings-tabs: Chip {
+                                    shared-line: true;
+                                    text: t;
+                                    compact: categories.compact;
+                                    lit: i == root.settings-tab;
+                                    mark(l, t, w, a) => { chips.mark(l, t, w, a); }
+                                    clicked => { root.settings-tab-chosen(i); }
+                                }
                             }
                         }
                     }
@@ -16243,6 +16438,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 2 * self.x;
                     for v[i] in root.scope-views: ScrollingTab {
                         reveal(left, span) => { scope-tabs.reveal(left, span); }
+                        mark(l, t, w, a) => { scope-tabs.mark(l, t, w, a); }
                         text: v.label;
                         count: v.count;
                         lit: i == root.scope-view;
@@ -16325,6 +16521,7 @@ export component AppWindow inherits Window {
                     gap: self.compact ? 2px : 6px;
                     if root.library-tabs.all: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("All");
                         lit: root.view == View.all;
@@ -16332,6 +16529,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.albums: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Albums");
                         lit: root.view == View.albums;
@@ -16339,6 +16537,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.artists: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Artists");
                         lit: root.view == View.artists;
@@ -16346,6 +16545,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.songs: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Songs");
                         lit: root.view == View.songs;
@@ -16353,6 +16553,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.playlists: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Playlists");
                         lit: root.view == View.playlists;
@@ -16360,6 +16561,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.genres: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Genres");
                         lit: root.view == View.genres;
@@ -16367,6 +16569,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.decades: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Decades");
                         lit: root.view == View.decades;
@@ -16374,6 +16577,7 @@ export component AppWindow inherits Window {
                     }
                     if root.library-tabs.folders: ScrollingTab {
                         reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
                         compact: sections.compact;
                         text: L10n.t("Folders");
                         lit: root.view == View.folders;
@@ -18084,13 +18288,19 @@ export component AppWindow inherits Window {
                 text: root.share-caption;
             }
             // The choices span the dialog's width, as the plate and the buttons under them do.
-            lasts := HorizontalLayout {
-                spacing: 6px;
-                for t[i] in root.share-lasts: Chip {
-                    width: (lasts.width - (root.share-lasts.length - 1) * 6px) / root.share-lasts.length;
-                    text: t;
-                    lit: i == root.share-last;
-                    clicked => { root.share-last = i; }
+            lasts := UnderlineGroup {
+                height: lasts-row.preferred-height;
+                lasts-row := HorizontalLayout {
+                    width: parent.width;
+                    spacing: 6px;
+                    for t[i] in root.share-lasts: Chip {
+                        shared-line: true;
+                        width: (lasts.width - (root.share-lasts.length - 1) * 6px) / root.share-lasts.length;
+                        text: t;
+                        lit: i == root.share-last;
+                        mark(l, t, w, a) => { lasts.mark(l, t, w, a); }
+                        clicked => { root.share-last = i; }
+                    }
                 }
             }
             DialogGroup {

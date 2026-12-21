@@ -9447,7 +9447,13 @@ impl App {
         let view = ui.get_view();
         if view == View::Settings {
             let tabs = crate::settings::tabs(&self.facts.rules.settings);
-            ui.set_settings_tabs(ModelRc::new(VecModel::from(tabs.iter().map(|t| SharedString::from(crate::settings::tab_name(*t))).collect::<Vec<_>>())));
+            let tab_names: Vec<SharedString> = tabs.iter().map(|t| SharedString::from(crate::settings::tab_name(*t))).collect();
+            let current_tabs = ui.get_settings_tabs();
+            if current_tabs.row_count() != tab_names.len()
+                || (0..tab_names.len()).any(|i| current_tabs.row_data(i).as_ref() != Some(&tab_names[i]))
+            {
+                ui.set_settings_tabs(ModelRc::new(VecModel::from(tab_names)));
+            }
             let tab = ui.get_settings_tab();
             let plugins = tabs.get(tab.max(0) as usize) == Some(&crate::settings::Tab::Plugins);
             ui.set_plugins_tab(plugins);
@@ -9466,13 +9472,40 @@ impl App {
 
     fn settings_results(&self, prefs: &nori_core::settings::StoredPrefs, query: &str, today: crate::look::Today) {
         let ui = self.ui();
-        ui.set_settings(if !query.trim().is_empty() {
+        let next = if !query.trim().is_empty() {
             crate::settings::matching_groups(prefs, &self.facts, self.kinds(), &self.plugged, query, today)
         } else if ui.get_plugins_tab() {
             crate::settings::plugin_rows(&self.plugged, prefs, &self.facts, today)
         } else {
             crate::settings::rows(prefs, &self.facts, self.kinds(), &self.plugged, ui.get_settings_tab(), today)
+        };
+        let prev = ui.get_settings();
+        let reuse = prev.as_any().downcast_ref::<VecModel<crate::SettingRow>>().filter(|model| {
+            model.row_count() == next.row_count()
+                && (0..model.row_count()).all(|i| {
+                    matches!(
+                        (model.row_data(i), next.row_data(i)),
+                        (Some(a), Some(b)) if a.kind == b.kind && a.name == b.name && a.options.row_count() == b.options.row_count()
+                    )
+                })
         });
+        if let Some(model) = reuse {
+            for i in 0..next.row_count() {
+                if let Some(mut row) = next.row_data(i) {
+                    // Reuse the options model when the labels match so chip underlines keep their instances and slide.
+                    if let Some(old) = model.row_data(i) {
+                        if (0..old.options.row_count()).all(|j| old.options.row_data(j) == row.options.row_data(j)) {
+                            row.options = old.options;
+                        }
+                    }
+                    if model.row_data(i).as_ref() != Some(&row) {
+                        model.set_row_data(i, row);
+                    }
+                }
+            }
+        } else {
+            ui.set_settings(next);
+        }
     }
 
     fn setting(&mut self, name: &str, value: &str) {
