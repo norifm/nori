@@ -2,6 +2,8 @@
 //! include the learned scale and offset of the preceding normalization.
 
 use super::{f32x4, Filter, Reader, BATCH, STEPS};
+use core::ops::Range;
+
 const HIDDEN: usize = 160;
 pub(super) const WINDOW: usize = 256;
 const ADVANCE: usize = WINDOW / 2;
@@ -82,14 +84,18 @@ impl Attention {
             let start = (at / ADVANCE * ADVANCE).saturating_sub(WINDOW / 4).min(n.saturating_sub(WINDOW));
             let count = WINDOW.min(n);
             if self.cache != Some((start, count)) {
-                self.process(start, count);
+                let first = at - start;
+                // The last window serves the entire tail, which can extend
+                // past the next regular advance.
+                let end = if start + count == n { count } else { first + ADVANCE };
+                self.process(start, count, first..end);
                 self.cache = Some((start, count));
             }
             x.copy_from_slice(&self.state[(at - start) * HIDDEN..][..HIDDEN]);
         }
     }
 
-    fn process(&mut self, start: usize, n: usize) {
+    fn process(&mut self, start: usize, n: usize, keep: Range<usize>) {
         let pad = n.div_ceil(BATCH) * BATCH;
         let x = &mut self.state[..pad * HIDDEN];
         for (i, row) in x.as_chunks_mut::<HIDDEN>().0.iter_mut().enumerate() {
@@ -102,7 +108,7 @@ impl Attention {
         let y = &mut self.buffer[..pad * HIDDEN];
         let temp = &mut self.scratch[..pad * HIDDEN * 3];
         let joined = &mut self.mixed[..pad * HIDDEN];
-        for layer in &self.layers {
+        for (depth, layer) in self.layers.iter().enumerate() {
             normalize(x, y);
             layer.qkv.project::<{ HIDDEN / 4 }, false>(y, None, temp);
             let qkv = &mut temp.as_chunks_mut::<{ 3 * HIDDEN }>().0[..n];
@@ -116,9 +122,17 @@ impl Attention {
                     }
                 }
             }
-            for (row, dst) in qkv.iter().zip(joined.as_chunks_mut::<HIDDEN>().0) {
+            // The last layer still needs all keys and values. Compute its
+            // outputs only for batches that include a returned frame.
+            let rows = if depth + 1 == LAYERS { keep.clone() } else { 0..n };
+            let lo = rows.start / BATCH * BATCH;
+            let hi = rows.end.next_multiple_of(BATCH);
+            let x = &mut x[lo * HIDDEN..hi * HIDDEN];
+            let y = &mut y[..x.len()];
+            for (row, dst) in qkv[lo..hi.min(n)].iter().zip(joined.as_chunks_mut::<HIDDEN>().0) {
                 mix_heads(qkv, row, dst);
             }
+            let temp = &mut temp[..3 * x.len()];
             layer.output.project::<{ HIDDEN / 4 }, false>(joined, Some(x), y);
             normalize(y, x);
             layer.expand.project::<{ HIDDEN / 4 }, false>(x, None, temp);
