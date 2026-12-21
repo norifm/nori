@@ -589,7 +589,7 @@ pub async fn lookup(
         race.hear(v);
     }
     // Last time's choice: shown at once, and final unless it scored low (or no longer fits the voice)
-    // and a few days passed, or it was chosen before the song was measured and the check moves it now: then
+    // and a few days passed, or it was chosen before the song was measured and the check now finds a problem: then
     // at once, the check weighed in.
     let mut before: Option<(usize, f64)> = None;
     if let Some((rank, Kept { lyrics, named, score, measured, .. })) = chosen_before(cache, song, &services).filter(|c| timing(&c.1.lyrics) > server_timing) {
@@ -603,8 +603,8 @@ pub async fn lookup(
             line.push_str(&format!(", {}", sync_words(c)));
         }
         let misfit = check.is_some_and(|c| matches!(c.kind, SyncKind::Drifts | SyncKind::Poor));
-        let moved_unheard = !measured && check.is_some_and(|c| c.kind == SyncKind::Shifted);
-        if !moved_unheard && ((was >= LOW && !misfit) || cache.fresh(&best_key(song), LOW_RETRY_MS)) {
+        let recheck = !measured && (misfit || check.is_some_and(|c| c.kind == SyncKind::Shifted));
+        if !recheck && ((was >= LOW && !misfit) || cache.fresh(&best_key(song), LOW_RETRY_MS)) {
             nori_model::alog::info(&line);
             return Some(line);
         }
@@ -977,7 +977,7 @@ mod tests {
 
     /// Venom (testdata/rap/venom): its curve, the song, what each answer named, and the answers of LyricsPlus and
     /// BetterLyrics (Apple's line timing, on time), and LRCLIB (timed loosely: its lines start a little early and
-    /// its words are squeezed, so the check moves it a second late, where it is not).
+    /// its words are squeezed, so a repeating beat suggests a spurious one-second correction).
     fn venom() -> (nori_player::automix::vocal::VocalCurve, Song, Named, [Lyrics; 3]) {
         let (curve, answers) = crate::sync::tests::real_song("rap/venom");
         let of = |service: &str| answers.iter().find(|a| a.0 == service).unwrap().1.clone();
@@ -986,14 +986,16 @@ mod tests {
     }
 
     #[test]
-    fn lyrics_on_time_beat_lyrics_the_check_moves() {
+    fn lyrics_on_time_beat_mistimed_words_without_applying_a_spurious_shift() {
         let (curve, s, named, [plus, better, lrclib]) = venom();
         let mut r = Race::new(&s, vec![Entry::of(LyricsService::LyricsPlus), Entry::of(LyricsService::BetterLyrics), Entry::of(LyricsService::Lrclib)], true, Timing::Empty);
         r.hear(curve);
         r.next(0, 6);
         // On screen first: it answered first, or was chosen before the song was measured.
         r.shown_already(2, lrclib, named.clone());
-        assert_eq!(r.check(2).map(|c| (c.kind, c.offset_ms > 500)), Some((SyncKind::Shifted, true)), "{:?}", r.check(2));
+        let check = r.check(2).unwrap();
+        assert!(check.offset_ms > 500, "{check:?}");
+        assert_eq!((check.kind, check.applied_ms()), (SyncKind::Poor, 0));
         r.answer(0, Some((plus, named.clone())));
         r.answer(1, Some((better, named)));
         assert_eq!(r.check(1).map(|c| c.kind), Some(SyncKind::Fits));
@@ -1002,7 +1004,23 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_made_unmeasured_is_made_again_once_the_check_moves_it() {
+    fn a_real_offset_also_reopens_an_unmeasured_choice_once() {
+        let (song, curve, phrases) = measured();
+        let named = Named::new("Glass Harbour", "The Lanterns", "", song.duration as f64);
+        let late = crate::sync::tests::lyrics(&phrases, true, false, &|t| t + 1.0);
+        let service = Asked::Service(LyricsService::Lrclib);
+        let lookup = asked(&[LyricsService::Lrclib]);
+        let cache = Kept(Default::default(), Default::default(), Some(curve));
+        cache.put(&best_key(&song), super::kept(&late, &named, Some((service, 0.95, false))));
+        let (picks, _) = run_saying(&Web::default(), &cache, &song, (false, false), &lookup);
+        assert!((picks.last().unwrap().lyrics.timing.offset_ms() - 1000).abs() < 120);
+        assert!(read_kept(&cache.get(&best_key(&song)).unwrap()).unwrap().measured);
+        let (again, kept) = run_saying(&Web::default(), &cache, &song, (false, false), &lookup);
+        assert_eq!((again.len(), kept.is_some_and(|s| s.starts_with("lyrics: kept"))), (1, true));
+    }
+
+    #[test]
+    fn a_choice_made_unmeasured_is_reconsidered_once_when_it_fails_the_check() {
         let (curve, s, named, [plus, better, lrclib]) = venom();
         let l = asked(&[LyricsService::LyricsPlus, LyricsService::BetterLyrics, LyricsService::Lrclib]);
         let cache = Kept(Default::default(), Default::default(), Some(curve));

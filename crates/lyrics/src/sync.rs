@@ -38,6 +38,11 @@ const SPAN_GAIN: f64 = 0.02;
 /// Any move must lift the fit by this many times its spread at shifts over [`NOISE_APART_S`] from the best:
 /// less is within the noise of a busy band. Both tuned on 22 songs of real audio (testdata/sync).
 const MIN_LIFT_SD: f64 = 1.7;
+/// A clear winner among bad offsets can still be a repeating riff. Require
+/// both audible words and contrast with the surrounding rests before moving
+/// the text. A weak match may rank a candidate but cannot retime it.
+const MOVE_SCORE: f64 = 0.55;
+const MOVE_FIT: f64 = 0.2;
 const NOISE_APART_S: f64 = 1.5;
 /// A word counts as sung for at most this long: services that run each word on to the next (KuGou) lay
 /// a line's last word over the instrumental stretch after it.
@@ -701,7 +706,15 @@ fn check_voice(lines: &[&LyricLine], word_timed: bool, timed_ends: bool, v: &Voi
     } else if drift_ms.abs() >= DRIFT_MS {
         SyncKind::Drifts
     } else if offset_ms.abs() >= OFFSET_MIN_MS && confidence >= OFFSET_SURE && (word_timed || best_score > given) && clear_move {
-        SyncKind::Shifted
+        if best_score >= MOVE_SCORE && fit(v, &spans, &starts, shift) >= MOVE_FIT {
+            SyncKind::Shifted
+        } else if given + LIFT < null {
+            // The suggested move is unreliable and the supplied timing
+            // scores below chance. Prefer another service that fits.
+            SyncKind::Poor
+        } else {
+            SyncKind::Unsure
+        }
     } else if fit(v, &spans, &starts, at) > noise(v, &fits, at).0 {
         SyncKind::Fits
     } else {
@@ -1070,6 +1083,18 @@ pub(crate) mod tests {
             (a["service"].as_str().unwrap().to_string(), lyrics, a["truth_ms"].as_i64().unwrap())
         });
         (curve, answers.collect())
+    }
+
+    #[test]
+    fn a_repeating_beat_cannot_move_a_nearly_aligned_rap() {
+        let (curve, answers) = real_song("rap/venom");
+        let (_, lines, truth) = answers.iter().find(|(service, _, _)| service == "Lrclib").unwrap();
+        let result = check(lines, &curve).unwrap();
+        // The strongest peak is a second late, but the measured service
+        // timing was already within the normal reading tolerance.
+        assert!(truth.abs() < OFFSET_MIN_MS);
+        assert_eq!(result.kind, SyncKind::Poor);
+        assert_eq!(result.applied_ms(), 0, "{result:?}");
     }
 
     #[test]
