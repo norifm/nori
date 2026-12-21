@@ -66,6 +66,12 @@ def cross_macos(workspace, output, target_platform, jobs, package_only):
     run(sys.executable, ROOT / "tools/host-release/check.py", "--checksums-only", output, env=environment)
 
 
+def test_linux(workspace, jobs, environment):
+    """The Mac's code is tested by the release's workspace tests; Linux's own (MPRIS, ALSA, X11) only here."""
+    run("cargo", "test", "--locked", f"-j{jobs}", "-p", "nori-cli", "-p", "nori-desktop", "-p", "nori-mpris",
+        "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
+
+
 def native(workspace, output, target_platform, jobs, test, package_only, target_dir, binaries=None, compile_into=None,
            flatpak="with"):
     """Builds and packages `target_platform` on this worker. `compile_into`: only compiles, cross-compiling a
@@ -97,10 +103,8 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     if not package_only:
         if target and system == "macos":
             run("rustup", "target", "add", target)
-        # The Mac's code is tested by the release's workspace tests; Linux's own (MPRIS, ALSA, X11) only here.
         if test and system == "linux" and not cross:
-            run("cargo", "test", "--locked", f"-j{jobs}", "-p", "nori-cli", "-p", "nori-desktop", "-p", "nori-mpris",
-                "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
+            test_linux(workspace, jobs, environment)
         run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", *cargo_target,
             "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
         if system == "windows":
@@ -174,6 +178,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build/host-release")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("CARGO_BUILD_JOBS") or os.cpu_count()))
     parser.add_argument("--no-test", action="store_true")
+    parser.add_argument("--test-only", action="store_true", help="only run the Linux clients' tests, on this worker")
     parser.add_argument("--package-only", action="store_true", help="package already built binaries and verify them")
     parser.add_argument("--docker-macos", action="store_true", help="cross-compile macOS in Docker, including on a Mac")
     parser.add_argument("--allow-untested-macos", action="store_true", help="acknowledge skipped macOS execution checks on Linux")
@@ -199,6 +204,9 @@ def main():
         return
     output = args.output.resolve()
     workspace = args.workspace.resolve()
+    if args.test_only:
+        test_linux(workspace, args.jobs, dict(os.environ))
+        return
     target_dir = workspace / "target"
     with tempfile.TemporaryDirectory(prefix="nori-host-source-") as directory:
         if args.source:

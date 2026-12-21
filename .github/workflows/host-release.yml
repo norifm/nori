@@ -60,10 +60,6 @@ jobs:
     env:
       RUSTC_WRAPPER: ''
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_BUILD_JOBS: '2'
     steps:
       - name: The Support page's service is set
         run: |
@@ -89,17 +85,18 @@ jobs:
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
-          # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
-          rustup target add wasm32-wasip2
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
-      # Dependencies only; the release link (fat LTO) is never cached.
+      # Dependencies only; the clients are optimized again for every version. The Linux runners compile the
+      # dependencies in about the time a cache takes, and theirs pushed the Mac's out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
+        if: "!startsWith(matrix.platform, 'linux-')"
         with:
+          cache-bin: false
           key: host-${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Build, test, package and verify clients
+      - name: Build, package and verify clients
         if: ${{ !(inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '') }}
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
@@ -108,7 +105,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux && "$TARGET_PLATFORM" == macos-* ]]; then
             flags=(--allow-untested-macos)
           fi
-          release-tooling/tools/host-release.sh "${flags[@]}" --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
+          release-tooling/tools/host-release.sh "${flags[@]}" --no-test --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
       # Signed: compiled, the executables signed by SignPath, then packaged and verified.
       - name: Compile the Windows clients to sign
         if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
@@ -151,8 +148,43 @@ jobs:
           overwrite: true
           path: build/symbols/*.pdb
           if-no-files-found: warn
+  # Beside the packages, not before them: a debug build shares nothing with the shipping one.
+  test:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+          - runner: ubuntu-22.04-arm
+            platform: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - uses: ./release-tooling/.github/actions/apt
+        with:
+          packages: libasound2-dev libasound2-plugins libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev dpkg-dev file squashfs-tools zstd flatpak librsvg2-bin imagemagick
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
+          rustup target add wasm32-wasip2
+      - name: Test the Linux clients
+        run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: build
+    needs: [build, test]
     if: github.event_name == 'workflow_dispatch' && inputs.release != ''
     runs-on: ubuntu-22.04
     permissions:
