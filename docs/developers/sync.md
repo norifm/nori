@@ -415,7 +415,9 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
   in use here, else the first (`MergeOffer::kept`). `keep_apart` stops the offer.
 
-Before connecting, a device takes in edits made while sync was off. Verified peers with matching
+Before connecting, a device takes in edits made while sync was off. One that finds none of its synced
+profiles in its settings has lost them, as after a repair, and takes them from the group instead of
+removing them there. Verified peers with matching
 versions skip the full exchange. When the versions differ, each answers with what it holds newer.
 
 ### Sync this profile

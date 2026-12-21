@@ -383,6 +383,26 @@ fn edits_while_sync_is_off_reach_a_peer_without_a_kept_copy() {
     assert_eq!(desk.names(), ["Away"]);
 }
 
+/// Damaged settings lose the profiles while the group beside them still reads: no other device loses
+/// its own for that.
+#[test]
+fn a_device_that_lost_its_settings_gets_its_profiles_back_and_takes_none_from_the_group() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    settle(&[&desk, &phone]);
+    for added_since in [vec![], vec![navidrome("b", "https://other.example")]] {
+        phone.set_sync(false);
+        phone.settings.change(|p| StoredPrefs { servers: added_since.clone(), ..p.clone() });
+        phone.set_sync(true);
+        settle(&[&desk, &phone]);
+        for d in [&desk, &phone] {
+            assert_eq!(d.names().len(), 1 + added_since.len());
+        }
+    }
+}
+
 #[test]
 fn a_group_sends_only_what_the_copy_and_connected_peers_need() {
     let hub = Hub::new(NOW);

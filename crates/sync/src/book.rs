@@ -240,6 +240,16 @@ impl Book {
         self
     }
 
+    /// [`Book::notice`] as sync starts. Settings a repair lost, or that no longer decode, hold none of the
+    /// synced profiles. Read as removals, that would take them from every device and the kept copy. The
+    /// records go instead, and the others or the copy bring the profiles back.
+    pub(crate) fn resume(&mut self, servers: &[SavedServer], here: &Here, by: &str, now_ms: i64) {
+        if !self.records.iter().any(|r| !r.off && servers.iter().any(|s| s.id == r.local)) {
+            self.records.clear();
+        }
+        self.notice(servers, here, by, now_ms);
+    }
+
     /// Takes this device's changes to `servers` into the book, each with a new stamp: a profile added,
     /// edited, removed or switched back on. A profile switched off here without the question is kept
     /// on the other devices.

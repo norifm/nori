@@ -660,7 +660,7 @@ impl Syncing {
         // even when there is no kept copy to bring the two sides together.
         let session = Session::open_with(self.settings.clone(), |kept| {
             let here = self.client.here();
-            self.settings.with_prefs(|p| kept.book.notice(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+            self.settings.with_prefs(|p| kept.book.resume(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
         running.paired = Some(self.paired(session, running, &inner.presence, now, first));
