@@ -7,6 +7,7 @@
   // greyed with its reasons. `tabbed`: the list under Settings' tabs, which give it its title.
   import { ask } from "../rpc";
   import { choices } from "./choices";
+  import { underline } from "./underline";
   import { href, route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -279,7 +280,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="group" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip edged" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
+          <button class="chip toggle" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}><span>{o}</span></button>
         {/each}
       </div>
     </div>
@@ -288,7 +289,7 @@
   {:else if r.kind === "Segments"}
     <div class="group-row chips-row" class:off data-row={r.id}>
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
-      <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options}>
+      <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options} use:underline={number(i, r)}>
         {#each r.options as o, n (n)}
           <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}><span>{o}</span></button>
         {/each}

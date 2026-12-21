@@ -387,12 +387,19 @@ private val BarInset = 8.dp
 @Composable
 private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        Surface(
-            onClick = onClick, shape = PillShape, modifier = modifier,
-            color = Color.Transparent,
-            contentColor = if (raised) scheme.onSurface else scheme.onSurfaceVariant,
-        ) { Row(Modifier.height(34.dp).padding(horizontal = BarInset), verticalAlignment = Alignment.CenterVertically, content = content) }
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    CompositionLocalProvider(LocalContentColor provides if (raised) scheme.onSurface else scheme.onSurfaceVariant) {
+        Row(
+            modifier
+                .remoteRing(PillShape)
+                .clip(PillShape)
+                .focusShown(press, scheme.onSurface)
+                .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+                .height(34.dp)
+                .padding(horizontal = BarInset),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
     }
 }
 

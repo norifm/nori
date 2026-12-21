@@ -593,8 +593,7 @@ final class EqualizerPage: UIViewController {
     private let toggle = UISwitch()
     private let stack = UIStackView()
     private let curve = EqCurveView()
-    private let graphic = Chip(Say.graphic, inset: 8, inStrip: true)
-    private let parametric = Chip(Say.parametric, inset: 8, inStrip: true)
+    private let modeStrip = ChipStrip(spacing: 8, fit: true)
     private let words = label(Fonts.digits(13), Theme.secondary, lines: 2)
     private lazy var filter = GroupRow(Say.bandFilter, chevron: true) { [weak self] in self?.chooseFilter() }
     private lazy var channel = GroupRow(Say.bandChannel, chevron: true) { [weak self] in self?.chooseChannel() }
@@ -645,14 +644,11 @@ final class EqualizerPage: UIViewController {
             toggle.isEnabled = false
             return
         }
-        graphic.addTarget(self, action: #selector(toGraphic), for: .touchUpInside)
-        parametric.addTarget(self, action: #selector(toParametric), for: .touchUpInside)
+        modeStrip.set([Say.graphic, Say.parametric], chosen: 0)
+        modeStrip.picked = { [weak self] i in self?.mode(i == 0 ? "GRAPHIC" : "PARAMETRIC") }
         let presets = PillButton(Say.presets, nil, prominent: false)
         presets.addTarget(self, action: #selector(presetsTapped), for: .touchUpInside)
-        let modes = UIStackView(arrangedSubviews: [graphic, parametric, UIView()])
-        modes.spacing = 8
-        modes.alignment = .center
-        stack.addArrangedSubview(modes)
+        stack.addArrangedSubview(modeStrip)
         curve.heightAnchor.constraint(equalToConstant: 200).isActive = true
         curve.touched = { [weak self] i in self?.choose(i) }
         curve.dragged = { [weak self] i, across, db in self?.drag(i, across, db) }
@@ -692,8 +688,7 @@ final class EqualizerPage: UIViewController {
         if chosen >= bands.count { chosen = -1 }
         let on = eq["on"] as? Bool ?? false
         toggle.isOn = on
-        graphic.chosen = isGraphic
-        parametric.chosen = !isGraphic
+        modeStrip.select(isGraphic ? 0 : 1, animated: true)
         curve.eq = eq
         curve.chosen = chosen
         if chosen >= 0 {
@@ -757,9 +752,6 @@ final class EqualizerPage: UIViewController {
         _ = "eqMode".withCString { n in value.withCString { v in nori_ios_set(n, v) } }
         paint()
     }
-
-    @objc private func toGraphic() { if !isGraphic { mode("GRAPHIC") } }
-    @objc private func toParametric() { if isGraphic { mode("PARAMETRIC") } }
 
     @objc private func narrowerTapped() { width(by: 1.25) }
     @objc private func widerTapped() { width(by: 0.8) }

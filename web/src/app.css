@@ -372,7 +372,7 @@ button.group-row:active:enabled {
   line-height: 17px;
 }
 
-/* Underline single choices. Independent toggles keep their filled state. */
+/* Underline choices and independent toggles without pill plates or click flashes. */
 .chip {
   --chip-inset: 14px;
   display: inline-flex;
@@ -386,6 +386,12 @@ button.group-row:active:enabled {
   font-weight: 500;
   white-space: nowrap;
   flex: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--fade-ms, 160ms) ease-out;
+}
+
+.chip:not(.on, .list-action):hover {
+  color: var(--ink);
 }
 
 .chip[role="tab"] {
@@ -421,13 +427,13 @@ button.group-row:active:enabled {
   color: var(--ink);
 }
 
-.chip.on:not(.edged, .list-action, .choices .chip),
-.choices .chip.on > span {
+.chip.on:not(.toggle, .list-action, .choices .chip),
+.choices .chip.on:not(.toggle) > span {
   position: relative;
 }
 
-.chip.on:not(.edged, .list-action, .choices .chip)::after,
-.choices .chip.on > span::after {
+.chip.on:not(.toggle, .list-action, .choices .chip)::after,
+.choices .chip.on:not(.toggle) > span::after {
   content: "";
   position: absolute;
   top: calc(50% + 10px);
@@ -437,8 +443,59 @@ button.group-row:active:enabled {
   border-radius: 2px;
 }
 
-.chip.edged.on {
-  background: var(--surface);
+/* Containers using `use:underline` draw one travelling underline instead of static per-chip marks. */
+[data-sliding-underline] {
+  position: relative;
+}
+
+[data-sliding-underline] .chip.on:not(.toggle, .list-action)::after,
+[data-sliding-underline] .chip.on:not(.toggle) > span::after {
+  content: none;
+}
+
+.selection-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 2px;
+  width: var(--line-w, 0px);
+  transform: translate3d(var(--line-x, 0px), var(--line-y, 0px), 0);
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.selection-line.animate {
+  transition:
+    transform var(--move-ms) cubic-bezier(0.2, 0.9, 0.2, 1),
+    width var(--move-ms) cubic-bezier(0.2, 0.9, 0.2, 1),
+    opacity var(--fade-ms, 160ms) ease-out;
+}
+
+/* Independent multi-select toggles animate their own underline in and out without pill outlines. */
+.chip.toggle > span {
+  position: relative;
+}
+
+.chip.toggle > span::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + 10px);
+  inset-inline: 0;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  transform: scaleX(0);
+  opacity: 0;
+  transition:
+    transform var(--move-ms) cubic-bezier(0.2, 0.9, 0.2, 1),
+    opacity var(--fade-ms, 160ms) ease-out;
+}
+
+.chip.toggle.on > span::after {
+  transform: scaleX(1);
+  opacity: 1;
 }
 
 .list-bar {
@@ -497,11 +554,6 @@ button.group-row:active:enabled {
 
 .list-action.filter.on svg {
   color: var(--accent);
-}
-
-/* Keep a visible edge on independent toggles, links to decades and the band picker. */
-.chip.edged {
-  border-color: var(--hair);
 }
 
 /* A row's chips under its name, the same room above and below them. */

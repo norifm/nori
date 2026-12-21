@@ -26,6 +26,7 @@
   import AddProfile from "../ui/AddProfile.svelte";
   import Icon from "../ui/Icon.svelte";
   import { choices } from "../ui/choices";
+  import { underline } from "../ui/underline";
   import Licences from "../ui/Licences.svelte";
   import Look from "../ui/Look.svelte";
   import Page from "../ui/Page.svelte";
@@ -343,7 +344,7 @@
         {/each}
       {/snippet}
       <!-- Whichever shows is the chips [ and ] step (shortcuts.svelte.ts). -->
-      <div class="category-strip"><nav class="tabs" aria-label={W.settings} data-key-chips>{@render categories(true)}</nav></div>
+      <div class="category-strip"><nav class="tabs" aria-label={W.settings} data-key-chips use:underline={name}>{@render categories(true)}</nav></div>
       <nav class="rail" aria-label={W.settings} data-key-chips>{@render categories()}</nav>
       <div class="column">
         {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
@@ -480,7 +481,7 @@
     {:else if it.type === "Choice" && it.chips}
       <div class="group-row chips-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
         <span class="words">{label(it.name)}</span>
-        <div class="choices" role="radiogroup" aria-label={label(it.name)} use:choices={it.options.map((o) => W.choice(it.name, o))}>
+        <div class="choices" role="radiogroup" aria-label={label(it.name)} use:choices={it.options.map((o) => W.choice(it.name, o))} use:underline={it.value}>
           {#each it.options as o (o)}
             <button class="chip" class:on={o === it.value} role="radio" aria-checked={o === it.value} disabled={!r.enabled} onclick={() => o !== it.value && void set(it.name, o)}><span>{W.choice(it.name, o)}</span></button>
           {/each}

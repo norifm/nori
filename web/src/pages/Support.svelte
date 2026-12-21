@@ -17,6 +17,7 @@
   import { W } from "../words";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { underline } from "../ui/underline";
 
   type Choice = { currency: string; digits: number; monthly: boolean; offered: number[]; pick: number; other: string; typed: { least?: number; most?: number } | null; amount: number | null };
   type Book = { key: string; test: boolean; seals: { season: number; tilt: number }[]; next: number; running: boolean; ends: number | null; currencies: string[]; first: Choice };
@@ -328,7 +329,7 @@
       <div class="group">
         <div class="group-row amount">
           <span class="words">{W.supportAmount}</span>
-          <div class="choices" role="radiogroup" aria-label={W.supportAmount}>
+          <div class="choices" role="radiogroup" aria-label={W.supportAmount} use:underline={choice.pick}>
             {#each choice.offered as a, i (i)}
               <button class="chip" class:on={choice.pick === i} role="radio" aria-checked={choice.pick === i} onclick={() => pick(i)}><span>{plain(a, choice)}</span></button>
             {/each}

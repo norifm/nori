@@ -9,6 +9,7 @@
   import { W } from "../words";
   import { ui } from "../state/ui.svelte";
   import { choices } from "./choices";
+  import { underline } from "./underline";
   import Icon from "./Icon.svelte";
 
   let { showLanguage = true }: { showLanguage?: boolean } = $props();
@@ -66,7 +67,7 @@
   <div class="group">
     <div class="group-row chips-row" data-setting="theme">
       <span class="words">{W.settingNames.theme}</span>
-      <div class="choices" role="radiogroup" aria-label={W.settingNames.theme} use:choices={themes.map((id) => W.choice("theme", id))}>
+      <div class="choices" role="radiogroup" aria-label={W.settingNames.theme} use:choices={themes.map((id) => W.choice("theme", id))} use:underline={look.theme}>
         {#each themes as id (id)}
           <button class="chip" class:on={look.theme === id} role="radio" aria-checked={look.theme === id} data-theme={id} onclick={() => look.theme !== id && void set("theme", id)}><span>{W.choice("theme", id)}</span></button>
         {/each}

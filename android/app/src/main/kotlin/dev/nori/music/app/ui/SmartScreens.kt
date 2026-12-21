@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
@@ -334,9 +335,10 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
         }
         GroupLabel(say.rules)
         GroupCard {
-            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
-                Chip(say.matchAll, draft.all) { draft = draft.copy(all = true) }
-                Chip(say.matchAny, !draft.all) { draft = draft.copy(all = false) }
+            val matchLine = remember { SlidingUnderlineState() }
+            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(matchLine, if (draft.all) 0 else 1), Arrangement.spacedBy(8.dp)) {
+                Chip(say.matchAll, draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(0, it) }) { draft = draft.copy(all = true) }
+                Chip(say.matchAny, !draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(1, it) }) { draft = draft.copy(all = false) }
             }
             Hairline(GROUP_INSET)
             // One rule a block: the field and the comparison on the first line, what to compare against on
@@ -478,14 +480,19 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
 @Composable
 private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val entries = StatsPeriod.entries
+    val underline = remember { SlidingUnderlineState() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).selectableGroup().remoteRestores(),
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).slidingUnderline(underline, entries.indexOf(period)).selectableGroup().remoteRestores(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            StatsPeriod.entries.forEach { item ->
+            entries.forEachIndexed { index, item ->
                 val selected = item == period
                 val press = remember { MutableInteractionSource() }
+                val textColor by androidx.compose.animation.animateColorAsState(
+                    if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "period ink",
+                )
                 Box(
                     Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
                         .selectable(selected, interactionSource = press, indication = null, role = Role.Tab) { choose(item) }
@@ -493,11 +500,12 @@ private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        say.statsPeriod(item), Modifier.padding(horizontal = 4.dp), maxLines = 1,
+                        say.statsPeriod(item),
+                        Modifier.padding(horizontal = 4.dp).onGloballyPositioned { underline.placeLabel(index, it) },
+                        maxLines = 1,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                        color = textColor,
                     )
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(28.dp, 3.dp).background(scheme.primary, PillShape))
                 }
             }
         }

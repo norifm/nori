@@ -9,6 +9,7 @@
   import Cover from "../ui/Cover.svelte";
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
+  import { underline } from "../ui/underline";
 
   type Entry = { name: string; artist?: string; plays: number; listenedMs: number; cover?: string };
   type Stats = {
@@ -69,12 +70,14 @@
 <Page title={W.listening} back ready={!!page.data} error={page.error}>
   {#if choices}
     <div class="choices-bar">
-      {#each choices.sources as s (s)}
-        <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => (source = s)}>{W.statsSources[s]}</button>
-      {/each}
+      <span class="sources" use:underline={shownSource}>
+        {#each choices.sources as s (s)}
+          <button class="chip" class:on={s === shownSource} aria-pressed={s === shownSource} onclick={() => (source = s)}>{W.statsSources[s]}</button>
+        {/each}
+      </span>
       <span class="rule" aria-hidden="true"></span>
       <!-- The periods are the chips [ and ] step (shortcuts.svelte.ts). -->
-      <span class="periods" data-key-chips>
+      <span class="periods" data-key-chips use:underline={shownPeriod}>
         {#each choices.periods as p (p)}
           <button class="chip" class:on={p === shownPeriod} aria-pressed={p === shownPeriod} onclick={() => (period = p)}>{W.statsPeriods[p]}</button>
         {/each}
@@ -303,8 +306,10 @@
       column-gap: 48px;
     }
   }
-  /* The periods' span holds no box of its own: they stand in the bar as before. */
-  .periods {
-    display: contents;
+  .sources, .periods {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
   }
 </style>
