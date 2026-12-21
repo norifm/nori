@@ -542,7 +542,7 @@ pub async fn mixes(client: &Client, warm: bool, taste: bool, papers: &Papers) ->
             json!({
                 "id": t.id, "name": format!("{:?}", t.name), "favourites": t.favourites,
                 "covers": t.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>(),
-                "page": hex(card.page), "ink": hex(card.ink),
+                "page": hex(card.page), "ink": hex(card.ink), "accent": hex(card.accent),
             })
         })
         .collect();

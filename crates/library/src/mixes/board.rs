@@ -82,11 +82,17 @@ pub fn mix_tile_colours(id: String) -> Vec<u32> {
     vec![seed, deep, with_alpha(deep, 0.0), with_alpha(deep, 0.72), with_alpha(deep, 0.94)]
 }
 
-/// A mix card's colours on Home: the season's paper dyed with the tile's deeper colour as a cover's page
-/// is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
+/// A mix card's colours on Home: for favourites, the season's opposite appearance (`light` on a dark
+/// theme, `dark` on a light one) so its paper, ink and seal accent stay season-based while standing out
+/// from the page; for every other mix, the season's paper dyed with the tile's deeper colour as a
+/// cover's page is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn mix_card_colours(id: String, light: Palette, dark: Palette, dark_theme: bool) -> Palette {
-    Dye::new(deep_of(&id), light, dark, dark_theme).palette()
+    if id == FAVOURITES_MIX {
+        if dark_theme { light } else { dark }
+    } else {
+        Dye::new(deep_of(&id), light, dark, dark_theme).palette()
+    }
 }
 
 fn seed_of(id: &str) -> u32 {
@@ -256,7 +262,7 @@ mod tests {
             let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
             x.max(y) / x.min(y)
         };
-        let ids = MIXES.iter().map(|m| m.id).chain([FAVOURITES_MIX]);
+        let ids = MIXES.iter().map(|m| m.id);
         for season in [Season::Spring, Season::Autumn] {
             let (light, dark) = (palette(Some(season), 1, 1, false, false, false), palette(Some(season), 1, 1, false, true, false));
             for dark_theme in [false, true] {
@@ -270,9 +276,48 @@ mod tests {
                 }
                 pages.sort();
                 pages.dedup();
-                assert_eq!(pages.len(), MIXES.len() + 1, "each mix its own card");
+                assert_eq!(pages.len(), MIXES.len(), "each mix its own card");
             }
         }
+    }
+
+    #[test]
+    fn favourites_card_wears_opposite_season_palette() {
+        use nori_look::color::luminance;
+        use nori_look::theme::{palette, SEASONS};
+        let contrast = |a: u32, b: u32| {
+            let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
+            x.max(y) / x.min(y)
+        };
+        let mut day_accents = Vec::new();
+        let mut night_accents = Vec::new();
+        for season in SEASONS {
+            for amoled in [false, true] {
+                let light = palette(Some(season), 1, 1, false, false, amoled);
+                let dark = palette(Some(season), 1, 1, false, true, amoled);
+                let on_day = mix_card_colours(FAVOURITES_MIX.into(), light, dark, false);
+                assert_eq!(on_day, dark, "{season:?} day card uses season night palette");
+                assert!(contrast(on_day.ink, on_day.page) >= 7.0, "{season:?} day card ink reads");
+                assert!(contrast(on_day.accent, on_day.page) >= 3.0, "{season:?} day card seal reads");
+                assert!(contrast(on_day.page, light.page) >= 10.0, "{season:?} day card stands out from page");
+
+                let on_night = mix_card_colours(FAVOURITES_MIX.into(), light, dark, true);
+                assert_eq!(on_night, light, "{season:?} night/midnight card uses season day palette");
+                assert!(contrast(on_night.ink, on_night.page) >= 7.0, "{season:?} night card ink reads");
+                assert!(contrast(on_night.accent, on_night.page) >= 3.0, "{season:?} night card seal reads");
+                assert!(contrast(on_night.page, dark.page) >= 10.0, "{season:?} night card stands out from page");
+                if !amoled {
+                    day_accents.push(on_day.accent);
+                    night_accents.push(on_night.accent);
+                }
+            }
+        }
+        day_accents.sort();
+        day_accents.dedup();
+        night_accents.sort();
+        night_accents.dedup();
+        assert_eq!(day_accents.len(), SEASONS.len(), "each season wears its own seal accent in day");
+        assert_eq!(night_accents.len(), SEASONS.len(), "each season wears its own seal accent in night");
     }
 
 }

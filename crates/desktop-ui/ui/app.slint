@@ -612,7 +612,7 @@ export struct EqBandRow {
 }
 
 // A mix on Home's "For you": its id, name and caption, up to four cover ids, the mix's own colour under its
-// covers, and its card's paper and ink.
+// covers, and its card's paper, ink and accent.
 export struct Pick {
     favorite: bool,
     id: string,
@@ -621,6 +621,7 @@ export struct Pick {
     seed: color,
     page: color,
     ink: color,
+    accent: color,
 }
 
 // How a Home section is drawn (`browse::home_shapes`): a row of cards, two rows of small tiles, or songs as
@@ -4733,11 +4734,12 @@ component PickCard inherits Rectangle {
     height: floor((root.side + 46px) / 1phx) * 1phx;
     border-radius: 18px;
     clip: true;
-    // Its paper and ink change together, as long as the page's own colors take (app.rs's FADE): a new
-    // appearance, or its first cover's colors once they are known.
-    property <color> paper: root.pick.favorite ? #faf3e6 : root.pick.page;
-    property <color> ink: root.pick.favorite ? #52281d : root.pick.ink;
-    animate paper, ink { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
+    // Its paper, ink and seal accent change together, as long as the page's own colors take (app.rs's FADE):
+    // a new appearance, a new season, or its first cover's colors once they are known.
+    property <color> paper: root.pick.page;
+    property <color> ink: root.pick.ink;
+    property <color> seal: root.pick.accent;
+    animate paper, ink, seal { duration: Motion.reduced ? 0ms : 340ms; enabled: !Motion.reduced; easing: ease-in-out; }
     background: root.paper;
     // A new mosaic fades in over the one it replaces: `faded` runs from the last change's count to this one's.
     property <image> under;
@@ -4753,7 +4755,7 @@ component PickCard inherits Rectangle {
     }
     if root.pick.favorite: Icon {
         glyph: Icons.seal;
-        colour: #bd3b24;
+        colour: root.seal;
         width: root.width * 0.46;
         height: self.width;
         y: (root.width - self.height) / 2;
