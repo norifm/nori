@@ -11,8 +11,11 @@ workspace_features() {
     *-nightly*) export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace ;;
   esac
 }
+# As many tests at once as with-resource.py gives a build jobs. .config/nextest.toml has CI's four.
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$((cores > 8 ? cores - 4 : 4))}"
 case "${1:-}" in
-  rust) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo nextest run --test-threads 4 "$@" ;;
+  rust) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo nextest run "$@" ;;
   changed) workspace_features; exec python3 "$here/with-resource.py" build python3 "$here/check-changed.py" ;;
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;

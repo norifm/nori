@@ -9,8 +9,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 from affected import ALWAYS, affected, checkout_only, workspace
+
+# These name the terminal, agent session or call. With them in the key, no result outlived its session.
+SESSION = ("AI_AGENT", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "OLDPWD", "SHLVL", "SSH_", "T3CODE_",
+           "TERM_", "TMUX", "XPC_", "__CF")
 
 
 def build_flags(selected, users):
@@ -84,9 +89,7 @@ def file_fingerprints(packages, build):
     for cargo_dir in dict.fromkeys([*(p / ".cargo" for p in Path.cwd().parents), cargo_home]):
         for name in ("config", "config.toml"):
             add_file(shared, cargo_dir / name)
-    # These identify the shell or tool invocation and can change on every call.
-    invocation = {"CODEX_TOOL_CALL_ID", "SHLVL", "XPC_SERVICE_NAME"}
-    environment = sorted((k, v) for k, v in os.environ.items() if k not in invocation)
+    environment = sorted((k, v) for k, v in os.environ.items() if not k.startswith(SESSION))
     shared.update(json.dumps([build, environment]).encode())
     return shared, tree, crate_files
 
@@ -107,6 +110,29 @@ def test_keys(shared, tree, crate_files, dependencies, selected):
                 digest.update(dep.encode() + b"\0" + crate_files[dep].digest())
         keys[name] = digest.hexdigest()
     return keys
+
+
+def run_checks(build, tests, scratch):
+    """Clippy runs beside the tests: building them needs Cargo's lock, but running them doesn't."""
+    clippy = ["cargo", "clippy", *build, "--all-targets", "--", "-D", "warnings"]
+    if tests is None:
+        return subprocess.run(clippy).returncode
+    metadata, binaries = scratch / "metadata.json", scratch / "binaries.json"
+    with metadata.open("wb") as out:
+        subprocess.run(["cargo", "metadata", "--format-version=1", "--all-features", "--no-deps"], stdout=out, check=True)
+    with binaries.open("wb") as out:
+        built = subprocess.run(["cargo", "nextest", "list", *build, "--list-type", "binaries-only",
+                                "--message-format", "json"], stdout=out)
+    if built.returncode:
+        return built.returncode
+    with (scratch / "clippy.log").open("w+") as log:
+        lint = subprocess.Popen(clippy, stdout=log, stderr=subprocess.STDOUT)
+        tested = subprocess.run(["cargo", "nextest", "run", "--cargo-metadata", metadata, "--binaries-metadata", binaries,
+                                 "--no-tests=pass", *tests])
+        linted = lint.wait()
+        log.seek(0)
+        print(log.read(), end="", flush=True)
+    return tested.returncode or linted
 
 
 def main():
@@ -152,15 +178,12 @@ def main():
     pending = selected - {name for name, key in stamps.items() if saved.get(name) == key}
     if pending != selected:
         print(f"Reused passing tests for {len(selected - pending)} crates", flush=True)
+    tests = None
     if pending:
-        command = ["cargo", "nextest", "run", "--test-threads", "4", "--no-tests=pass", *build]
-        if pending != set(packages.values()):
-            command.extend(["-E", " | ".join(f"package({name})" for name in sorted(pending))])
-        result = subprocess.run(command)
-        if result.returncode:
-            return result.returncode
-    result = subprocess.run(["cargo", "clippy", *build, "--all-targets", "--", "-D", "warnings"])
-    if result.returncode == 0 and pending and stamps:
+        tests = [] if pending == set(packages.values()) else ["-E", " | ".join(f"package({name})" for name in sorted(pending))]
+    with tempfile.TemporaryDirectory(prefix="nori-check-") as scratch:
+        code = run_checks(build, tests, Path(scratch))
+    if code == 0 and pending and stamps:
         try:
             current = keys()
             saved.update({name: stamps[name] for name in pending if stamps[name] == current[name]})
@@ -170,7 +193,7 @@ def main():
             tmp.replace(cache)
         except (OSError, subprocess.SubprocessError) as error:
             print(f"Test cache unavailable: {error}", file=sys.stderr, flush=True)
-    return result.returncode
+    return code
 
 
 if __name__ == "__main__":

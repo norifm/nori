@@ -4,8 +4,10 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from affected import affected, workspace
 
@@ -41,13 +43,27 @@ class BuildSelection(unittest.TestCase):
         with patch("subprocess.check_output", return_value=""):
             self.assertEqual(changed["build_flags"](selected, graph[1]), ["--workspace"])
 
-
     def test_unified_features_need_no_wider_build(self):
         graph = workspace()
         selected = affected(["crates/engine/tests/core.rs"], *graph)
         with patch.dict(os.environ, CARGO_RESOLVER_FEATURE_UNIFICATION="workspace"):
             self.assertEqual(changed["build_flags"](selected, graph[1]), ["-p", "nori-engine", "-p", "nori-testdir"])
             self.assertEqual(changed["build_flags"](None, graph[1]), ["--workspace"])
+
+
+class Checks(unittest.TestCase):
+    def test_a_failure_in_either_check_fails_the_run(self):
+        def run(tests, clippy):
+            def cargo(command, **_):
+                return subprocess.CompletedProcess(command, tests if command[:3] == ["cargo", "nextest", "run"] else 0)
+
+            lint = MagicMock()
+            lint.wait.return_value = clippy
+            with TemporaryDirectory() as scratch, patch("subprocess.run", side_effect=cargo), \
+                 patch("subprocess.Popen", return_value=lint):
+                return changed["run_checks"](["--workspace"], [], Path(scratch))
+
+        self.assertEqual([run(0, 0), run(100, 0), run(0, 101), run(100, 101)], [0, 100, 101, 100])
 
 
 class TestKeys(unittest.TestCase):
@@ -74,8 +90,8 @@ class TestKeys(unittest.TestCase):
             with patch.dict(os.environ, env), patch("subprocess.check_output", return_value=b""):
                 return changed["file_fingerprints"]({}, ["--workspace"])[0].digest()
 
-        old = key(CODEX_TOOL_CALL_ID="a", SHLVL="1", XPC_SERVICE_NAME="one")
-        self.assertEqual(old, key(CODEX_TOOL_CALL_ID="b", SHLVL="2", XPC_SERVICE_NAME="two"))
+        old = key(CODEX_TOOL_CALL_ID="a", CLAUDE_CODE_SESSION_ID="a", OLDPWD="/a", SHLVL="1")
+        self.assertEqual(old, key(CODEX_TOOL_CALL_ID="b", CLAUDE_CODE_SESSION_ID="b", OLDPWD="/b", SHLVL="2"))
         self.assertNotEqual(key(RUSTFLAGS="-Copt-level=1"), key(RUSTFLAGS="-Copt-level=2"))
         self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
 

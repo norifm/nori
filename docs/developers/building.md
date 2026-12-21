@@ -495,8 +495,8 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh changed` | Tests and Clippy for the crates that changed and their dependents |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four test threads |
+| `tools/check.sh changed` | Tests, and Clippy beside them, for the crates that changed and their dependents |
+| `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh web` | CI's wasm clippy of both web modules |
