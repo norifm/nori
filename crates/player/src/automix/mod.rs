@@ -1,8 +1,8 @@
 //! AutoMix: DJ-style transitions.
 //!
 //! - `analysis`, `tempo`, `structure`, `loudness`: one streamed pass over a track's PCM gives a `TrackAnalysis`.
-//! - `beats` (+ `neural` with `neural-beats`): the optional Beat This! tracker, whose
-//!   grids replace the classical intro and outro grids where it is sure.
+//! - `detection` estimates voices, rhythm and sections on the first pass. With `neural-beats`,
+//!   `neural` reads each end again and `beats` combines the two measurements.
 //! - `plan`: two analyses and the settings to a `TransitionPlan`; `curve`: an end's beats as a tempo curve for it;
 //!   `phrase`: where an end's phrases start.
 //! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `drums`: the incoming song's drums held back for it.

@@ -21,11 +21,29 @@ Run this check from the repository root to verify the packed baseline.
 echo '69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d  crates/player/models/nori.weights' | shasum -a 256 -c -
 ```
 
-## Beat This! small0
+## Check the second pass
 
-Android includes the model by default. To include it in the terminal client, build
+Android includes the second pass by default. To include it in the terminal client, build
 with `cargo build -p nori-cli --features neural-beats`. Both use the checked-in
 weights. They work offline, including the first time someone turns on AutoMix.
+
+The [end reader](../src/automix/neural/rhythm.rs) computes one spectrogram
+per cut. A 96-channel Nori model follows up to a minute of music. It was
+trained on the same 3,968 annotated rhythm examples as the first pass.
+Beat This! small0 also reads the 30 seconds closest to the handoff. Its time
+attention keeps nearby keys at full resolution and samples more distant
+keys. The two models vote on each beat and bar start where their windows
+overlap. The reader keeps individual beat times through tempo changes and
+fits a steady grid only for the part nearest the transition.
+
+Run the [packed model checks](../src/automix/detection/network.rs) to verify
+both Nori files against the exporter's scores, including chunk boundaries.
+
+```sh
+cargo test -j4 -p nori-player --features neural-beats --lib automix::detection::network
+```
+
+## Beat This! small0
 
 The [Rust runner](../src/automix/neural/network.rs) reads one fixed network. The exporter folds
 batch normalization into the convolutions and stores matrices in the order the runner reads

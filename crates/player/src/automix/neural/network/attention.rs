@@ -1,10 +1,19 @@
 //! Multi-head attention over frequency (8, 16 or 32 bins) or time (1,512 frames).
-//! The time axis uses eight rows of scores at once, keeping the softmax over all keys.
+//! The time axis uses eight rows of scores at once. Before combining frequency
+//! bands, most heads can read distant frames at a lower rate.
 
-use super::{multiply, CHUNK};
+use super::{multiply, TimeKeys, CHUNK};
 use wide::f32x8 as Lane;
 
 pub(super) const HEAD: usize = 32;
+
+// For each run of seven frames, keep its center. Groups of eight such
+// representatives line up with seven full-rate tiles (56 frames).
+const STEP: usize = 7;
+const TILES: usize = CHUNK / 8;
+const GROUPS: usize = TILES / STEP;
+const PACKED: usize = (TILES + GROUPS) * 8;
+const _: () = assert!(CHUNK.is_multiple_of(STEP * 8));
 
 // Softmax subtracts its maximum first. Reduce a nonpositive argument by powers of
 // two and evaluate exp on [-ln(2)/2, ln(2)/2]. Smaller terms round away in the sum.
@@ -82,39 +91,68 @@ impl Attention {
             value: vec![0.; length * HEAD],
             out: vec![0.; length * HEAD],
             scores: vec![0.; length * if time { 8 } else { length }],
-            packed_keys: vec![[Lane::ZERO; HEAD]; if time { CHUNK / 8 } else { 0 }],
-            columns: vec![Lane::ZERO; if time { CHUNK * HEAD / 8 } else { 0 }],
+            packed_keys: vec![[Lane::ZERO; HEAD]; if time { PACKED / 8 } else { 0 }],
+            columns: vec![Lane::ZERO; if time { PACKED * HEAD / 8 } else { 0 }],
         }
     }
 
-    fn time(&mut self) {
-        // Each group of queries reuses the same packed keys and values.
-        let keys = self.key.as_chunks::<HEAD>().0.as_chunks::<8>().0;
-        for (key, packed) in keys.iter().zip(&mut self.packed_keys) {
+    fn pack(&mut self, frames: usize) {
+        let keys = self.key.as_chunks::<HEAD>().0;
+        let index = |i| if i < CHUNK { i } else { (i - CHUNK) * STEP + STEP / 2 };
+        for (tile, packed) in self.packed_keys[..frames / 8].iter_mut().enumerate() {
             for (i, dst) in packed.iter_mut().enumerate() {
-                *dst = Lane::new(std::array::from_fn(|j| key[j][i]));
+                *dst = Lane::new(std::array::from_fn(|j| keys[index(tile * 8 + j)][i]));
             }
         }
         let values = self.value.as_chunks::<HEAD>().0;
-        for (j, packed) in self.columns.as_chunks_mut::<CHUNK>().0.iter_mut().enumerate() {
-            for (row, dst) in values.iter().zip(packed) {
-                *dst = Lane::new(row.as_chunks::<8>().0[j]);
+        for (j, packed) in self.columns.as_chunks_mut::<PACKED>().0.iter_mut().enumerate() {
+            for (i, dst) in packed[..frames].iter_mut().enumerate() {
+                *dst = Lane::new(values[index(i)].as_chunks::<8>().0[j]);
             }
         }
+    }
+
+    fn time(&mut self, radius: Option<usize>) {
+        self.pack(if radius.is_some() { PACKED } else { CHUNK });
+        // After the usual 1/sqrt(HEAD) scale each representative has the
+        // combined softmax weight of seven copies of the same key.
+        let bias = Lane::splat((STEP as f32).ln() * (HEAD as f32).sqrt());
         let scores: &mut [[f32; CHUNK]; 8] = self.scores.as_chunks_mut::<CHUNK>().0.try_into().expect("one score row for each of the eight queries");
         let queries = self.query.as_chunks::<HEAD>().0.as_chunks::<8>().0;
         let output = self.out.as_chunks_mut::<HEAD>().0.as_chunks_mut::<8>().0;
-        for (src, dst) in queries.iter().zip(output) {
-            for (i, key) in self.packed_keys.iter().enumerate() {
-                for (row, weight) in scores.iter_mut().zip(tile(src, key)) {
-                    row.as_chunks_mut::<8>().0[i] = weight.to_array();
+        for (block, (src, dst)) in queries.iter().zip(output).enumerate() {
+            let (start, end) = match radius {
+                Some(r) => ((block / STEP).saturating_sub(r), (block / STEP + r + 1).min(GROUPS)),
+                None => (0, GROUPS),
+            };
+            // Prefix, neighborhood and suffix partition the entire song window.
+            let parts = [(TILES..TILES + start, bias), (start * STEP..end * STEP, Lane::ZERO), (TILES + end..TILES + GROUPS, bias)];
+            let mut used = 0;
+            for (range, correction) in &parts {
+                for key in &self.packed_keys[range.clone()] {
+                    for (row, weight) in scores.iter_mut().zip(tile(src, key)) {
+                        row.as_chunks_mut::<8>().0[used] = (weight + *correction).to_array();
+                    }
+                    used += 1;
                 }
             }
             for row in &mut *scores {
-                softmax(row);
+                softmax(&mut row[..8 * used]);
             }
-            for (j, column) in self.columns.as_chunks::<CHUNK>().0.iter().enumerate() {
-                for (row, value) in dst.iter_mut().zip(tile(scores, column)) {
+            for (j, column) in self.columns.as_chunks::<PACKED>().0.iter().enumerate() {
+                let mut out = [Lane::ZERO; 8];
+                let mut at = 0;
+                for (range, _) in &parts {
+                    let values = &column[8 * range.start..8 * range.end];
+                    let weights = scores.each_ref().map(|s| &s[at..at + values.len()]);
+                    for (i, &v) in values.iter().enumerate() {
+                        for row in 0..8 {
+                            out[row] = v.mul_add(Lane::splat(weights[row][i]), out[row]);
+                        }
+                    }
+                    at += values.len();
+                }
+                for (row, value) in dst.iter_mut().zip(out) {
                     row.as_chunks_mut::<8>().0[j] = value.to_array();
                 }
             }
@@ -129,7 +167,7 @@ impl Attention {
         multiply(&self.scores, &self.value, &mut self.out, self.length, false);
     }
 
-    pub(super) fn mix(&mut self, qkv: &[f32], gates: &[f32], channels: usize, rotation: &[(f32, f32)]) -> Vec<f32> {
+    pub(super) fn mix(&mut self, qkv: &[f32], gates: &[f32], channels: usize, rotation: &[(f32, f32)], keys: TimeKeys) -> Vec<f32> {
         let heads = channels / HEAD;
         let mut mixed = vec![0.; qkv.len() / 3];
         for (seq, data) in qkv.chunks_exact(3 * channels * self.length).enumerate() {
@@ -143,7 +181,14 @@ impl Attention {
                     self.value[at..at + HEAD].copy_from_slice(&row[2 * channels + j..2 * channels + j + HEAD]);
                 }
                 if self.length == CHUNK {
-                    self.time();
+                    // The second head of the last band stage attends mainly
+                    // to distant frames. It needs the complete beat sequence.
+                    let radius = match (keys, channels, head) {
+                        (TimeKeys::All, ..) | (_, 128, 1) => None,
+                        (_, 128, _) => Some(1),
+                        _ => Some(2),
+                    };
+                    self.time(radius);
                 } else {
                     self.frequency();
                 }
@@ -164,20 +209,27 @@ impl Attention {
 mod tests {
     use super::*;
 
-    #[test]
-    fn tiled_attention_sees_the_first_and_last_key() {
+    fn example() -> Attention {
         let mut a = Attention::new(CHUNK);
         for (i, x) in a.query.iter_mut().enumerate() {
             *x = (i as f32 * 0.0017).sin();
             a.key[i] = (i as f32 * 0.03).cos();
             a.value[i] = (i as f32 * 0.0043).sin();
         }
-        a.time();
-        for i in [0, 7, 8, CHUNK / 2, CHUNK - 1] {
+        a
+    }
+
+    fn check(a: &Attention, radius: Option<usize>) {
+        for i in [0, 7, 8, 55, 56, 111, 112, CHUNK / 2, CHUNK - 57, CHUNK - 1] {
             let query = &a.query[i * HEAD..(i + 1) * HEAD];
             let mut reference = [0.; HEAD];
             let mut sum = 0.;
-            for (key, value) in a.key.as_chunks::<HEAD>().0.iter().zip(a.value.as_chunks::<HEAD>().0.iter()) {
+            for j in 0..CHUNK {
+                // Scalar reference. Replace each distant frame with its
+                // representative, still counting it once in the denominator.
+                let at = if radius.is_some_and(|r| (j / 56).abs_diff(i / 56) > r) { j / 7 * 7 + 3 } else { j };
+                let key = &a.key[at * HEAD..(at + 1) * HEAD];
+                let value = &a.value[at * HEAD..(at + 1) * HEAD];
                 let score: f32 = key.iter().zip(query).map(|(k, q)| k * q).sum();
                 let weight = (score / (HEAD as f32).sqrt()).exp();
                 sum += weight;
@@ -188,6 +240,22 @@ mod tests {
             for (actual, expected) in a.out[i * HEAD..].iter().zip(reference) {
                 assert!((actual - expected / sum).abs() < 1e-5, "query {i}");
             }
+        }
+    }
+
+    #[test]
+    fn tiled_attention_sees_the_first_and_last_key() {
+        let mut a = example();
+        a.time(None);
+        check(&a, None);
+    }
+
+    #[test]
+    fn sampled_keys_keep_their_weight_across_neighborhoods_and_heads() {
+        let mut a = example();
+        for radius in [Some(1), None, Some(2)] {
+            a.time(radius);
+            check(&a, radius);
         }
     }
 }

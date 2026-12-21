@@ -6,6 +6,9 @@
 mod network;
 mod tracking;
 
+#[cfg(any(test, feature = "neural-beats"))]
+pub(super) use {network::rhythm, tracking::second_pass};
+
 use super::mel::Bank;
 use super::vocal::{VocalCurve, CURVE_EVERY};
 

@@ -1,6 +1,5 @@
-//! Beat This! grids for a song's ends: each end is read once, and the model's grid replaces the classical one
-//! where it is sure. Each end records which grid it holds (`*_grid_source`) so a later run and a fresh classical
-//! measurement keep the model's work (`carry`). Only [`read`] needs the `neural-beats` feature.
+//! Each end records which grid it holds so a later scan can keep the
+//! second pass's work with [`carry`]. Only the reader requires `neural-beats`.
 
 use crate::types::{Beat, TrackAnalysis};
 
@@ -9,17 +8,16 @@ use super::plan::{MIN_BPM_CONFIDENCE, MIN_STABILITY};
 /// Whether this build carries the model's runtime (the `neural-beats` feature).
 pub const AVAILABLE: bool = cfg!(feature = "neural-beats");
 
-/// The grid is the classical tracker's, and the model has not looked at this end yet.
+/// The first pass measured this grid. The optional reader has yet to check it.
 pub(crate) const GRID_CLASSICAL: i32 = 0;
-/// The model looked at this end and was not sure enough, so the classical grid stays.
+/// The reader checked this end and kept the first pass's grid.
 pub const GRID_CHECKED: i32 = 1;
-/// The grid is Beat This!'s.
+/// The second pass supplied the grid.
 pub const GRID_NEURAL: i32 = 2;
 
-/// How much of each end the model reads: its beats over a minute (a tempo curve and 16-bar phrases need more than its
-/// 30 s training window, which it reads in overlapping chunks).
+/// Read a minute to cover the tempo curve and up to 16-bar phrases.
 pub(crate) const READ_MS: i64 = 60_000;
-/// The stretch next to the mix its constant grid is fitted over (its training window).
+/// Fit a steady grid to the stretch closest to the transition.
 pub(crate) const GRID_MS: i64 = 30_000;
 /// Less music than this at an end is not worth a run.
 const MIN_WINDOW_MS: i64 = 8_000;
@@ -386,8 +384,8 @@ impl Ends {
     }
 }
 
-/// Beat This! over one end of a song: `x` (mono at `rate`, cut by [`window`]) starts `from_ms` into the file. Its
-/// beats are kept over all of it, its grid fitted over the [`GRID_MS`] next to the mix.
+/// Read one end of a song. The mono samples in `x` start `from_ms` into the file.
+/// Keep beats over the full cut and fit a grid to the [`GRID_MS`] next to the mix.
 #[cfg(feature = "neural-beats")]
 pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
     read_window(model, x, rate, end, from_ms, false).0
@@ -395,7 +393,7 @@ pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, 
 
 #[cfg(feature = "neural-beats")]
 fn read_window(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
-    let (mut t, whole) = model.track_end(x, rate, end == MixEnd::Intro);
+    let (mut t, whole) = model.track_end(x, rate, end, both);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);

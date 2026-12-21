@@ -2,7 +2,7 @@
 //! A bar line is a property of a selected beat. Do not shift every bar
 //! after a weak attack, or extrapolate a pulse through a rest.
 
-use super::{network, Estimates, BEAT, DOWNBEAT};
+use super::{Estimates, BEAT, DOWNBEAT};
 use crate::automix::{refine, Beat, Features};
 
 // A state is a beat within a four-, three- or two-beat bar. Each entry
@@ -24,25 +24,25 @@ struct Peak {
     bar: f32,
 }
 
-fn peaks(rows: &[[f32; network::OUTPUTS]], start: f64, fps: f64) -> Vec<Peak> {
+fn peaks<const N: usize>(rows: &[[f32; N]], start: f64, fps: f64, [beat, downbeat]: [usize; 2]) -> Vec<Peak> {
     let mut peaks = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let p = row[BEAT];
+        let p = row[beat];
         if p < 0.04
-            || rows[i.saturating_sub(3)..i].iter().any(|r| r[BEAT] >= p)
+            || rows[i.saturating_sub(3)..i].iter().any(|r| r[beat] >= p)
             || rows[i + 1..(i + 4).min(rows.len())]
                 .iter()
-                .any(|r| r[BEAT] > p)
+                .any(|r| r[beat] > p)
         {
             continue;
         }
         let bar = rows[i.saturating_sub(2)..(i + 3).min(rows.len())]
             .iter()
-            .map(|r| r[DOWNBEAT])
+            .map(|r| r[downbeat])
             .fold(0., f32::max);
         let shift = if i > 0 && i + 1 < rows.len() {
-            let a = rows[i - 1][BEAT];
-            let b = rows[i + 1][BEAT];
+            let a = rows[i - 1][beat];
+            let b = rows[i + 1][beat];
             (0.5 * (b - a) / (2. * p - a - b).max(1e-5)).clamp(-0.5, 0.5)
         } else {
             0.0
@@ -199,7 +199,7 @@ impl Estimates {
         if rows.is_empty() {
             return None;
         }
-        let mut candidates = peaks(rows, self.t0 + begin as f64 / self.fps, self.fps);
+        let mut candidates = peaks(rows, self.t0 + begin as f64 / self.fps, self.fps, [BEAT, DOWNBEAT]);
         reinforce(&mut candidates, rhythm);
         let (times, bars) = path(&candidates)?;
         let points = refine(&times, &f.onset, f.fps, f.t0);
@@ -217,8 +217,37 @@ impl Estimates {
     }
 }
 
+// Two readers can agree on the start of an irregular bar. Let the
+// regular path double or halve the odds of an accent without overruling
+// strong evidence. Keep every selected beat at its measured time.
+#[cfg(any(test, feature = "neural-beats"))]
+pub(in crate::automix) fn second_pass(rows: &[[f32; 2]], fps: f64) -> Option<(Vec<f64>, Vec<f64>)> {
+    let candidates = peaks(rows, 0., fps, [0, 1]);
+    let (times, bars) = path(&candidates)?;
+    let mut peaks = candidates.iter();
+    let scores: Vec<_> = times
+        .iter()
+        .zip(bars)
+        .map(|(&time, first)| {
+            let peak = peaks.find(|p| p.time == time).expect("a path selects existing peaks in order");
+            let p = f64::from(peak.bar);
+            if first { 2. * p / (1. + p) } else { p / (2. - p) }
+        })
+        .collect();
+    let mut starts = Vec::new();
+    for (i, &v) in scores.iter().enumerate() {
+        let left = i == 0 || times[i] - times[i - 1] >= crate::automix::LONGEST_BEAT_MS as f64 / 1_000. || v > scores[i - 1];
+        let right = i + 1 == scores.len() || times[i + 1] - times[i] >= crate::automix::LONGEST_BEAT_MS as f64 / 1_000. || v >= scores[i + 1];
+        if v > 0.5 && left && right {
+            starts.push(times[i]);
+        }
+    }
+    Some((times, starts))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::network;
     use super::*;
     fn passage(start: f64, space: f64, meter: usize, n: usize) -> Vec<Peak> {
         (0..n)
@@ -284,13 +313,26 @@ mod tests {
             rows[i][BEAT] = 0.95;
         }
         rows[7][DOWNBEAT] = 0.94;
-        let found = peaks(&rows, 3., 40.);
+        let found = peaks(&rows, 3., 40., [BEAT, DOWNBEAT]);
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].time, 3.);
         assert_eq!(found[2].time, 3.6);
         assert_eq!(found[1].bar, 0.94);
         assert!(path(&found).is_none());
     }
+    #[test]
+    fn a_strong_pickup_can_move_one_bar_line_without_moving_the_beat() {
+        let mut rows = [[0.; 2]; 750];
+        for i in 0..30 {
+            rows[i * 25] = [0.94, if i % 4 == 0 { 0.87 } else { 0.01 }];
+        }
+        rows[12 * 25][1] = 0.40;
+        rows[13 * 25][1] = 0.90;
+        let (times, bars) = second_pass(&rows, 50.).unwrap();
+        assert_eq!(times, (0..30).map(|i| i as f64 / 2.).collect::<Vec<_>>());
+        assert_eq!(bars, [0., 2., 4., 6.5, 8., 10., 12., 14.]);
+    }
+
     #[test]
     fn a_scattering_of_weak_attacks_leaves_the_measured_beats_alone() {
         let mut peaks = passage(0., 0.38, 4, 55);

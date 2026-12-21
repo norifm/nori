@@ -8,7 +8,8 @@ use wide::f32x4;
 use super::BANDS;
 
 pub(super) const OUTPUTS: usize = 5;
-const CHANNELS: usize = 48;
+#[cfg(any(test, feature = "neural-beats"))]
+mod attention;
 const DILATIONS: [usize; 13] = [1, 1, 2, 4, 8, 16, 32, 1, 2, 4, 8, 16, 32];
 pub(super) const CHUNK: usize = 40;
 // Compute five adjacent frames and sixteen channels per pass. Updating
@@ -16,6 +17,38 @@ pub(super) const CHUNK: usize = 40;
 const BATCH: usize = 5;
 const _: () = assert!(CHUNK.is_multiple_of(BATCH));
 const MODEL: &[u8] = include_bytes!("../../../models/nori.weights");
+
+// The full song uses a small streaming network. At the ends, the optional
+// reader reuses the same filters at twice the width, with attention over
+// the slower sequence. Each SIMD group contains four channels.
+pub(super) type Runner = Stream<48, { 48 / 4 }, { 64 / 4 }, OUTPUTS>;
+#[cfg(any(test, feature = "neural-beats"))]
+type EndReader = Stream<96, { 96 / 4 }, { 160 / 4 }, 3>;
+
+#[derive(Clone, Copy)]
+enum Model {
+    Song,
+    #[cfg(any(test, feature = "neural-beats"))]
+    End,
+}
+
+impl Model {
+    fn weights(self) -> &'static [u8] {
+        match self {
+            Self::Song => MODEL,
+            #[cfg(any(test, feature = "neural-beats"))]
+            Self::End => include_bytes!("../../../models/rhythm.weights"),
+        }
+    }
+
+    fn dilations(self) -> &'static [usize] {
+        match self {
+            Self::Song => &[1, 2, 4, 8, 16, 32, 1, 2, 4],
+            #[cfg(any(test, feature = "neural-beats"))]
+            Self::End => &[1, 2, 4, 8, 16],
+        }
+    }
+}
 
 /// Four output channels per vector. Batch normalization is folded into
 /// each kernel, with a separate signed-byte scale for each channel.
@@ -57,11 +90,13 @@ impl<const GROUPS: usize> Filter<GROUPS> {
     }
 
     /// Share a weight load across N neighboring frequencies or times.
-    /// Each row covers three time taps, K coefficients per tap.
+    /// K counts groups of four coefficients per tap. The spatial filters
+    /// take half a kernel step, temporal filters take a full step.
     #[inline(always)]
-    fn convolve<const N: usize, const K: usize, const STEP: usize, const BLOCK: usize, const TAPS: usize>(
+    fn convolve<const N: usize, const K: usize, const BLOCK: usize, const TAPS: usize, const RELU: bool>(
         &self,
         rows: [&[f32]; TAPS],
+        step: usize,
         residual: Option<&[f32]>,
         output: &mut [f32],
     ) {
@@ -77,12 +112,13 @@ impl<const GROUPS: usize> Filter<GROUPS> {
                     }
                 }
             }
-            for (src, kernel) in rows.into_iter().zip(self.weights.as_chunks::<K>().0) {
-                let input = &src[..(N - 1) * STEP + K];
-                for (i, weights) in kernel.iter().enumerate() {
+            let kernels = self.weights.as_chunks::<4>().0.as_chunks::<K>().0;
+            for (src, kernel) in rows.into_iter().zip(kernels) {
+                let input = &src[..(N - 1) * step + 4 * K];
+                for (i, weights) in kernel.as_flattened().iter().enumerate() {
                     let block = &weights[g..g + BLOCK];
                     for (j, dst) in y.iter_mut().enumerate() {
-                        let x = f32x4::splat(input[j * STEP + i]);
+                        let x = f32x4::splat(input[j * step + i]);
                         for (v, &w) in dst.iter_mut().zip(block) {
                             *v = x.mul_add(w, *v);
                         }
@@ -92,7 +128,7 @@ impl<const GROUPS: usize> Filter<GROUPS> {
             let rows = output.as_chunks_mut::<4>().0.as_chunks_mut::<GROUPS>().0;
             for (src, dst) in y.iter().zip(rows) {
                 for (v, x) in src.iter().zip(&mut dst[g..]) {
-                    *x = v.max(f32x4::ZERO).to_array();
+                    *x = if RELU { v.max(f32x4::ZERO) } else { *v }.to_array();
                 }
             }
         }
@@ -100,15 +136,17 @@ impl<const GROUPS: usize> Filter<GROUPS> {
 
     /// A 3 by 4 filter, stride two in frequency. Each input frame has
     /// one empty band at either edge. Pad the result for the next layer.
-    fn spatial<const K: usize, const STEP: usize>(&self, x: &[f32], y: &mut [f32], bands: usize, band_pad: usize) {
-        let stride = (bands + 1) * STEP;
+    fn spatial<const K: usize>(&self, x: &[f32], y: &mut [f32], bands: usize, band_pad: usize) {
+        let step = 2 * K;
+        let stride = (bands + 1) * step;
         let width = (bands + 2 * band_pad) * 4 * GROUPS;
         for (t, out) in y.chunks_exact_mut(width).enumerate() {
             for band in (0..bands).step_by(8) {
-                let i = t * stride + band * STEP;
+                let i = t * stride + band * step;
                 let j = (band + band_pad) * 4 * GROUPS;
-                self.convolve::<8, K, STEP, GROUPS, 3>(
+                self.convolve::<8, K, GROUPS, 3, true>(
                     [&x[i..], &x[i + stride..], &x[i + 2 * stride..]],
+                    step,
                     None,
                     &mut out[j..j + 32 * GROUPS],
                 );
@@ -117,41 +155,45 @@ impl<const GROUPS: usize> Filter<GROUPS> {
     }
 
     fn temporal<const INPUTS: usize, const RESIDUAL: bool>(&self, x: &[f32], y: &mut [f32], dilation: usize) {
-        let offset = dilation * INPUTS;
+        let step = 4 * INPUTS;
+        let offset = dilation * step;
         for (t, out) in self.batches(y).enumerate() {
-            let i = t * BATCH * INPUTS;
-            let skip = RESIDUAL.then(|| &x[i + offset..i + offset + BATCH * INPUTS]);
-            self.convolve::<BATCH, INPUTS, INPUTS, 4, 3>([&x[i..], &x[i + offset..], &x[i + 2 * offset..]], skip, out);
+            let i = t * BATCH * step;
+            let skip = RESIDUAL.then(|| &x[i + offset..i + offset + BATCH * step]);
+            self.convolve::<BATCH, INPUTS, 4, 3, true>([&x[i..], &x[i + offset..], &x[i + 2 * offset..]], step, skip, out);
         }
     }
 }
 
-struct Network {
+struct Network<const C: usize, const G: usize, const H: usize, const O: usize> {
     first: Filter<1>,
     second: Filter<2>,
     third: Filter<2>,
-    layers: Vec<Filter<{ CHANNELS / 4 }>>,
-    context: Context,
-    bias: [f32; OUTPUTS],
-    head: [[f32; OUTPUTS]; 2 * CHANNELS],
+    layers: Vec<Filter<G>>,
+    context: Context<C, H>,
+    bias: [f32; O],
+    head: Box<[[f32; O]]>,
 }
 
-impl Network {
-    fn load() -> Self {
-        let mut file = Reader(MODEL);
+impl<const C: usize, const G: usize, const H: usize, const O: usize> Network<C, G, H, O> {
+    fn load(model: Model) -> Self {
+        const { assert!(C == G * 4) };
+        let mut file = Reader(model.weights());
         let first = file.filter(3 * 4);
         let second = file.filter(3 * 4 * 4);
         let third = file.filter(3 * 4 * 8);
         let layers = (0..DILATIONS.len())
-            .map(|i| file.filter(3 * if i == 0 { 64 } else { CHANNELS }))
+            .map(|i| file.filter(3 * if i == 0 { 64 } else { C }))
             .collect();
-        let context = Context::load(&mut file);
+        let context = Context::load(&mut file, model);
         let bias = file.floats();
-        let scale = file.floats::<OUTPUTS>();
-        let head = std::array::from_fn(|_| {
-            let row = file.coefficients::<OUTPUTS>();
-            std::array::from_fn(|i| row[i] * scale[i])
-        });
+        let scale = file.floats::<O>();
+        let head = (0..2 * C)
+            .map(|_| {
+                let row = file.coefficients::<O>();
+                std::array::from_fn(|i| row[i] * scale[i])
+            })
+            .collect();
         assert!(file.0.is_empty());
         Self {
             first,
@@ -214,19 +256,17 @@ impl<const LEN: usize> Buffer<LEN> {
 // The long-range path groups four frames into one token. The projected
 // residual reconstructs four different corrections at the original rate.
 const STRIDE: usize = 4;
-const TOKEN: usize = STRIDE * CHANNELS;
-const HIDDEN: usize = 64;
 const LOCAL: usize = 6;
-const SLOW: [usize; 9] = [1, 2, 4, 8, 16, 32, 1, 2, 4];
 const STEPS: usize = CHUNK / STRIDE;
 const _: () = assert!(CHUNK.is_multiple_of(STRIDE) && STEPS.is_multiple_of(BATCH));
 
 impl<const GROUPS: usize> Filter<GROUPS> {
-    fn project<const WIDTH: usize>(&self, x: &[f32], residual: Option<&[f32]>, y: &mut [f32]) {
+    fn project<const WIDTH: usize, const RELU: bool>(&self, x: &[f32], residual: Option<&[f32]>, y: &mut [f32]) {
         for (t, out) in self.batches(y).enumerate() {
             let at = t * BATCH;
-            self.convolve::<BATCH, WIDTH, WIDTH, 4, 1>(
-                [&x[at * WIDTH..]],
+            self.convolve::<BATCH, WIDTH, 4, 1, RELU>(
+                [&x[at * 4 * WIDTH..]],
+                4 * WIDTH,
                 residual.map(|s| &s[at * GROUPS * 4..]),
                 out,
             );
@@ -234,37 +274,57 @@ impl<const GROUPS: usize> Filter<GROUPS> {
     }
 }
 
-struct Context {
-    down: Filter<{ HIDDEN / 4 }>,
-    layers: Vec<Filter<{ HIDDEN / 4 }>>,
-    up: Filter<{ TOKEN / 4 }>,
+// Grouping four frames makes C SIMD groups per token. H counts the
+// groups in the compressed representation used by the slower layers.
+struct Context<const C: usize, const H: usize> {
+    down: Filter<H>,
+    layers: Vec<Filter<H>>,
+    dilations: &'static [usize],
+    #[cfg(any(test, feature = "neural-beats"))]
+    attention: Option<attention::Attention>,
+    up: Filter<C>,
     buffers: Vec<Buffer<STEPS>>,
     skip: Box<[f32]>,
 }
 
-impl Context {
-    fn load(file: &mut Reader<'_>) -> Self {
+impl<const C: usize, const H: usize> Context<C, H> {
+    fn load(file: &mut Reader<'_>, model: Model) -> Self {
+        let dilations = model.dilations();
+        let hidden = 4 * H;
         let delay = 3 + DILATIONS[..LOCAL].iter().sum::<usize>();
         // An odd number of frames of local context still groups frames
         // 0..4, 4..8, ... from song start, never from a chunk boundary.
         let mut token_delay = delay.div_ceil(STRIDE);
-        let mut buffers = Vec::with_capacity(SLOW.len() + 1);
-        for d in SLOW {
-            buffers.push(Buffer::new(HIDDEN, d, token_delay));
+        let mut buffers = Vec::with_capacity(dilations.len() + 1);
+        for &d in dilations {
+            buffers.push(Buffer::new(hidden, d, token_delay));
             token_delay += d;
         }
-        buffers.push(Buffer::new(HIDDEN, 0, token_delay));
+        buffers.push(Buffer::new(hidden, 0, token_delay));
+        let down = file.filter(STRIDE * C);
+        let layers = dilations.iter().map(|_| file.filter(3 * hidden)).collect();
+        #[cfg(any(test, feature = "neural-beats"))]
+        let attention = match model {
+            Model::Song => None,
+            Model::End => {
+                token_delay += attention::WINDOW;
+                Some(attention::Attention::new(file))
+            }
+        };
         Self {
-            down: file.filter(TOKEN),
-            layers: SLOW.iter().map(|_| file.filter(3 * HIDDEN)).collect(),
-            up: file.filter(HIDDEN),
+            down,
+            layers,
+            dilations,
+            #[cfg(any(test, feature = "neural-beats"))]
+            attention,
+            up: file.filter(hidden),
             buffers,
-            skip: vec![0.; (CHUNK + STRIDE * token_delay - delay) * CHANNELS].into_boxed_slice(),
+            skip: vec![0.; (CHUNK + STRIDE * token_delay - delay) * C].into_boxed_slice(),
         }
     }
 
     fn delay(&self) -> usize {
-        self.skip.len() / CHANNELS - CHUNK
+        self.skip.len() / C - CHUNK
     }
 
     fn apply(&mut self, data: &mut [f32], at: usize, n: usize) {
@@ -274,52 +334,66 @@ impl Context {
         self.skip[past..].copy_from_slice(data);
         let mut blocks = self.buffers.iter_mut();
         let mut x = blocks.next().unwrap();
-        let offset = past - past % TOKEN;
-        self.down.project::<TOKEN>(&self.skip[offset..], None, x.tail());
+        let offset = past - past % (STRIDE * C);
+        self.down.project::<C, true>(&self.skip[offset..], None, x.tail());
         x.pad(t, tokens);
-        for ((layer, d), y) in self.layers.iter().zip(SLOW).zip(blocks) {
-            x.apply(y, t, tokens, |src, dst| layer.temporal::<HIDDEN, true>(src, dst, d));
+        for ((layer, &d), y) in self.layers.iter().zip(self.dilations).zip(blocks) {
+            x.apply(y, t, tokens, |src, dst| layer.temporal::<H, true>(src, dst, d));
             x = y;
         }
-        self.up.project::<HIDDEN>(&x.data, Some(&self.skip), data);
-        let a = x.delay * STRIDE;
-        data[..a.saturating_sub(at).min(CHUNK) * CHANNELS].fill(0.);
-        data[(a + n).saturating_sub(at).min(CHUNK) * CHANNELS..].fill(0.);
+        #[cfg(any(test, feature = "neural-beats"))]
+        if let Some(attention) = self.attention.as_mut() {
+            attention.apply(&mut x.data, t, x.delay, tokens);
+        }
+        self.up.project::<H, true>(&x.data, Some(&self.skip), data);
+        let a = self.delay() + 3 + DILATIONS[..LOCAL].iter().sum::<usize>();
+        data[..a.saturating_sub(at).min(CHUNK) * C].fill(0.);
+        data[(a + n).saturating_sub(at).min(CHUNK) * C..].fill(0.);
         self.skip.copy_within(data.len().., 0);
     }
 
     fn discard(&mut self) {
         self.skip.fill(0.);
+        #[cfg(any(test, feature = "neural-beats"))]
+        if let Some(attention) = self.attention.as_mut() {
+            attention.reset();
+        }
         for b in &mut self.buffers {
             b.data.fill(0.);
         }
     }
 }
 
-pub(super) struct Runner {
-    model: Network,
+pub(super) struct Stream<const C: usize, const G: usize, const H: usize, const O: usize> {
+    model: Network<C, G, H, O>,
     buffers: Vec<Buffer>,
     fed: usize,
     ready: usize,
-    scores: Vec<[f32; OUTPUTS]>,
+    scores: Vec<[f32; O]>,
 }
 
 impl Runner {
     pub(super) fn new(capacity: usize) -> Self {
-        let model = Network::load();
+        Self::load(capacity, Model::Song)
+    }
+}
+
+impl<const C: usize, const G: usize, const H: usize, const O: usize> Stream<C, G, H, O> {
+    fn load(capacity: usize, profile: Model) -> Self {
+        let model = Network::load(profile);
         let mut buffers = Vec::with_capacity(4 + DILATIONS.len());
         buffers.push(Buffer::new(BANDS + 2, 1, 0));
         buffers.push(Buffer::new(34 * 4, 1, 1));
         buffers.push(Buffer::new(18 * 8, 1, 2));
         let mut delay = 3;
         for (i, dilation) in DILATIONS.into_iter().enumerate() {
-            buffers.push(Buffer::new(if i == 0 { 64 } else { CHANNELS }, dilation, delay));
+            buffers.push(Buffer::new(if i == 0 { 64 } else { C }, dilation, delay));
             if i == LOCAL {
                 delay += model.context.delay();
             }
             delay += dilation;
         }
-        buffers.push(Buffer::new(CHANNELS, 0, delay));
+        buffers.push(Buffer::new(C, 0, delay));
         Self {
             model,
             buffers,
@@ -344,15 +418,15 @@ impl Runner {
         let first = buffers.next().unwrap();
         let second = buffers.next().unwrap();
         let mut x = buffers.next().unwrap();
-        input.apply(first, time, n, |x, y| model.first.spatial::<4, 2>(x, y, 32, 1));
-        first.apply(second, time, n, |x, y| model.second.spatial::<16, 8>(x, y, 16, 1));
-        second.apply(x, time, n, |x, y| model.third.spatial::<32, 16>(x, y, 8, 0));
+        input.apply(first, time, n, |x, y| model.first.spatial::<1>(x, y, 32, 1));
+        first.apply(second, time, n, |x, y| model.second.spatial::<4>(x, y, 16, 1));
+        second.apply(x, time, n, |x, y| model.third.spatial::<8>(x, y, 8, 0));
         for (i, ((layer, dilation), y)) in model.layers.iter().zip(DILATIONS).zip(buffers).enumerate() {
             x.apply(y, time, n, |src, dst| {
                 if i == 0 {
-                    layer.temporal::<64, false>(src, dst, dilation);
+                    layer.temporal::<16, false>(src, dst, dilation);
                 } else {
-                    layer.temporal::<CHANNELS, true>(src, dst, dilation);
+                    layer.temporal::<G, true>(src, dst, dilation);
                 }
             });
             if i + 1 == LOCAL {
@@ -360,7 +434,7 @@ impl Runner {
                 // hot. The same row receives the delayed prediction below.
                 let start = y.delay.saturating_sub(time);
                 let count = n - self.scores.len();
-                for row in y.tail().as_chunks::<CHANNELS>().0.iter().skip(start).take(count) {
+                for row in y.tail().as_chunks::<C>().0.iter().skip(start).take(count) {
                     let mut result = model.bias;
                     for (&value, weights) in row.iter().zip(&model.head) {
                         for (v, w) in result.iter_mut().zip(weights) {
@@ -377,13 +451,13 @@ impl Runner {
         let end = (time + CHUNK).saturating_sub(x.delay).min(n);
         for (row, result) in x
             .data
-            .as_chunks::<CHANNELS>()
+            .as_chunks::<C>()
             .0
             .iter()
             .skip(start)
             .zip(&mut self.scores[self.ready..end])
         {
-            for (&value, weights) in row.iter().zip(&model.head[CHANNELS..]) {
+            for (&value, weights) in row.iter().zip(&model.head[C..]) {
                 for (v, w) in result.iter_mut().zip(weights) {
                     *v += value * w;
                 }
@@ -422,7 +496,7 @@ impl Runner {
         self.scores.clear();
     }
 
-    pub(super) fn take(&mut self, frames: &[[u8; BANDS]]) -> Vec<[f32; OUTPUTS]> {
+    pub(super) fn take(&mut self, frames: &[[u8; BANDS]]) -> Vec<[f32; O]> {
         self.finish(frames);
         // Keep the reservation for the next streaming analysis.
         let scores = self.scores.clone();
@@ -433,6 +507,13 @@ impl Runner {
 
 pub(super) fn logits(frames: &[[u8; BANDS]]) -> Vec<[f32; OUTPUTS]> {
     let mut runner = Runner::new(frames.len());
+    runner.finish(frames);
+    runner.scores
+}
+
+#[cfg(any(test, feature = "neural-beats"))]
+pub(in crate::automix) fn rhythm(frames: &[[u8; BANDS]]) -> Vec<[f32; 3]> {
+    let mut runner = EndReader::load(frames.len(), Model::End);
     runner.finish(frames);
     runner.scores
 }
@@ -464,6 +545,28 @@ mod tests {
             (1572, [-3.58034, -1.730939, -1.444936, -3.171576, 0.464475]),
         ] {
             for (actual, target) in scores[frame].into_iter().zip(expected) {
+                assert!((actual - target).abs() < 5e-5, "frame {frame}: {actual} vs {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn rhythm_matches_export_at_both_sides_of_the_attention_windows() {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(Model::End.weights())),
+            "86fe611f63f5372d94391d484fa9da45a78537e629f8c0c895110a570d011a12"
+        );
+        let scores = rhythm(&probe(1573));
+        assert_eq!(scores.len(), 1573);
+        for (frame, expected) in [
+            (0, [-1.611925, -1.687556]),
+            (511, [-0.996287, -1.911923]),
+            (512, [-0.652463, -1.665182]),
+            (1023, [-1.151865, -1.246854]),
+            (1024, [-0.794285, -1.315796]),
+            (1572, [-0.590489, -0.747575]),
+        ] {
+            for (&actual, target) in scores[frame][1..].iter().zip(expected) {
                 assert!((actual - target).abs() < 5e-5, "frame {frame}: {actual} vs {target}");
             }
         }

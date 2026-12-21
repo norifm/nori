@@ -6,6 +6,12 @@ use super::{CHUNK, MELS};
 mod attention;
 use attention::{Attention, HEAD};
 
+#[derive(Clone, Copy)]
+pub(super) enum TimeKeys {
+    All,
+    Multiscale,
+}
+
 const WEIGHTS: &[u8; 4_229_216] = include_bytes!("../../../models/beat-this-small0.weights");
 
 // The exporter writes the layers in inference order. Only the larger matrices use f16.
@@ -201,7 +207,7 @@ impl Block {
         }
     }
 
-    fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)]) {
+    fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)], keys: TimeKeys) {
         let channels = self.attention_norm.len();
         let mut attention = Attention::new(length);
         // Keep whole sequences together so each query sees the entire time or frequency axis.
@@ -214,7 +220,7 @@ impl Block {
                     *gate = 1. / (1. + (-*gate).exp());
                 }
                 let qkv = project(&input, &self.qkv, channels);
-                let mixed = attention.mix(&qkv, &gates, channels, rotation);
+                let mixed = attention.mix(&qkv, &gates, channels, rotation, keys);
                 let output = project(&mixed, &self.output, channels);
                 for (x, delta) in data.iter_mut().zip(output) {
                     *x += delta;
@@ -279,7 +285,7 @@ impl Network {
         network
     }
 
-    pub(super) fn run(&self, mut input: Vec<f32>) -> Vec<f32> {
+    pub(super) fn run(&self, mut input: Vec<f32>, keys: TimeKeys) -> Vec<f32> {
         for row in input.as_chunks_mut::<MELS>().0 {
             for (i, sample) in row.iter_mut().enumerate() {
                 *sample = (*sample - self.mean[i]) / self.deviation[i] * self.gain[i] + self.bias[i];
@@ -290,16 +296,16 @@ impl Network {
         for stage in &self.stages {
             let channels = stage.frequency.attention_norm.len();
             let bins = features.len() / CHUNK / channels;
-            stage.frequency.apply(&mut features, bins, &self.rotation);
+            stage.frequency.apply(&mut features, bins, &self.rotation, TimeKeys::All);
             features = transpose(&features, bins, channels);
-            stage.time.apply(&mut features, CHUNK, &self.rotation);
+            stage.time.apply(&mut features, CHUNK, &self.rotation, keys);
             features = transpose(&features, CHUNK, channels);
             features = stage.downsample.apply(&features);
         }
         let mut latent = self.projection.apply(&features);
         drop(features);
         for layer in &self.layers {
-            layer.apply(&mut latent, CHUNK, &self.rotation);
+            layer.apply(&mut latent, CHUNK, &self.rotation, TimeKeys::All);
         }
         let mut logits = self.classifier.apply(&normalize(&latent, &self.norm));
         for pair in logits.as_chunks_mut::<2>().0 {

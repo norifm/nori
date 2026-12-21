@@ -1,15 +1,15 @@
-//! Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024). Convert a song's end to the
-//! log-mel input used in training, run small0 on the analysis thread and fit a beat grid.
-//! The network and compact weights are included only with `neural-beats`.
+//! The optional end reader shares a log-mel input between Nori's rhythm model
+//! and Beat This! small0 (Foscarin, Schlüter and Widmer, ISMIR 2024).
 
 mod network;
+mod rhythm;
 
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use super::tempo;
+use super::{beats::MixEnd, tempo};
 
 use super::mel::{Bank, MELS};
 
@@ -143,6 +143,10 @@ impl BeatThis {
 
     /// Beat and downbeat logits per frame of `mel`, from the first chunk answering for each; outside is silence.
     pub fn logits(&self, mel: &[[f32; MELS]]) -> (Vec<f32>, Vec<f32>) {
+        self.read(mel, network::TimeKeys::All)
+    }
+
+    fn read(&self, mel: &[[f32; MELS]], keys: network::TimeKeys) -> (Vec<f32>, Vec<f32>) {
         let (n, c) = (mel.len(), CHUNK);
         if n == 0 {
             return (Vec::new(), Vec::new());
@@ -157,7 +161,7 @@ impl BeatThis {
                     row.copy_from_slice(&mel[t as usize]);
                 }
             }
-            let out = self.0.run(input);
+            let out = self.0.run(input, keys);
             for (k, pair) in out.as_chunks::<2>().0.iter().enumerate().take(c - BORDER).skip(BORDER) {
                 let t = s + k as isize;
                 if t >= 0 && (t as usize) < n && beat[t as usize].is_nan() {
@@ -185,32 +189,40 @@ impl BeatThis {
                 down[i] = -1000.0;
             }
         }
-        let beats = peaks(&beat);
-        let mut downbeats: Vec<f64> = peaks(&down)
+        Tracked::from_peaks(&beat, &down)
+    }
+}
+
+impl Tracked {
+    fn from_peaks(beat: &[f32], down: &[f32]) -> Self {
+        let beats = peaks(beat);
+        let mut downbeats: Vec<f64> = peaks(down)
             .iter()
             .filter_map(|d| beats.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())))
             .collect();
         downbeats.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         Tracked { beats, downbeats }
     }
+}
 
+impl BeatThis {
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
     /// `READ_FRAMES` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
     pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
-        self.track_end(x, rate, intro).0
+        self.track_end(x, rate, if intro { MixEnd::Intro } else { MixEnd::Outro }, false).0
     }
 
     /// Only a window with both borders intact can also serve the opposite end.
-    pub(super) fn track_end(&self, x: &[f32], rate: u32, intro: bool) -> (Tracked, bool) {
+    pub(super) fn track_end(&self, x: &[f32], rate: u32, end: MixEnd, both: bool) -> (Tracked, bool) {
         if rate < FPS as u32 || x.is_empty() {
             return (Tracked::default(), false);
         }
         let (y, sr) = decimate(x, rate);
         let mel = LogMel::new(sr).tracking_frames(&y);
         let n = mel.len();
-        let from = if intro { 0 } else { n.saturating_sub(READ_FRAMES) };
+        let from = if end == MixEnd::Intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;
-        let mut t = self.track(&mel[from..(from + READ_FRAMES).min(n)], intro || whole, !intro || whole);
+        let mut t = self.estimate(&mel[from..(from + READ_FRAMES).min(n)], end, whole, both);
         let shift = from as f64 / FPS;
         t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += shift);
         (t, whole)
