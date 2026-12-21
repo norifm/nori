@@ -48,7 +48,7 @@
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
   let expanded = $state(false);
-  const finding = $derived(!ui.wide && (expanded || !!find));
+  const finding = $derived(!waiting && !ui.wide && (expanded || !!find));
   let field = $state<HTMLInputElement>();
   let trigger = $state<HTMLButtonElement>();
   async function toggleFind(open: boolean) {
@@ -95,21 +95,23 @@
         {@render findControl()}
       {:else}
         <h1><span>{heading}</span></h1>
-        <div class="head-end">
-          {#if section && places.length}
-            <div class="places">
-              {#each places as p (p)}
-                {#if ui.wide}
-                  <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
-                {:else}
-                  <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-          {@render head?.()}
-          {@render findControl()}
-        </div>
+        {#if !waiting}
+          <div class="head-end">
+            {#if section && places.length}
+              <div class="places">
+                {#each places as p (p)}
+                  {#if ui.wide}
+                    <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
+                  {:else}
+                    <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+            {@render head?.()}
+            {@render findControl()}
+          </div>
+        {/if}
       {/if}
       {#if !ui.wide && hostConfig.navidromeUi && !finding}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
