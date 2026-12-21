@@ -460,8 +460,8 @@ mod tests {
         assert_eq!(scores.len(), 1573);
         for (frame, expected) in [
             (39, [-3.570511, -1.854163, -2.051437, -3.674952, -0.790597]),
-            (766, [-3.780562, -3.711063, -3.765558, -3.853705, -1.130240]),
-            (1572, [-3.580340, -1.730939, -1.444936, -3.171576, 0.464475]),
+            (766, [-3.780562, -3.711063, -3.765558, -3.853705, -1.13024]),
+            (1572, [-3.58034, -1.730939, -1.444936, -3.171576, 0.464475]),
         ] {
             for (actual, target) in scores[frame].into_iter().zip(expected) {
                 assert!((actual - target).abs() < 5e-5, "frame {frame}: {actual} vs {target}");
@@ -474,15 +474,14 @@ mod tests {
         let frames = probe(1573);
         let mut runner = Runner::new(frames.len());
         let capacity = runner.scores.capacity();
-        for chunk in frames.chunks_exact(CHUNK).take(10) {
+        for chunk in &frames.as_chunks::<CHUNK>().0[..10] {
             runner.feed(chunk);
         }
         assert!(!runner.scores.is_empty());
         runner.discard();
         for n in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 1573, 517, 8] {
             let input = &frames[..n];
-            let chunks = input.chunks_exact(CHUNK);
-            let tail = chunks.remainder();
+            let (chunks, tail) = input.as_chunks::<CHUNK>();
             for chunk in chunks {
                 runner.feed(chunk);
             }

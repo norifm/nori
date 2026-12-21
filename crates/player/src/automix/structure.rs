@@ -659,11 +659,11 @@ mod tests {
     fn two_strong_accents_can_outline_a_single_harmonic_bar() {
         for offset in 0..4 {
             let mut change = [0.01; 32];
-            for bar in change.chunks_exact_mut(4) {
+            for bar in change.as_chunks_mut::<4>().0 {
                 bar[offset] = 0.37;
             }
             assert!(alternating_accents(&change, &[0.0; 32]));
-            for bar in change.chunks_exact_mut(4) {
+            for bar in change.as_chunks_mut::<4>().0 {
                 bar[(offset + 2) % 4] = 0.36;
             }
             assert!(!alternating_accents(&change, &[0.0; 32]));
