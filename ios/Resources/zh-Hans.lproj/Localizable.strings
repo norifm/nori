@@ -88,10 +88,10 @@
 "Asked" = "已点播";
 "At least %@" = "至少 %@";
 "At most %@" = "最多 %@";
+"Audio channel" = "声道";
 "Australian Dollar" = "澳元";
 "AutoEQ curves" = "AutoEQ 曲线";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ 没有该耳机的曲线，今后将不再列出。";
-"AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod." = "AutoEQ 测量耳机并为每款发布校正曲线：从 github.com 下载 850 kB，之后在此 iPod 上搜索。";
 "Automatic" = "自动";
 "Automix" = "Automix";
 "Automix mixes songs best once they're analyzed." = "歌曲分析后 Automix 混音效果最好。";
@@ -101,13 +101,12 @@
 "BPM" = "BPM";
 "Back" = "返回";
 "Back in mixes" = "已重新加入合辑";
-"Band" = "频段";
 "Band pass" = "带通";
 "Bass boost" = "低音增强";
 "Bass cut" = "低音削减";
 "Between songs" = "歌曲之间";
 "Blends each song into the next, on the beat" = "踩着节拍将每首歌衔接到下一首";
-"Both sides" = "双侧";
+"Both sides" = "双声道";
 "British Pound" = "英镑";
 "Built in" = "内置";
 "Canadian Dollar" = "加元";
@@ -192,6 +191,7 @@
 "Downloads run while nori is open or playing." = "nori 打开或播放时会进行下载。";
 "Drag a band to move it, or touch the curve to add one." = "拖动频段可移动，轻点曲线可添加频段。";
 "Drag a point up or down." = "上下拖动点。";
+"Drag to reorder" = "拖动以调整顺序";
 "Duration" = "时长";
 "EPs" = "EP";
 "Edit" = "编辑";
@@ -209,6 +209,7 @@
 "Favorite albums" = "收藏的专辑";
 "Favorites" = "收藏";
 "Filling the offline index…" = "正在填充离线索引…";
+"Filter type" = "滤波器类型";
 "Find missing lyrics online" = "在线查找缺失歌词";
 "Finding lyrics for %@…" = "正在查找%@的歌词…";
 "Finding songs: %lld of %lld" = "正在查找歌曲：%lld/%lld";
@@ -289,7 +290,7 @@
 "Leave" = "离开";
 "Leave as is" = "保持不变";
 "Leave out" = "略过";
-"Left only" = "仅左侧";
+"Left only" = "仅左声道";
 "Left out" = "已略过";
 "Legacy authentication" = "旧版认证";
 "Length" = "时长";
@@ -336,9 +337,7 @@
 "Most played" = "最常播放";
 "Most played albums" = "最常播放的专辑";
 "Most played songs" = "最常播放的歌曲";
-"Move down" = "下移";
 "Move to group" = "移到群组";
-"Move up" = "上移";
 "MusicBrainz" = "MusicBrainz";
 "My playlists" = "我的歌单";
 "Name" = "名称";
@@ -479,7 +478,7 @@
 "Restore" = "还原";
 "Resume" = "继续";
 "Rewind" = "回顾";
-"Right only" = "仅右侧";
+"Right only" = "仅右声道";
 "Rust core" = "Rust 核心";
 "SOCKS5 address (host:port)" = "SOCKS5 地址（主机:端口）";
 "Saturdays" = "周六";
@@ -700,7 +699,6 @@
 "Week" = "周";
 "Welcome to nori" = "欢迎使用 nori";
 "What music played through %@ sounds like. It switches by itself whenever the device connects." = "通过 %@ 播放的音乐的音效。设备连接时会自动切换。";
-"When something goes wrong" = "出现问题时";
 "When the queue ends" = "队列播完后";
 "When you listen" = "收听时段";
 "Where's your music?" = "你的音乐在哪里？";
@@ -733,8 +731,10 @@
 "device" = "设备";
 "disc %lld" = "碟 %lld";
 "downloads" = "下载";
+"earbud" = "平头耳塞";
 "favorites" = "收藏";
 "https://music.example.com" = "https://music.example.com";
+"in-ear" = "入耳式";
 "no one yet" = "还没有人";
 "nori and the sync server don’t understand each other. Sync stops until nori starts again." = "nori 与同步服务器不兼容。重新启动 nori 前将暂停同步。";
 "nori can't save its data on this device; changes last until it closes." = "nori 无法在此设备上保存数据；更改在关闭前有效。";
@@ -744,6 +744,7 @@
 "nori is free software" = "nori 是自由软件";
 "nori’s data is being repaired. Try again in a moment." = "正在修复 nori 的数据。请稍后重试。";
 "nori’s own" = "nori 官方";
+"over-ear" = "头戴式";
 "peak %@" = "峰值 %@";
 "play history" = "播放历史";
 "playlists" = "歌单";

@@ -1365,6 +1365,22 @@ pub(crate) mod tests {
         let feed = kept.feed.expect("the service's feed");
         assert!(feed.iter().flat_map(|f| &f.songs).all(|s| s.source.as_deref() == Some("yt")));
         assert_eq!(kept.places, [HomePlace::Row { at: 0 }, HomePlace::Feed { at: 0 }], "the feed kept as one shelf");
+
+        // Another day's random draw is over in every source once Home is read, not before.
+        let random = shelf_read(&crate::browse::home_shelves(vec![crate::settings::HomeRow::Random])[0]).unwrap();
+        wire.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"r1","name":"Mine","artist":"Ann"}]}}}"#);
+        c.home_kept(Vec::new(), false).unwrap();
+        block(c.cached_or_fetched(random.clone())).unwrap();
+        block(yt.cached_or_fetched(random.clone())).unwrap();
+        let fresh = || [&c, &yt].map(|c| c.read_stored(random.clone()).unwrap().fresh);
+        c.home_kept(Vec::new(), false).unwrap();
+        assert_eq!(fresh(), [true, true], "today's stays");
+        for c in [&c, &yt] {
+            c.core.draws_renewed_ms.fetch_sub(86_400_000, std::sync::atomic::Ordering::Relaxed);
+        }
+        assert_eq!(fresh(), [true, true], "a list opened from Home still shows Home's draw");
+        c.home_kept(Vec::new(), false).unwrap();
+        assert_eq!(fresh(), [false, false]);
     }
 
     /// A service's cover that is an address already (YouTube Music's) shows on a merged profile as it

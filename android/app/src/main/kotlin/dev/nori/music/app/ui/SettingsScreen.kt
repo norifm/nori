@@ -70,11 +70,13 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
 import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
+import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import dev.nori.music.ffi.settings.KeyAction
 import dev.nori.music.ffi.settings.SavedServer
+import dev.nori.music.ffi.settings.SettingsLink
 
 /**
  * Search lands on a row, not on a page: the group page is told which row to reveal, the row reports
@@ -106,8 +108,8 @@ internal fun Modifier.spotlight(key: String?): Modifier {
 fun Toggle(title: String, detail: String, value: Boolean, enabled: Boolean = true, key: String? = null, divider: Boolean = true, onChange: (Boolean) -> Unit) {
     GroupRow(
         title, if (enabled) ({ onChange(!value) }) else null, Modifier.spotlight(key).alpha(if (enabled) 1f else DIMMED),
-        subtitle = detail, divider = divider,
-        trailing = { NoriSwitch(value, null) },
+        subtitle = detail, divider = divider, wrapTitle = true,
+        trailing = { NoriSwitch(value, null, Modifier.padding(start = 10.dp)) },
     )
 }
 
@@ -154,9 +156,19 @@ internal fun ChipRow(
     modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier }, multiple: Boolean = false,
     onClick: (Int) -> Unit,
 ) {
+    val underline = if (!multiple) remember(labels) { SlidingUnderlineState() } else null
+    val active = if (!multiple) labels.indices.firstOrNull(lit) ?: -1 else -1
     androidx.compose.ui.layout.Layout(
-        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING, outlined = multiple) { onClick(i) } } },
-        modifier.fillMaxWidth(),
+        {
+            labels.forEachIndexed { i, l ->
+                Chip(
+                    l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING,
+                    drawUnderline = multiple,
+                    onLabelPlaced = underline?.let { state -> { state.placeLabel(i, it) } },
+                ) { onClick(i) }
+            }
+        },
+        modifier.fillMaxWidth().then(if (underline != null) Modifier.slidingUnderline(underline, active) else Modifier),
     ) { measurables, constraints ->
         val gap = 8.dp.roundToPx()
         val ease = 2 * (CHIP_SIDE_PADDING - CHIP_TIGHT_PADDING).roundToPx()
@@ -249,7 +261,7 @@ private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) 
     var open by remember { mutableStateOf(false) }
     GroupRow(
         row.title, if (row.enabled) ({ open = true }) else null, Modifier.spotlight(row.key).alpha(if (row.enabled) 1f else DIMMED),
-        value = row.shown, chevron = true, divider = divider,
+        value = row.shown, chevron = true, divider = divider, wrapTitle = true,
         trailing = { NoriPopover(open, { open = false }) { row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == row.selected) { onChange(o.value); open = false } } } },
     )
 }
@@ -315,6 +327,7 @@ private fun groupIcon(id: String): ImageVector = when (id) {
     "look" -> Iconoir.Palette
     "lyrics" -> Iconoir.QuoteMessage
     "library" -> Iconoir.AlbumList
+    "devices" -> Iconoir.Computer
     "data" -> Iconoir.CloudDownload
     "about" -> Iconoir.InfoCircle
     else -> Iconoir.Sparks
@@ -341,7 +354,7 @@ private fun CompressionMeter(enabled: Boolean, divider: Boolean) {
     Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 8.dp).alpha(if (enabled) 1f else DIMMED)) {
         // The words change only with the tenth of a dB they show; the bar moves far more finely.
         Text(
-            remember(kotlin.math.round(db * 10f)) { say.compression(db) },
+            remember(kotlin.math.round(db * 10f), say) { say.compression(db) },
             style = MaterialTheme.typography.labelMedium,
             color = if (active) scheme.onSurface else scheme.onSurfaceVariant,
         )
@@ -389,9 +402,6 @@ fun SettingsScreen(vm: SettingsViewModel) {
     val config = LocalConfiguration.current
     // The parts the profile's rules open, which grow as a group's members open.
     val reported by vm.reportedRules.collectAsStateWithLifecycle()
-    // Titles first, then anything whose explanation mentions it, asked once per change of the query (or
-    // of the language).
-    val hits = remember(query, config, reported) { if (query.isBlank()) emptyList() else vm.searchSettings(query, res) }
     val groups = remember(config, reported) { vm.settingsGroups(res) }
     val perf = dev.nori.music.app.PerfHooks.recorder != null
     val supported = remember { dev.nori.music.ffi.supportService() != null }
@@ -399,11 +409,26 @@ fun SettingsScreen(vm: SettingsViewModel) {
         LargeTitle(say.settings)
         SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = Space.gutter, vertical = 6.dp))
         if (query.isNotBlank()) {
-            // A result is the setting itself: tapping opens its page and puts the finger on the row.
+            val p by vm.prefs.collectAsStateWithLifecycle()
+            val facts by vm.settingsFacts.collectAsStateWithLifecycle()
+            val search = remember(config, reported, p, facts) { lazy { vm.settingsSearch(res, p, facts) } }
+            val results by androidx.compose.runtime.produceState<List<SettingsHit>?>(null, search, query) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { search.value.find(query) }
+            }
+            val hits = results ?: return@Column
             val scroll = rememberLazyListState()
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 items(hits, key = { it.group + it.title }) { e ->
-                    Column(Modifier.clickable { nav.settingsGroup(e.group, e.key) }) {
+                    Column(Modifier.clickable {
+                        when (e.link) {
+                            SettingsLink.EQUALIZER -> nav.equalizer()
+                            SettingsLink.HOME_ROWS -> nav.homeRows()
+                            SettingsLink.LYRICS_SOURCES -> nav.settingsGroup("lyrics-sources")
+                            SettingsLink.DOWNLOADS -> nav.downloads()
+                            // Let the user open Android's effects panel from the matching row.
+                            SettingsLink.SYSTEM_EFFECTS, null -> if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
+                        }
+                    }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 11.dp)) {
                             Text(e.title, style = MaterialTheme.typography.bodyLarge)
                             Text(
@@ -424,9 +449,9 @@ fun SettingsScreen(vm: SettingsViewModel) {
         Column(Modifier.fadesUnderTitle(scroll).verticalScroll(scroll).padding(top = 8.dp, bottom = LocalChromeInset.current)) {
             GroupCard {
                 groups.forEachIndexed { i, g ->
-                    GroupRow(g.title, { nav.settingsGroup(g.id) }, subtitle = g.summary, icon = groupIcon(g.id), chevron = true, divider = i < groups.lastIndex || perf || supported)
+                    GroupRow(g.title, { nav.settingsGroup(g.id) }, wrapTitle = true, subtitle = g.summary, icon = groupIcon(g.id), chevron = true, divider = i < groups.lastIndex || perf || supported)
                     // Plugins go before About, the last group.
-                    if (i == groups.lastIndex - 1) GroupRow(say.plugins, nav::plugins, subtitle = say.pluginsSummary, icon = Iconoir.Sparks, chevron = true)
+                    if (i == groups.lastIndex - 1) GroupRow(say.plugins, nav::plugins, wrapTitle = true, subtitle = say.pluginsSummary, icon = Iconoir.Sparks, chevron = true)
                 }
                 // A build with a support service offers the Support page last.
                 if (supported) GroupRow(say.supportTitle, nav::support, icon = Kanji.Seal, chevron = true, divider = perf)
@@ -468,7 +493,7 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
                     page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
                 }
                 "licences" -> LicencesContent { title, content -> Section(title, content) }
-                dev.nori.music.app.vm.DEVICES -> YourDevices(vm)
+                dev.nori.music.app.vm.YOUR_DEVICES -> YourDevices(vm)
                 // Profiles that may be one account, over the profiles themselves.
                 "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) } }
                 else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
@@ -616,6 +641,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // Once the page shows the core's answer to the drop, the drag is over: the order shown, or another
     // the core placed it in (the rows then glide there).
     drag?.let { d -> if (!d.active && (d.shown == order || order != d.from)) androidx.compose.runtime.SideEffect { drag = null } }
+    var showDetails by remember(section.title) { mutableStateOf(false) }
     var keying by remember { mutableStateOf<SettingRow.Ranked?>(null) }
     NoriDialog(keying, { keying = null }) { row -> KeyDialog(row, { keying = null }) { v -> vm.set(row.keyName, v); keying = null } }
     // Each row is drawn at its place in the order shown, gliding there, while it is laid out in the core's:
@@ -766,7 +792,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     fun RowOf(at: Int, row: SettingRow, divider: Boolean) = androidx.compose.runtime.key((row as? SettingRow.Placed)?.id ?: "#$at") {
             when (row) {
                 // Without the permission (settings restored on a new phone) it cannot play on a connection: shown off, a tap asks.
-                is SettingRow.Toggle -> Toggle(row.title, row.detail, row.on && (row.name != "playOnBluetooth" || bluetoothAllowed()), enabled = row.enabled, key = row.key) { on ->
+                is SettingRow.Toggle -> Toggle(row.title, row.detail, row.on && (row.name != "playOnBluetooth" || bluetoothAllowed()), enabled = row.enabled, key = row.key, divider = divider) { on ->
                     if (on && row.name == "playOnBluetooth" && !bluetoothAllowed()) askBluetooth.launch(android.Manifest.permission.BLUETOOTH_CONNECT) else vm.set(row.name, on.toString())
                 }
                 is SettingRow.Choice -> if (row.name == "downloadFolder") DownloadLocationChoice(vm, row, divider)
@@ -777,13 +803,13 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.Link -> GroupRow(
                     row.title, if (row.enabled) ({ act(row.action) }) else null,
                     Modifier.spotlight(row.key).alpha(if (row.dimmed || !row.enabled) DIMMED else 1f),
-                    value = row.status, chevron = true, divider = divider,
+                    value = row.status, chevron = true, divider = divider, wrapTitle = true,
                 )
                 is SettingRow.Action -> ActionRowSetting(row, divider) { act(row.action) }
                 is SettingRow.Usage -> UsageBar(row, divider)
-                is SettingRow.Info -> GroupRow(row.title, modifier = Modifier.spotlight(row.key), subtitle = row.detail, divider = divider)
+                is SettingRow.Info -> GroupRow(row.title, modifier = Modifier.spotlight(row.key), subtitle = row.detail, divider = divider, wrapTitle = true)
                 is SettingRow.Slider -> {
-                    Text(row.label, Modifier.padding(start = GROUP_INSET, end = GROUP_INSET, top = 10.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(row.label, Modifier.spotlight(row.key).padding(start = GROUP_INSET, end = GROUP_INSET, top = 10.dp), style = MaterialTheme.typography.bodySmall)
                     // A slider with a level is edited in place on every step, like the equalizer's.
                     NoriSlider(row.value, row.min..row.max, { v -> row.level?.let { vm.setLevel(it, v) } ?: vm.set(row.name, v.toString()) }, Modifier.padding(horizontal = GROUP_INSET), centred = row.centred)
                     if (divider) Hairline(startIndent = GROUP_INSET)
@@ -842,7 +868,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) { row.libraries.forEach { l -> Chip(l.label, l.on, outlined = true) { vm.set(l.name, l.tapped) } } }
+                            ) { row.libraries.forEach { l -> Chip(l.label, l.on) { vm.set(l.name, l.tapped) } } }
                         }
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
                     }
@@ -856,7 +882,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     ) {
                         Column(Modifier.weight(1f).padding(end = 14.dp)) {
                             Text(row.title, style = MaterialTheme.typography.bodyLarge, color = if (row.on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (showDetails) Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             // Under the words, in line with them: a key is set where the service is.
                             val keyLabel = when (row.keyButton) { KeyAction.CHANGE -> say.changeKey; KeyAction.ADD -> say.addKey; KeyAction.NONE -> null }
                             if (keyLabel != null) Text(
@@ -873,7 +899,28 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // The season picker stands on the page above the group's card.
     val (seasons, rows) = section.rows.partition { it is SettingRow.Seasons }
     seasons.forEachIndexed { at, row -> RowOf(at, row, divider = false) }
-    if (rows.isNotEmpty()) Section(section.title) { rows.forEachIndexed { at, row -> RowOf(at, row, divider = at < rows.lastIndex) } }
+    if (rows.isEmpty()) return
+    if (rows.any { it is SettingRow.Ranked }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            GroupLabel(section.title, Modifier.weight(1f))
+            Row(
+                Modifier.padding(end = Space.gutter).clickable { showDetails = !showDetails }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(say.details, style = MaterialTheme.typography.labelLarge)
+                Icon(if (showDetails) Iconoir.NavArrowDown else Iconoir.NavArrowRight, null, Modifier.size(16.dp))
+            }
+        }
+    } else if ((rows.first() as? SettingRow.Link)?.title != section.title) GroupLabel(section.title)
+    GroupCard {
+        rows.forEachIndexed { at, row ->
+            if (row in section.nested) {
+                Box(Modifier.padding(start = 20.dp)) { RowOf(at, row, divider = at < rows.lastIndex) }
+            } else {
+                RowOf(at, row, divider = at < rows.lastIndex)
+            }
+        }
+    }
 }
 
 /**

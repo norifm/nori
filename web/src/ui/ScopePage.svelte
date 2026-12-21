@@ -18,6 +18,8 @@
   import Songs from "../pages/Songs.svelte";
   import Hero from "./Hero.svelte";
   import Icon from "./Icon.svelte";
+  import { revealTab } from "./revealTab";
+  import { underline } from "./underline";
   import Page from "./Page.svelte";
   import SongList from "./SongList.svelte";
 
@@ -95,9 +97,8 @@
 {/snippet}
 
 {#snippet tabs()}
-  <div class="views" role="tablist" aria-label={title}>
-    <!-- Until its counts come, the room of its tabs as most such pages have them, so what wraps beside them
-         (the Find field on a phone) wraps as it will: none to pick yet. -->
+  <div class="views" use:revealTab={now?.shown} use:underline={now?.shown} role="tablist" aria-label={title}>
+    <!-- Reserve the tab row until the counts arrive. -->
     {#if !now && shown}{#each Object.values(sections) as s (s)}<span class="chip held" role="tab" aria-selected="false" aria-hidden="true">{W.librarySections[s]} <small>00</small></span>{/each}{/if}
     {#each now?.views ?? [] as v (v)}<button class="chip" class:on={v === now?.shown} role="tab" aria-selected={v === now?.shown} data-view={v} onclick={() => void pick(v)}>{W.librarySections[sections[v]]} <small>{summary?.[v]}</small></button>{/each}
   </div>
@@ -121,6 +122,16 @@
   }
   .views .chip {
     cursor: pointer;
+  }
+  @media (max-width: 379px) {
+    .views {
+      gap: 0;
+      margin-inline-start: -5px;
+    }
+    .views .chip {
+      --chip-inset: 5px;
+      font-size: 14px;
+    }
   }
   .views .held {
     visibility: hidden;

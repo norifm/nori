@@ -420,6 +420,15 @@ pub extern "C" fn nori_ios_playlist_edit(list: u64, index: i32, edit: i32) -> *m
     })
 }
 
+/// Places an entry at its new position in a playlist. Blocks until the write finishes.
+#[no_mangle]
+pub extern "C" fn nori_ios_playlist_move(list: u64, from: i32, to: i32) -> *mut c_char {
+    nori_core::door::door(|| {
+        let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return std::ptr::null_mut() };
+        crate::pages::list_move(list, from, to).map_or(std::ptr::null_mut(), |(playlist, change)| changed(playlist, change))
+    })
+}
+
 fn edit_bit(edit: PlaylistEdit) -> i32 {
     match edit {
         PlaylistEdit::MoveUp => 1,

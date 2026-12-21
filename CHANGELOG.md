@@ -5,6 +5,48 @@ of change. [How release notes are prepared](docs/developers/building.md#short-re
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-20
+
+### Highlights
+
+- **Reorder long playlists.** On desktop, drag a song to either edge and hold it there to scroll through the playlist.
+- **Move songs farther.** Drag past the visible queue in one motion on Android, desktop and web.
+- **Listen offline.** Turn on offline mode below your profiles to browse downloads on Home.
+- **Cast directly.** Play music on Chromecast, Android TV and DLNA devices without installing a plugin.
+- **Edit local playlists.** Rearrange your local music and export playlists as M3U files.
+
+**Plus 10 more bug fixes.**
+
+### Added
+
+- Underline selected tabs and show search counts across clients (#386)
+- Compact continue card and single mix shelf across clients (#387)
+- Flatten queue controls and add return arrow across clients (#388)
+- Refine album metadata, artist framing and mobile web artwork (#389)
+- Show a genre's or decade's albums, artists and songs (#383)
+- **local:** Edit playlists in local files mode and export m3u (#391)
+- Cast to DLNA and Chromecast devices without a plugin (#395)
+- Sort a playlist's songs across clients (#396)
+- Page search songs and albums and show the server being asked (#401)
+- Add an offline mode that fills Home from downloads (#403)
+- **settings:** Reorganize controls across clients and put offline mode below profiles (#407)
+- **desktop:** Drag songs to reorder long playlists (#416)
+- **queue:** Scroll while dragging a song near either edge (#413)
+
+### Fixed
+
+- Open genre and decade pages quickly and in their own layout (#392)
+- **android:** Fit the player's sleeve to wider screens such as foldables (#394)
+- **ui:** Match Android sort controls and selection underlines (#397)
+- **desktop:** Keep the folder tree's scroll when an opened folder is read (#398)
+- Save ratings from a profile group on the song's own server (#402)
+- Cast to Android TVs and start casts in about a second (#400)
+- **search:** Omit misleading zero album counts from octo-fiesta results (#404)
+- **covers:** Route non-interleaved sequential JPEGs through jpeg-decoder (#409)
+- **desktop:** Request the virtual keyboard and offer text editing menus (#411)
+- **desktop:** Preserve search history and fit Library navigation in narrow windows (#405)
+- **desktop:** Fit Now Playing, steady queue controls and follow active lyrics (#406)
+
 ## [1.3.6] - 2026-12-16
 
 ### Highlights

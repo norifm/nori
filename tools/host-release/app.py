@@ -111,11 +111,8 @@ def bundle(binary, directory, version, arch=None):
         "NSBluetoothAlwaysUsageDescription": "Plugins control the Bluetooth devices they are made for, such as headphones.",
     }
     if platform.system() == "Darwin":
-        info["CFBundleURLTypes"] = [
-            {"CFBundleURLName": "dev.nori.desktop.widgets", "CFBundleURLSchemes": ["nori-widget"]},
-            # Pairing codes and jam invitations: crates/desktop/src/macos_links.rs takes them.
-            {"CFBundleURLName": "dev.nori.desktop.links", "CFBundleURLSchemes": ["nori"]},
-        ]
+        # Pairing codes and jam invitations: crates/desktop/src/macos_links.rs takes them.
+        info["CFBundleURLTypes"] = [{"CFBundleURLName": "dev.nori.desktop.links", "CFBundleURLSchemes": ["nori"]}]
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
     if platform.system() == "Darwin":
@@ -125,14 +122,20 @@ def bundle(binary, directory, version, arch=None):
             with tempfile.TemporaryDirectory(prefix="nori-widgets-bundle-") as wtmp:
                 wout = Path(wtmp)
                 subprocess.run(
-                    [sys.executable, str(widget_builder), "--output", str(wout), "--version", version, "--arch", widget_arch(binary, arch)],
+                    [
+                        sys.executable, str(widget_builder),
+                        "--output", str(wout),
+                        "--version", version,
+                        "--arch", widget_arch(binary, arch),
+                        "--icon", str(resources / "nori.icns"),
+                    ],
                     check=True,
                 )
-                plugins = app / "Contents/PlugIns"
+                helpers = app / "Contents/Helpers"
                 frameworks = app / "Contents/Frameworks"
-                plugins.mkdir(exist_ok=True)
+                helpers.mkdir(exist_ok=True)
                 frameworks.mkdir(exist_ok=True)
-                shutil.copytree(wout / "NoriWidgets.appex", plugins / "NoriWidgets.appex")
+                shutil.copytree(wout / "NoriWidgetHost.app", helpers / "NoriWidgetHost.app")
                 shutil.copy2(wout / "libNoriWidgetBridge.dylib", frameworks / "libNoriWidgetBridge.dylib")
     sign(app)
     return app

@@ -92,6 +92,7 @@ fn band_rows(p: &StoredPrefs, points: &[EqPoint]) -> Vec<EqBandRow> {
                 let centre = centres.get(i);
                 EqBandRow {
                     label: centre.map_or(String::new(), |b| numbers::iso_band(b.label_hz, POINT)).into(),
+                    freq: centre.map_or(String::new(), |b| b.label_hz.to_string()).into(),
                     gain: *g,
                     value: signed(*g).into(),
                     uses_gain: true,
@@ -121,7 +122,7 @@ fn band_rows(p: &StoredPrefs, points: &[EqPoint]) -> Vec<EqBandRow> {
                     kind: b.kind as i32,
                     channel: b.channel as i32,
                     q: b.q,
-                    freq: numbers::hz(b.freq, POINT).into(),
+                    freq: b.freq.round().to_string().into(),
                     shape: numbers::fixed(b.q as f64, 2, false, POINT).into(),
                 }
             })
@@ -131,6 +132,7 @@ fn band_rows(p: &StoredPrefs, points: &[EqPoint]) -> Vec<EqBandRow> {
 
 /// While a band is dragged: the curve, and the bands changed in place, so the one held stays held.
 pub fn curve_only(ui: &AppWindow, p: &StoredPrefs) {
+    ui.set_eq_preset(nori_core::settings::preset_index(p.eq_mode, &p.eq_graphic, &p.eq_bands).map_or(-1, |i| i as i32));
     let drawing = eq_drawing(p, 97);
     show_curve(ui, &drawing);
     let rows = band_rows(p, &drawing.points);
@@ -205,6 +207,17 @@ pub fn fill(ui: &AppWindow, p: &StoredPrefs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_uses_hertz_even_when_the_curve_shortens_the_label() {
+        let p = StoredPrefs { eq_mode: EqMode::Graphic, eq_graphic: vec![0.0; 31], ..StoredPrefs::default() };
+        let rows = band_rows(&p, &[]);
+        assert!(rows.iter().any(|r| r.freq == "31.5"));
+        assert!(rows.iter().any(|r| r.label == "1k" && r.freq == "1000"));
+        let band = nori_core::settings::SoundBand { kind: EqKind::Peaking, freq: 1250.0, gain_db: 0.0, q: 1.0, channel: nori_core::settings::BandChannel::Both };
+        let p = StoredPrefs { eq_mode: EqMode::Parametric, eq_bands: vec![band], ..StoredPrefs::default() };
+        assert_eq!(band_rows(&p, &[])[0].freq, "1250");
+    }
 
     #[test]
     fn curve_traces_the_drawing() {

@@ -65,6 +65,42 @@ enum Fonts {
     }
 }
 
+func searchField(placeholder: String) -> UITextField {
+    let search = UITextField()
+    search.returnKeyType = .search
+    search.autocapitalizationType = .none
+    search.autocorrectionType = .no
+    search.keyboardAppearance = Theme.keyboard
+    search.tintColor = Theme.accent
+    search.textColor = Theme.label
+    search.font = Fonts.font(16)
+    search.adjustsFontForContentSizeCategory = true
+    search.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: Theme.secondary])
+    search.accessibilityLabel = Say.search
+    search.backgroundColor = Theme.row
+    search.layer.cornerRadius = 22
+    search.layer.borderColor = Theme.hairline.cgColor
+    search.layer.borderWidth = hairlineWidth
+    search.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let glass = UIImageView(image: Glyph.search)
+    glass.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+    glass.contentMode = .center
+    glass.widthAnchor.constraint(equalToConstant: 44).isActive = true
+    glass.tintColor = Theme.idle
+    search.leftView = glass
+    search.leftViewMode = .always
+    let clear = GlyphButton(Glyph.xmark, Say.clear, quiet: true, side: 44)
+    clear.frame = glass.frame
+    clear.tapped = { [weak search] in
+        search?.text = ""
+        search?.sendActions(for: .editingChanged)
+        search?.becomeFirstResponder()
+    }
+    search.rightView = clear
+    search.rightViewMode = .never
+    return search
+}
+
 func hairlineView(_ color: UIColor = Theme.hairline) -> UIView {
     let v = UIView()
     v.backgroundColor = color
@@ -303,12 +339,11 @@ final class SectionTitle: UIControl {
     @objc private func fire() { more?() }
 }
 
-/// A chosen value in a strip takes the ink. Standalone actions keep their raised plate.
+/// A chosen value in a strip takes the ink. Standalone actions stay borderless.
 final class Chip: UIButton {
     var chosen = false { didSet { paint() } }
 
     private let inStrip: Bool
-    private let underline = UIView()
 
     init(_ words: String, chosen on: Bool = false, inset: CGFloat = 14, inStrip: Bool = false) {
         self.inStrip = inStrip
@@ -318,42 +353,29 @@ final class Chip: UIButton {
         titleLabel?.adjustsFontSizeToFitWidth = true
         titleLabel?.minimumScaleFactor = 0.8
         contentEdgeInsets = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
-        layer.cornerRadius = 17
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 34).isActive = true
-        if inStrip {
-            underline.isUserInteractionEnabled = false
-            underline.layer.cornerRadius = 1
-            addSubview(underline)
-        }
         chosen = on
         paint()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard inStrip, let title = titleLabel else { return }
-        underline.frame = CGRect(x: title.frame.minX, y: min(bounds.height - 2, title.frame.maxY + 1), width: title.frame.width, height: 2)
-    }
-
     private func paint() {
-        backgroundColor = chosen && !inStrip ? Theme.row : .clear
-        underline.backgroundColor = Theme.accent
-        underline.isHidden = !chosen
-        layer.borderWidth = chosen && !inStrip ? hairlineWidth : 0
-        layer.borderColor = Theme.hairline.cgColor
+        backgroundColor = .clear
+        layer.borderWidth = 0
         setTitleColor(chosen ? Theme.label : Theme.secondary, for: .normal)
         accessibilityTraits = chosen ? [.button, .selected] : .button
     }
 }
 
 /// Chips in a row that scrolls sideways, from the gutter, or with `fit` shares its own width equally; one is
-/// chosen, a tap chooses another.
+/// chosen, a tap chooses another and smoothly glides the accent underline to it.
 final class ChipStrip: UIScrollView {
     private let row = UIStackView()
+    private let underline = UIView()
     private let fit: Bool
+    private var placed = false
     private(set) var chips: [Chip] = []
     var picked: ((Int) -> Void)?
 
@@ -364,6 +386,10 @@ final class ChipStrip: UIScrollView {
         row.spacing = spacing
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        underline.isUserInteractionEnabled = false
+        underline.layer.cornerRadius = 1
+        underline.backgroundColor = Theme.accent
+        addSubview(underline)
         let side = fit ? 0 : Space.gutter - 9
         if fit {
             isScrollEnabled = false
@@ -384,6 +410,7 @@ final class ChipStrip: UIScrollView {
 
     func set(_ words: [String], chosen: Int) {
         chips.forEach { $0.removeFromSuperview() }
+        placed = false
         chips = words.enumerated().map { i, w in
             let c = Chip(w, chosen: i == chosen, inset: fit ? 2 : 9, inStrip: true)
             c.tag = i
@@ -391,11 +418,45 @@ final class ChipStrip: UIScrollView {
             row.addArrangedSubview(c)
             return c
         }
+        setNeedsLayout()
+    }
+
+    func select(_ index: Int, animated: Bool = true) {
+        guard index >= 0, index < chips.count else { return }
+        chips.enumerated().forEach { $0.element.chosen = $0.offset == index }
+        placeUnderline(animated: animated && placed && !Motion.plain)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeUnderline(animated: false)
+    }
+
+    private func placeUnderline(animated: Bool) {
+        underline.backgroundColor = Theme.accent
+        guard let active = chips.first(where: { $0.chosen }), let title = active.titleLabel else {
+            underline.isHidden = true
+            return
+        }
+        active.layoutIfNeeded()
+        let rect = title.convert(title.bounds, to: self)
+        guard rect.width > 0 else { return }
+        let target = CGRect(x: rect.minX, y: min(bounds.height - 2, rect.maxY + 1), width: rect.width, height: 2)
+        underline.isHidden = false
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                self.underline.frame = target
+            }
+        } else {
+            underline.frame = target
+        }
+        placed = true
     }
 
     @objc private func tap(_ c: Chip) {
         guard !c.chosen else { return }
         chips.forEach { $0.chosen = $0 === c }
+        placeUnderline(animated: !Motion.plain)
         if !fit {
             scrollRectToVisible(c.convert(c.bounds, to: self).insetBy(dx: -Space.gutter, dy: 0), animated: !Motion.plain)
         }

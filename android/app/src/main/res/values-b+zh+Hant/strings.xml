@@ -59,11 +59,11 @@
     <string name="settings_section_equalizer">等化器</string>
     <string name="settings_section_volume">音量</string>
     <string name="settings_section_output">輸出</string>
-    <string name="settings_equalizer">等化器與交叉饋送</string>
+    <string name="settings_equalizer">等化器</string>
     <string name="settings_equalizer_off_now">目前關閉</string>
     <string name="settings_equalizer_no_processing">無處理</string>
     <string name="settings_autoeq_auto">耳機 AutoEQ</string>
-    <string name="settings_autoeq_list">保留 AutoEQ 清單</string>
+    <string name="settings_autoeq_list">更新 AutoEQ 清單</string>
     <string name="settings_per_device">依裝置記住音效</string>
     <string name="settings_sound_bypass">此輸出不做處理</string>
     <string name="settings_sound_bypass_detail">此輸出不用等化器或音效，可啟用硬體卸載。依裝置儲存。</string>
@@ -156,7 +156,7 @@
     <plurals name="settings_lyrics_sources_on">
         <item quantity="other">已開啟 %1$d 個</item>
     </plurals>
-    <string name="settings_section_asked_order">依查詢順序</string>
+    <string name="settings_section_asked_order">來源順序</string>
     <string name="settings_lyrics_sources_note">你的伺服器歌詞一律優先。以下來源中最佳相符者勝出，相同時依順序決定。</string>
     <string name="settings_lyrics_sources_note_off">「線上尋找缺少的歌詞」關閉時無法使用。</string>
     <string name="settings_service_key">%1$s 金鑰</string>
@@ -269,7 +269,7 @@
     <string name="settings_covers">封面</string>
     <string name="settings_covers_detail">需要時重新取得。</string>
     <string name="settings_lyrics_cache">歌詞</string>
-    <string name="settings_lyrics_cache_detail">線上找到的 %1$s。需要時重新尋找。</string>
+    <string name="settings_lyrics_cache_detail">來自網路 · %1$s。需要時會重新下載。</string>
     <string name="settings_downloads">下載</string>
     <string name="settings_downloads_detail">在「下載」頁面中移除。</string>
     <string name="settings_show">顯示</string>
@@ -382,6 +382,8 @@
     <string name="settings_hint_cast_devices">你網路中的 DLNA 和 Chromecast 裝置</string>
     <string name="settings_cast_original">投放原始檔案</string>
     <string name="settings_hint_cast_original">不使用等化器和 AutoMix。裝置必須能連到你的伺服器</string>
+    <string name="settings_cast_volume_step">音量鍵幅度</string>
+    <string name="settings_hint_cast_volume_step">投放時每按一次音量鍵的變化幅度</string>
     <string name="settings_hint_remote_control">遙控、在其他裝置播放、Jam、群組工作階段、一起聽</string>
     <string name="settings_your_devices">你的裝置</string>
     <string name="settings_hint_your_devices">配對或取消配對裝置、同步設定檔</string>

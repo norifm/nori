@@ -30,10 +30,19 @@ groups should line up with one another. The text inside them should share a seco
 - On Android sheets, use `SHEET_SIDE` (6 dp) for the outer edge and `Space.gutter` (20 dp)
   for the start of the text.
 - Give stacked rows of controls the same width and align both ends.
-- Fit a row of choices on one line. If they don't fit, use a list or picker.
+- Stacked pills share one horizontal inset. When space gets tight, compact the whole group
+  together. Size the active underline from the label. At narrow widths and just across a wrap,
+  compare the first visible letter of each row and both ends of the underline against the text.
+  Equal button bounds can still hide different padding.
+- Keep short choices on one line when possible. For four choices that need two lines, use
+  two equal columns. Put long lists such as EQ presets in a picker.
 
 - Vertical gaps follow one rhythm per surface: the same gap between blocks, a smaller one between a
   label and what it names.
+- Center the visible title on its buttons and search field. Check a rendered line with and without
+  descenders, since Literata sits low even when the layout boxes share a center.
+- Select the last tab, narrow the window, then widen it again. Keep the selected label and
+  underline visible after each resize. Check that the mouse wheel can still reach the first tab.
 - A glyph at a row's end sits at the row's end and is centered on the row vertically, whatever the length
   of the title.
 - Nested corners are concentric: the outer radius is the inner radius plus the inset between them.
@@ -101,8 +110,9 @@ surfaces form the season's “paper”. Derive grays from ink.
   and from 760 px on desktop. Use the page background and a hairline border. Align its tabs with
   the top pill. As the panel slides in, narrow the page and recenter the pills with the same
   easing. Collapse tab labels and volume first when a pill runs out of space. Last, fold the
-  devices, lyrics and queue buttons into one that toggles the panel shown last. Keep the search
-  field visible at every desktop app width. On the web, it can collapse to an icon.
+  devices, lyrics and queue buttons into one that toggles the panel shown last. Keep Search
+  reachable at every width. If its hint won’t fit, show the icon. Give the active field the
+  full row beside Close in a narrow window. Closing it restores the surrounding controls.
 - In narrower browser windows, open the panel as a sheet. Click outside it to dismiss.
   In a narrower desktop window, the panel covers the window under both pills, with its tabs
   below the top pill, and the page keeps its width. Going to another page closes it.

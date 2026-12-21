@@ -36,10 +36,11 @@ class Nori(App):
             return
         self.step("settings", lambda: ui.tap("Settings", n=1), "Playback")
         if v.get("eq"):
-            self.step("sound settings", lambda: ui.tap("Sound"), "Equalizer and crossfeed")
-            self.step("equalizer", lambda: ui.tap("Equalizer and crossfeed"), "Bass boost")
+            self.step("sound settings", lambda: ui.tap("Sound"), "Equalizer")
+            self.step("equalizer", lambda: ui.tap("Equalizer"), "Presets")
+            self.step("presets", lambda: (ui.switch("Equalizer", True), ui.tap("Presets")), "Bass boost")
             # Bass boost's pre-amp, which the equalizer lowers to make room for it.
-            self.step("equalizer on, bass boost", lambda: (ui.switch("Equalizer", True), ui.tap("Bass boost")), "-5.8 dB")
+            self.step("equalizer on, bass boost", lambda: ui.tap("Bass boost"), "-5.8 dB")
             self.step("back to settings", lambda: (ui.back(), ui.back()), "Playback")
         if not (v.get("automix") or v.get("ml")):
             self.step("back to home", lambda: ui.tap("Home"), "Listen now")

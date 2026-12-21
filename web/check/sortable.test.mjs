@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { sortable } from "../src/ui/sortable.ts";
 
-function fixture(t, reduced = false) {
+function fixture(t, reduced = false, edgeScroll) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const classes = () => ({ add() {}, remove() {}, contains: () => false });
   const rows = [0, 1].map((at) => ({
@@ -10,10 +10,12 @@ function fixture(t, reduced = false) {
     getBoundingClientRect: () => ({ top: at * 50, bottom: at * 50 + 50, height: 50 }),
     closest(selector) { return selector === "[data-row]" ? this : null; },
     setPointerCapture() {},
+    hasAttribute(name) { return name === "data-row"; },
   }));
   const handlers = {};
   const list = {
     classList: classes(), querySelectorAll: () => rows,
+    closest: () => ({ scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 180 }) }),
     addEventListener(name, fn) { handlers[name] = fn; }, removeEventListener() {},
   };
   let changed;
@@ -25,11 +27,13 @@ function fixture(t, reduced = false) {
   };
   t.after(() => { delete globalThis.document; delete globalThis.MutationObserver; });
   const moves = [];
-  const action = sortable(list, { whole: true, moved: (a, b) => moves.push([a, b]) });
+  const action = sortable(list, { whole: true, edgeScroll, moved: (a, b) => moves.push([a, b]) });
   t.after(() => action.destroy());
-  const down = (row, pointerType = "mouse") => handlers.pointerdown({ target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
-  const move = (clientY) => handlers.pointermove({ clientX: 0, clientY });
-  return { rows, moves, down, move, up: handlers.pointerup, changed: () => changed() };
+  const down = (row, pointerType = "mouse") => handlers.pointerdown({ pointerId: 1, target: row, button: 0, pointerType, clientX: 0, clientY: 0 });
+  const move = (clientY) => handlers.pointermove({ pointerId: 1, clientX: 0, clientY });
+  const up = (pointerId = 1) => handlers.pointerup({ pointerId });
+  const cancel = (pointerId = 1) => handlers.pointercancel({ pointerId });
+  return { rows, moves, down, move, up, cancel, changed: () => changed() };
 }
 
 test("a completed drop cannot reset the next drag", (t) => {
@@ -89,4 +93,32 @@ test("reduced motion moves immediately and a rejected drop releases both rows", 
   down(rows[1]);
   move(-60);
   assert.equal(rows[1].style.transform, "translateY(-60px)");
+});
+
+test("only the pointer holding a song can drop or cancel it", (t) => {
+  const { rows, moves, down, move, up, cancel } = fixture(t);
+  down(rows[0]);
+  move(60);
+  up(2);
+  cancel(2);
+  assert.equal(rows[0].style.transform, "translateY(60px)");
+  cancel();
+  up();
+  t.mock.timers.tick(1500);
+  assert.ok(rows.every((row) => row.style.transform === ""));
+  assert.deepEqual(moves, []);
+});
+
+test("the bottom tab bar leaves the top of a phone playlist available for dragging", (t) => {
+  const { rows, moves, down, move, up } = fixture(t, false, "page");
+  document.querySelector = (selector) => {
+    if (selector === "#nav") return { getBoundingClientRect: () => ({ top: 100, bottom: 180 }) };
+    if (selector.includes(".dock")) return { getBoundingClientRect: () => ({ top: 100, bottom: 180 }) };
+    return null;
+  };
+  down(rows[1]);
+  move(-60);
+  up();
+  t.mock.timers.tick(150);
+  assert.deepEqual(moves, [[1, 0]]);
 });

@@ -242,7 +242,12 @@ impl LyricTiming {
         // sung (by the next line's start at the latest), so a quick change does not rush that word.
         let mut switch_at: Vec<i64> = Vec::with_capacity(n);
         for i in 0..n {
-            let mut at = starts[i] - (glide[i] / 2) as i64;
+            // A long pause after a rapid phrase must not advance its last line
+            // before the preceding one has even started. Keep at least two thirds
+            // of each line's interval before leading into the next.
+            let lead = i64::from(glide[i] / 2);
+            let lead = if i == 0 { lead } else { lead.min(starts[i].saturating_sub(starts[i - 1]).max(0) / 3) };
+            let mut at = starts[i].saturating_sub(lead);
             if let Some(end) = i.checked_sub(1).filter(|_| word_timed).and_then(sung_by) {
                 at = at.max(end.min(starts[i]));
             }
@@ -634,13 +639,13 @@ mod tests {
         // 255.85 truncates.
         assert_eq!(LyricTiming::new(true, false, lines(&[0, 301])).glide[0], 255);
 
-        // Switch leads by half glide and stays ordered.
+        // Short lines still get their own interval even before a long pause.
         let t = LyricTiming::new(true, false, lines(&[1000, 1100, 1110, 5000]));
-        // Glides 160, 160, 620 (3890 gap -> 3306 -> 620), 620: leads 80, 80, 310, 310.
-        assert_eq!(t.switch_at, [920, 1020, 1021, 4690]);
-        assert_eq!((t.line_at(919), t.line_at(920), t.line_at(1020), t.line_at(1021), t.line_at(4689), t.line_at(4690)), (-1, 0, 1, 2, 2, 3));
+        // Leads are capped by the previous interval at 33 and 3 ms.
+        assert_eq!(t.switch_at, [920, 1067, 1107, 4690]);
+        assert_eq!((t.line_at(919), t.line_at(920), t.line_at(1067), t.line_at(1107), t.line_at(4689), t.line_at(4690)), (-1, 0, 1, 2, 2, 3));
         // After the last line, the next switch is its end (LAST_LINE_MS when unknown).
-        assert_eq!((t.next_switch_after(0), t.next_switch_after(1021), t.next_switch_after(4690)), (Some(920), Some(4690), Some(5000 + LAST_LINE_MS)));
+        assert_eq!((t.next_switch_after(0), t.next_switch_after(1107), t.next_switch_after(4690)), (Some(920), Some(4690), Some(5000 + LAST_LINE_MS)));
         assert_eq!(t.next_switch_after(5000 + LAST_LINE_MS), None);
     }
 
@@ -714,8 +719,8 @@ mod tests {
     #[test]
     fn wakes() {
         let t = LyricTiming::new(true, false, lines(&[1000, 1200, 5000]));
-        // Glides 170, 620, 620; switch_at: 1000-85=915, 1200-310=890 -> 916, 5000-310=4690.
-        assert_eq!((t.wait(0, false, false), t.wait(700, false, false), t.wait(914, false, false), t.wait(921, false, false), t.wait(4700, false, false)), (500, 216, 8, 500, 500));
+        // The 200 ms phrase limits the second lead to 66 ms.
+        assert_eq!((t.wait(0, false, false), t.wait(700, false, false), t.wait(914, false, false), t.wait(921, false, false), t.wait(4700, false, false)), (500, 216, 8, 214, 500));
         assert_eq!(t.wait(0, true, false), SWEEP_FRAMES);
         assert_eq!(LyricTiming::new(false, false, lines(&[-1, -1])).wait(0, false, false), 0);
 

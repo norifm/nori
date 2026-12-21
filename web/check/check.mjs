@@ -319,7 +319,8 @@ if (!only || only.includes("lists")) {
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
-  await hash("#/library", "all");
+  // The Library shortcut restores the last section, which earlier phases may have changed.
+  await hash("#/all", "all");
   const libraryOrders = await pickOrder("Played", "all");
   expect(libraryOrders.join() === "Favorites,Played,Most played,Name,Random", "All offers Favorites, Played, Most played, Name and Random");
   await pickOrder("Name", "all");
@@ -336,7 +337,8 @@ if (!only || only.includes("lists")) {
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
   await hash("#/playlists", "playlists");
-  // Library itself reopens the section visited last (Playlists): All by its own address.
+  await hash("#/home", "home");
+  await hash("#/library", "playlists");
   await hash("#/all", "all");
   expect(await showsByName(true), "All remembers Name in reverse after leaving the page");
   // A shelf's title opens its section in that section's own order.
@@ -958,16 +960,18 @@ if (!only || only.includes("queue")) {
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
   // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
-  // glyph's ring ends where the pills do.
+  // glyph and repeat line up over the row buttons.
   const pills = await page.$$eval(".modes .mode", (b) => b.map((x) => x.dataset.setting ?? x.getAttribute("aria-label")));
   const edges = await page.evaluate(() => {
     const box = (q) => document.querySelector(q).getBoundingClientRect();
     const ring = box(".keep .icon");
-    const pills = document.querySelectorAll(".modes .mode");
+    const repeat = box(".modes .mode:last-child .icon");
     return {
       ring: ring.right - (ring.width * 1.25) / 24,
-      pillsLeft: pills[0].getBoundingClientRect().left,
-      pillsRight: pills[pills.length - 1].getBoundingClientRect().right,
+      addCenter: ring.left + ring.width / 2,
+      repeatCenter: repeat.left + repeat.width / 2,
+      pillsLeft: box(".modes .mode").left,
+      pillsRight: repeat.right,
       cover: box("#queue .row .art").left,
       buttons: box("#queue .row:not(.current) .tool:last-of-type").right,
     };
@@ -991,6 +995,11 @@ if (!only || only.includes("queue")) {
     await page.waitForFunction(() => !document.querySelector(".popover.drop"), { timeout: 5000 }).catch(() => {});
     expect(await q.evaluate((b) => b.getAttribute("aria-label")) === label, "dismissing the picker keeps " + label);
   }
+  const modePositions = () => page.$$eval(".modes .mode", (buttons) => buttons.map((b) => {
+    const r = b.getBoundingClientRect();
+    return [r.left, r.width];
+  }));
+  const initialPositions = await modePositions();
   for (const name of ["autoMix", "autoFill"]) {
     const pill = `.modes .mode[data-setting=${name}]`;
     const on = await page.$eval(pill, (b) => b.getAttribute("aria-pressed") === "true");
@@ -999,6 +1008,7 @@ if (!only || only.includes("queue")) {
       await page.waitForSelector(".popover.drop .popover-item");
       await (await page.$$(".popover.drop .popover-item"))[enabled ? 1 : 0].click();
       await page.waitForSelector(pill + `[aria-pressed='${enabled}']`, { timeout: 5000 });
+      expect((await modePositions()).toString() === initialPositions.toString(), "changing " + name + " leaves the controls in place");
     }
   }
   await noPane();
@@ -1010,7 +1020,7 @@ if (!only || only.includes("queue")) {
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
   expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, Automix, shuffle and repeat");
   expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
-  expect(Math.abs(edges.ring - edges.pillsRight) < 1, "the + glyph's ring ends where the pills do");
+  expect(Math.abs(edges.ring - edges.buttons) < 1 && Math.abs(edges.addCenter - edges.repeatCenter) < 1, "the + ring ends at the row buttons and is centered over repeat");
   expect(drops.length === 2 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");
   expect(drops.some((d) => Math.abs(d.left - d.pill) < 1), "a setting pill's choices drop from its left edge where they fit");
   expect(drops.every((d) => Math.abs(d.left - d.pill) < 1 || Math.abs(d.right - d.rowRight) < 1), "elsewhere they end where the row does");
@@ -1041,6 +1051,40 @@ if (!only || only.includes("queue")) {
       else expect(await page.$eval("#queue", (list) => list.scrollTop === 0), "Shuffle keeps the start of the list in view");
     }
   }
+  // Wait for the earlier removal’s Undo button to uncover the last row.
+  await page.waitForSelector("#side .undo", { hidden: true });
+  // Hold a song still at either edge until it can reach a slot outside the original view.
+  await page.setViewport({ width: 1280, height: 480 });
+  await page.$eval("#queue .current", (row) => row.parentElement.scrollTop = row.offsetTop);
+  const { queue, index } = await now();
+  const original = queue.map((song) => song.id);
+  const first = index + 1;
+  for (const down of [true, false]) {
+    const list = await (await page.$("#queue")).boundingBox();
+    const source = down ? first : original.length - 1;
+    const dest = down ? original.length - 1 : first;
+    const row = await (await page.$(`#queue [data-at="${source}"]`)).boundingBox();
+    const x = row.x + 24;
+    await page.mouse.move(x, row.y + row.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, list.y + (down ? list.height - 4 : 4), { steps: 8 });
+    await page.waitForFunction((d) => {
+      const queue = document.querySelector("#queue");
+      const bounds = queue.getBoundingClientRect();
+      // The slot itself moves aside for the held row. Its unshifted position marks the end.
+      const slot = queue.querySelector(`[data-at="${d}"]`);
+      const y = slot.offsetTop - queue.scrollTop;
+      return y >= -1 && y + slot.offsetHeight <= bounds.height + 1;
+    }, { timeout: 5000 }, dest);
+    expect((await (await page.$("#queue")).boundingBox()).y === list.y, "the current song shortcut keeps the queue edge in place");
+    expect((await now()).queue[source].id === original[first], "the held song stays in its queue slot until release");
+    await page.mouse.up();
+    await page.waitForFunction(async (d, id) => JSON.parse(await window.ask("now")).queue[d].id === id, { timeout: 5000 }, dest, original[first]);
+    await page.waitForSelector("#queue .held", { hidden: true });
+  }
+  expect((await now()).queue.map((song) => song.id).join() === original.join(), "dragging back to the first upcoming slot restores the queue");
+  await page.setViewport({ width: 1280, height: 800 });
+
   await noPane();
   await page.click(".song button.art");
   await page.waitForSelector("#full .panel-tabs [data-pane=queue]");
@@ -1110,7 +1154,7 @@ if (!only || only.includes("topmark")) {
 }
 
 if (!only || only.includes("storage")) {
-  // Downloads and storage: the streaming quality, what this browser keeps and clearing the lyrics found online.
+  // Data and storage: the streaming quality, what this browser keeps and clearing the lyrics found online.
   await hash("#/settings/Data", "settings");
   await page.waitForSelector("[data-row=stored]");
   const has = await page.evaluate(() => ({
@@ -1119,7 +1163,7 @@ if (!only || only.includes("storage")) {
     clear: !!document.querySelector("[data-action=ClearLyrics]"),
   }));
   report.storage = has;
-  expect(has.quality && has.parts === 2 && has.clear, "Downloads and storage has the quality, what is kept and Clear");
+  expect(has.quality && has.parts === 2 && has.clear, "Data and storage has the quality, what is kept and Clear");
 }
 
 if (!only || only.includes("about")) {
@@ -1150,10 +1194,46 @@ if (!only || only.includes("language")) {
   // The language picked is the one the page speaks, and the core's plural rule comes with it: Polish
   // counts 22 as "few" and 112 as "many". System follows the browser's language again.
   await hash("#/settings/Look", "settings");
-  await page.click("[data-language=POLISH]");
+  await page.waitForSelector("[data-setting=language]");
+  await page.click("[data-setting=language]");
+  await pickInMenu("Polski");
   const polish = await page.waitForFunction(() => document.documentElement.lang === "pl", { timeout: 10000 }).then(() => true, () => false);
   const spoken = JSON.parse(await ask("language", "en-US"));
-  await page.click("[data-language=SYSTEM]");
+  await page.waitForFunction(() => document.querySelector(".tab[data-page=Look]")?.textContent === "Wygląd", { timeout: 10000 });
+  const find = ".page-head .find input";
+  const left = await page.$eval(find, (el) => el.getBoundingClientRect().left);
+  await page.type(find, "Odtwarzanie");
+  await page.waitForSelector("[data-result=Playing]", { timeout: 10000 });
+  expect(await page.$eval(find, (el, x) => Math.abs(el.getBoundingClientRect().left - x) <= 1, left), "searching settings leaves the field in place");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-setting=language]");
+  await page.type(find, "Balans");
+  await page.waitForSelector("[data-result=Sound][href*='equalizer']", { timeout: 10000 });
+  expect(await page.$eval("[data-result=Sound]", (e) => e.innerText.includes("Balans")), "translated EQ controls link to the editor");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-setting=language]");
+  for (const word of ["EQ", "Equalizer"]) {
+    await page.type(find, word);
+    await page.waitForFunction(() => document.querySelector("[data-result=Sound] .words")?.innerText.startsWith("EQ"), { timeout: 10000 });
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-setting=language]");
+  }
+  await page.click(".rail .tab[data-page=Devices]");
+  await page.waitForSelector("[data-setting=remoteControl]");
+  expect(await page.$eval("[data-setting=remoteControl] .words", (e) => e.innerText.trim() === "Zdalne sterowanie i sesje Jam"), "the Polish setting explains what it controls");
+  await page.click(".rail .tab[data-page=Sound]");
+  await page.waitForSelector("[data-link=equalizer]");
+  expect(await page.$eval("[data-link=equalizer]", (e) => e.innerText.trim() === "EQ" && !e.closest(".page").innerText.includes("EQUALIZER")), "Polish Sound shows EQ without an English heading");
+  await page.click(".rail .tab[data-page=Playing]");
+  await page.waitForSelector("[data-setting=crossfadeSec]:enabled");
+  await page.click("[data-setting=crossfadeSec]");
+  await page.waitForSelector("dialog.menu .menu-item, .popover .popover-item");
+  expect(await page.$$eval("dialog.menu .menu-item, .popover .popover-item", (items) => items.some((e) => /^\d+ s$/.test(e.innerText.trim()))), "crossfade choices are durations in seconds");
+  await page.keyboard.press("Escape");
+  await page.click(".rail .tab[data-page=Look]");
+  await page.waitForSelector("[data-setting=language]");
+  await page.click("[data-setting=language]");
+  await pickInMenu("Systemowy");
   const back = await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10000 }).then(() => true, () => false);
   report.language = { polish, tag: spoken.tag, plurals: [1, 22, 112].map((n) => spoken.plurals[n]), back };
   expect(polish && spoken.tag === "pl" && report.language.plurals.join() === "one,few,many", "Polish picked is spoken, with the core's plural rule");
@@ -1165,15 +1245,52 @@ if (!only || only.includes("eq")) {
   // name is listed, and removed is gone.
   // The equalizer reads no library page: it is drawn once its part is.
   await page.evaluate(() => (location.hash = "#/equalizer"));
-  await page.waitForSelector("#headphones");
-  await page.type("#sound-profiles .save .field", "Check sound");
+  await page.waitForSelector("#open-headphones");
+  const viewport = page.viewport();
+  await page.setViewport({ width: 390, height: 844 });
+  await page.waitForSelector(".plate .layouts .chip");
+  const edges = await page.$eval(".plate .chips-line", (modes) => {
+    const start = (chip) => {
+      const range = document.createRange();
+      range.selectNodeContents(chip);
+      return range.getBoundingClientRect().left;
+    };
+    const bands = modes.querySelector(".layouts");
+    return [start(modes.firstElementChild), start(bands.firstElementChild)];
+  });
+  expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
+  await page.setViewport(viewport);
+  const openProfiles = async () => {
+    await page.click("#open-profiles");
+    await page.waitForSelector("#sound-profiles .save-as");
+  };
+  const dismissPicker = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("dialog.picker", { hidden: true });
+  };
+  await openProfiles();
+  expect(!(await page.$("#sound-profiles input")), "the profile picker offers saved sounds before asking for a name");
+  await page.click("#sound-profiles .save-as");
+  await page.type("#sound-profiles .save .field", "Check sound" + "StudioReference".repeat(4));
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);
   await listed(true);
   const saved = await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()));
   const at = saved.findIndex((x) => x.includes("Check sound"));
-  await (await page.$$("#sound-profiles .profile .glyph"))[at].click();
+  const remove = (await page.$$("#sound-profiles .profile .glyph"))[at];
+  await remove.click();
+  await page.waitForSelector("#confirm-yes");
+  expect(await page.$eval("#confirm h2", (h) => h.scrollWidth <= h.clientWidth), "the full sound name fits in the delete confirmation");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#confirm", { hidden: true });
+  await listed(true);
+  await remove.click();
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
   await listed(false);
+  await dismissPicker();
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones");
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
   // The headphones clicked are the ones applied, though the field changed after their row was drawn and
   // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
@@ -1181,9 +1298,15 @@ if (!only || only.includes("eq")) {
     await page.click("#headphones .chip");
     await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
   }
+  await dismissPicker();
+  await openProfiles();
+  await page.click("#sound-profiles .save-as");
   await page.type("#sound-profiles .save .field", "Check before");
   await page.click("#sound-profiles .save .chip");
   await page.waitForFunction(() => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await dismissPicker();
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones input[type=search]");
   await page.type("#headphones input[type=search]", "HD 6");
   await page.waitForSelector("#headphones .line", { timeout: 10000 });
   const clicked = await page.evaluate(() => {
@@ -1195,10 +1318,17 @@ if (!only || only.includes("eq")) {
     return row.firstElementChild.textContent;
   });
   const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
+  await dismissPicker();
+  await openProfiles();
   const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
   await (await page.$$("#sound-profiles .profile .line"))[before].click();
+  await page.waitForSelector("dialog.picker", { hidden: true });
+  await openProfiles();
   await (await page.$$("#sound-profiles .profile .glyph"))[before].click();
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
   await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await dismissPicker();
   report.eq = { saved, headphones, clicked, said };
   expect(at >= 0, "a sound saved under a name is listed and removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
@@ -1206,12 +1336,52 @@ if (!only || only.includes("eq")) {
 }
 
 if (!only || only.includes("albumfind")) {
+  const originalViewport = page.viewport();
+  await page.setViewport({ width: 390, height: 844 });
+  await hash("#/folders", "folders");
+  await page.waitForSelector(".page-head .find-button");
+  expect(!(await page.$(".page .find input")), "narrow Library starts with a Find button");
+  await page.click(".find-button");
+  await page.waitForSelector(".find input:focus");
+  await page.keyboard.type("missing folder");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".find-button:focus");
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
+  expect(await page.$eval(".page-head .find input", (input) => !input.value), "closing Find clears the filter across widths");
+
+  // Resizing an already open tab must not strand the active label beyond the right edge.
+  await page.setViewport({ width: 320, height: 720 });
+  await page.waitForFunction(() => {
+    const end = document.querySelector('.library-chips [aria-selected="true"]')?.getBoundingClientRect().right;
+    return end && end <= innerWidth;
+  });
+  // A normal mouse can travel in both directions without changing the selected section.
+  const tabsBox = await page.$eval(".library-chips", (strip) => {
+    const rect = strip.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(tabsBox.x, tabsBox.y);
+  await page.mouse.wheel({ deltaY: -1200 });
+  await page.waitForFunction(() => document.querySelector(".library-chips")?.scrollLeft === 0);
+  await page.mouse.wheel({ deltaY: 1200 });
+  await page.waitForFunction(() => {
+    const strip = document.querySelector(".library-chips");
+    return strip && strip.scrollLeft > 0 && strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  });
+  expect(await page.$('.library-chips [data-section="Folders"][aria-selected="true"]'), "wheeling across the tabs keeps Folders selected");
+  await page.setViewport(originalViewport);
+  await page.waitForSelector(".page-head .find input");
+  const centers = await page.$$eval(".page-head h1, .page-head .places, .page-head .find", (items) =>
+    items.map((item) => { const r = item.getBoundingClientRect(); return r.top + r.height / 2; }));
+  expect(Math.max(...centers) - Math.min(...centers) <= 1, "the wide Library title, shortcuts and Find share one line");
+
   // The Albums page's field keeps the albums whose name or artist has what is typed, as it is typed.
   await hash("#/albums/alphabeticalByName", "albums");
   await page.waitForSelector(".grid .card");
   const all = await page.$$eval(".grid .card", (c) => c.length);
   const want = albums.filter((a) => /second w/i.test(a.name) || /second w/i.test(a.artist)).length;
-  await page.type(".page-head .filter input", "second w");
+  await page.type(".page-head .find input", "second w");
   // Typed a key at a time: until the cards are the whole words', not an answer to the first letters.
   await page.waitForFunction((n) => { const c = [...document.querySelectorAll(".grid .card")]; return c.length === n && c.every((x) => /second w/i.test(x.textContent)); }, { timeout: 10000 }, want).catch(() => {});
   const kept = await page.$$eval(".grid .card", (c) => c.map((x) => x.textContent));
@@ -1662,8 +1832,7 @@ if (!only || only.includes("edit")) {
   // The page is drawn again with the new name: its rows before that are gone.
   await page.waitForFunction((n) => document.querySelector(".hero h1")?.textContent === n, { timeout: 30000, polling: 100 }, `${name} renamed`);
   await page.waitForSelector(".songs li");
-  await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await pickInMenu("Move down");
+  await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
   await page.waitForFunction(async ([id, t]) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, [made.id, added[0]]);
   const reordered = await songsOf();
   await page.waitForSelector(".songs li");
@@ -1752,13 +1921,12 @@ if (!only || only.includes("stale")) {
     await page.waitForFunction((k) => window.nori.page === k, { timeout: 30000 }, kind);
     return { held, read: await drawn() };
   };
-  /** Moves the first row down from its menu: where the change was sent, and whether the second member holds
+  /** Drags the first row down: where the change was sent, and whether the second member holds
    * the move. */
   const moveFirstDown = async () => {
     const titles = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
-    await (await page.$$("#main .songs li button[aria-label='More']"))[0].click();
-    await pickInMenu("Move down");
-    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "editPlaylist"), { timeout: 10000 })).jsonValue();
+    await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
+    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "movePlaylistSong"), { timeout: 10000 })).jsonValue();
     const moved = await page.waitForFunction(async (id, source, t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id, source }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, made.id, second.id, titles[0]).then(() => true, () => false);
     return { to: change.playlist, moved };
   };

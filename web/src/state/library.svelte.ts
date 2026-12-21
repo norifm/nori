@@ -8,8 +8,14 @@ import { ask, ask as call, facts, onSaid } from "../rpc";
 import { route } from "./route.svelte";
 
 class Library {
-  /** Bumped by every change: the pages read themselves again. */
-  rev = $state(0);
+  /** Local edits and session changes invalidate the contents of every page. */
+  edits = $state(0);
+
+  /** Favorites changed elsewhere can also change the contents of a list. A plugin's
+   * Artists and Albums are the account's subscriptions and saved releases. */
+  get rev() {
+    return this.edits + seals.rev;
+  }
 
   /** Another profile opened: no page shows what it read before. */
   opened = $state(0);
@@ -17,19 +23,19 @@ class Library {
   /** Asks the server for a change (`{ kind, ... }`, crates/web pages.rs `Change`). */
   async change(c: Record<string, unknown>) {
     await ask("change", JSON.stringify(c));
-    this.rev++;
+    this.edits++;
   }
 
   /** The profile changed under the pages (a jam joined or left, another profile opened). */
   changed() {
-    this.rev++;
+    this.edits++;
   }
 
   /** Another profile is open: the pages read themselves again, showing nothing of the last one's meanwhile.
    * Part of [`switched`]'s one step. */
   switched() {
     this.opened++;
-    this.rev++;
+    this.edits++;
   }
 }
 
@@ -43,20 +49,10 @@ export async function syncImports() {
 }
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
 
-/** The marks moved elsewhere (another device; the favourites read anew), as the player worker says
- * (`starred`): a list shown asks for its seals again (`sealed`), and the pages are read again, since a
- * plugin's Artists and Albums are the account's subscriptions and saved releases. A seal pressed here reads
- * the pages again too. */
-class Seals {
-  rev = $state(0);
-}
-
-export const seals = new Seals();
+/** Marks changed on another device or when favorites were loaded again. */
+const seals = $state({ rev: 0 });
 onSaid((s) => {
-  if (s.kind === "starred") {
-    seals.rev++;
-    library.rev++;
-  }
+  if (s.kind === "starred") seals.rev++;
 });
 
 let firstDrawn: () => void;
@@ -94,7 +90,9 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
   let error = $state.raw<{ key: string; error: Failure }>();
   $effect(() => {
     void route.visit;
-    void library.rev;
+    // An album's tracks don't change with favorites. Its own seal and the songs'
+    // seals update in place. Lists still refresh their membership.
+    void (top === "album" ? library.edits : library.rev);
     const of = key;
     let gone = false;
     // What the page shows before its answer (`readShowing`), until the answer comes.

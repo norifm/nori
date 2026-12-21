@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { revealTab } from "../ui/revealTab";
+  import { underline } from "../ui/underline";
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found). All shows the top result with the best
@@ -132,8 +134,13 @@
     {/if}
     {#if browse?.decades.length}
       <SectionTitle title={W.librarySections.Decades} href={href("decades")} />
-      <div class="chips decades">
-        {#each browse.decades as d (d.start)}<a class="chip edged on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
+      <div class="decades-rail">
+        {#each browse.decades as d (d.start)}
+          <a class="decade-stop" href={href("decade", String(d.start))}>
+            <span class="yr">{W.decade(d.start)}</span>
+            <span class="axis" aria-hidden="true"></span>
+          </a>
+        {/each}
       </div>
     {/if}
   {:else if v?.state === "failed" && !v.kinds.length}
@@ -142,7 +149,7 @@
     {@const t = v.layout.top}
     {@const c = t && top(v, t)}
     {#if v.kinds.length}
-      <div class="chips" id="search-kinds" role="tablist" aria-label={W.search}>
+      <div class="chips" id="search-kinds" use:revealTab={v.kind} use:underline={v.kind} role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
         {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small class="roll">{#key `${v[k].length}${v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}`}<span in:rise out:lift>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</span>{/key}</small></button>{/each}
       </div>
@@ -460,8 +467,60 @@
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 12px;
   }
-  .decades {
-    flex-wrap: wrap;
+  .decades-rail {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 calc(-1 * var(--gutter));
+    padding: 4px var(--gutter) 8px;
+  }
+  .decades-rail::-webkit-scrollbar {
+    display: none;
+  }
+  .decade-stop {
+    position: relative;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 28px 4px 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .decade-stop:last-child {
+    padding-right: 0;
+  }
+  .decade-stop .yr {
+    padding-bottom: 8px;
+    font: 600 17px/20px var(--display);
+    color: var(--ink);
+    transition: color var(--fade-ms, 160ms) ease-out;
+  }
+  .decade-stop .axis {
+    position: relative;
+    height: 1px;
+    background: var(--hair);
+    margin-right: -28px;
+  }
+  .decade-stop:last-child .axis {
+    margin-right: 0;
+  }
+  .decade-stop .axis::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -3px;
+    width: 1px;
+    height: 7px;
+    background: color-mix(in srgb, var(--ink) 45%, transparent);
+    transition: background-color var(--fade-ms, 160ms) ease-out;
+  }
+  .decade-stop:hover .yr,
+  .decade-stop:active .yr {
+    color: var(--accent);
+  }
+  .decade-stop:hover .axis::before,
+  .decade-stop:active .axis::before {
+    width: 2px;
+    background: var(--accent);
   }
   .recent-head {
     display: flex;

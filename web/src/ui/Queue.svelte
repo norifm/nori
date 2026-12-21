@@ -179,7 +179,12 @@
   <!-- One row of controls, as Android's queue: autoplay and AutoMix, then shuffle and repeat at the right. -->
   <div class="modes" data-menu-row>
     {#each modes as q (q.name)}
-      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label="{W.settingNames[q.name] ?? q.name}: {W.choice(q.name, q.value)}" onclick={(e) => choose(e, q)}><Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} /><span class="clip">{q.name === "autoMix" ? (W.settingNames[q.name] ?? q.name) : W.autoplay}</span></button>
+      {@const name = W.settingNames[q.name] ?? q.name}
+      {@const hint = `${name}: ${W.choice(q.name, q.value)}`}
+      <button class="mode wide" class:on={q.on} data-setting={q.name} aria-pressed={q.on} aria-label={hint} title={hint} onclick={(e) => choose(e, q)}>
+        <Icon name={q.name === "autoMix" ? "sine-wave" : "sparks"} />
+        <span class="clip">{q.name === "autoMix" ? name : W.autoplay}</span>
+      </button>
     {/each}
     {#if !guest}
       <button class="mode" class:on={!!n?.shuffle} aria-pressed={!!n?.shuffle} aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
@@ -187,7 +192,7 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
   {#key shuffled}{#key whole}
@@ -265,8 +270,12 @@
   /* The queue's head: where what plays next comes from, Clear and the glyph that keeps it as a playlist, in
      the quiet ink, as the desktop's. */
   /* On the rows' edges: "From" where a row's cover starts, the + glyph's ring where its buttons end (4px in).
-   * The ring sits 7px inside its 32px button (6px around the glyph, then 1.25 of its 24 units), so the
-   * button reaches 3px past the edge; Clear's words come as close to the ring. */
+   * Center Repeat under +. Their hit areas reach 3px past the edge so the ring sits 4px in. */
+  /* Showing the shortcut during a drag must leave the list edge in place. */
+  .follow {
+    width: 32px;
+    height: 32px;
+  }
   .follow :global(.icon) {
     width: 16px;
     height: 16px;
@@ -278,9 +287,6 @@
   .keep {
     margin-right: -3px;
   }
-  .clear + .keep {
-    margin-left: 0;
-  }
   .from {
     flex: 1;
     min-width: 0;
@@ -289,9 +295,11 @@
     color: var(--ink2);
   }
   .clear {
+    flex: none;
     min-height: 32px;
-    width: 64px;
-    padding: 0;
+    min-width: 64px;
+    padding: 0 10px;
+    white-space: nowrap;
     border-radius: 999px;
     color: var(--ink2);
     font-size: 13px;
@@ -348,11 +356,11 @@
     padding: 0;
     flex: 1;
     width: auto;
-    min-width: 0;
+    /* Leave room for the translated label before sharing the remaining space. */
+    min-width: max-content;
   }
   .mode.on {
     color: var(--accent);
-    font-weight: 700;
   }
   .mode.on:not(.wide) :global(.icon) {
     transform: scale(1.1);
@@ -402,6 +410,10 @@
     flex: 1;
     min-height: 0;
     mask-image: linear-gradient(transparent, #000 var(--fade-top), #000 calc(100% - 64px), transparent);
+  }
+  /* Keep the song under the pointer legible while the list moves past it. */
+  .queue:has(:global(.held)) {
+    mask-image: none;
   }
   /* Room after the last song, so any song, the last too, can be the list's first row. */
   .queue::after {
@@ -568,9 +580,6 @@
       height: 26px;
       margin-right: 0;
     }
-    .clear + .keep {
-      margin-left: 0;
-    }
     .modes {
       gap: 6px;
       padding: 2px 0 8px 7px;
@@ -596,9 +605,12 @@
       width: 17px;
       height: 17px;
     }
+    .follow {
+      width: 28px;
+      height: 28px;
+    }
     .clear {
       min-height: 28px;
-      padding: 0 10px;
     }
     .head {
       padding: 10px 7px 4px;

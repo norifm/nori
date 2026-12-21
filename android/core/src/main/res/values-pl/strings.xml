@@ -69,8 +69,8 @@
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">Dodaj do ulubionych</string>
     <string name="session_remove_favourite">Usuń z ulubionych</string>
-    <string name="session_shuffle_on">Losowo włączone</string>
-    <string name="session_shuffle_off">Losowo wyłączone</string>
+    <string name="session_shuffle_on">Tryb losowy włączony</string>
+    <string name="session_shuffle_off">Tryb losowy wyłączony</string>
     <string name="session_close">Zamknij</string>
     <string name="error_metered">Ten serwer ma ustawione tylko Wi-Fi</string>
     <string name="error_unknown_host">Nie znaleziono serwera. Sprawdź adres.</string>
@@ -133,10 +133,10 @@
     <string name="car_add_to_queue">Dodaj do kolejki</string>
     <string name="car_favourite">Ulubione</string>
     <string name="car_download">Pobierz</string>
-    <string name="car_start_radio">Szybki mix</string>
+    <string name="car_start_radio">Szybki miks</string>
     <string name="car_repeat_off">Bez powtarzania</string>
     <string name="car_repeat_all">Powtarzaj wszystko</string>
-    <string name="car_repeat_one">Powtarzaj jeden</string>
+    <string name="car_repeat_one">Powtarzaj utwór</string>
     <string name="car_signed_out">Zaloguj się do serwera w nori na telefonie</string>
     <string name="car_open_nori">Otwórz nori</string>
     <string name="car_unreachable">Brak połączenia z serwerem</string>

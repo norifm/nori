@@ -61,7 +61,7 @@ profile sync between them.
 | Guest who cannot get the music | Requests only, with the reason; the host is told why |
 | Finding a jam | Its link or QR code, or the nearby list when the host turned **Show to people nearby** on |
 | Web client | A full paired member, trusted like any other; profiles a browser cannot play show as Unavailable |
-| After the first stable release | Streaming from the host's device to a remote guest (P2P), and **Continue where you left off** |
+| After the first stable release | Streaming from the host's device to a remote guest (P2P), and **Continue where you left off** for plugin profiles |
 
 ## The sync server
 
@@ -422,7 +422,7 @@ scan and adds the library song. The song is ready before its turn. When that fai
 song.
 
 Checked on 2026-11-24 with real YouTube Music songs, on the original octo-fiesta (`fe01a58`) and on the
-fork, with Navidrome 0.64.2. A provider server for the test is at `/Users/pilif/projects/octo-ytmusic`.
+fork, with Navidrome 0.64.2.
 
 | What | Result |
 |---|---|
@@ -469,13 +469,10 @@ Planned, not built for the first stable release:
   songs ahead, so the host wakes once per song. It needs a STUN server (a public one, or the Docker
   shell's own), it shows each side's network address to the other, and it fails behind some carriers'
   NAT, where requests only stays.
-- **Continue where you left off.** On a Navidrome or OpenSubsonic profile nori saves the queue to the
-  server (`savePlayQueue`) when playback pauses, the app leaves the screen or the song changes, never on
-  a timer. On a plugin's profile the last queue (the 500 songs around the current one) travels with
-  the profile through sync. Opening nori where a newer queue came from elsewhere offers "Continue from
-  MacBook · 2 min ago" (the server names the app that saved it); it never switches by itself. A switch,
-  **Save the queue for other devices**, is on by default. The server keeps one queue per user, so the
-  most recent player wins, as in other Subsonic apps; the same song twice is resumed by position.
+- **Continue where you left off on a plugin's profile.** Subsonic profiles already save their queue to
+  the server and offer it on the next device. A plugin has no server to keep it, so its last queue (the
+  500 songs around the current one) would travel with the profile through sync. The most recent player
+  wins, and opening nori offers the newer queue without switching by itself.
 
 ## To test before building
 
@@ -490,7 +487,7 @@ The steps are in `checks.md` (see Research).
 
 ## Status
 
-On the `sync-server` branch (PR #175), rebased onto `master` on 2026-12-09:
+On the `sync-server` branch (PR #175), merged with `master` on 2026-12-22:
 
 | Built | Still to do |
 |---|---|
@@ -510,8 +507,7 @@ On the `sync-server` branch (PR #175), rebased onto `master` on 2026-12-09:
 
 ## Research
 
-Three reports from 2026-11-24 are kept outside the repository, at
-`/Users/pilif/tmp/nori-sync-research/`.
+Three reports from 2026-11-24 are kept outside the repository.
 `checks.md` holds the checks run for this note and the steps for the three that need an account.
 `sync-server-research.md` compares the design with Signal, WhatsApp, Spotify Connect, Syncthing and
 others, with sources. `octo-fiesta-remote-songs.md` traces provider songs in octo-fiesta and records the

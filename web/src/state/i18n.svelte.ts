@@ -126,7 +126,7 @@ export function localized<T extends Record<string, unknown>>(raw: T): T {
       get(target, prop, receiver) {
         const val = Reflect.get(target, prop, receiver);
         if (typeof val === "string") return t(val);
-        if (val && typeof val === "object" && !Array.isArray(val)) return wrap(val);
+        if (val && typeof val === "object") return wrap(val);
         return val;
       },
     });

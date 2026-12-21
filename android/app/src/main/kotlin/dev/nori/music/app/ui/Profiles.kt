@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -217,7 +219,7 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
     NoriSheet(open, onDismiss) {
         val prefs by vm.prefs.collectAsStateWithLifecycle()
         val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
-        Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
+        Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState())) {
             SheetTitle(say.profiles)
             GroupCard {
                 // The groups and the profiles in no group; a group's members are listed on the profiles page.
@@ -233,6 +235,12 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
             if (options) GroupCard {
                 GroupRow(say.addProfile, { onDismiss(); adding = true }, icon = Iconoir.Plus)
                 GroupRow(say.manageProfiles, { onDismiss(); onManage() }, icon = Iconoir.Settings, divider = false)
+            }
+            if (options || prefs.offlineMode) GroupCard {
+                GroupRow(
+                    say.offlineMode, { vm.update { it.copy(offlineMode = !it.offlineMode) } },
+                    icon = Iconoir.CloudXmark, divider = false, trailing = { NoriSwitch(prefs.offlineMode, null) },
+                )
             }
         }
     }

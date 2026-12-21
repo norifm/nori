@@ -70,6 +70,7 @@ struct UpNextWidgetView: View {
                 }
             }
         }
+        .widgetURL(family == .systemSmall ? nil : WidgetCommand.openURL)
         .containerBackground(for: .widget) {
             app.containerBackdrop
         }

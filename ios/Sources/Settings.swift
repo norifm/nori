@@ -4,11 +4,14 @@ import UIKit
 /// opens its rows on grouped cards under small capitals. The rows are the core's settings
 /// (`nori_ios_settings`), the ones this client shows (`Say.settings`), changed through `nori_ios_set`.
 final class SettingsPage: CardsPage {
+    private let find = searchField(placeholder: Say.search)
+    private let results = GroupCard()
     private var server = Say.none
     private var values: [String: [String: Any]] = [:]
     private var facts: [String: Any] = [:]
 
     static let offlineChanged = Notification.Name("noriOfflineChanged")
+    static var canChangeOfflineMode: Bool { Core.shared.isOpen && !Core.shared.now.jam }
     static var offline: Bool {
         get { value("offlineMode") == "true" }
         set {
@@ -26,6 +29,12 @@ final class SettingsPage: CardsPage {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        find.addTarget(self, action: #selector(lay), for: .editingChanged)
+        find.addTarget(self, action: #selector(finishSearch), for: .editingDidEndOnExit)
+        let field = UIStackView(arrangedSubviews: [find])
+        field.isLayoutMarginsRelativeArrangement = true
+        field.layoutMargins = UIEdgeInsets(top: 0, left: Space.groupMargin, bottom: Space.tight, right: Space.groupMargin)
+        set([field, results])
         NotificationCenter.default.addObserver(self, selector: #selector(load), name: .noriOpened, object: nil)
     }
 
@@ -47,24 +56,43 @@ final class SettingsPage: CardsPage {
         }
     }
 
-    private func lay() {
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        finishSearch()
+    }
+
+    @objc private func finishSearch() { find.resignFirstResponder() }
+
+    @objc private func lay() {
+        find.rightViewMode = (find.text ?? "").isEmpty ? .never : .always
+        let term = (find.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ text: String) -> Bool { term.isEmpty || text.localizedStandardContains(term) }
         let open = Core.shared.isOpen
         let push = { [weak self] (page: UIViewController) in self?.navigationController?.pushViewController(page, animated: true) }
-        var rows = [GroupRow(Say.servers, subtitle: server, icon: Glyph.draw(Iconoir.server, 20), chevron: true) { push(ServersPage()) }]
+        var rows: [GroupRow] = []
+        let offlineMatch = !term.isEmpty && Self.canChangeOfflineMode && matches(Say.offlineMode)
+        if matches(Say.servers) || matches(server) || offlineMatch {
+            rows.append(GroupRow(Say.servers, subtitle: offlineMatch ? Say.offlineMode : server,
+                                 icon: Glyph.draw(Iconoir.server, 20), chevron: true) { push(ServersPage()) })
+        }
         if open {
-            rows += SettingsGroup.all.map { g in
-                GroupRow(g.title, subtitle: g.summary, icon: Glyph.draw(g.icon, 20), chevron: true) {
+            let sections = Say.settings
+            for g in SettingsGroup.all {
+                let labels = sections.filter { g.sections.contains($0.id) }.flatMap { $0.rows.map { $0.label } } + g.links
+                let match = term.isEmpty ? nil : labels.first(where: matches)
+                guard match != nil || matches(g.title) || matches(g.summary) else { continue }
+                rows.append(GroupRow(g.title, subtitle: match ?? g.summary, icon: Glyph.draw(g.icon, 20), chevron: true) {
                     push(g.id == "look" ? AppearancePage() : SettingsGroupPage(g))
-                }
+                })
             }
-        } else {
+        } else if matches(Say.appearance) || matches(Say.lookSummary) {
             rows.append(GroupRow(Say.appearance, subtitle: Say.lookSummary, icon: Glyph.draw(Iconoir.palette, 20), chevron: true) { push(AppearancePage()) })
         }
         // A build with a support service offers the Support page last.
-        if nori_ios_support_offered() != 0 {
+        if matches(Say.supportTitle) && nori_ios_support_offered() != 0 {
             rows.append(GroupRow(Say.supportTitle, icon: Glyph.draw(Iconoir.seal, 20), chevron: true) { push(SupportPage()) })
         }
-        set([GroupCard(rows)])
+        results.set(rows.isEmpty ? [GroupRow(Say.nothingMatches)] : rows)
     }
 }
 
@@ -77,15 +105,31 @@ struct SettingsGroup {
     let icon: [GlyphPart]
     let sections: [String]
 
-    static let all = [
-        SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
-                      sections: ["Playback", "Queue", "When something goes wrong", "Remote control"]),
-        SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Sound"]),
-        SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
-        SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
-        SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
-        SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
-    ]
+    var links: [String] {
+        switch id {
+        case "sound": return [Say.equalizer, Say.devices]
+        case "look": return [Say.language, Say.season, Say.homeRows]
+        case "library": return [Say.refreshIndex]
+        case "devices": return [Say.yourDevices, Say.syncPair, Say.syncServer, Say.joinJam]
+        case "about": return [Say.version, Say.freeSoftware, Say.licences]
+        default: return []
+        }
+    }
+
+    // Resolve the titles and summaries in the current app language.
+    static var all: [SettingsGroup] {
+        [
+            SettingsGroup(id: "playing", title: Say.groupPlaying, summary: Say.groupPlayingSummary, icon: Iconoir.play,
+                          sections: ["Playback", "Queue"]),
+            SettingsGroup(id: "sound", title: Say.sound, summary: Say.groupSoundSummary, icon: Iconoir.controlSlider, sections: ["Volume", "Output"]),
+            SettingsGroup(id: "look", title: Say.appearance, summary: Say.lookSummary, icon: Iconoir.palette, sections: []),
+            SettingsGroup(id: "lyrics", title: Say.lyrics, summary: Say.groupLyricsSummary, icon: Iconoir.quoteMessage, sections: ["Lyrics"]),
+            SettingsGroup(id: "library", title: Say.library, summary: Say.groupLibrarySummary, icon: Iconoir.albumList, sections: ["Song rows", "Server"]),
+            SettingsGroup(id: "downloads", title: Say.downloads, summary: Say.streamed, icon: Iconoir.download, sections: ["Downloads"]),
+            SettingsGroup(id: "devices", title: Say.devices, summary: Say.joinJam, icon: Iconoir.computer, sections: ["Remote control"]),
+            SettingsGroup(id: "about", title: Say.about, summary: Say.groupAboutSummary, icon: Iconoir.infoCircle, sections: []),
+        ]
+    }
 }
 
 /// A group's page: its sections as grouped cards under small capitals.
@@ -135,10 +179,13 @@ final class SettingsGroupPage: CardsPage {
             views.append(GroupCard([GroupRow(Say.refreshIndex, value: Say.songs(songs)) {
                 if Core.shared.rules.settings.contains(1) { nori_ios_sync() }
             }]))
+        case "downloads":
+            views.append(GroupCard([
+                GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)),
+            ]))
         case "about":
             views.append(GroupCard([
                 GroupRow(Say.version, value: String(cString: nori_ios_version())),
-                GroupRow(Say.streamed, value: Fmt.bytes(facts["stream"] as? Int ?? 0)),
                 GroupRow(Say.freeSoftware, value: "AGPL-3.0"),
                 GroupRow(Say.licences, chevron: true) { push(CreditsPage()) },
             ]))
@@ -148,9 +195,9 @@ final class SettingsGroupPage: CardsPage {
         let shown = { (name: String) in
             self.values[name] != nil && Say.shownWhen[name].map { !["false", "OFF"].contains(self.values[$0]?["value"] as? String ?? "false") } ?? true
         }
-        for s in Say.settings where group.sections.contains(s.section) {
+        for s in Say.settings where group.sections.contains(s.id) {
             var rows = s.rows.filter { shown($0.name) }.map { row($0.name, $0.label) }
-            if s.section == "Remote control" {
+            if s.id == "Remote control" {
                 let sync = SyncView.read()
                 rows.insert(GroupRow(Say.yourDevices, value: Say.yourDevicesCount(sync.paired, sync.devices.count), chevron: true) { push(YourDevicesPage()) }, at: 0)
                 rows.append(GroupRow(Say.joinJam, chevron: true) { [weak self] in
@@ -202,11 +249,7 @@ final class SettingsGroupPage: CardsPage {
     }
 
     private func set(_ name: String, _ value: String) {
-        if name == "offlineMode" {
-            SettingsPage.offline = value == "true"
-        } else {
-            _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
-        }
+        _ = name.withCString { n in value.withCString { v in nori_ios_set(n, v) } }
         load()
         // The player offers the devices only while remote control is on.
         if name == "remoteControl" { Core.shared.refresh() }
@@ -553,13 +596,15 @@ final class EqualizerPage: UIViewController {
     private let toggle = UISwitch()
     private let stack = UIStackView()
     private let curve = EqCurveView()
-    private let graphic = Chip(Say.graphic, inset: 8, inStrip: true)
-    private let parametric = Chip(Say.parametric, inset: 8, inStrip: true)
+    private let modeStrip = ChipStrip(spacing: 8, fit: true)
     private let words = label(Fonts.digits(13), Theme.secondary, lines: 2)
-    private let bandButton = PillButton(Say.band, nil, prominent: false)
+    private lazy var filter = GroupRow(Say.bandFilter, chevron: true) { [weak self] in self?.chooseFilter() }
+    private lazy var channel = GroupRow(Say.bandChannel, chevron: true) { [weak self] in self?.chooseChannel() }
+    private lazy var choices = GroupCard([filter, channel])
+    private let remove = PillButton(Say.removeBand, nil, prominent: false)
     private let narrower = PillButton(Say.narrower, nil, prominent: false)
     private let wider = PillButton(Say.wider, nil, prominent: false)
-    private lazy var bandRow = UIStackView(arrangedSubviews: [bandButton, narrower, wider])
+    private lazy var bandRow = UIStackView(arrangedSubviews: [narrower, wider])
     private var eq: [String: Any] = [:]
     private var chosen = -1
 
@@ -602,14 +647,11 @@ final class EqualizerPage: UIViewController {
             toggle.isEnabled = false
             return
         }
-        graphic.addTarget(self, action: #selector(toGraphic), for: .touchUpInside)
-        parametric.addTarget(self, action: #selector(toParametric), for: .touchUpInside)
+        modeStrip.set([Say.graphic, Say.parametric], chosen: 0)
+        modeStrip.picked = { [weak self] i in self?.mode(i == 0 ? "GRAPHIC" : "PARAMETRIC") }
         let presets = PillButton(Say.presets, nil, prominent: false)
         presets.addTarget(self, action: #selector(presetsTapped), for: .touchUpInside)
-        let modes = UIStackView(arrangedSubviews: [graphic, parametric, UIView(), presets])
-        modes.spacing = 8
-        modes.alignment = .center
-        stack.addArrangedSubview(modes)
+        stack.addArrangedSubview(modeStrip)
         curve.heightAnchor.constraint(equalToConstant: 200).isActive = true
         curve.touched = { [weak self] i in self?.choose(i) }
         curve.dragged = { [weak self] i, across, db in self?.drag(i, across, db) }
@@ -618,10 +660,14 @@ final class EqualizerPage: UIViewController {
         stack.addArrangedSubview(words)
         bandRow.spacing = 8
         bandRow.distribution = .fillEqually
-        bandButton.addTarget(self, action: #selector(bandTapped), for: .touchUpInside)
+        stack.addArrangedSubview(choices)
+        remove.addTarget(self, action: #selector(removeTapped), for: .touchUpInside)
+        remove.setTitleColor(.systemRed, for: .normal)
         narrower.addTarget(self, action: #selector(narrowerTapped), for: .touchUpInside)
         wider.addTarget(self, action: #selector(widerTapped), for: .touchUpInside)
         stack.addArrangedSubview(bandRow)
+        stack.addArrangedSubview(remove)
+        stack.addArrangedSubview(presets)
         paint()
     }
 
@@ -645,8 +691,7 @@ final class EqualizerPage: UIViewController {
         if chosen >= bands.count { chosen = -1 }
         let on = eq["on"] as? Bool ?? false
         toggle.isOn = on
-        graphic.chosen = isGraphic
-        parametric.chosen = !isGraphic
+        modeStrip.select(isGraphic ? 0 : 1, animated: true)
         curve.eq = eq
         curve.chosen = chosen
         if chosen >= 0 {
@@ -658,7 +703,18 @@ final class EqualizerPage: UIViewController {
             words.text = isGraphic ? Say.eqHintGraphic : Say.eqHintParametric
             words.textColor = Theme.secondary
         }
-        bandRow.isHidden = isGraphic || chosen < 0 || !on
+        let editing = !isGraphic && chosen >= 0 && on
+        choices.isHidden = !editing
+        bandRow.isHidden = !editing
+        remove.isHidden = !editing
+        if editing {
+            for (row, value) in [(filter, Say.bandKind(bands[chosen]["kind"] as? Int ?? 0)),
+                                 (channel, Say.bandSide(bands[chosen]["channel"] as? Int ?? 0))] {
+                row.value.isHidden = false
+                row.value.text = value
+                row.accessibilityValue = value
+            }
+        }
     }
 
     private func choose(_ i: Int) {
@@ -700,9 +756,6 @@ final class EqualizerPage: UIViewController {
         paint()
     }
 
-    @objc private func toGraphic() { if !isGraphic { mode("GRAPHIC") } }
-    @objc private func toParametric() { if isGraphic { mode("PARAMETRIC") } }
-
     @objc private func narrowerTapped() { width(by: 1.25) }
     @objc private func widerTapped() { width(by: 0.8) }
 
@@ -711,16 +764,30 @@ final class EqualizerPage: UIViewController {
         set(chosen, q: Float(q * factor))
     }
 
-    @objc private func bandTapped() {
+    private func chooseFilter() {
         guard let b = bands[safe: chosen] else { return }
         let i = chosen
-        let sheet = Sheet(Say.band)
+        let sheet = Sheet(Say.bandFilter)
         for k in 0..<10 {
             sheet.add(Say.bandKind(k), checked: b["kind"] as? Int == k) { [weak self] in self?.set(i, kind: k) }
         }
+        sheet.show(from: self)
+    }
+
+    private func chooseChannel() {
+        guard let b = bands[safe: chosen] else { return }
+        let i = chosen
+        let sheet = Sheet(Say.bandChannel)
         for c in 0..<3 {
             sheet.add(Say.bandSide(c), checked: b["channel"] as? Int == c) { [weak self] in self?.set(i, channel: c) }
         }
+        sheet.show(from: self)
+    }
+
+    @objc private func removeTapped() {
+        guard bands.indices.contains(chosen) else { return }
+        let i = chosen
+        let sheet = Sheet(words.text ?? Say.removeBand)
         sheet.add(Say.removeBand, destructive: true) { [weak self] in
             if nori_ios_eq_band(UInt32(i), -1, 0) == 1 {
                 self?.chosen = -1
@@ -735,7 +802,7 @@ final class EqualizerPage: UIViewController {
         let sheet = Sheet(Say.presets)
         for (i, kind) in kinds.enumerated() {
             sheet.add(Say.preset(kind)) { [weak self] in
-                if nori_ios_preset(UInt32(i)) == 1 { self?.paint() }
+                if nori_ios_preset(UInt32(i)) == 1 { self?.chosen = -1; self?.paint() }
             }
         }
         sheet.show(from: self)

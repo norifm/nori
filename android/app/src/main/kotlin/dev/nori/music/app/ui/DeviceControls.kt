@@ -47,8 +47,14 @@ fun DeviceControls(vm: PluginsViewModel, d: ControlledDevice, modifier: Modifier
         )
         if (d.noiseModes.isNotEmpty()) {
             if (onOpen != null || battery.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
-            Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
-                d.noiseModes.forEach { m -> Chip(say.noise(m), m == d.noise, Modifier.weight(1f), sidePadding = 4.dp) { vm.setNoise(d.id, m) } }
+            val noiseLine = remember(d.noiseModes) { SlidingUnderlineState() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(noiseLine, d.noiseModes.indexOf(d.noise)),
+                Arrangement.spacedBy(6.dp),
+            ) {
+                d.noiseModes.forEachIndexed { index, m ->
+                    Chip(say.noise(m), m == d.noise, Modifier.weight(1f), sidePadding = 4.dp, drawUnderline = false, onLabelPlaced = { noiseLine.placeLabel(index, it) }) { vm.setNoise(d.id, m) }
+                }
             }
         }
         if (onOpen != null) {

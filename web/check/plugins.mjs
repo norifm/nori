@@ -201,6 +201,22 @@ if (installs("fm.nori.moving-covers")) {
   await page.keyboard.press("Escape");
 }
 
+if (installed.length > 1) {
+  await listed();
+  await page.waitForSelector("[data-installed]");
+  const order = () => page.$$eval("[data-installed]", (rows) => rows.map((r) => r.dataset.installed));
+  const before = await order();
+  const handles = await page.$$("[data-row] [data-handle]");
+  const first = await handles[0].boundingBox();
+  const last = await handles.at(-1).boundingBox();
+  await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForFunction((id) => document.querySelector("[data-installed]")?.dataset.installed === id, {}, before.at(-1));
+  check("dragging the last plugin to the top keeps the others in order", (await order()).join() === [before.at(-1), ...before.slice(0, -1)].join());
+}
+
 for (const id of installed.reverse()) {
   await open(id);
   await clickText("[data-plugin-menu]");

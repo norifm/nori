@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { revealTab } from "./revealTab";
+  import { underline } from "./underline";
   // What the repo offers on a page per category, as Android's Get plugins: swiped between, or picked from
   // the chips above them. Offers of one category alone are one page with no chips. `order`: the
   // categories in the order their pages go.
@@ -20,7 +22,7 @@
 {#if shown.length < 2}
   {@render page(offers)}
 {:else}
-  <div class="chips" role="tablist">
+  <div class="chips" use:revealTab={lit} use:underline={lit} role="tablist">
     {#each shown as c, i (c)}
       <button class="chip" class:on={lit === i} role="tab" aria-selected={lit === i} data-category={c} onclick={() => pick(i)}>{W.pluginCategory(c)}</button>
     {/each}

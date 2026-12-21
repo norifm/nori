@@ -37,7 +37,7 @@ internal fun AboutContent(
     val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
     val tell = LocalMessages.current
-    val facts = remember {
+    val facts = remember(say) {
         say.about(
             BuildConfig.VERSION_NAME, BuildConfig.CORE_VERSIONS, BuildConfig.DEBUG, BuildConfig.GIT_SHA,
             Build.SUPPORTED_ABIS.firstOrNull(), Build.VERSION.RELEASE, Build.VERSION.SDK_INT,
@@ -77,11 +77,11 @@ internal fun AboutContent(
  * (`credits::core_credits`, `client_credits`, `data_credits`), each listing what this app ships; each
  * names the bundled text its terms are (`assets/licences/<file>.txt`; none for a service).
  */
-private val CREDITS by lazy {
+private val CREDITS: List<Pair<(Say) -> String, List<Credit>>> by lazy {
     listOf(
-        say.rustCore to dev.nori.music.ffi.settings.coreCredits(CreditClient.ANDROID),
-        "Android" to dev.nori.music.ffi.settings.clientCredits(CreditClient.ANDROID),
-        say.fontsAndData to dev.nori.music.ffi.settings.dataCredits(CreditClient.ANDROID),
+        Say::rustCore to dev.nori.music.ffi.settings.coreCredits(CreditClient.ANDROID),
+        { _: Say -> "Android" } to dev.nori.music.ffi.settings.clientCredits(CreditClient.ANDROID),
+        Say::fontsAndData to dev.nori.music.ffi.settings.dataCredits(CreditClient.ANDROID),
     )
 }
 
@@ -93,7 +93,7 @@ private val CREDITS by lazy {
 internal fun LicencesContent(section: @Composable (String, @Composable ColumnScope.() -> Unit) -> Unit) {
     var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Credit?>(null) }
     CREDITS.forEach { (heading, credits) ->
-        section(heading) {
+        section(heading(say)) {
             credits.forEachIndexed { i, c -> InfoRow(c.name, c.what, end = c.licence, divider = i < credits.lastIndex) { open = c } }
         }
     }

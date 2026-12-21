@@ -636,10 +636,18 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertEqual(app["widget_arch"](x64), "x86_64")
 
     def test_widget_builder_finds_bundled_fonts_and_icons(self):
+        import plistlib
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
         self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())
         self.assertTrue((builder["FONTS_DIR"] / "inter.ttf").is_file())
         self.assertTrue((builder["ROOT"] / "ios/Sources/Iconoir.swift").is_file())
+        self.assertTrue(builder["HOST_SRC"].is_file())
+        self.assertTrue(builder["ICON_SRC"].is_file())
+        host_plist = plistlib.loads((builder["HOST_DIR"] / "Info.plist").read_bytes())
+        self.assertIs(host_plist.get("LSBackgroundOnly"), True)
+        self.assertEqual(host_plist.get("CFBundleIdentifier"), "dev.nori.desktop.widget-host")
+        schemes = [s for item in host_plist.get("CFBundleURLTypes", []) for s in item.get("CFBundleURLSchemes", [])]
+        self.assertIn("nori-widget", schemes)
 
 
 if __name__ == "__main__":

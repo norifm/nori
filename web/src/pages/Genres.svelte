@@ -7,7 +7,6 @@
   import type { Genre } from "../state/types";
   import { W } from "../words";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
@@ -19,9 +18,9 @@
   const kept = found(() => page.data ?? [], (g) => [g.name], () => find);
 </script>
 
-<Page section="Genres" sketch="Genres" ready={!!page.data} error={page.error}>
-  {#snippet head()}<FindField bind:value={find} label={W.find} />{/snippet}
-  {#if page.data?.length}<CollectionOrder {page} labels={W.genreSorts} />{/if}
-  {#if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
+<Page bind:find section="Genres" sketch="Genres" ready={!!page.data} error={page.error}>
+  <CollectionOrder {page} labels={W.genreSorts} />
+  {#if !page.data?.length}<p class="empty"><Icon name="view-grid" />{W.noGenres}</p>
+  {:else if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
   <Lines lines={kept.rows.map((g) => ({ key: g.name, href: href("genre", g.name), name: g.name, count: g.songCount }))} />
 </Page>

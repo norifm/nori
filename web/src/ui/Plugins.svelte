@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sortable } from "./sortable";
   import { keyAt } from "../state/keys";
   // Settings › Plugins and the pages it opens, as Android's: the list (updates, what's installed, the switch
   // over them all), the browser (`#/settings/Plugins/get`), a plugin's page (`#/settings/Plugins/<id>`),
@@ -6,6 +7,7 @@
   // greyed with its reasons. `tabbed`: the list under Settings' tabs, which give it its title.
   import { ask } from "../rpc";
   import { choices } from "./choices";
+  import { underline } from "./underline";
   import { href, route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -136,12 +138,12 @@
   }
 
   function menu(e: MouseEvent, i: Installed) {
-    const at = host!.installed.findIndex((x) => x.plugin.id === i.plugin.id);
-    ui.drop(e, [
-      ...(at > 0 ? [{ label: W.pluginMoveUp, run: () => host!.move(i.plugin.id, -1) }] : []),
-      ...(at < host!.installed.length - 1 ? [{ label: W.pluginMoveDown, run: () => host!.move(i.plugin.id, 1) }] : []),
-      { label: W.pluginRemove, run: () => remove(i) },
-    ]);
+    ui.drop(e, [{ label: W.pluginRemove, run: () => remove(i) }]);
+  }
+
+  function place(from: number, to: number) {
+    const card = host?.installed[from];
+    if (card && host?.installed[to] && from !== to) void host.move(card.plugin.id, to - from);
   }
 
   /** Whether option `n` of a flags row is on. */
@@ -204,10 +206,18 @@
       </div>
     {/if}
     <div class="group-label">{W.pluginsInstalled}</div>
-    <div class="group" class:off={host.allOff}>
+    <div class="group" class:off={host.allOff} use:sortable={{ moved: place, edgeScroll: "page" }}>
       {#each host.installed as i, ki (keyAt(host.installed, ki, (i) => i.plugin.id))}
-        <div class="group-row plugin">
+        <div class="group-row plugin" data-row={host.installed.length > 1 ? "" : undefined} data-at={ki}>
           {@render line(i.plugin.id, i.plugin.name, i.icon, null, dotted(W.pluginKinds(i.plugin.points, i.plugin.overrides.length > 0), i.plugin.version), { "data-installed": i.plugin.id })}
+          {#if host.installed.length > 1}
+            <button class="glyph handle" data-handle title={W.reorder} aria-label={W.reorder} onkeydown={(e) => {
+              if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (!e.repeat) place(ki, ki + (e.key === "ArrowUp" ? -1 : 1));
+            }}><Icon name="menu" /></button>
+          {/if}
           <input type="checkbox" class="switch" aria-label={i.plugin.name} data-plugin-switch disabled={host.allOff} checked={i.on} onchange={(e) => void host!.setOn(i.plugin.id, e.currentTarget.checked)} />
         </div>
       {/each}
@@ -270,7 +280,7 @@
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
       <div class="choices" role="group" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
-          <button class="chip edged" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
+          <button class="chip toggle" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}><span>{o}</span></button>
         {/each}
       </div>
     </div>
@@ -279,7 +289,7 @@
   {:else if r.kind === "Segments"}
     <div class="group-row chips-row" class:off data-row={r.id}>
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
-      <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options}>
+      <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options} use:underline={number(i, r)}>
         {#each r.options as o, n (n)}
           <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}><span>{o}</span></button>
         {/each}
@@ -450,6 +460,16 @@
     gap: 12px;
     padding: 0 14px 0 0;
     flex-wrap: wrap;
+  }
+  .handle {
+    cursor: grab;
+    touch-action: none;
+    color: var(--ink2);
+  }
+  .plugin:global(.held) {
+    z-index: 1;
+    background: var(--surface);
+    box-shadow: 0 0 0 var(--hairline) var(--hair);
   }
   .plugin::after {
     left: 70px;

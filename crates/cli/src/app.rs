@@ -1861,7 +1861,7 @@ impl MusicClock {
 #[derive(Default)]
 pub struct Devices {
     pub waiting_for_files: bool,
-    /// Offline mode's switch is offered (`Client::offline_mode_offered`): its row closes the panel.
+    /// Offline mode is available outside a guest session.
     pub show_offline: bool,
     /// Remote control or jams are switched on.
     pub on: bool,
@@ -5614,8 +5614,8 @@ impl App {
             Action::SeekForward => self.seek_by(5_000, now),
             Action::SeekBackLong => self.seek_by(-30_000, now),
             Action::SeekForwardLong => self.seek_by(30_000, now),
-            Action::VolumeUp => self.set_volume(self.volume + 0.05),
-            Action::VolumeDown => self.set_volume(self.volume - 0.05),
+            Action::VolumeUp => self.move_volume(1),
+            Action::VolumeDown => self.move_volume(-1),
             Action::Search => match self.filter_mut() {
                 Some(f) => f.typing = true,
                 None => {
@@ -5898,8 +5898,17 @@ impl App {
         self.choose_provider();
     }
 
+    /// `steps` volume keys or wheel notches: a cast's device moves by its own setting.
+    fn move_volume(&mut self, steps: i32) {
+        let casts = self.devices.cast.as_ref().is_some_and(|c| c.volume.is_some());
+        let step = if casts { self.effective.cast_volume_step } else { nori_core::stage::VOLUME_STEP };
+        self.set_volume(nori_core::stage::volume_by(self.volume, steps * step));
+    }
+
     pub fn set_volume(&mut self, v: f32) {
-        self.volume = (v * 20.0).round().clamp(0.0, 20.0) / 20.0;
+        // A cast's device takes each percent; this computer's volume goes in twentieths.
+        let marks = if self.devices.cast.is_some() { 100.0 } else { 20.0 };
+        self.volume = (v * marks).round().clamp(0.0, marks) / marks;
         self.cmds.push(Cmd::Volume(self.volume));
     }
 
@@ -7749,7 +7758,7 @@ impl App {
                         self.eq_step(d < 0);
                     }
                     Some(Hit::Row(l, _) | Hit::List(l)) => self.scroll(l, d),
-                    Some(Hit::Volume) => self.set_volume(nori_core::stage::wheel_volume(self.volume, -d as i32)),
+                    Some(Hit::Volume) => self.move_volume(-d as i32),
                     Some(Hit::Seek) => {
                         if let Some(song) = self.song.as_ref().filter(|s| s.duration > 0) {
                             self.sought(nori_core::stage::wheel_seek(self.now.position(at), -d as i32, song.duration as i64 * 1000), at);

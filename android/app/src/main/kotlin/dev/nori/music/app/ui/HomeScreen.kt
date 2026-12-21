@@ -494,7 +494,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
                 color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
-                remember(song, offer) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) },
+                remember(song, offer, say) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) },
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.78f),
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
@@ -543,7 +543,7 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, vm: dev.nori.music.app
     val entries by vm.entries.collectAsStateWithLifecycle()
     val feedTitle by vm.title.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val title = remember(key, feedTitle) { HomeRow.entries.firstOrNull { it.name == key }?.let(say::homeRow) ?: feedTitle.orEmpty() }
+    val title = remember(key, feedTitle, say) { HomeRow.entries.firstOrNull { it.name == key }?.let(say::homeRow) ?: feedTitle.orEmpty() }
     Column {
         LargeTitle(title)
         LoadBox(entries, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { e ->

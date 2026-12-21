@@ -41,12 +41,12 @@
     <string name="settings_beat_model_cost">Gasta más batería mientras analiza las canciones</string>
     <string name="settings_keep_albums">Álbumes sin pausas</string>
     <string name="settings_skip_explicit">Saltar canciones explícitas</string>
-    <string name="queue_autoplay">Autorreproducción</string>
+    <string name="queue_autoplay">Repr. automática</string>
     <string name="settings_auto_fill">Al terminar la cola</string>
     <string name="settings_auto_fill_stop">Detener</string>
     <string name="settings_auto_fill_songs">Añadir canciones</string>
     <string name="settings_auto_fill_albums">Añadir álbumes</string>
-    <string name="settings_auto_fill_basis">Según</string>
+    <string name="settings_auto_fill_basis">Criterio</string>
     <string name="settings_auto_fill_basis_similar">Música similar</string>
     <string name="settings_auto_fill_basis_artist">El mismo artista</string>
     <string name="settings_auto_fill_basis_genre">El mismo género</string>
@@ -59,11 +59,11 @@
     <string name="settings_section_equalizer">Ecualizador</string>
     <string name="settings_section_volume">Volumen</string>
     <string name="settings_section_output">Salida</string>
-    <string name="settings_equalizer">Ecualizador y crossfeed</string>
+    <string name="settings_equalizer">Ecualizador</string>
     <string name="settings_equalizer_off_now">Ahora desactivado</string>
     <string name="settings_equalizer_no_processing">Sin procesamiento</string>
     <string name="settings_autoeq_auto">AutoEQ para auriculares</string>
-    <string name="settings_autoeq_list">Guardar la lista de AutoEQ</string>
+    <string name="settings_autoeq_list">Actualizar la lista de AutoEQ</string>
     <string name="settings_per_device">Recordar el sonido por dispositivo</string>
     <string name="settings_sound_bypass">Sin procesamiento en esta salida</string>
     <string name="settings_sound_bypass_detail">Sin ecualizador ni efectos en esta salida; permite offload. Se guarda por dispositivo.</string>
@@ -157,7 +157,7 @@
         <item quantity="one">%1$d activada</item>
         <item quantity="other">%1$d activadas</item>
     </plurals>
-    <string name="settings_section_asked_order">En el orden de consulta</string>
+    <string name="settings_section_asked_order">Orden de fuentes</string>
     <string name="settings_lyrics_sources_note">Las letras de tu servidor siempre van primero. Entre estas gana la mejor coincidencia; el orden decide los empates.</string>
     <string name="settings_lyrics_sources_note_off">Desactivado mientras la búsqueda en línea esté desactivada.</string>
     <string name="settings_service_key">Clave de %1$s</string>
@@ -278,7 +278,7 @@
     <string name="settings_covers">Portadas</string>
     <string name="settings_covers_detail">Se vuelven a obtener cuando hace falta.</string>
     <string name="settings_lyrics_cache">Letras</string>
-    <string name="settings_lyrics_cache_detail">%1$s encontradas en línea. Se vuelven a buscar cuando hace falta.</string>
+    <string name="settings_lyrics_cache_detail">%1$s de Internet. Se vuelven a descargar cuando haga falta.</string>
     <string name="settings_downloads">Descargas</string>
     <string name="settings_downloads_detail">Quítalas desde la página Descargas.</string>
     <string name="settings_show">Mostrar</string>
@@ -391,6 +391,8 @@
     <string name="settings_hint_cast_devices">Dispositivos DLNA y Chromecast de tu red</string>
     <string name="settings_cast_original">Transmitir el archivo original</string>
     <string name="settings_hint_cast_original">Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor</string>
+    <string name="settings_cast_volume_step">Paso del volumen</string>
+    <string name="settings_hint_cast_volume_step">Cuánto cambia el volumen cada tecla al transmitir</string>
     <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo, Jam, sesión en grupo, escuchar juntos</string>
     <string name="settings_your_devices">Tus dispositivos</string>
     <string name="settings_hint_your_devices">Vincular o desvincular un dispositivo, sincronizar perfiles</string>

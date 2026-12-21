@@ -196,6 +196,14 @@ impl Find {
     }
 }
 
+/// Order siblings together, leaving song order and the parent-child hierarchy intact.
+pub fn order_folders(folders: &mut [Artist], descending: bool) {
+    folders.sort_by(|a, b| {
+        let order = nori_db::natural_cmp(&a.name, &b.name);
+        if descending { order.reverse() } else { order }
+    });
+}
+
 /// A folder opens in the source's order. Sorting by artist or album keeps its
 /// track sequence within each group, even when the groups run backwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -625,6 +633,15 @@ impl Starred {
 mod tests {
     use super::*;
     use nori_model::model::{DiscTitle, Song};
+
+    #[test]
+    fn folders_follow_natural_name_order_in_both_directions() {
+        let mut folders = ["Disc 10", "Disc 2", "Disc 1"].map(|name| Artist { name: name.into(), ..Default::default() });
+        order_folders(&mut folders, false);
+        assert_eq!(folders.each_ref().map(|f| f.name.as_str()), ["Disc 1", "Disc 2", "Disc 10"]);
+        order_folders(&mut folders, true);
+        assert_eq!(folders.each_ref().map(|f| f.name.as_str()), ["Disc 10", "Disc 2", "Disc 1"]);
+    }
 
     #[test]
     fn folder_order_keeps_track_positions_within_groups() {

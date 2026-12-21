@@ -37,7 +37,7 @@ const APPEARANCE_ROW: i32 = 14;
 /// What is stored, as a bar of its parts.
 const USAGE: i32 = 15;
 /// A plugin in a list: its tile and lines, then a switch or a button (`control`).
-const PLUGIN: i32 = 17;
+pub const PLUGIN: i32 = 17;
 /// A plugin's README, block by block.
 const README_HEADING: i32 = 18;
 const README_TEXT: i32 = 19;
@@ -228,9 +228,9 @@ pub fn toggled(name: &str, on: bool) -> (&str, String) {
 }
 
 /// A link or button on the settings page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Act {
-    Equalizer,
+    Equalizer(crate::EqPanel),
     /// Home's rows' page: which it shows, in what order.
     HomeRows,
     /// About's facts copied, for a bug report.
@@ -324,7 +324,11 @@ impl Act {
             return Some(Act::BackupPassword { restore: what == RESTORE_PASSWORD, path: path.to_string() });
         }
         match name {
-            EQUALIZER => Some(Act::Equalizer),
+            EQUALIZER => Some(Act::Equalizer(crate::EqPanel::Bands)),
+            "eq-presets" => Some(Act::Equalizer(crate::EqPanel::Bands)),
+            "eq-headphones" => Some(Act::Equalizer(crate::EqPanel::Headphones)),
+            "eq-profiles" => Some(Act::Equalizer(crate::EqPanel::Profiles)),
+            "eq-output" => Some(Act::Equalizer(crate::EqPanel::Output)),
             HOME_ROWS => Some(Act::HomeRows),
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
@@ -360,6 +364,7 @@ fn chore_name(c: Chore) -> &'static str {
 
 #[derive(Default)]
 struct Row {
+    nested: bool,
     kind: i32,
     name: String,
     title: String,
@@ -456,7 +461,8 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::SetupOnline => tr("Online extras"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
-        SettingsPage::Data => tr("Downloads and storage"),
+        SettingsPage::Devices => tr("Devices"),
+        SettingsPage::Data => tr("Downloads"),
         SettingsPage::About => tr("About"),
     }
 }
@@ -477,6 +483,7 @@ fn section_title(id: SectionId) -> &'static str {
         ThisServer => tr("This profile"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
+        Autoplay => tr("Autoplay"),
         Equalizer => tr("Equalizer"),
         Effects => tr("Effects"),
         Volume => tr("Volume"),
@@ -489,7 +496,7 @@ fn section_title(id: SectionId) -> &'static str {
         Motion => tr("Motion"),
         Display => tr("Display"),
         Sources => tr("Sources"),
-        AskedOrder => tr("In the order they're asked"),
+        AskedOrder => tr("Source order"),
         Lists => tr("Songs in lists"),
         Search => tr("Search"),
         History => tr("Listening history"),
@@ -521,9 +528,9 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
-        "playOnBluetooth" => (tr("Play when Bluetooth connects"), tr("Headphones, a speaker or a car: the queue goes on where it stopped")),
+        "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
-        "autoEqDownload" => (tr("Keep the AutoEQ list"), ""),
+        "autoEqDownload" => (tr("AutoEQ list updates"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
         "soundBypass" => (tr("No processing on this output"), ""),
         "closeKeepsPlaying" => (tr("Keep playing when closed"), ""),
@@ -549,6 +556,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "remoteControl" => (tr("Remote control and jams"), ""),
         "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
+        "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),
         "songsAheadWifi" => (tr("Prepare songs ahead"), ""),
@@ -562,7 +570,8 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
 fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
         ("crossfadeSec", "0") => tr("Off").into(),
-        ("crossfadeSec", v) => format!("{v} s"),
+        ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
+        ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", "SPRING") => tr("Spring").into(),
         ("season", "SUMMER") => tr("Summer").into(),
@@ -659,12 +668,13 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
     Some(match r.item {
         RowItem::Setting { spec, value, .. } => {
             let (title, detail) = setting_words(&spec.name, s);
+            let nested = r.depth > 0;
             match spec.kind {
-                SettingKind::Switch => Row { kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
+                SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
                 SettingKind::Choice => {
                     let options = spec.options.iter().map(|v| (option_words(&spec.name, v), v.clone())).collect();
                     let kind = if spec.name == "season" { SEASONS } else { CHOICE };
-                    Row { kind, name: spec.name, title, options, enabled, ..Default::default() }
+                    Row { nested, kind, name: spec.name, title, options, enabled, ..Default::default() }
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
@@ -734,7 +744,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
-                SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
+                SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
                 SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() },
                 SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
@@ -1064,7 +1074,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         }).collect();
         let mut rows = rows;
         match sec.id {
-            SectionId::Devices => rows.push(Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::YOUR_DEVICES.into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
+            SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::YOUR_DEVICES.into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
             SectionId::Accounts => rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds))),
             _ => {}
         }
@@ -1093,6 +1103,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
         let device = [
+            Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() },
             Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
             note(tr("A new device is used from the next start of nori.")),
         ];
@@ -1130,7 +1141,7 @@ fn about(updates: Vec<(String, Vec<Row>)>) -> Vec<(String, Vec<Row>)> {
 pub fn about_report(source: Option<String>) -> String {
     let facts = words::about_facts(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions), std::env::consts::OS, std::env::consts::ARCH).report;
     match source {
-        Some(source) => format!("{facts}\nSource: {}", source.trim_end()),
+        Some(source) => format!("{facts}\n{}: {}", tr("Source"), source.trim_end()),
         None => facts,
     }
 }
@@ -1193,6 +1204,69 @@ pub fn rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, tab: i
     self::model(groups(p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
 }
 
+/// Keep editor shortcuts on the same card as matching switches, including when
+/// a localized name for "Equalizer" itself occurs in "AutoEQ".
+fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
+    let shortcuts: [(&str, &str, &[&str]); 5] = [
+        (EQUALIZER, tr("Bands"), &[tr("Frequency"), tr("Gain"), tr("Graphic"), tr("Parametric"), tr("Filter type"), tr("Audio channel")]),
+        ("eq-presets", tr("Presets"), &[]),
+        ("eq-headphones", tr("Headphones"), &["AutoEQ"]),
+        ("eq-profiles", tr("Profiles"), &[tr("Save")]),
+        ("eq-output", tr("Output"), &[tr("Auto pre-amp"), tr("Ceiling")]),
+    ];
+    shortcuts.into_iter().filter(|(_, title, terms)| find.keeps(&[title]) || find.keeps(terms)).map(|(key, title, _)| {
+        Row { kind: LINK, name: key.into(), title: title.into(), enabled: true, ..Default::default() }
+    }).collect()
+}
+
+/// Search complete sections so a dependent control always keeps its switch and context.
+pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
+    let query = query.trim();
+    let term = if query.eq_ignore_ascii_case("eq") || query.eq_ignore_ascii_case("equalizer") { tr("Equalizer") } else { query };
+    let find = nori_core::pages::Find::new(term);
+    let mut matched = Vec::new();
+    let mut related = Vec::new();
+    for tab in tabs(&f.rules.settings) {
+        let Tab::Page(page) = tab else { continue };
+        let category = tab_name(tab);
+        for (section, mut rows) in groups(p, f, kinds, plugged, page, today) {
+            let mut direct = rows.iter().any(|r| find.keeps(&[&r.title]));
+            // Keep dependent switches with their parent. Some sections share a single editor
+            // or ordering, or explain why a control is disabled, and only make sense as a unit.
+            // Your devices holds pairing and the sync server behind its one row.
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || (r.name == YOUR_DEVICES && find.keeps(&[words::PAIR_A_DEVICE, words::SYNC_SERVER, words::USE_SYNC_SERVER, words::SYNC_ADDRESS, words::KEEP_COPY])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            if !find.keeps(&[category, &section]) {
+                let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
+                    equalizer_shortcuts(&find)
+                } else {
+                    Vec::new()
+                };
+                if links.is_empty() && !rows.iter().any(&matches) {
+                    continue;
+                }
+                if !rows.iter().any(|r| matches!(r.kind, NOTE | RANKED | HOME_ROW | SEASONS | SERVER) || r.name == "crossfadeSec") {
+                    let mut include = Vec::with_capacity(rows.len());
+                    for family in rows.chunk_by(|_, next| next.nested) {
+                        include.resize(include.len() + family.len(), family.iter().any(&matches));
+                    }
+                    let mut keep = include.into_iter();
+                    rows.retain(|_| keep.next().unwrap_or(false));
+                }
+                if !links.is_empty() {
+                    direct = true;
+                    links.retain(|link| !rows.iter().any(|r| r.name == link.name));
+                    rows.splice(..0, links);
+                }
+            }
+            let title = if section.is_empty() || section == category { category.to_owned() } else { format!("{category} · {section}") };
+            let results = if direct { &mut matched } else { &mut related };
+            results.push((title, rows));
+        }
+    }
+    matched.extend(related);
+    model(matched, p, f, today)
+}
+
 /// Home's rows' page, opened from Look.
 pub fn home_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     self::model(groups(p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
@@ -1246,7 +1320,10 @@ fn model(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
 fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Today) -> Vec<SettingRow> {
     let mut out = Vec::new();
     for (title, rows) in groups {
-        out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), ..Default::default() });
+        let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
+        if !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
+            out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
+        }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.
         let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE)).collect();
@@ -1268,6 +1345,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
             out.push(SettingRow {
                 kind: r.kind,
+                nested: r.nested,
                 searchable: r.kind == CHOICE && nori_core::browse::filter_search_offered(labels.len() as u32) && matches!(PluginAct::of(&r.name), Some(PluginAct::Row(..))),
                 name: r.name.into(),
                 title: r.title.into(),
@@ -1538,8 +1616,6 @@ pub enum PluginAct {
     Hold(String),
     /// A row of the plugin's page, by its id.
     Row(String, String),
-    /// Moves the plugin up (-1) or down (+1) the order.
-    Move(String, i32),
     Remove(String),
     /// The switch over every plugin (the `pluginsOff` setting).
     AllOff,
@@ -1621,8 +1697,6 @@ impl PluginAct {
                 let (plugin, row) = rest.split_once(':')?;
                 PluginAct::Row(plugin.into(), row.into())
             }
-            "plugin-up" => PluginAct::Move(id(), -1),
-            "plugin-down" => PluginAct::Move(id(), 1),
             "plugin-remove" => PluginAct::Remove(id()),
             "plugins-off" => PluginAct::AllOff,
             "plugin-install" => PluginAct::Install,
@@ -1683,7 +1757,6 @@ impl PluginAct {
             PluginAct::Turn(id) => format!("plugin-on:{id}"),
             PluginAct::Hold(id) => format!("plugin-hold:{id}"),
             PluginAct::Row(id, row) => format!("plugin-row:{id}:{row}"),
-            PluginAct::Move(id, by) => format!("{}:{id}", if *by < 0 { "plugin-up" } else { "plugin-down" }),
             PluginAct::Remove(id) => format!("plugin-remove:{id}"),
             PluginAct::AllOff => "plugins-off".into(),
             PluginAct::Install => "plugin-install".into(),
@@ -1967,13 +2040,14 @@ fn plugin_list(p: &Plugged, all_off: bool) -> Vec<(String, Vec<Row>)> {
     if !updates.is_empty() {
         groups.push((tr("Updates").to_string(), updates));
     }
-    let installed = p.cards.iter().map(|c| {
+    let installed = p.cards.iter().enumerate().map(|(at, c)| {
+        let chosen = (p.cards.len() > 1).then_some(at as i32);
         let kinds = words::plugin_is(&c.points, !c.overrides.is_empty());
         if let Some(stopped) = c.stopped {
-            return Row { control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
+            return Row { chosen, control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
         }
         let line = [kinds, c.version.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
-        Row { control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
+        Row { chosen, control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
     });
     groups.push((tr("Installed").to_string(), installed.collect()));
     groups
@@ -2185,8 +2259,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
             PluginTop { title: title.into(), back, about: about.into(), ..Default::default() }
         }
         Some(PluginPage::Plugin(id)) => {
-            let at = p.cards.iter().position(|c| c.id == *id);
-            let card = at.map(|at| &p.cards[at]);
+            let card = p.cards.iter().find(|c| c.id == *id);
             let found = nori_plugins::offer_of(p.offers(), id, card);
             let offer = found.map(|(_, o)| o);
             let newest = offer.and_then(|o| o.versions.first());
@@ -2206,13 +2279,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
                 _ => None,
             });
             let mut menu: Vec<(String, PluginAct)> = Vec::new();
-            if let Some(at) = at {
-                if at > 0 {
-                    menu.push((tr("Move up").into(), PluginAct::Move(id.clone(), -1)));
-                }
-                if at + 1 < p.cards.len() {
-                    menu.push((tr("Move down").into(), PluginAct::Move(id.clone(), 1)));
-                }
+            if card.is_some() {
                 menu.push((tr("Remove").into(), PluginAct::Remove(id.clone())));
             }
             let (labels, names): (Vec<String>, Vec<String>) = menu.into_iter().map(|(l, a)| (l, a.name())).unzip();
@@ -2445,6 +2512,34 @@ pub fn level_of(name: &str) -> Option<EqLevel> {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn settings_search_keeps_the_controls_that_enable_a_match() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let search = |q| matching_groups(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), q, today);
+        let found = search("crossfade");
+        assert!(found.iter().any(|r| r.name == "crossfadeSec"));
+        assert!(found.iter().any(|r| r.name == "autoMix"));
+        for query in ["EQ", "equalizer", "parametric", "presets"] {
+            assert!(search(query).iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Bands))));
+        }
+        for query in ["pre-amp", "balance", "mono", "limiter"] {
+            assert!(search(query).iter().any(|r| Act::of(&r.name) == Some(Act::Equalizer(crate::EqPanel::Output))));
+        }
+        let autoeq = search("AutoEQ");
+        assert!(autoeq.iter().any(|r| r.name == "eq-headphones"));
+        assert!(autoeq.iter().any(|r| r.name == "autoEqAuto"));
+        assert_eq!(autoeq.iter().filter(|r| r.kind == HEADING && r.title.contains("EQUALIZER")).count(), 1);
+        let autoplay = search("autoplay");
+        assert!(autoplay.iter().any(|r| r.name == "autoFillBasis" && r.nested));
+        assert!(autoplay.iter().any(|r| r.name == "autoFill" && !r.nested));
+        let bluetooth = search(" Bluetooth ");
+        assert!(bluetooth.iter().any(|r| r.name == "playOnBluetooth"));
+        assert!(!bluetooth.iter().any(|r| r.name == "castOriginal"));
+        assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
+        assert_eq!(search("zzzz-nothing-here").row_count(), 0);
+    }
 
     /// A key that is optional has its button; one needed is asked for when switching on; one kept changes.
     #[test]
@@ -2687,7 +2782,7 @@ mod tests {
         assert!(!needing(vec![], false).iter().any(|r| r.1 == "PLUGINS YOUR PROFILES NEED"));
     }
 
-    /// Settings › Library's devices lead to Your devices, saying whether this computer is paired.
+    /// Settings › Devices leads to Your devices, saying whether this computer is paired.
     #[test]
     fn the_devices_section_opens_your_devices() {
         let f = |paired: bool| Facts { rules: nori_core::browse::profile_rules(false), sync: SyncFacts { paired, devices: vec![seen("Pixel 8", 0, true)], ..Default::default() }, ..Default::default() };
@@ -2726,7 +2821,7 @@ mod tests {
     #[test]
     fn tabs_are_the_pages_the_profile_opens() {
         let names = |guest| tabs(&nori_core::browse::profile_rules(guest).settings).into_iter().map(tab_name).collect::<Vec<_>>();
-        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Downloads and storage", "Plugins", "About"];
+        let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Devices", "Downloads", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
         if nori_core::support::support_service().is_some() {
             expected.push(words::support_title());
@@ -2860,7 +2955,7 @@ mod tests {
         for c in CHORES {
             assert_eq!(Act::of(chore_name(c)), Some(Act::Chore(c)));
         }
-        assert_eq!(Act::of(EQUALIZER), Some(Act::Equalizer));
+        assert_eq!(Act::of(EQUALIZER), Some(Act::Equalizer(crate::EqPanel::Bands)));
         assert_eq!(Act::of(ADD_SERVER), Some(Act::AddServer));
         assert_eq!(Act::of("server:7"), Some(Act::Server("7".into())));
         assert_eq!(Act::of("edit:7"), Some(Act::Edit("7".into())));
@@ -2938,6 +3033,8 @@ mod tests {
         let update = &groups[0].1;
         assert_eq!(update.len(), 1, "one kept at its version waits for nothing");
         assert_eq!((update[0].line.as_str(), PluginAct::of(&update[0].control)), ("1.0.0 → 2.0.0", Some(PluginAct::Get(0, 0))));
+        assert_eq!(update[0].chosen, None, "an update is not a second movable row");
+        assert_eq!(groups[1].1.iter().map(|row| row.chosen).collect::<Vec<_>>(), [Some(0), Some(1)]);
         let one = &groups[1].1[0];
         assert_eq!((one.kind, PluginAct::of(&one.name), PluginAct::of(&one.control), one.on), (PLUGIN, Some(PluginAct::Page("a.one".into())), Some(PluginAct::Turn("a.one".into())), true));
         assert!(!one.enabled, "grey while every plugin is off");
@@ -3077,7 +3174,7 @@ mod tests {
         assert!(top.back && top.tile);
         assert_eq!((top.title.as_str(), top.action.as_str(), PluginAct::of(&top.action_name)), ("a.one", "Update to 2.0.0", Some(PluginAct::Get(0, 0))));
         let menu: Vec<String> = slint::Model::iter(&top.menu_names).map(|n| n.to_string()).collect();
-        assert_eq!(menu, ["plugin-down:a.one", "plugin-remove:a.one"], "the first can't move up");
+        assert_eq!(menu, ["plugin-remove:a.one"]);
 
         // Only offered, it has Install, no menu, no switches.
         p.cards.clear();

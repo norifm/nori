@@ -430,7 +430,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | Search results | `SearchView::layout`, `kinds` and `kind`. A section with `more` opens the full list for that kind. | `search_pick` |
 | Cloud results in search | Keep the cloud icon. When `library_only` is true, gray out cloud results and disable their actions. | `search_library_only` |
 | Home's queue offer | `Client::queue_offer_kept` at once, then `Client::queue_offer`, kept by `offer::Offered` | `Handle::queue_offer_kept`, `Handle::queue_offer` |
-| Offline mode | Show its switch in the devices panel while `Client::offline_mode_offered`. While `Client::offline_mode` is on, `home_kept` and `home_row_downloaded` read only the downloads, so skip the server refresh and the mixes, and show **Turn off** under Home's title | `Handle::read_home`, `PageAsk::HomeRow` |
+| Offline mode | Keep the switch below the profile actions, including when off. The terminal uses Devices. The iPod also offers a Devices shortcut while `Client::offline_mode_offered`. While `Client::offline_mode` is on, `home_kept` and `home_row_downloaded` read only the downloads, so skip the server refresh and the mixes, and show **Turn off** under Home's title | `Handle::read_home`, `PageAsk::HomeRow` |
 | Lyrics for the song heard | `Client::lyrics_for`, `lyrics_follow::LyricsHeard` | `Handle::lyrics_heard`, `Said::Lyrics` |
 | Adding a profile, signing in | `providers::flow`: `AddFlow`, `SignInFlow` | `Account::signed_in` |
 | The first run | `providers::flow::WelcomeFlow`, then `setup::setup_steps`, `setup_answers`, `setup_settings` and `setup_covers` | The client |

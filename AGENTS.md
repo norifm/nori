@@ -125,6 +125,8 @@ description. Put each uploaded video URL on its own line under the matching labe
 publishing or editing, read the saved description back from GitHub. Verify that each attachment
 opens under the right label and that no local paths or duplicate links remain.
 
-Use `Fixes` or `Closes` only with evidence that the final revision resolves the reported case.
-Use `Refs` for partial or unverified fixes. Label earlier evidence with its revision. Without
-permission to edit a PR, provide the revised description here.
+When the final revision resolves a reported issue, include `Fixes #123` or `Closes #123` in
+the PR description and give the verification evidence. Do not wait for the reporter to reply.
+After merging, check that GitHub closed the issue. If it stayed open and closure is authorized,
+close it as completed. Use `Refs` for partial or unverified fixes. Label earlier evidence with
+its revision. Without permission to edit a PR, provide the revised description here.

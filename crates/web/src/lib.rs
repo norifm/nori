@@ -1561,12 +1561,16 @@ impl Nori {
 
     /// Home's rows, in the order kept (`browse::home_rows_shown`, `home_shelves`): `[{ row, kind: "albums",
     /// sort, size } | { row, kind: "playlists", take } | { row, kind: "songs" }]`,
-    /// `row` the `HomeRow`'s name; a row of songs is read with `home_row_page`.
+    /// `row` the `HomeRow`'s name; a row of songs is read with `home_row_page`. Asked as Home is read, so it
+    /// also ends the random draws of an earlier session or day (`Client::random_draws_renewed`).
     pub fn home_rows(&self) -> String {
         use nori_core::browse::{home_rows_shown, home_shelves, HomeShelf};
         let prefs = self.app.settings.current().unwrap_or_default();
         let rows = home_rows_shown(prefs.home_rows.clone(), self.rules().account);
         let shelves = home_shelves(rows.clone());
+        if let Some(client) = self.client() {
+            client.random_draws_renewed();
+        }
         let out: Vec<Value> = rows
             .iter()
             .zip(shelves)

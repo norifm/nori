@@ -124,6 +124,7 @@ fn sample() -> StoredPrefs {
         share_in_nori: false,
         local_api: true,
         cast_devices: false,
+        cast_volume_step: 2,
         cast_original: false,
         plugins_off: true,
         profile_per_output: false,

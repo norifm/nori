@@ -244,6 +244,7 @@ impl Plugins {
                 Some(Installed { manifest: Arc::new(manifest), enabled: e.enabled, repo: e.repo.clone(), held: e.held, key: e.key.clone(), crashed: e.crashed })
             })
             .collect();
+        let replaced = turn_replaced_off(&mut installed);
         let (marks, last) = safe::Marks::open(dir.join("safe"), !installed.is_empty());
         let (mut safe_start, mut paused) = (None, Vec::new());
         if let Some(last) = last.map(|l| l.crashed(side.last_exit())) {
@@ -304,7 +305,7 @@ impl Plugins {
             casters: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
-        if crashed {
+        if crashed || replaced {
             plugins.keep(&plugins.installed());
         }
         plugins.marks.starting(starts);
@@ -915,6 +916,17 @@ impl Plugins {
     }
 }
 
+/// nori casts to DLNA devices itself: the plugin that did, still on from before, would stand in its own
+/// caster's way. Off, it stays installed and listed. Whether one was on.
+fn turn_replaced_off(installed: &mut [Installed]) -> bool {
+    let mut replaced = false;
+    for i in installed.iter_mut().filter(|i| i.enabled && i.manifest.id == casters::DLNA_PLUGIN) {
+        nori_model::alog::info("plugins: nori casts to DLNA devices itself, so the DLNA plugin is off");
+        (i.enabled, replaced) = (false, true);
+    }
+    replaced
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,6 +935,23 @@ mod tests {
 
     fn open(root: &Path) -> Arc<Plugins> {
         crate::open(root.to_path_buf(), nori_settings::settings_store::Settings::new(), Arc::new(crate::testing::Quiet))
+    }
+
+    /// The DLNA plugin, on from before nori cast to DLNA devices itself, is off after an update: on, it
+    /// would keep nori's own caster from ever looking.
+    #[test]
+    fn the_dlna_plugin_nori_replaced_is_turned_off() {
+        let root = nori_testdir::TempDir::new("plugins-replaced");
+        let plugins = open(root.path());
+        plugins.install(&fixture("")).unwrap();
+        let other = plugins.installed().remove(0);
+        let mut dlna = other.clone();
+        Arc::make_mut(&mut dlna.manifest).id = casters::DLNA_PLUGIN.into();
+        let mut all = vec![other, dlna];
+        assert!(all.iter().all(|i| i.enabled));
+        assert!(turn_replaced_off(&mut all));
+        assert_eq!(all.iter().map(|i| i.enabled).collect::<Vec<_>>(), [true, false], "only it, and it stays installed");
+        assert!(!turn_replaced_off(&mut all), "nothing to keep the next time");
     }
 
     /// A worker of a plugin removed since reaches nothing of the store of a plugin of the same id installed

@@ -412,13 +412,15 @@ jobs:
           for arch in arm64 x86_64; do
             out="$RUNNER_TEMP/widgets-$arch"
             python3 macos/Widgets/build.py --output "$out" --version 1.3.5 --arch "$arch"
-            codesign --verify --deep --strict "$out/NoriWidgets.appex"
+            codesign --verify --deep --strict "$out/NoriWidgetHost.app"
             codesign --verify --strict "$out/libNoriWidgetBridge.dylib"
-            test "$(lipo -archs "$out/NoriWidgets.appex/Contents/MacOS/NoriWidgets")" = "$arch"
+            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/MacOS/NoriWidgetHost")" = "$arch"
+            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets")" = "$arch"
             test "$(lipo -archs "$out/libNoriWidgetBridge.dylib")" = "$arch"
-            test -f "$out/NoriWidgets.appex/Contents/Resources/Fonts/literata.ttf"
-            test -f "$out/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
-            test -d "$out/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
+            test -f "$out/NoriWidgetHost.app/Contents/Resources/nori.icns"
+            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/literata.ttf"
+            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
+            test -d "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
           done
 
   nix:

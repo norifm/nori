@@ -17,12 +17,19 @@ pub(crate) struct Renderer {
     /// Its UDN.
     pub(crate) id: String,
     pub(crate) name: String,
-    /// AVTransport's control URL.
-    pub(crate) transport: String,
-    /// RenderingControl's, if it has one: its volume.
-    pub(crate) rendering: Option<String>,
-    /// ConnectionManager's, if it has one: what it plays (GetProtocolInfo).
-    pub(crate) connection: Option<String>,
+    pub(crate) transport: Service,
+    /// RenderingControl, if it has one: its volume.
+    pub(crate) rendering: Option<Service>,
+    /// ConnectionManager, if it has one: what it plays (GetProtocolInfo).
+    pub(crate) connection: Option<Service>,
+}
+
+/// A service of a renderer's: where it is called, and its type with the version the renderer has, which
+/// some want to be called by.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Service {
+    pub(crate) control: String,
+    pub(crate) kind: String,
 }
 
 /// The search every media renderer answers within a second.
@@ -40,22 +47,34 @@ pub(crate) fn location(answer: &str) -> Option<&str> {
         .filter(|url| !url.is_empty())
 }
 
-/// What is between `<tag>` and `</tag>`, as written (entities and all).
+/// What is in the first element `tag`, as written (entities and all). Some renderers write it with a
+/// prefix or attributes (`<CurrentVolume dt:dt="ui2">`).
 pub(crate) fn text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let from = xml.find(&open)? + open.len();
-    let to = from + xml[from..].find(&format!("</{tag}>"))?;
-    Some(xml[from..to].trim())
+    let mut at = 0;
+    loop {
+        let open = at + xml[at..].find('<')? + 1;
+        let end = open + xml[open..].find('>')?;
+        let name = xml[open..end].split([' ', '\t', '\r', '\n', '/']).next().unwrap_or_default();
+        at = end + 1;
+        if name.rsplit(':').next() == Some(tag) {
+            if xml[..end].ends_with('/') {
+                return Some("");
+            }
+            let to = at + xml[at..].find(&format!("</{name}"))?;
+            return Some(xml[at..to].trim());
+        }
+    }
 }
 
 /// The renderer a description fetched from `location` describes; none if it has no AVTransport.
 pub(crate) fn renderer(description: &str, location: &str) -> Option<Renderer> {
     let base = text(description, "URLBase").filter(|b| !b.is_empty()).unwrap_or(location);
     let control = |service: &str| {
-        let kind = format!(":service:{service}:");
+        let wanted = format!(":service:{service}:");
         description.split("<service>").skip(1).find_map(|rest| {
             let service = rest.split("</service>").next()?;
-            text(service, "serviceType")?.contains(&kind).then(|| text(service, "controlURL")).flatten().map(|path| resolve(base, &unescape(path)))
+            let kind = text(service, "serviceType").filter(|kind| kind.contains(&wanted))?;
+            text(service, "controlURL").map(|path| Service { control: resolve(base, &unescape(path)), kind: kind.to_string() })
         })
     };
     Some(Renderer {
@@ -89,21 +108,16 @@ pub(crate) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-fn service_type(service: &str) -> String {
-    format!("urn:schemas-upnp-org:service:{service}:1")
-}
-
-/// The SOAPACTION header of `action`.
-pub(crate) fn soap_action(service: &str, action: &str) -> String {
-    format!("\"{}#{action}\"", service_type(service))
+/// The SOAPACTION header of `action` of the service of type `kind`.
+pub(crate) fn soap_action(kind: &str, action: &str) -> String {
+    format!("\"{kind}#{action}\"")
 }
 
 /// The body that calls `action` with `args`, in their order.
-pub(crate) fn envelope(service: &str, action: &str, args: &[(&str, &str)]) -> String {
+pub(crate) fn envelope(kind: &str, action: &str, args: &[(&str, &str)]) -> String {
     let args: String = args.iter().map(|(name, value)| format!("<{name}>{}</{name}>", escape(value))).collect();
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{}\">{args}</u:{action}></s:Body></s:Envelope>",
-        service_type(service)
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{kind}\">{args}</u:{action}></s:Body></s:Envelope>"
     )
 }
 
@@ -148,6 +162,32 @@ pub(super) fn sound_format(sink: &str) -> SoundFormat {
     } else {
         SoundFormat::wav()
     }
+}
+
+/// The names one audio format goes by.
+const SAME: [&[&str]; 6] = [
+    &["audio/flac", "audio/x-flac"],
+    &["audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg"],
+    &["audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"],
+    &["audio/mp4", "audio/x-m4a", "audio/m4a"],
+    &["audio/ogg", "application/ogg", "audio/x-ogg"],
+    &["audio/aiff", "audio/x-aiff"],
+];
+
+/// The name `sink` (GetProtocolInfo's) has for the format `mime`, when it lists it only by another: a
+/// renderer may refuse a type it doesn't list. None when `mime` will do.
+pub(crate) fn other_name(sink: &str, mime: &str) -> Option<&'static str> {
+    let lists = |name: &str| {
+        sink.split(',').any(|entry| {
+            let mut fields = entry.trim().split(':');
+            fields.next().is_some_and(|s| s.eq_ignore_ascii_case("http-get")) && fields.nth(1).is_some_and(|m| m.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case(name))
+        })
+    };
+    let names = SAME.iter().find(|names| names.iter().any(|n| n.eq_ignore_ascii_case(mime)))?;
+    if lists(mime) {
+        return None;
+    }
+    names.iter().copied().find(|name| lists(name))
 }
 
 /// What a renderer shows of a song, and how long it is.
@@ -206,9 +246,11 @@ mod tests {
     const DESCRIPTION: &str = "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device>\
         <friendlyName>Living &amp; Room</friendlyName><UDN>uuid:9ab0c000</UDN><serviceList>\
         <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/AVTransport/ctrl</controlURL></service>\
-        <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>RenderingControl/ctrl</controlURL></service>\
+        <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:2</serviceType><controlURL>RenderingControl/ctrl</controlURL></service>\
         <service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/ConnectionManager/ctrl</controlURL></service>\
         </serviceList></device></root>";
+
+    const AVT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 
     /// nori's sound goes in what the renderer says it plays: WAV, else L16, else FLAC; WAV when it says
     /// nothing nori sends. The type is the renderer's own name for it.
@@ -240,9 +282,9 @@ mod tests {
             Renderer {
                 id: "uuid:9ab0c000".into(),
                 name: "Living & Room".into(),
-                transport: "http://192.168.0.20:49154/AVTransport/ctrl".into(),
-                rendering: Some("http://192.168.0.20:49154/MediaRenderer/RenderingControl/ctrl".into()),
-                connection: Some("http://192.168.0.20:49154/ConnectionManager/ctrl".into()),
+                transport: Service { control: "http://192.168.0.20:49154/AVTransport/ctrl".into(), kind: AVT.into() },
+                rendering: Some(Service { control: "http://192.168.0.20:49154/MediaRenderer/RenderingControl/ctrl".into(), kind: "urn:schemas-upnp-org:service:RenderingControl:2".into() }),
+                connection: Some(Service { control: "http://192.168.0.20:49154/ConnectionManager/ctrl".into(), kind: "urn:schemas-upnp-org:service:ConnectionManager:1".into() }),
             }
         );
     }
@@ -257,8 +299,8 @@ mod tests {
     fn a_url_base_wins_over_the_location() {
         let based = DESCRIPTION.replace("<device>", "<URLBase>http://10.0.0.5:8080/</URLBase><device>");
         let r = renderer(&based, "http://192.168.0.20:49154/desc.xml").expect("a renderer");
-        assert_eq!(r.transport, "http://10.0.0.5:8080/AVTransport/ctrl");
-        assert_eq!(r.rendering.as_deref(), Some("http://10.0.0.5:8080/RenderingControl/ctrl"));
+        assert_eq!(r.transport.control, "http://10.0.0.5:8080/AVTransport/ctrl");
+        assert_eq!(r.rendering.unwrap().control, "http://10.0.0.5:8080/RenderingControl/ctrl");
     }
 
     #[test]
@@ -272,12 +314,12 @@ mod tests {
     #[test]
     fn a_call_escapes_its_arguments() {
         let url = "http://192.168.1.2:4000/a/wav?x=1&y=2";
-        let body = envelope("AVTransport", "SetAVTransportURI", &[("InstanceID", "0"), ("CurrentURI", url), ("CurrentURIMetaData", &didl(url, "audio/wav", "*", &About::default()))]);
+        let body = envelope(AVT, "SetAVTransportURI", &[("InstanceID", "0"), ("CurrentURI", url), ("CurrentURIMetaData", &didl(url, "audio/wav", "*", &About::default()))]);
         assert!(body.contains("<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>http://192.168.1.2:4000/a/wav?x=1&amp;y=2</CurrentURI>"));
         // The metadata is XML inside XML: escaped once more, the URL's own `&` twice.
         assert!(body.contains("<CurrentURIMetaData>&lt;DIDL-Lite "));
         assert!(body.contains("protocolInfo=&quot;http-get:*:audio/wav:*&quot;&gt;http://192.168.1.2:4000/a/wav?x=1&amp;amp;y=2&lt;/res&gt;"));
-        assert_eq!(soap_action("AVTransport", "Play"), "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"");
+        assert_eq!(soap_action(AVT, "Play"), "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"");
     }
 
     #[test]
@@ -285,6 +327,20 @@ mod tests {
         let answer = "<s:Body><u:GetTransportInfoResponse><CurrentTransportState> PLAYING </CurrentTransportState></u:GetTransportInfoResponse></s:Body>";
         assert_eq!(text(answer, "CurrentTransportState"), Some("PLAYING"));
         assert_eq!(text(answer, "CurrentVolume"), None);
+        assert_eq!(text("<a:Volumes/><CurrentVolume dt:dt=\"ui2\">12</CurrentVolume>", "CurrentVolume"), Some("12"));
+        assert_eq!(text("<u:Sink>x</u:Sink>", "Sink"), Some("x"));
+        assert_eq!(text("<Sink />", "Sink"), Some(""));
+        assert_eq!(text("<Sink>cut", "Sink"), None);
+    }
+
+    #[test]
+    fn a_type_goes_by_the_name_the_renderer_lists() {
+        let sink = "http-get:*:audio/mpeg:DLNA.ORG_PN=MP3,http-get:*:audio/x-flac:*,rtsp-rtp-udp:*:audio/x-wav:*";
+        assert_eq!(other_name(sink, "audio/flac"), Some("audio/x-flac"));
+        assert_eq!(other_name(sink, "audio/mpeg"), None, "as it is");
+        assert_eq!(other_name(sink, "audio/wav"), None, "not listed for HTTP: tried as it is");
+        assert_eq!(other_name(sink, "audio/opus"), None);
+        assert_eq!(other_name("", "audio/flac"), None);
     }
 
     #[test]

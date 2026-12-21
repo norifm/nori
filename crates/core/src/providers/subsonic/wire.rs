@@ -463,7 +463,14 @@ impl Artists {
 
 
 impl From<Found> for SearchResult {
-    fn from(f: Found) -> Self {
+    fn from(mut f: Found) -> Self {
+        // octo-fiesta puts zero in search3 even for artists with releases in getArtist.
+        // Treat that placeholder like the missing count from the standalone plugin.
+        for artist in &mut f.artist {
+            if artist.album_count == Some(0) && (artist.id.starts_with("ext-youtubemusic-artist-") || artist.id.starts_with("ext-squidwtf-artist-")) {
+                artist.album_count = None;
+            }
+        }
         SearchResult { artists: f.artist, albums: f.album, songs: f.song, playlists: Vec::new() }
     }
 }
@@ -549,6 +556,17 @@ impl From<QueueWire> for PlayQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_search_does_not_claim_an_artist_has_no_releases() {
+        let result = found(br#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[
+            {"id":"ext-youtubemusic-artist-UC_one","name":"Test","albumCount":0},
+            {"id":"ext-squidwtf-artist-123","name":"Test","albumCount":0},
+            {"id":"ext-youtubemusic-artist-UC_two","name":"Test","albumCount":43},
+            {"id":"local","name":"Test","albumCount":0}
+        ]}}}"#).unwrap();
+        assert_eq!(result.artists.iter().map(|a| a.album_count).collect::<Vec<_>>(), [None, None, Some(43), Some(0)]);
+    }
 
     #[test]
     fn synced_lyrics_preferred() {

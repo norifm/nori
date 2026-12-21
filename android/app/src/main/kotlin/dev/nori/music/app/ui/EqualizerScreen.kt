@@ -1,6 +1,12 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Arrangement
@@ -20,8 +26,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -76,25 +82,25 @@ private val ranges get() = EQ.eqRanges
 fun EqualizerScreen(vm: SettingsViewModel) {
     val p by vm.prefs.collectAsStateWithLifecycle()
     LifecycleStartEffect(vm) { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, false) } }
-    val nav = LocalNav.current
+    var headphones by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
 
+    NoriSheet(headphones, { headphones = false }) { HeadphonePresets(vm) }
     NoriDialog(importing, { importing = false }) { ImportDialog(vm) { importing = false } }
 
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = LocalChromeInset.current)) {
         LargeTitle(say.equalizer, Modifier.padding(end = Space.gutter - Space.tight)) {
             NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
         }
-        val graphic = p.eqMode == EqMode.GRAPHIC
-        // Two equalizers, each with its own settings: the one picked here is the one that plays.
-        SectionStrip(listOf(say.eqGraphic, say.eqParametric), if (graphic) 0 else 1, Modifier.padding(vertical = 3.dp)) {
-            val mode = if (it == 0) EqMode.GRAPHIC else EqMode.PARAMETRIC
-            if (mode != p.eqMode) vm.setEqMode(mode)
+        var showProfiles by remember { mutableStateOf(false) }
+        GroupCard {
+            GroupRow(say.profiles, { showProfiles = true }, icon = Iconoir.MusicNote, chevron = true, divider = false)
         }
+        Spacer(Modifier.height(8.dp))
         // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
         // move, the limiter says it is on, and nothing whatsoever happens to the sound.
         val dac by vm.dac.collectAsStateWithLifecycle()
-        val bypass = remember(dac.bitPerfect, p.soundBypass) { dev.nori.music.ffi.settings.eqBypass(dac.bitPerfect, p.soundBypass)?.let(say::eqBypass) }
+        val bypass = remember(dac.bitPerfect, p.soundBypass, say) { dev.nori.music.ffi.settings.eqBypass(dac.bitPerfect, p.soundBypass)?.let(say::eqBypass) }
         if (bypass != null) Surface(
             shape = CardShape, color = MaterialTheme.colorScheme.errorContainer,
             modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
@@ -102,66 +108,133 @@ fun EqualizerScreen(vm: SettingsViewModel) {
             Text(bypass, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
         }
 
+        val graphic = p.eqMode == EqMode.GRAPHIC
+        val modeLine = remember { SlidingUnderlineState() }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).slidingUnderline(modeLine, if (graphic) 0 else 1)) {
+                Chip(say.eqGraphic, graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(0, it) }) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
+                Chip(say.eqParametric, !graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(1, it) }) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
+            }
+            TextAction(say.reset, { vm.resetBands() })
+        }
+        if (graphic) {
+            val layouts = remember { dev.nori.music.ffi.settings.graphicLayouts().map { it.toInt() } }
+            val layoutLine = remember(layouts) { SlidingUnderlineState() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()).slidingUnderline(layoutLine, layouts.indexOf(p.eqGraphic.size)),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                layouts.forEachIndexed { index, count ->
+                    Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { layoutLine.placeLabel(index, it) }) {
+                        if (count != p.eqGraphic.size) vm.setEqLayout(count)
+                    }
+                }
+            }
+        }
+        val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
+        var open by remember { mutableStateOf(false) }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val color = MaterialTheme.colorScheme.surfaceContainer
+            Surface(onClick = { open = true }, modifier = Modifier.weight(1f).remoteRing(CardShape), shape = CardShape, color = color) {
+                val selected = current?.let { vm.presets.getOrNull(it) }
+                val name = selected?.let { say.preset(it.kind) } ?: say.customCurve
+                val label = say.presets
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // Give the selected preset priority over the caption on a narrow phone or at large type sizes.
+                    val measure = rememberTextMeasurer()
+                    val labelStyle = MaterialTheme.typography.bodyMedium
+                    val valueStyle = MaterialTheme.typography.labelLarge
+                    val showLabel = measure.measure(label, labelStyle).size.width + measure.measure(name, valueStyle).size.width +
+                        with(LocalDensity.current) { 54.dp.roundToPx() } <= constraints.maxWidth
+                    Row(
+                        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp).then(if (showLabel) Modifier else Modifier.semantics { contentDescription = label }),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showLabel) Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            name, Modifier.weight(1f), style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = if (showLabel) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start,
+                        )
+                        Icon(Iconoir.NavArrowDown, null, Modifier.size(18.dp))
+                    }
+                    NoriPopover(open, { open = false }, Modifier.widthIn(min = minOf(maxWidth, 280.dp))) {
+                        vm.presets.forEachIndexed { index, preset ->
+                            PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                open = false
+                                vm.applyPreset(preset)
+                            }
+                        }
+                    }
+                }
+            }
+            Surface(onClick = { headphones = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
+                Icon(Iconoir.Headset, say.headphonePresets, Modifier.padding(11.dp))
+            }
+            Surface(onClick = { importing = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
+                Icon(Iconoir.Copy, say.pastePreset, Modifier.padding(11.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         if (graphic) GraphicBands(vm, p.eqGraphic, p.eqGraphicTarget, p.eqEnabled)
         else ParametricBands(vm, p.eqBands, p.eqEnabled)
 
-        GroupLabel(say.presets)
-        LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(vm.presets) { preset -> Chip(say.preset(preset.kind), false) { vm.applyPreset(preset) } }
-        }
-        Spacer(Modifier.height(10.dp))
-        GroupCard {
-            // On the graphic equalizer a headphone correction is fitted to its sliders.
-            GroupRow(say.headphonePresets, nav::autoEq, icon = Iconoir.Headset, chevron = true)
-            GroupRow(say.pastePreset, { importing = true }, icon = Iconoir.Copy)
-            GroupRow(say.reset, vm::resetBands, icon = Iconoir.Refresh, divider = false)
-        }
-        Spacer(Modifier.height(10.dp))
+        GroupLabel(say.output)
         GroupCard {
             val automatic = p.eqPreampDb == null
             GroupRow(
-                say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb) { say.preamp(p.effectivePreampDb) },
+                say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb, say) { say.preamp(p.effectivePreampDb) },
                 divider = !automatic, trailing = { NoriSwitch(automatic, vm::setAutoPreamp, Modifier.padding(start = 12.dp)) },
             )
             p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
         }
 
-        GroupLabel(say.output)
+        Spacer(Modifier.height(10.dp))
         GroupCard {
-            GroupRow(say.balance, value = remember(p.balance) { say.balance(p.balance) }, divider = false)
+            GroupRow(say.balance, value = remember(p.balance, say) { say.balance(p.balance) }, divider = false)
             CardSlider(p.balance, ranges.balance.min..ranges.balance.max, { v -> vm.setLevel(EqLevel.BALANCE, v) }, centred = true)
             Toggle(say.mono, say.monoDetail, p.mono) { on -> vm.update { it.copy(mono = on) } }
             Toggle(say.limiter, say.limiterDetail, p.limiter, divider = p.limiter) { on -> vm.update { it.copy(limiter = on) } }
             if (p.limiter) {
-                GroupRow(remember(p.limiterThresholdDb) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
+                GroupRow(remember(p.limiterThresholdDb, say) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
                 CardSlider(p.limiterThresholdDb, ranges.limiter.min..ranges.limiter.max, { v -> vm.setLevel(EqLevel.LIMITER, v) }, divider = false)
             }
         }
 
         DevicesSection(vm)
-
-        GroupLabel(say.profiles)
-        val profiles by vm.profiles.collectAsStateWithLifecycle()
-        var naming by remember { mutableStateOf(false) }
-        var newName by remember { mutableStateOf("") }
-        NoriDialog(naming, { naming = false }) {
-            AlertCard(
-                title = { Text(say.saveTheseSettings) },
-                text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
-                confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
-                dismissButton = { TextAction(say.cancel, { naming = false }) },
-            )
-        }
-        val rows by vm.deviceRows.collectAsStateWithLifecycle()
-        GroupCard {
-            AnimatedRows(profiles, { it.name }) { profile ->
-                val used = remember(rows, profile) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
-                GroupRow(
-                    profile.name, { vm.applyProfile(profile) }, subtitle = used,
-                    trailing = { IconButton({ vm.deleteProfile(profile.name) }) { Icon(Iconoir.Trash, remember(profile.name) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                )
+        NoriSheet(showProfiles, { showProfiles = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SheetTitle(say.profiles)
+                val profiles by vm.profiles.collectAsStateWithLifecycle()
+                var deleting by remember { mutableStateOf<String?>(null) }
+                DeleteQuestion(deleting, { it }, { vm.deleteProfile(it) }, { deleting = null })
+                var naming by remember { mutableStateOf(false) }
+                var newName by remember { mutableStateOf("") }
+                NoriDialog(naming, { naming = false }) {
+                    AlertCard(
+                        title = { Text(say.saveTheseSettings) },
+                        text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
+                        confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
+                        dismissButton = { TextAction(say.cancel, { naming = false }) },
+                    )
+                }
+                val rows by vm.deviceRows.collectAsStateWithLifecycle()
+                GroupCard {
+                    AnimatedRows(profiles, { it.name }) { profile ->
+                        val used = remember(rows, profile, say) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
+                        GroupRow(
+                            profile.name, { vm.applyProfile(profile); showProfiles = false }, subtitle = used,
+                            trailing = { IconButton({ deleting = profile.name }) { Icon(Iconoir.Trash, remember(profile.name, say) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                        )
+                    }
+                    GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
+                }
             }
-            GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
         }
     }
 }
@@ -193,7 +266,7 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
     // On a TV the first band is chosen from the start: a remote can't tap the curve, and the chosen band's card is its way in.
     val tv = LocalTv.current
     var chosen by androidx.compose.runtime.saveable.rememberSaveable(count) { mutableStateOf(if (tv) 0 else -1) }
-    val label = { i: Int -> bands.getOrNull(i)?.let { dev.nori.music.text.Fmt.isoBand(it.labelHz) }.orEmpty() }
+    val label = { i: Int -> bands.getOrNull(i)?.let { say.hzTitle(it.labelHz) }.orEmpty() }
     val set = { i: Int, db: Float -> vm.setGraphic(i, ((db * 2f).roundToInt() / 2f).coerceIn(gain.min, gain.max)) }
     CurveCard(
         response, aim, points, enabled, label,
@@ -205,26 +278,26 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
     if (v == null) Hint(say.eqTapGraphic) else {
         Spacer(Modifier.height(10.dp))
         GroupCard {
-            BandHeader(remember(chosen, count) { label(chosen) }, chosen, count, { chosen = it }) {}
+            BandHeader(remember(chosen, count, say) { label(chosen) }, chosen, count, { chosen = it }) {}
             Row(Modifier.padding(start = 4.dp, end = GROUP_INSET, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ set(chosen, v - 0.5f) }, enabled = enabled && v > gain.min) { Icon(Iconoir.MinusCircle, say.eqLower, Modifier.size(22.dp)) }
                 NoriSlider(v, gain.min..gain.max, { x -> set(chosen, x) }, Modifier.weight(1f), enabled = enabled, centred = true, step = 0.5f)
                 IconButton({ set(chosen, v + 0.5f) }, enabled = enabled && v < gain.max) { Icon(Iconoir.PlusCircle, say.eqRaise, Modifier.size(22.dp)) }
-                ValueField(remember(v) { dev.nori.music.text.Fmt.signedDb(v) }, enabled, Modifier.width(NUMBER_W)) { typed ->
-                    dev.nori.music.ffi.settings.bandTyped(BandField.GAIN, typed)?.let { set(chosen, it) }
+                val index = chosen
+                androidx.compose.runtime.key(index) {
+                    ValueField(say.gain, remember(v) { dev.nori.music.text.Fmt.signedDb(v) }, "dB", enabled) { typed ->
+                        dev.nori.music.ffi.settings.bandTyped(BandField.GAIN, typed)?.let { set(index, it) }
+                    }
                 }
             }
         }
-    }
-    Row(Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        dev.nori.music.ffi.settings.graphicLayouts().forEach { n -> Chip(say.eqBandCount(n.toInt()), n.toInt() == count) { if (n.toInt() != count) vm.setEqLayout(n.toInt()) } }
     }
     // After a headphone correction: how closely the sliders follow it, asked of the core once per change.
     if (target.isNotEmpty()) {
         val follow = remember(sliders, target) { dev.nori.music.ffi.settings.graphicFollow(sliders, target) }
         follow?.let {
             Text(
-                remember(it.maxDb, count) { say.eqFollows(it.maxDb, count) },
+                remember(it.maxDb, count, say) { say.eqFollows(it.maxDb, count) },
                 Modifier.padding(horizontal = Space.gutter, vertical = 2.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -263,7 +336,10 @@ private fun ParametricBands(vm: SettingsViewModel, bands: List<SoundBand>, enabl
     val band = bands.getOrNull(chosen)
     if (band == null) Hint(if (bands.isEmpty()) say.eqTapToAdd else say.eqTapABand) else {
         Spacer(Modifier.height(10.dp))
-        BandEditor(band, chosen, bands.size, { chosen = it }, enabled, { b -> vm.setBand(chosen, b) }) { vm.removeBand(chosen); chosen = -1 }
+        val index = chosen
+        androidx.compose.runtime.key(index) {
+            BandEditor(band, index, bands.size, { chosen = it }, enabled, { b -> vm.setBand(index, b) }) { vm.removeBand(index); chosen = -1 }
+        }
     }
 }
 
@@ -301,18 +377,17 @@ private fun BandEditor(band: SoundBand, at: Int, count: Int, onGo: (Int) -> Unit
         }
     }
     GroupCard {
-        BandHeader(remember(band.freq, band.channel, band.kind) { bandLabel(band) }, at, count, onGo) {
+        BandHeader(remember(band.freq, band.channel, band.kind, say) { bandLabel(band) }, at, count, onGo) {
             IconButton(onRemove) { Icon(Iconoir.Trash, say.removeBand, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Row(Modifier.padding(horizontal = GROUP_INSET - 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            KindPicker(band.kind, Modifier.weight(1f, fill = false)) { k -> onChange(band.copy(kind = k)) }
-            Spacer(Modifier.weight(0.01f))
-            BandChannel.entries.forEach { c -> Chip(say.bandChannel(c), band.channel == c) { onChange(band.copy(channel = c)) } }
+        BandChoice(say.eqFilterType, EqKind.entries, band.kind, say::bandKind) { onChange(band.copy(kind = it)) }
+        BandChoice(say.eqChannel, BandChannel.entries, band.channel, say::bandChannel) {
+            onChange(band.copy(channel = it))
         }
         Spacer(Modifier.height(6.dp))
-        ValueRow(say.frequency, remember(band.freq) { dev.nori.music.text.Fmt.hz(band.freq) }, EqBands.position(band.freq), 0f..1f, enabled,
+        ValueRow(say.frequency, remember(band.freq) { band.freq.roundToInt().toString() }, EqBands.position(band.freq), 0f..1f, enabled, unit = "Hz",
             onSlide = { x -> onChange(band.copy(freq = EqBands.freqAt(x))) }) { typed(BandField.FREQUENCY, it) }
-        if (band.kind.usesGain) ValueRow(say.gain, remember(band.gainDb) { dev.nori.music.text.Fmt.signedDb(band.gainDb) }, band.gainDb, gain.min..gain.max, enabled, centred = true,
+        if (band.kind.usesGain) ValueRow(say.gain, remember(band.gainDb) { dev.nori.music.text.Fmt.signedDb(band.gainDb) }, band.gainDb, gain.min..gain.max, enabled, unit = "dB", centred = true,
             onSlide = { v -> onChange(band.copy(gainDb = (v * 2f).roundToInt() / 2f)) }) { typed(BandField.GAIN, it) }
         ValueRow(say.widthName(band.kind.slope), remember(band.q) { dev.nori.music.text.Fmt.fixed(band.q.toDouble(), 2) }, band.q, ranges.q.min..ranges.q.max, enabled,
             onSlide = { q -> onChange(band.copy(q = (q * 100f).roundToInt() / 100f)) }) { typed(BandField.Q, it) }
@@ -320,22 +395,16 @@ private fun BandEditor(band: SoundBand, at: Int, count: Int, onGo: (Int) -> Unit
     }
 }
 
-/** The band's kind, and the list of kinds it opens. */
+/** Each choice gets a full row so translated channel names never squeeze the filter name. */
 @Composable
-private fun KindPicker(kind: EqKind, modifier: Modifier, onPick: (EqKind) -> Unit) {
+private fun <T> BandChoice(title: String, choices: List<T>, value: T, label: (T) -> String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val scheme = MaterialTheme.colorScheme
-    androidx.compose.foundation.layout.Box(modifier) {
-        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified) {
-            Surface(onClick = { open = true }, shape = PillShape, color = scheme.surface, contentColor = scheme.onSurface, border = hairlineBorder()) {
-                Row(Modifier.height(34.dp).padding(start = 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(say.bandKind(kind), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Icon(Iconoir.NavArrowDown, null, Modifier.padding(start = 4.dp).size(16.dp), tint = scheme.onSurfaceVariant)
-                }
-            }
-        }
+    androidx.compose.foundation.layout.Box {
+        GroupRow(title, { open = true }, value = label(value), chevron = true, wrapTitle = true)
         NoriPopover(open, { open = false }) {
-            EqKind.entries.forEach { k -> PopoverItem(say.bandKind(k), k == kind) { open = false; if (k != kind) onPick(k) } }
+            choices.forEach { choice ->
+                PopoverItem(label(choice), choice == value) { open = false; if (choice != value) onPick(choice) }
+            }
         }
     }
 }
@@ -346,7 +415,7 @@ private fun KindPicker(kind: EqKind, modifier: Modifier, onPick: (EqKind) -> Uni
  * leave the value as it was.
  */
 @Composable
-private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Modifier, onTyped: (String) -> Unit) {
+private fun ValueField(name: String, shown: String, unit: String, enabled: Boolean, onTyped: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     var editing by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue()) }
@@ -360,8 +429,9 @@ private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Mod
         }
     }
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
-    Column(
-        modifier
+    Row(
+        Modifier.width(22.dp + 76.dp * LocalDensity.current.fontScale)
+            .semantics { contentDescription = name }
             .clip(shape)
             .background(scheme.surface)
             .border(1.dp, if (editing) scheme.primary else scheme.outlineVariant, shape)
@@ -369,7 +439,8 @@ private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Mod
                 text = androidx.compose.ui.text.input.TextFieldValue(shown, androidx.compose.ui.text.TextRange(0, shown.length))
                 editing = true
             }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         val style = MaterialTheme.typography.bodyMedium.copy(
             color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
@@ -379,7 +450,7 @@ private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Mod
         if (editing) {
             androidx.compose.foundation.text.BasicTextField(
                 text, { text = it },
-                Modifier.fillMaxWidth().focusRequester(focus).keyboardOnSelect().onFocusChanged { f ->
+                Modifier.weight(1f).focusRequester(focus).keyboardOnSelect().onFocusChanged { f ->
                     if (f.isFocused) focused = true else if (focused) done()
                 },
                 singleLine = true, textStyle = style,
@@ -391,24 +462,28 @@ private fun ValueField(shown: String, enabled: Boolean, modifier: Modifier = Mod
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
             )
             androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
-        } else Text(shown, Modifier.fillMaxWidth(), style = style, maxLines = 1)
+        } else Text(shown, Modifier.weight(1f), style = style, maxLines = 1)
+        if (unit.isNotEmpty()) Text(unit, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     }
 }
 
-/** How wide a row's number is: room for "+12.5" or "20.0k" and the box round it. */
-private val NUMBER_W = 76.dp
-
-/** One of a band's values: its name, a slider for a coarse move, and its number at the end, typed on a tap. */
+/** On phones the label and number sit above the full slider, as they do for the output controls. */
 @Composable
 private fun ValueRow(
     name: String, shown: String, at: Float, range: ClosedFloatingPointRange<Float>, enabled: Boolean,
-    centred: Boolean = false, onSlide: (Float) -> Unit, onTyped: (String) -> Unit,
+    unit: String = "", centred: Boolean = false, onSlide: (Float) -> Unit, onTyped: (String) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().padding(start = GROUP_INSET, end = GROUP_INSET, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(name, Modifier.width(84.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-        NoriSlider(at, range, onSlide, Modifier.weight(1f), enabled = enabled, centred = centred)
-        Spacer(Modifier.width(10.dp))
-        ValueField(shown, enabled, Modifier.width(NUMBER_W), onTyped)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 2.dp)) {
+        val compact = maxWidth < 400.dp * LocalDensity.current.fontScale
+        val slider = Modifier.semantics { contentDescription = name }
+        Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(name, if (compact) Modifier.weight(1f) else Modifier.width(118.dp * LocalDensity.current.fontScale), style = MaterialTheme.typography.bodyMedium)
+                if (!compact) NoriSlider(at, range, onSlide, slider.weight(1f), enabled = enabled, centred = centred)
+                ValueField(name, shown, unit, enabled, onTyped)
+            }
+            if (compact) NoriSlider(at, range, onSlide, slider, enabled = enabled, centred = centred)
+        }
     }
 }
 
@@ -562,7 +637,7 @@ private fun CurveCard(
                 drawCircle(accent, 7.5.dp.toPx(), c)
                 // What the held point is and where it sits, along the top of the curve above it: anywhere
                 // nearer, the finger holding the point covers it.
-                val t = measurer.measure("${label(held)}  ${dev.nori.music.text.Fmt.signedDb(pt.db)}", bubbleStyle)
+                val t = measurer.measure("${label(held)}  ${dev.nori.music.text.Fmt.signedDb(pt.db)} dB", bubbleStyle)
                 val pad = 8.dp.toPx()
                 val w = t.size.width + pad * 2
                 val bh = t.size.height + pad
@@ -585,7 +660,7 @@ private fun LimiterReduction() {
     val reduction = meterReading(viewModel<SettingsViewModel>().limiterDb)
     // The words change only with the tenth of a dB they show; the meter moves far more finely.
     Text(
-        remember(kotlin.math.round(reduction * 10f)) { say.reduction(reduction) },
+        remember(kotlin.math.round(reduction * 10f), say) { say.reduction(reduction) },
         style = MaterialTheme.typography.labelMedium,
         color = if (reduction > 0.05f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
     )

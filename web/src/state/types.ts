@@ -40,8 +40,8 @@ export type Album = { id: string; name: string; artist: string; artistId?: strin
 /** What a card plays whole. */
 export type Whole = "album" | "playlist" | "artist" | "mix";
 /** A mix on Home's "For you" (the core's `mix_cards`): `name` the core's `MixName`, up to four covers, and
- * its card's paper and ink (`mix_card_colours`). */
-export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string };
+ * its card's paper, ink and accent (`mix_card_colours`). */
+export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string; accent: string };
 /** A mix's page (the core's `mix_page`): the songs as they play. */
 export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
 export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; /** A provider's, by its flag or its id (the core's `is_provider`). */ remote?: boolean; source: string | null | undefined };
@@ -208,6 +208,7 @@ export type Equalizer = {
   curve: number[];
   each: number[][];
   bands: EqBand[];
+  preset: number | null;
   presets: string[];
   preamp: number;
   auto: boolean;

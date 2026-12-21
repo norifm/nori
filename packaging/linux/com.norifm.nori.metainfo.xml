@@ -57,19 +57,31 @@
   <screenshots>
     <screenshot type="default">
       <caption>Album page with cover-tinted paper and floating navigation and player pills</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.6/docs/screenshots/desktop-album-page.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.7/docs/screenshots/desktop-album-page.png</image>
     </screenshot>
     <screenshot>
       <caption>Now playing view with album art wash and playback queue</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.6/docs/screenshots/desktop-now-playing.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.7/docs/screenshots/desktop-now-playing.png</image>
     </screenshot>
     <screenshot>
       <caption>Parametric equalizer with live response curve and auto pre-amp</caption>
-      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.6/docs/screenshots/desktop-equalizer.png</image>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.3.7/docs/screenshots/desktop-equalizer.png</image>
     </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.3.7" date="2026-12-20">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.7</url>
+      <description>
+        <ul>
+          <li>Reorder long playlists. On desktop, drag a song to either edge and hold it there to scroll through the playlist.</li>
+          <li>Move songs farther. Drag past the visible queue in one motion on Android, desktop and web.</li>
+          <li>Listen offline. Turn on offline mode below your profiles to browse downloads on Home.</li>
+          <li>Cast directly. Play music on Chromecast, Android TV and DLNA devices without installing a plugin.</li>
+          <li>Edit local playlists. Rearrange your local music and export playlists as M3U files.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.6" date="2026-12-16">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.6</url>
       <description>
@@ -195,18 +207,6 @@
           <li>The terminal filters lists with / and shows listening stats</li>
           <li>The iPod lists a genre's songs, History and listening stats</li>
           <li>Listening stats on the desktop and the web, from History</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.1.1" date="2026-11-26">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v1.1.1</url>
-      <description>
-        <ul>
-          <li>Music library toggles save and work on every client (fixes #176)</li>
-          <li>On the desktop, a plugin device's settings (like Sony headphones') open in a window over the page</li>
-          <li>Plugin sub-pages open as pages with back on every client</li>
-          <li>A plugin setting with several options switches in place as chips on the terminal and web</li>
-          <li>The web dims a turned-off setting or plugin row as Android does</li>
         </ul>
       </description>
     </release>

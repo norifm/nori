@@ -59,11 +59,11 @@
     <string name="settings_section_equalizer">均衡器</string>
     <string name="settings_section_volume">音量</string>
     <string name="settings_section_output">输出</string>
-    <string name="settings_equalizer">均衡器和交叉馈送</string>
+    <string name="settings_equalizer">均衡器</string>
     <string name="settings_equalizer_off_now">当前关闭</string>
     <string name="settings_equalizer_no_processing">无处理</string>
     <string name="settings_autoeq_auto">耳机 AutoEQ</string>
-    <string name="settings_autoeq_list">保留 AutoEQ 列表</string>
+    <string name="settings_autoeq_list">更新 AutoEQ 列表</string>
     <string name="settings_per_device">按设备记住音效</string>
     <string name="settings_sound_bypass">此输出不做处理</string>
     <string name="settings_sound_bypass_detail">此输出不用均衡器或音效，可启用硬件卸载。按设备保存。</string>
@@ -156,7 +156,7 @@
     <plurals name="settings_lyrics_sources_on">
         <item quantity="other">已开启 %1$d 个</item>
     </plurals>
-    <string name="settings_section_asked_order">按查询顺序</string>
+    <string name="settings_section_asked_order">来源顺序</string>
     <string name="settings_lyrics_sources_note">你的服务器歌词始终优先。以下来源中最佳匹配胜出，匹配相同时按顺序决定。</string>
     <string name="settings_lyrics_sources_note_off">“在线查找缺失歌词”关闭时不可用。</string>
     <string name="settings_service_key">%1$s 密钥</string>
@@ -269,7 +269,7 @@
     <string name="settings_covers">封面</string>
     <string name="settings_covers_detail">需要时重新获取。</string>
     <string name="settings_lyrics_cache">歌词</string>
-    <string name="settings_lyrics_cache_detail">在线找到的 %1$s。需要时重新查找。</string>
+    <string name="settings_lyrics_cache_detail">来自网络 · %1$s。需要时会重新下载。</string>
     <string name="settings_downloads">下载</string>
     <string name="settings_downloads_detail">在“下载”页面中删除。</string>
     <string name="settings_show">显示</string>
@@ -382,6 +382,8 @@
     <string name="settings_hint_cast_devices">你网络中的 DLNA 和 Chromecast 设备</string>
     <string name="settings_cast_original">投放原始文件</string>
     <string name="settings_hint_cast_original">不使用均衡器和 AutoMix。设备必须能访问你的服务器</string>
+    <string name="settings_cast_volume_step">音量键步长</string>
+    <string name="settings_hint_cast_volume_step">投放时每按一次音量键的变化幅度</string>
     <string name="settings_hint_remote_control">遥控、在其他设备播放、Jam、群组会话、一起听</string>
     <string name="settings_your_devices">你的设备</string>
     <string name="settings_hint_your_devices">配对或取消配对设备、同步档案</string>

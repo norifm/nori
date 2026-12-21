@@ -1609,14 +1609,14 @@ pub fn search_title(t: crate::app::SearchTitle) -> &'static str {
     }
 }
 
-/// A decade by its first year: "1990s".
 /// The decades, as a heading.
 pub fn decades() -> &'static str {
     tr("Decades")
 }
 
+/// A decade by its first year: "1990s".
 pub fn decade(start: u32) -> String {
-    format!("{start}s")
+    tr("%1$ds").replace("%1$d", &start.to_string())
 }
 
 pub fn all_genres() -> &'static str {
@@ -2421,7 +2421,7 @@ pub fn battery(b: &nori_plugins::Battery) -> String {
     [("L", b.left), ("R", b.right), (tr("Case"), b.case)].iter().filter_map(|(w, v)| v.map(|v| format!("{w} {v}%"))).collect::<Vec<_>>().join(" · ")
 }
 pub fn remote_off() -> &'static str {
-    tr("Remote control and jams are off: switch them on in Settings, under Other devices")
+    tr("Turn on remote control and jams in Settings → Devices.")
 }
 
 /// What a plugin's cast is, beside its device's name.
@@ -2495,7 +2495,7 @@ pub fn jam_downloads() -> &'static str {
     tr("Downloaded to your server if accepted")
 }
 pub fn jams_off() -> &'static str {
-    tr("Jams are off: switch them on in Settings, under Other devices")
+    tr("Turn on jams in Settings → Devices.")
 }
 pub fn jam_unsupported() -> &'static str {
     tr("This library can’t share audio with Jam guests.")

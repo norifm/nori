@@ -12,7 +12,6 @@
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
-  import FindField from "../ui/FindField.svelte";
   import Icon from "../ui/Icon.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
@@ -60,22 +59,19 @@
   }
 </script>
 
-<Page section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.data} error={page.error}>
-  {#snippet head()}
-    <div class="actions">
-      {#if !scope}
-        <button class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" />{W.play}</button>
-        <button class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" />{W.shuffle}</button>
-      {/if}
-      <FindField bind:value={find} label={W.find} />
-    </div>
-  {/snippet}
+<Page bind:find section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.data} error={page.error}>
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />
       <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
         <Icon name="filter-list" />{W.filter}
       </button>
+      {#if !scope}
+        <div class="list-tools">
+          <button aria-label={W.play} title={W.play} class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" /><span>{W.play}</span></button>
+          <button aria-label={W.shuffle} title={W.shuffle} class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
+        </div>
+      {/if}
       {#if favorites}
         <button class="chip on list-action active-filter" onclick={() => (favorites = false)}>
           <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
@@ -93,11 +89,3 @@
     <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}
 </Page>
-
-<style>
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-</style>

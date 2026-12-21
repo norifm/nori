@@ -270,6 +270,9 @@ class PageController: TablePage {
             if !a.head.isEmpty { hero(a) }
         }
         if a.list != 0 { list = a.list }
+        if tableView.isEditing && a.head["reorderable"] as? Bool != true {
+            tableView.setEditing(false, animated: false)
+        }
         if rows.isEmpty && a.head.isEmpty {
             showEmpty(Say.nothingHere, "")
         } else {
@@ -318,6 +321,7 @@ class PageController: TablePage {
 
     /// A playlist's order over its songs (its head's `sorts`), as the Library's lists offer theirs.
     private var sorts: UIView?
+    private var movingSong = false
     private static let sortRowHeight: CGFloat = 48
 
     /// The bar of a playlist's orders, in the page's colors: a pick keeps it for this playlist and reads
@@ -333,9 +337,25 @@ class PageController: TablePage {
         let row = UIView()
         bar.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(bar)
+        var end = row.trailingAnchor
+        // Keep ordinary swipes and long presses outside the native reorder mode.
+        if head["reorderable"] as? Bool == true {
+            let grip = GlyphButton(Glyph.draw(Iconoir.menu, 20), Say.reorder)
+            grip.look = look
+            grip.lit = tableView.isEditing
+            grip.tapped = { [weak self, weak grip] in
+                guard let self, !self.movingSong else { return }
+                self.tableView.setEditing(!self.tableView.isEditing, animated: true)
+                grip?.lit = self.tableView.isEditing
+            }
+            row.addSubview(grip)
+            grip.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
+            grip.centerYAnchor.constraint(equalTo: row.centerYAnchor).isActive = true
+            end = grip.leadingAnchor
+        }
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            bar.trailingAnchor.constraint(equalTo: end),
             bar.centerYAnchor.constraint(equalTo: row.centerYAnchor),
         ])
         return row
@@ -734,6 +754,43 @@ class PageController: TablePage {
         guard more, indexPath.section == rows.count - 1,
               indexPath.row >= tableView.numberOfRows(inSection: indexPath.section) - 10 else { return }
         loadMore()
+    }
+
+    override func tableView(_ tableView: UITableView, canMoveRowAt path: IndexPath) -> Bool {
+        !movingSong && answer?.head["reorderable"] as? Bool == true && rows[path.section].section.key == "songs"
+    }
+
+    override func tableView(_ tableView: UITableView, editingStyleForRowAt path: IndexPath) -> UITableViewCell.EditingStyle {
+        tableView.isEditing ? .none : super.tableView(tableView, editingStyleForRowAt: path)
+    }
+
+    override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt path: IndexPath) -> Bool {
+        false
+    }
+
+    override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
+        guard source != destination, source.section == destination.section, !movingSong else { return }
+        let heldList = list
+        let had = rows[source.section].section
+        var items = had.items
+        let song = items.remove(at: source.row)
+        items.insert(song, at: destination.row)
+        rows[source.section].section = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
+        movingSong = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_playlist_move(heldList, Int32(source.row), Int32(destination.row)))
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.movingSong = false
+                guard self.list == heldList else { return }
+                if case .failure(let error) = result {
+                    self.rows[source.section].section = had
+                    self.tableView.reloadData()
+                    Toast.show(Say.failure(error, during: Say.couldNotEditPlaylist))
+                }
+                self.reload()
+            }
+        }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

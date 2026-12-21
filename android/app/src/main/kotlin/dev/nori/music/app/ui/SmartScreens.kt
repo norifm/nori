@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
@@ -155,8 +156,9 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
     val dyed = remember(card.id, papers) {
         cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
     }
-    val page = if (seal) Color(0xfffaf3e6) else tint?.background ?: Color(dyed.page.toInt())
-    val ink = if (seal) Color(0xff52281d) else tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val page = tint?.background ?: Color(dyed.page.toInt())
+    val ink = tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val accent = Color(dyed.accent.toInt())
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
     val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }
@@ -175,7 +177,7 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
             contentAlignment = Alignment.Center,
         ) {
             when {
-                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = Color(0xffbd3b24))
+                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = accent)
                 card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.size(width * 0.32f), tint = Color.White)
                 else -> MixCovers(card.covers, width)
             }
@@ -254,7 +256,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
         item { ActionRow(say.newSmartPlaylist, Iconoir.Plus, { nav.smartEdit("") }) }
         items(saved, key = { it.id }) { p ->
             NavRow(
-                remember(p) { say.smartName(p) }, { nav.smart(p.id) },
+                remember(p, say) { say.smartName(p) }, { nav.smart(p.id) },
                 action = {
                     TextAction(say.edit, { nav.smartEdit(p.id) })
                     IconButton({ deleting = p }, Modifier.size(40.dp)) { Icon(Iconoir.Xmark, say.delete, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -263,7 +265,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
         }
         item { SectionTitle(say.readyMade) }
         items(vm.defaults, key = { it.id }) { p ->
-            NavRow(remember(p) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) })
+            NavRow(remember(p, say) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) })
         }
         item { Text(noteText(Note.SMART_HELP), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
@@ -284,11 +286,11 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
         val any = page.songs.isNotEmpty()
         HeroPage(
             coverUrl = null,
-            title = remember(playlist) { playlist?.let(say::smartName) ?: say.smartPlaylist },
+            title = remember(playlist, say) { playlist?.let(say::smartName) ?: say.smartPlaylist },
             onPlay = if (any) { { actions.play(page.songs, from = from) } } else null,
             onShuffle = if (any) { { actions.shuffle(page.songs, from) } } else null,
             queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
-            headLabel = if (any) remember(page) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
+            headLabel = if (any) remember(page, say) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
             headActions = {
                 PageActionGlyphs(
                     dev.nori.music.ffi.library.PageKind.Smart, page.songs, list.downloaded, actions,
@@ -334,9 +336,10 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
         }
         GroupLabel(say.rules)
         GroupCard {
-            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
-                Chip(say.matchAll, draft.all) { draft = draft.copy(all = true) }
-                Chip(say.matchAny, !draft.all) { draft = draft.copy(all = false) }
+            val matchLine = remember { SlidingUnderlineState() }
+            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(matchLine, if (draft.all) 0 else 1), Arrangement.spacedBy(8.dp)) {
+                Chip(say.matchAll, draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(0, it) }) { draft = draft.copy(all = true) }
+                Chip(say.matchAny, !draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(1, it) }) { draft = draft.copy(all = false) }
             }
             Hairline(GROUP_INSET)
             // One rule a block: the field and the comparison on the first line, what to compare against on
@@ -478,14 +481,19 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
 @Composable
 private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val entries = StatsPeriod.entries
+    val underline = remember { SlidingUnderlineState() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).selectableGroup().remoteRestores(),
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).slidingUnderline(underline, entries.indexOf(period)).selectableGroup().remoteRestores(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            StatsPeriod.entries.forEach { item ->
+            entries.forEachIndexed { index, item ->
                 val selected = item == period
                 val press = remember { MutableInteractionSource() }
+                val textColor by androidx.compose.animation.animateColorAsState(
+                    if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "period ink",
+                )
                 Box(
                     Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
                         .selectable(selected, interactionSource = press, indication = null, role = Role.Tab) { choose(item) }
@@ -493,11 +501,12 @@ private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        say.statsPeriod(item), Modifier.padding(horizontal = 4.dp), maxLines = 1,
+                        say.statsPeriod(item),
+                        Modifier.padding(horizontal = 4.dp).onGloballyPositioned { underline.placeLabel(index, it) },
+                        maxLines = 1,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                        color = textColor,
                     )
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(28.dp, 3.dp).background(scheme.primary, PillShape))
                 }
             }
         }

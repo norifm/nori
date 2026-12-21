@@ -6,6 +6,7 @@
   import { W } from "../words";
   import { choices } from "./choices";
   import { copyLink } from "./copyLink";
+  import { underline } from "./underline";
   import Cover from "./Cover.svelte";
 
   const LASTS = ["Day", "Week", "Month", "Year"];
@@ -58,7 +59,7 @@
     <input class="field" readonly value={made} aria-label={W.copyLink} onfocus={(e) => e.currentTarget.select()} />
   {:else}
     <h3 class="group-label label">{W.shareLasts}</h3>
-    <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
+    <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])} use:underline={lasts}>
       {#each LASTS as l (l)}
         <button type="button" class="chip" disabled={busy} class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}><span>{W.shareLastsChoice[l]}</span></button>
       {/each}

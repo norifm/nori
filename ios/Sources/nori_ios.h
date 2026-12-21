@@ -659,6 +659,7 @@ char *nori_ios_import_done(void);
 #define NORI_EDIT_MOVE_DOWN 2
 #define NORI_EDIT_REMOVE 4
 int32_t nori_ios_playlist_edits(uint64_t list, int32_t index);
+char *nori_ios_playlist_move(uint64_t list, int32_t from, int32_t to);
 char *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
 /// A tap on a song row: plays the list from it, or keeps the playing song going (1: open the player).
 int32_t nori_ios_tap_song(uint64_t list, int32_t index);

@@ -20,6 +20,9 @@ import androidx.compose.foundation.basicMarquee
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.drawText
@@ -914,7 +917,7 @@ internal fun OutputButton(
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val playingOn = otherName ?: cast?.device
     val icon = otherDevice?.let(::kindIcon) ?: cast?.let { castIcon(it.look) } ?: outputIcon(o.glyph, LocalTv.current)
-    val description = remember(o, playingOn) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
+    val description = remember(o, playingOn, say) { playingOn?.let(say::devicePlayingOn) ?: say.outputDescription(o.port, o.name) }
     // Headphones a plugin controls: their battery beside their name, and the button opens nori's devices.
     val here = outputHeadphones()
     // With remote control or jams on, or a plugin's rows to show, the button opens nori's own devices
@@ -922,9 +925,7 @@ internal fun OutputButton(
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val pluginDevices by settings.pluginDevices.collectAsStateWithLifecycle()
     val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
-    // Something downloaded: the devices sheet holds offline mode's switch.
-    val downloads by settings.hasDownloads.collectAsStateWithLifecycle()
-    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds || downloads || prefs.offlineMode
+    val devices = prefs.remoteControl && LocalRules.current.remote || pluginDevices.isNotEmpty() || here != null || finds
     val openDevices = LocalDevices.current
     val tell = LocalMessages.current
     val open = { if (devices) openDevices() else openOutputPicker(context, output, tell) }
@@ -3096,7 +3097,7 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
     // Read through a derived state, so the fade's frames redraw the word and recompose nothing.
     val present by remember { androidx.compose.runtime.derivedStateOf { shown.value > 0f } }
     if (!on && !present) return
-    val word = remember { say.mixing.uppercase() }
+    val word = remember(say) { say.mixing.uppercase() }
     LookText(
         word, colour, Modifier.graphicsLayer { alpha = fadeEase(shown.value) },
         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(1.4f, androidx.compose.ui.unit.TextUnitType.Sp), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
@@ -3107,11 +3108,16 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
 /** How long "MIXING" takes to come and go. */
 private const val MIXING_FADE_MS = 360f
 
+@Composable
+private fun queueLabelStyle() = MaterialTheme.typography.labelLarge.copy(
+    fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+)
+
 /** Emphasize active modes without moving the labels or changing the tap targets. */
 @Composable
 private fun QueueControl(
     icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?, description: String, on: Boolean,
-    modifier: Modifier = Modifier, hold: (() -> Unit)? = null, tap: () -> Unit,
+    modifier: Modifier = Modifier, showIcon: Boolean = true, hold: (() -> Unit)? = null, tap: () -> Unit,
 ) {
     val look = LocalLook.current
     val ink = androidx.compose.ui.graphics.ColorProducer { look.color(if (on) CoverLook.ACCENT else CoverLook.ON_VARIANT) }
@@ -3125,29 +3131,50 @@ private fun QueueControl(
             Modifier.padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
-            if (label != null) LookText(
-                label, ink, style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium,
-                ),
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
+            if (showIcon) LookIcon(icon, if (label == null) description else null, Modifier.size(if (on && label == null) 22.dp else 19.dp), ink)
+            if (label != null) LookText(label, ink, style = queueLabelStyle(), maxLines = 1)
         }
     }
 }
 
 @Composable
 private fun QueueModeControl(
-    q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
-    modifier: Modifier, pick: (String) -> Unit,
+    q: dev.nori.music.app.vm.QueueSettingUi, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?,
+    modifier: Modifier, showIcon: Boolean, pick: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier.testTag("queue-${q.row.name}")) {
         val show = { open = true }
-        QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), hold = show, tap = show)
+        QueueControl(icon, label, "${q.row.title}: ${q.row.shown}", q.on, Modifier.fillMaxWidth(), showIcon, hold = show, tap = show)
         NoriPopover(open, { open = false }) {
             q.row.options.forEach { o -> PopoverItem(o.label, chosen = o.value == q.row.selected) { pick(o.value); open = false } }
+        }
+    }
+}
+
+/** Give each translation its full width, then share the rest. Drop both glyphs together
+ * when space is tight. At large font sizes leave just the labelled icon buttons. */
+@Composable
+private fun QueueModes(
+    modes: List<dev.nori.music.app.vm.QueueSettingUi>, modifier: Modifier, pick: (String, String) -> Unit,
+) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        val style = queueLabelStyle()
+        val measure = androidx.compose.ui.text.rememberTextMeasurer()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val labels = modes.map { if (it.row.name == "autoFill") say.autoplay else it.row.title }
+        val widths = labels.map { with(density) { measure.measure(it, style, maxLines = 1).size.width.toDp().coerceAtLeast(44.dp) } }
+        val gap = 4.dp
+        val available = maxWidth - gap * (modes.size - 1)
+        val spare = (available - widths.fold(0.dp) { total, w -> total + w }) / modes.size
+        val showLabels = spare >= 6.dp
+        val showIcons = !showLabels || spare >= 19.dp + 6.dp + 6.dp
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
+            modes.forEachIndexed { i, q ->
+                val weight = if (showLabels) (widths[i] + spare).value else 1f
+                val icon = if (q.row.name == "autoFill") Iconoir.Sparks else Iconoir.SineWave
+                QueueModeControl(q, icon, labels[i].takeIf { showLabels }, Modifier.weight(weight), showIcons) { pick(q.row.name, it) }
+            }
         }
     }
 }
@@ -3167,7 +3194,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // `state` while it measures, and an older place read in a shorter queue runs past its end.
     val queue = state.queue
     val keys = remember(queue) { queueKeys(queue.map { it.id }) }
-    val remaining = remember(rows.nextSongs, rows.nextSeconds) {
+    val remaining = remember(rows.nextSongs, rows.nextSeconds, say) {
         say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
     }
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
@@ -3234,10 +3261,10 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
             // Where what plays next comes from (the core's `QueueRows::from`), else how much plays next, under the title.
             Column(Modifier.weight(1f).padding(top = 4.dp, bottom = 8.dp)) {
                 LookText(
-                    remember { say.queue }, ink,
+                    say.queue, ink,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
                 )
-                val about = remember(rows.from, remaining) { rows.from?.let(say::queueFrom) ?: remaining }
+                val about = remember(rows.from, remaining, say) { rows.from?.let(say::queueFrom) ?: remaining }
                 if (about.isNotEmpty()) {
                     LookText(about, quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
@@ -3273,14 +3300,12 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         // none while another device plays the queue.
         val settingsVm: SettingsViewModel = viewModel()
         val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
-        val res = androidx.compose.ui.platform.LocalResources.current
         val elsewhere = state.playingOn != null || state.jamGuest
-        val modes = remember(prefs, elsewhere, res) { dev.nori.music.app.vm.queueSettings(res, prefs, elsewhere) }
-        val mix = modes.firstOrNull { it.row.name == "autoMix" }
-        val fill = modes.firstOrNull { it.row.name == "autoFill" }
+        val modes = remember(prefs, elsewhere, say) {
+            dev.nori.music.app.vm.queueSettings(say.resources, prefs, elsewhere).sortedBy { it.row.name == "autoMix" }
+        }
         if (state.offersReorder || modes.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            fill?.let { q -> QueueModeControl(q, Iconoir.Sparks, say.autoplay, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
-            mix?.let { q -> QueueModeControl(q, Iconoir.SineWave, q.row.title, Modifier.weight(1f)) { settingsVm.set(q.row.name, it) } }
+            if (modes.isNotEmpty()) QueueModes(modes, Modifier.weight(1f)) { name, value -> settingsVm.set(name, value) }
             if (state.offersReorder) {
                 if (modes.isEmpty()) Spacer(Modifier.weight(1f))
                 QueueControl(Iconoir.Shuffle, null, say.shuffle, state.shuffle, Modifier.width(44.dp), tap = vm::toggleShuffle)
@@ -3388,7 +3413,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                 val area = androidx.compose.ui.geometry.Size(size.width + 2f, size.height + 2f)
                 onDrawWithContent {
                     drawContent()
-                    drawRect(mask, topLeft = at, size = area, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                    if (drag.from == null) drawRect(mask, topLeft = at, size = area, blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
                 }
             },
         state = list,
@@ -3455,7 +3480,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                         // a whole old list drawn still over the real one, which scrolled under it.
                         fadeOutSpec = null,
                     )
-                    .zIndex(if (held) 1f else 0f),
+                    .zIndex(if (held) 1f else 0f)
+                    .then(if (held) Modifier.onPlaced { drag.placedTop = it.positionInParent().y } else Modifier),
             ) {
                 Box(
                     Modifier.fillMaxWidth()
@@ -3463,7 +3489,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                             // Once the drag is over the rows are where they were drawn: no step is left over.
                             translationY = when {
                                 drag.from == null -> 0f
-                                drag.from == place -> drag.offset.floatValue
+                                drag.from == place -> drag.translation
                                 else -> stepping.value
                             }
                         }
@@ -3484,6 +3510,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                     val seen = remember { RowPlace() }
                     val links = if (edits) rememberRowLinks() else null
                     val move = if (!reorderable || at <= now) Modifier else {
+                        val container = LocalPinnableContainer.current
                         val up = say.moveUp
                         val down = say.moveDown
                         Modifier.semantics {
@@ -3505,6 +3532,14 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                     true
                                 }
                                 if (released == true) return@awaitEachGesture
+                                val info = list.layoutInfo
+                                val item = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return@awaitEachGesture
+                                // Keep this pointer handler alive after its original slot leaves the screen.
+                                val pin = container?.pin()
+                                drag.startTop = (item.offset - info.viewportStartOffset).toFloat()
+                                drag.placedTop = drag.startTop
+                                val pickup = drag.startTop + press.position.y
+                                var finger = pickup
                                 drag.from = at
                                 drag.liftKey = key
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -3513,6 +3548,23 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                     else androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ -> drag.lift.floatValue = v }
                                 }
                                 var target = at
+                                var scrolling: Job? = null
+                                fun advance() {
+                                    // Keep the entire song visible even if the finger passes the edge.
+                                    val bottom = (list.layoutInfo.viewportSize.height - drag.rowHeight).coerceAtLeast(0f)
+                                    val top = (drag.startTop + finger - pickup).coerceIn(0f, bottom)
+                                    val offset = top - drag.startTop + drag.scrolled
+                                    if (drag.moveBy(offset - drag.offset.floatValue)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                fun speed(): Float {
+                                    val speed = queueScrollSpeed(finger, list.layoutInfo.viewportSize.height.toFloat(), drag.rowHeight)
+                                    val slot = drag.target() ?: return 0f
+                                    return when {
+                                        speed < 0 && slot > drag.first && list.canScrollBackward -> speed
+                                        speed > 0 && slot < drag.size - 1 && list.canScrollForward -> speed
+                                        else -> 0f
+                                    }
+                                }
                                 try {
                                     while (true) {
                                         val c = awaitPointerEvent().changes.singleOrNull() ?: break
@@ -3523,13 +3575,30 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                             target = drag.target() ?: at
                                             break
                                         }
-                                        if (drag.moveBy(dy)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        finger += dy
+                                        advance()
+                                        if (speed() != 0f && scrolling?.isActive != true) scrolling = scope.launch {
+                                            dragged[0] = true
+                                            list.scroll(androidx.compose.foundation.MutatePriority.UserInput) {
+                                                var last = androidx.compose.runtime.withFrameNanos { it }
+                                                while (speed() != 0f) {
+                                                    val time = androidx.compose.runtime.withFrameNanos { it }
+                                                    val seconds = (time - last).coerceAtMost(50_000_000L) / 1_000_000_000f
+                                                    last = time
+                                                    val consumed = scrollBy(speed() * drag.rowHeight * seconds)
+                                                    if (consumed == 0f) break
+                                                    drag.scrolled += consumed
+                                                    advance()
+                                                }
+                                            }
+                                        }
                                     }
                                 } finally {
+                                    scrolling?.cancel()
                                     scope.launch {
                                         val rest = (target - at) * drag.rowHeight
                                         lift.cancel()
-                                        if (!plain) {
+                                        if (!plain && (target != at || drag.scrolled == 0f)) {
                                             val start = drag.offset.floatValue
                                             val height = drag.lift.floatValue
                                             androidx.compose.animation.core.animate(0f, 1f, animationSpec = AppMotion.settle()) { v, _ ->
@@ -3545,7 +3614,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                         if (target != at && rowsNow == rows && queueNow == queue) {
                                             drag.landing = Pending(displayed, vm.move(i, order[target]))
                                         } else drag.clear()
-                                    }
+                                    }.invokeOnCompletion { pin?.release() }
                                 }
                             }
                         }

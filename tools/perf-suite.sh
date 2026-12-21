@@ -91,11 +91,13 @@ say "lyrics sweep"; "$ui" tap Lyrics; sleep 4; row "Lyrics, word sweep on (45 s)
 adb shell input keyevent 4; sleep 1
 say "FLAC screen off"; play "Noise flac"; adb shell input keyevent 3; row "FLAC, screen off (90 s)" "$(bench 90 off)"
 say "DSP on"; adb logcat -c; wake; adb shell am start -n $pkg/.app.MainActivity >/dev/null 2>&1; sleep 2; "$ui" tapn Settings 1; sleep 2
-# Settings > Sound > Equalizer and crossfeed: switched on with a preset that bends the curve.
-"$ui" tap Sound; sleep 2; "$ui" tap "Equalizer and crossfeed"; sleep 2; tapright Equalizer 90; sleep 1; "$ui" tap "Bass boost"; sleep 1; adb shell input keyevent 4; sleep 1
+# Settings > Sound > Equalizer: switched on with a preset that bends the curve.
+"$ui" tap Sound && "$ui" tap Equalizer && tapright Equalizer 90 || { say "Could not enable the equalizer"; exit 1; }
+"$ui" tap Presets && "$ui" tap "Bass boost" || { say "Could not apply the Bass boost preset"; exit 1; }
+adb shell input keyevent 4; sleep 1
 adb logcat -d -s nori:I | grep -q "equalizer in chain" || say "WARNING: equalizer did not join the chain"
 adb shell input keyevent 3; row "FLAC + equalizer, screen off (90 s)" "$(bench 90 off)"
-wake; adb shell am start -n $pkg/.app.MainActivity >/dev/null 2>&1; sleep 2; "$ui" tap "Equalizer and crossfeed"; sleep 2; "$ui" tap Reset; tapright Equalizer 90; adb shell input keyevent 4
+wake; adb shell am start -n $pkg/.app.MainActivity >/dev/null 2>&1; sleep 2; "$ui" tap "Equalizer"; sleep 2; "$ui" tap Reset; tapright Equalizer 90; adb shell input keyevent 4
 say "paused"; adb shell input keyevent 127; sleep 3; adb shell input keyevent 3; row "Paused in background (30 s)" "$(bench 30 off)"
 echo >> "$out"; echo "Audio offload threads active during MP3 playback: $offload" >> "$out"
 say "done -> $out"

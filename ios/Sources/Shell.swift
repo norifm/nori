@@ -630,7 +630,7 @@ final class DownloadsPage: PageController {
 /// The index at every key, the server after a typing pause. Under the field, the kind chips (All, then
 /// the kinds found): one picked shows that kind whole (the core's layout, as every client's).
 final class SearchPage: PageController, UITextFieldDelegate {
-    private let search = UITextField()
+    private let search = searchField(placeholder: Say.searchHint)
     private let chips = ChipStrip(spacing: 6)
     private let filters = UIStackView()
     /// The kinds the chips after All stand for, as the page names them.
@@ -647,38 +647,7 @@ final class SearchPage: PageController, UITextFieldDelegate {
         refreshControl = nil
         tableView.keyboardDismissMode = .onDrag
         search.delegate = self
-        search.returnKeyType = .search
-        search.autocapitalizationType = .none
-        search.autocorrectionType = .no
-        search.keyboardAppearance = Theme.keyboard
-        search.tintColor = Theme.accent
-        search.textColor = Theme.label
-        search.font = Fonts.font(16)
-        search.adjustsFontForContentSizeCategory = true
-        search.attributedPlaceholder = NSAttributedString(string: Say.searchHint, attributes: [.foregroundColor: Theme.secondary])
-        search.accessibilityLabel = Say.search
         search.addTarget(self, action: #selector(edited), for: .editingChanged)
-        search.backgroundColor = Theme.row
-        search.layer.cornerRadius = 22
-        search.layer.borderColor = Theme.hairline.cgColor
-        search.layer.borderWidth = hairlineWidth
-        search.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let glass = UIImageView(image: Glyph.search)
-        glass.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        glass.contentMode = .center
-        glass.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        glass.tintColor = Theme.idle
-        search.leftView = glass
-        search.leftViewMode = .always
-        let clear = GlyphButton(Glyph.xmark, Say.clear, quiet: true, side: 44)
-        clear.frame = glass.frame
-        clear.tapped = { [weak self] in
-            self?.search.text = ""
-            self?.edited()
-            self?.search.becomeFirstResponder()
-        }
-        search.rightView = clear
-        search.rightViewMode = .never
         let field = UIStackView(arrangedSubviews: [search])
         field.isLayoutMarginsRelativeArrangement = true
         field.layoutMargins = UIEdgeInsets(top: 8, left: Space.gutter, bottom: 0, right: Space.gutter)

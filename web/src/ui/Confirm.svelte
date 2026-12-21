@@ -9,8 +9,10 @@
 </script>
 
 <dialog class="card" id="confirm" bind:this={dialog} onclose={() => ui.confirming && c.done(false)}>
-  <h2>{c.title}</h2>
-  <p class="line">{c.line}</p>
+  <div class="question">
+    <h2>{c.title}</h2>
+    <p class="line">{c.line}</p>
+  </div>
   <div class="end">
     <button type="button" class="text-action" onclick={() => c.done(false)}>{W.cancel}</button>
     {#if c.other}<button type="button" class="text-action" id="confirm-other" onclick={() => c.done("other")}>{c.other}</button>{/if}
@@ -20,7 +22,12 @@
 </dialog>
 
 <style>
+  .question {
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
   .line {
+    margin-top: 10px;
     color: var(--ink2);
     white-space: pre-line;
   }

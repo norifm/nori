@@ -103,6 +103,8 @@ pub enum Msg {
     Playlist { text: String, change: PlaylistChange },
     /// A playlist that did not take the songs, and why.
     PlaylistRefused(nori_core::menus::PlaylistRefusal),
+    /// A playlist write that failed or was refused: the page shown may already show it, so it is read again.
+    PlaylistUnchanged(PlaylistChange),
     /// A note with a button, answered with [`nori_host::session::Handle::curve_answer`].
     Ask { text: String, action: String },
     /// A newer nori is out: a note whose button opens its release `page`.

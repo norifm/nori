@@ -230,6 +230,25 @@ impl Fetched {
 /// Fetches a range of a song (`bytes=a-b`) from its server.
 pub(crate) type Fetch = std::sync::Arc<dyn Fn(&str) -> Result<Fetched, String> + Send + Sync>;
 
+/// What DLNA is told of a relayed song, in its DIDL and its answers: it takes byte ranges (OP=01), so a
+/// renderer lets it be sought; it is the original (CI=0), streamed or fetched ahead (minidlna's flags).
+pub(crate) const FILE_FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+/// How long the next tries of a piece that failed wait: a renderer takes a song cut short as its end.
+const AGAIN: [Duration; 3] = [Duration::from_millis(250), Duration::from_secs(1), Duration::from_secs(3)];
+
+/// A piece `range` of a song, asked again when its server fails for a moment.
+fn piece_of(fetch: &Fetch, range: &str) -> Result<Fetched, String> {
+    let mut waits = AGAIN.iter();
+    loop {
+        let got = fetch(range);
+        let passing = got.as_ref().map_or(true, |f| f.status >= 500);
+        match waits.next().filter(|_| passing) {
+            Some(wait) => std::thread::sleep(*wait),
+            None => return got,
+        }
+    }
+}
+
 /// The first piece a device gets is small, so it starts at once; the rest come in larger ones.
 const FIRST_PIECE: u64 = 256 << 10;
 const PIECE: u64 = 1 << 20;
@@ -287,7 +306,7 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
         true => (206, format!("Content-Range: bytes {from}-{end}/{total}\r\n")),
         false => (200, String::new()),
     };
-    let dlna = request.dlna_headers("*");
+    let dlna = request.dlna_headers(FILE_FEATURES);
     let head = format!(
         "HTTP/1.1 {status} {}\r\n{dlna}Content-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n",
         reason(status),
@@ -306,7 +325,7 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
         let take = (piece.len().saturating_sub(skip) as u64).min(end - next + 1) as usize;
         if take == 0 {
             let piece_end = end.min(next.saturating_add(PIECE - 1));
-            match fetch(&format!("bytes={next}-{piece_end}")) {
+            match piece_of(fetch, &format!("bytes={next}-{piece_end}")) {
                 Ok(f) if f.status == 206 && !f.body.is_empty() => (piece, at) = (f.body, next),
                 _ => break,
             }
@@ -417,6 +436,21 @@ mod tests {
         // Past its end.
         let (head, _) = ask(&fetch, "GET", Some(&format!("bytes={n}-")));
         assert!(head.starts_with("HTTP/1.1 416") && head.contains(&format!("Content-Range: bytes */{n}")), "{head}");
+    }
+
+    /// A server that fails for a moment mid-song: the device gets the whole song all the same.
+    #[test]
+    fn a_piece_that_fails_is_asked_for_again() {
+        let n = FIRST_PIECE as usize + 5000;
+        let (serve, _) = song_server(n, true);
+        let failed = Arc::new(AtomicBool::new(false));
+        let fetch: Fetch = Arc::new(move |range: &str| {
+            if range.starts_with("bytes=0-") || failed.swap(true, Ordering::AcqRel) {
+                return serve(range);
+            }
+            Err("the network changed".into())
+        });
+        assert_eq!(ask(&fetch, "GET", None).1.len(), n);
     }
 
     #[test]

@@ -283,6 +283,7 @@
     <string name="eq_follows_loose">在 %1$s dB 内贴合耳机校正曲线。参数或 31 段均衡器更贴合。</string>
     <string name="eq_follows_loose_31">在 %1$s dB 内贴合耳机校正曲线。参数均衡器更贴合。</string>
     <string name="paste_preset">粘贴预设</string>
+    <string name="eq_custom">自定义</string>
     <string name="presets">预设</string>
     <string name="output">输出</string>
     <string name="balance">声道平衡</string>
@@ -292,7 +293,7 @@
     <string name="limiter_detail">防止增益或正 ReplayGain 造成削波。增加 5 ms 延迟；低于上限时音频原样通过。</string>
     <string name="profiles">档案</string>
     <string name="save_these_settings">保存这些设置</string>
-    <string name="save_as_profile">将当前设置保存为配置</string>
+    <string name="save_as_profile">另存为档案</string>
     <string name="import_preset">导入预设</string>
     <string name="import_preset_hint">粘贴 AutoEQ 的 ParametricEQ.txt 或 GraphicEQ.txt，或 Equalizer APO 配置。</string>
     <string name="import_preset_example">Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70</string>
@@ -306,7 +307,6 @@
     <string name="eq_raise">提高 0.5 dB</string>
     <string name="remove_band">删除频段</string>
     <string name="headphone_presets">耳机预设</string>
-    <string name="autoeq_about">AutoEQ 测量耳机并为每款发布校正曲线。开启“保留 AutoEQ 列表”时，会在 Wi-Fi 下自动向 github.com 发出一次 850 kB 请求；之后在此设备上搜索。</string>
     <string name="download_the_list">下载列表</string>
     <string name="refresh_list">刷新列表</string>
     <string name="widget_other_albums">其他专辑</string>
@@ -326,7 +326,6 @@
     <string name="leave_as_is_detail">不切换，也不提示</string>
     <string name="saved_profile">已保存的配置</string>
     <string name="autoeq_curves">AutoEQ 曲线</string>
-    <string name="autoeq_download_hint">下载一次 AutoEQ 列表（来自 github.com，850 kB），即可按耳机名称选择曲线，例如你接在此 DAC 上的入耳式耳机。</string>
     <string name="forget_device">忘记此设备</string>
     <string name="search_settings">搜索设置</string>
     <string name="performance">性能</string>
@@ -598,6 +597,8 @@
     <string name="decade_name">%1$d 年代</string>
     <string name="folder_order">文件夹顺序</string>
     <string name="folder_untitled">文件夹</string>
+    <string name="no_dated_songs">没有标注发行年份的歌曲</string>
+    <string name="no_genres">没有流派</string>
     <string name="no_folders">没有文件夹</string>
     <string name="caption_explicit">露骨</string>
     <string name="disc_heading">碟 %1$d</string>
@@ -784,7 +785,7 @@
     <string name="about_library">SQLite 全文搜索，通过 rusqlite%1$s  ·  通过 uniffi%2$s 调用 Rust 核心</string>
     <string name="about_automix">在设备上用 RustFFT%1$s 分析节拍和调性  ·  变速由移植到 Rust 的 Signalsmith Stretch 完成</string>
     <string name="about_ui">Jetpack Compose 和 Material 3（BOM%1$s）  ·  封面由 Rust 核心获取、保存和解码</string>
-    <string name="about_report">%1$s (%2$s)\nPlayback: %3$s\nLibrary: %4$s\nAutomix: %5$s\nInterface: %6$s</string>
+    <string name="about_report">%1$s (%2$s)\n播放：%3$s\n音乐库：%4$s\nAutomix：%5$s\n界面：%6$s</string>
     <string name="menu_play_next">下一首播放</string>
     <string name="menu_add_to_playlist">添加到歌单</string>
     <string name="menu_remove_download">移除下载</string>
@@ -850,6 +851,8 @@
     <string name="home_row_top_songs">最常播放的歌曲</string>
     <string name="home_row_random">随机</string>
     <string name="home_row_starred">收藏的专辑</string>
+    <string name="eq_filter_type">滤波器类型</string>
+    <string name="eq_channel">声道</string>
     <string name="band_peak">峰值</string>
     <string name="band_low_shelf">低架</string>
     <string name="band_high_shelf">高架</string>
@@ -861,8 +864,8 @@
     <string name="band_low_shelf_slope">低架（斜率）</string>
     <string name="band_high_shelf_slope">高架（斜率）</string>
     <string name="channel_both">双声道</string>
-    <string name="channel_left">左侧</string>
-    <string name="channel_right">右侧</string>
+    <string name="channel_left">仅左声道</string>
+    <string name="channel_right">仅右声道</string>
     <string name="preset_bass_boost">低音增强</string>
     <string name="preset_bass_cut">低音削减</string>
     <string name="preset_treble_boost">高音增强</string>
@@ -872,7 +875,6 @@
     <string name="preset_small_speakers">小音箱</string>
     <string name="eq_bypass_bit_perfect">USB 比特完美输出已启用，此处设置不会影响音频。</string>
     <string name="eq_bypass_output">此输出不做处理，此处设置不会改变声音。可在下方“设备”中为该设备换用其他音效，或在“设置 › 声音”中关闭。</string>
-    <string name="profile_choose_to_load">选择以加载</string>
     <string name="profile_used_for">用于 %1$s</string>
     <string name="output_speaker">手机扬声器</string>
     <string name="output_wired">有线耳机</string>
@@ -892,7 +894,9 @@
     <string name="device_notice_apply">应用</string>
     <string name="device_notice_applied">正在为 %1$s 使用 AutoEQ</string>
     <string name="device_notice_undo">撤销</string>
-    <string name="autoeq_count">%1$d 款耳机</string>
+    <string name="autoeq_over_ear">头戴式</string>
+    <string name="autoeq_in_ear">入耳式</string>
+    <string name="autoeq_earbud">平头耳塞</string>
     <string name="autoeq_search_count">搜索 %1$d 款耳机</string>
     <string name="update_version">版本 %1$s</string>
     <string name="update_checking">正在检查…</string>
