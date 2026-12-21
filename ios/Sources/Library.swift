@@ -248,7 +248,6 @@ final class SortBar: UIView {
         var parts: [UIView] = [order]
         if let on = favorites {
             let f = Chip(Say.favorites, chosen: on)
-            f.layer.borderWidth = hairlineWidth
             f.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
             f.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
             f.addTarget(self, action: #selector(flip), for: .touchUpInside)
