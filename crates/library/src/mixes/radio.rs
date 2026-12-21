@@ -58,6 +58,8 @@ pub struct Draw<'a> {
     pub count: usize,
     /// Never drawn: songs queued already or excluded by the caller.
     pub left_out: &'a HashSet<ItemKey>,
+    /// Whether a song may be drawn at all, asked of each one considered.
+    pub allowed: &'a dyn Fn(&Song) -> bool,
     /// The queue's last songs, the last playing just before: their artists are not wanted again so soon.
     pub tail: &'a [Song],
     pub seed: u64,
@@ -112,14 +114,15 @@ impl Neighborhood {
     /// Up to `d.count` songs, from the index and the named songs.
     pub fn draw(mut self, c: &Connection, d: Draw) -> rusqlite::Result<Vec<Song>> {
         let mut rng = Rng::new(d.seed);
+        let may = |s: &Song| !d.left_out.contains(&s.key()) && (d.allowed)(s);
         let songs_lately = songs_heard_since(c, d.now_ms - SONG_LATELY_MS)?;
-        let mut named = self.named_by_artist(d.left_out, &songs_lately);
+        let mut named = self.named_by_artist(&may, &songs_lately);
         let mut artists = self.weighed(c, d.tail, d.now_ms)?;
         let mut own_songs = Vec::new();
         if let Some(own) = &self.own {
             artists.retain(|(k, _)| k != own);
             own_songs = named.remove(own).unwrap_or_default();
-            own_songs.extend(artist_songs(c, own, d.left_out, &mut rng, d.now_ms)?);
+            own_songs.extend(artist_songs(c, own, &may, &mut rng, d.now_ms)?);
             let mut seen = HashSet::new();
             own_songs.retain(|s| seen.insert(s.key()));
             own_songs.truncate(d.count / OWN_EVERY);
@@ -144,12 +147,12 @@ impl Neighborhood {
                 break;
             }
             let key = &artists[i].0;
-            let fresh = |s: &Song| !d.left_out.contains(&s.key()) && !taken.contains(&s.key());
+            let fresh = |s: &Song| may(s) && !taken.contains(&s.key());
             let mut pick = named.get_mut(key).and_then(|list| take_first(list, fresh));
             if pick.is_none() {
                 let list = match indexed.entry(i) {
                     Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(artist_songs(c, key, d.left_out, &mut rng, d.now_ms)?),
+                    Entry::Vacant(e) => e.insert(artist_songs(c, key, &may, &mut rng, d.now_ms)?),
                 };
                 pick = take_first(list, fresh);
             }
@@ -168,7 +171,7 @@ impl Neighborhood {
                 if out.len() == count {
                     break;
                 }
-                if !d.left_out.contains(&s.key()) && !is_own(&s) && taken.insert(s.key()) {
+                if may(&s) && !is_own(&s) && taken.insert(s.key()) {
                     out.push(s);
                 }
             }
@@ -178,7 +181,7 @@ impl Neighborhood {
 
     /// The named songs by artist, best first and those heard lately last; their artists gain weight, and
     /// with similar artists known, songs of others are dropped.
-    fn named_by_artist(&mut self, left_out: &HashSet<ItemKey>, lately: &HashSet<String>) -> HashMap<String, Vec<Song>> {
+    fn named_by_artist(&mut self, may: &dyn Fn(&Song) -> bool, lately: &HashSet<String>) -> HashMap<String, Vec<Song>> {
         let mut by_artist: HashMap<String, Vec<Song>> = HashMap::new();
         let mut seen = HashSet::new();
         for list in std::mem::take(&mut self.named) {
@@ -190,7 +193,7 @@ impl Neighborhood {
                     continue;
                 }
                 *self.artists.entry(k.clone()).or_default() += NAMED * (n - i as f64) / n;
-                if !left_out.contains(&s.key()) && seen.insert(s.key()) {
+                if may(&s) && seen.insert(s.key()) {
                     by_artist.entry(k).or_default().push(s);
                 }
             }
@@ -312,12 +315,12 @@ fn take_first(list: &mut Vec<Song>, fits: impl Fn(&Song) -> bool) -> Option<Song
 }
 
 /// Artist `id`'s songs in the index in the order a draw takes them: the better liked and the longer
-/// unheard the sooner, never one excluded from mixes or `left_out`.
-fn artist_songs(c: &Connection, id: &str, left_out: &HashSet<ItemKey>, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
+/// unheard the sooner, never one excluded from mixes, only those that `may`.
+fn artist_songs(c: &Connection, id: &str, may: &dyn Fn(&Song) -> bool, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
     let cands = pool(c, false, "i.artist_id=?1", vec![text(id)], Order::Shuffled(rng.next_u64()), ARTIST_POOL, now_ms)?;
     let mut keyed: Vec<(f64, Song)> = cands
         .into_iter()
-        .filter(|c| !left_out.contains(&c.song.key()))
+        .filter(|c| may(&c.song))
         .map(|c| {
             let stale = if c.last_played_ms > now_ms - SONG_LATELY_MS { STALE } else { 1.0 };
             (rng.unit().ln() / (affinity(c.taste, c.skips) * stale), c.song)
@@ -364,7 +367,7 @@ mod tests {
 
     fn draw(n: Neighborhood, c: &Connection, count: usize, left_out: &[&str], tail: &[Song], seed: u64) -> Vec<Song> {
         let left_out: HashSet<ItemKey> = left_out.iter().map(|id| ItemKey::own(*id)).collect();
-        n.draw(c, Draw { count, left_out: &left_out, tail, seed, now_ms: NOW }).unwrap()
+        n.draw(c, Draw { count, left_out: &left_out, allowed: &|_| true, tail, seed, now_ms: NOW }).unwrap()
     }
 
     fn artists(songs: &[Song]) -> Vec<&str> {
@@ -404,7 +407,7 @@ mod tests {
         let mut count: HashMap<String, usize> = HashMap::new();
         let left_out = HashSet::from([ItemKey::own("a0")]);
         for seed in 0..400 {
-            for s in near_a().draw(c, Draw { count: 2, left_out: &left_out, tail, seed, now_ms }).unwrap() {
+            for s in near_a().draw(c, Draw { count: 2, left_out: &left_out, allowed: &|_| true, tail, seed, now_ms }).unwrap() {
                 *count.entry(s.artist).or_default() += 1;
             }
         }

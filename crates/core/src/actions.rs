@@ -126,7 +126,7 @@ impl Client {
         let seed = self.radio_seed(id).await?;
         let excluded = self.core.mix_excluded_songs()?;
         let left_out: HashSet<ItemKey> = excluded.iter().cloned().chain([seed.key()]).collect();
-        let near = self.near(&[Seed::Song(Box::new(seed.clone()))], RADIO as usize - 1, &left_out, std::slice::from_ref(&seed), false).await?;
+        let near = self.near(&[Seed::Song(Box::new(seed.clone()))], RADIO as usize - 1, &left_out, std::slice::from_ref(&seed), |s| !s.is_provider()).await?;
         if let Some(queue) = radio_queue(seed.clone(), near, &excluded) {
             return Ok(queue);
         }
@@ -140,7 +140,7 @@ impl Client {
         let excluded = self.core.mix_excluded_songs()?;
         let first = self.core.most_played_of_artist(&id).filter(|s| !excluded.contains(&s.key()));
         let left_out: HashSet<ItemKey> = excluded.iter().cloned().chain(first.iter().map(Keyed::key)).collect();
-        let near = self.near(&[Seed::Artist(id)], RADIO as usize, &left_out, first.as_slice(), false).await?;
+        let near = self.near(&[Seed::Artist(id)], RADIO as usize, &left_out, first.as_slice(), |s| !s.is_provider()).await?;
         let mut songs = first.into_iter().chain(near).filter(|s| !s.is_provider());
         Ok(match songs.next() {
             Some(first) => radio_queue(first.clone(), songs, &excluded).unwrap_or_else(|| vec![first]),

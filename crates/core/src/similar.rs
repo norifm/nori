@@ -74,9 +74,9 @@ struct HeardRecording {
 
 impl Client {
     /// Up to `count` songs near `seeds`, none of `left_out`, the artists of `tail` (the queue's last
-    /// songs, the latest last) not so soon again; provider songs only with `remote`. A source's failure
+    /// songs, the latest last) not so soon again; only songs `allowed`. A source's failure
     /// only when nothing could be drawn.
-    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], remote: bool) -> NetResult<Vec<Song>> {
+    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool) -> NetResult<Vec<Song>> {
         let listenbrainz = self.settings().in_effect(|p| p.similar_listenbrainz && p.third_party_lookups);
         let said = join_all(seeds.iter().map(|s| self.like(s, listenbrainz))).await;
         let mut n = Neighborhood::default();
@@ -100,14 +100,14 @@ impl Client {
         };
         for said in said {
             n.similar_artists(said.artists);
-            n.similar_songs(said.songs.into_iter().filter(|s| remote || !s.is_provider()).collect());
+            n.similar_songs(said.songs.into_iter().filter(|s| allowed(s)).collect());
             if let Some(library) = &library {
                 n.similar_artists(said.heard_artists.iter().filter_map(|(name, score)| Some((library.named(name)?.to_string(), *score))).collect());
             }
             n.similar_songs(songs_of(&c, &said.heard_songs)?);
             failed = failed.or(said.failed);
         }
-        let drawn = n.draw(&c, Draw { count, left_out, tail, seed: seed_now(), now_ms: db::now_ms() })?;
+        let drawn = n.draw(&c, Draw { count, left_out, allowed: &allowed, tail, seed: seed_now(), now_ms: db::now_ms() })?;
         match failed {
             Some(e) if drawn.is_empty() => Err(e),
             _ => Ok(drawn),

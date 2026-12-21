@@ -893,6 +893,9 @@ pub struct StoredPrefs {
     /// Autofill may queue provider songs (octo-fiesta downloads each one played into the library).
     #[setting("autoFillRemote", FLAG, default = false, show = K::Switch)]
     pub auto_fill_remote: bool,
+    /// Autofill may queue live songs and albums, known by their release types and names (nori-model live.rs).
+    #[setting("autoFillLive", FLAG, default = true, show = K::Switch)]
+    pub auto_fill_live: bool,
     /// Radios and autofill also ask ListenBrainz what is like a seed, sending its artist and title (nori-core
     /// similar.rs). Under the lookups switch.
     #[setting("similarListenBrainz", FLAG, default = true, show = K::Switch, lookups)]

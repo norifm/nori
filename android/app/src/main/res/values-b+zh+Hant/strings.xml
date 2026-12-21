@@ -52,6 +52,7 @@
     <string name="settings_auto_fill_basis_genre">同一曲風</string>
     <string name="settings_auto_fill_basis_era">同一年代</string>
     <string name="settings_auto_fill_remote">包含遠端歌曲</string>
+    <string name="settings_auto_fill_live">包含現場歌曲</string>
     <string name="settings_similar_listenbrainz">來自 ListenBrainz 的相似音樂</string>
     <string name="settings_offline_mode">離線模式</string>
     <string name="settings_bridge_offline">離線時播放已下載</string>
@@ -333,6 +334,7 @@
     <string name="settings_hint_auto_fill">繼續播放、自動填入、歌曲、專輯、更多音樂</string>
     <string name="settings_hint_auto_fill_basis">相似音樂，同一藝人、曲風或年代</string>
     <string name="settings_hint_auto_fill_remote">讓自動播放選擇尚未在音樂庫中的歌曲</string>
+    <string name="settings_hint_auto_fill_live">讓自動播放選擇現場錄音</string>
     <string name="settings_hint_similar_listenbrainz">向 ListenBrainz 取得即時混合和自動播放。會傳送藝人和歌名</string>
     <string name="settings_hint_bridge_offline">伺服器斷線時，從下載繼續播放</string>
     <string name="settings_hint_play_on_bluetooth">耳機、喇叭或汽車：從停下的地方繼續播放佇列</string>

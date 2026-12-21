@@ -332,6 +332,7 @@ enum Say {
                 ("autoFill", L("When the queue ends")),
                 ("autoFillBasis", L("Chosen by")),
                 ("autoFillRemote", L("Include remote songs")),
+                ("autoFillLive", L("Include live songs")),
             ]),
             ("Downloads", downloads, [
                 ("bridgeOffline", L("Play downloads when offline")),
@@ -1137,7 +1138,7 @@ enum Say {
     /// Rows shown only while the setting they refine is on, as on Android: how autofill chooses, only
     /// while it adds something.
     static let shownWhen: [String: String] = [
-        "autoFillBasis": "autoFill", "autoFillRemote": "autoFill",
+        "autoFillBasis": "autoFill", "autoFillRemote": "autoFill", "autoFillLive": "autoFill",
     ]
 
     /// A setting's value in words; the few whose names say too little have their own.
