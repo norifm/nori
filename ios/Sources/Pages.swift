@@ -333,13 +333,13 @@ final class MixCard: UIView {
         var dyed = NoriPalette()
         var light = Theme.look.light, dark = Theme.look.dark
         nori_ios_mix_card(item.id, &light, &dark, Theme.look.dark_theme, &dyed)
-        let page = UIColor(argb: dyed.page), ink = UIColor(argb: dyed.ink)
+        let page = UIColor(argb: dyed.page), ink = UIColor(argb: dyed.ink), accent = UIColor(argb: dyed.accent)
         let seal = item.count == 0
-        backgroundColor = seal ? UIColor(argb: 0xfffaf3e6) : page
+        backgroundColor = page
         layer.cornerRadius = Radius.tile
         clipsToBounds = true
         let stamp = UIImageView(image: Glyph.draw(seal ? Iconoir.seal : Iconoir.sparks, width * (seal ? 0.46 : 0.32)))
-        stamp.tintColor = seal ? UIColor(argb: 0xffbd3b24) : ink
+        stamp.tintColor = seal ? accent : ink
         let art = Collage(covers: seal ? [] : item.covers, side: width, placeholder: stamp)
         art.frame = CGRect(x: 0, y: 0, width: width, height: width)
         // The covers rubbed out into the card's paper below their middle.
@@ -348,7 +348,7 @@ final class MixCard: UIView {
         fade.colors = [1, 0.84, 0.16, 0].map { UIColor.black.withAlphaComponent($0).cgColor }
         fade.locations = [0.52, 0.65, 0.87, 1]
         art.layer.mask = fade
-        let name = label(Fonts.title(18, .headline), seal ? UIColor(argb: 0xff52281d) : ink, lines: 2)
+        let name = label(Fonts.title(18, .headline), ink, lines: 2)
         name.text = Say.mix(item.count)
         name.adjustsFontSizeToFitWidth = true
         name.minimumScaleFactor = 0.8

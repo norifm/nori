@@ -4618,12 +4618,16 @@ impl App {
             .iter()
             .map(|t| {
                 let card = mix_card_colours(t.id.clone(), papers.light, papers.dark, papers.dark_theme);
-                let (page, ink) = match t.covers.first().and_then(|c| art.colours.get(c)) {
-                    Some(c) => {
-                        let look = crate::look::cover(&self.root.app, &prefs, dark, today, c);
-                        (look.page(), look.ink())
+                let (page, ink) = if t.favourites {
+                    (card.page, card.ink)
+                } else {
+                    match t.covers.first().and_then(|c| art.colours.get(c)) {
+                        Some(c) => {
+                            let look = crate::look::cover(&self.root.app, &prefs, dark, today, c);
+                            (look.page(), look.ink())
+                        }
+                        None => (card.page, card.ink),
                     }
-                    None => (card.page, card.ink),
                 };
                 Pick {
                     favorite: t.favourites,
@@ -4632,6 +4636,7 @@ impl App {
                     seed: colour(mix_tile_colours(t.id.clone())[0]),
                     page: colour(page),
                     ink: colour(ink),
+                    accent: colour(card.accent),
                     id: t.id.as_str().into(),
                 }
             })

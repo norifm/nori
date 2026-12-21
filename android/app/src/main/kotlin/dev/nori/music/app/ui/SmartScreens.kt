@@ -155,8 +155,9 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
     val dyed = remember(card.id, papers) {
         cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
     }
-    val page = if (seal) Color(0xfffaf3e6) else tint?.background ?: Color(dyed.page.toInt())
-    val ink = if (seal) Color(0xff52281d) else tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val page = tint?.background ?: Color(dyed.page.toInt())
+    val ink = tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val accent = Color(dyed.accent.toInt())
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
     val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }
@@ -175,7 +176,7 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
             contentAlignment = Alignment.Center,
         ) {
             when {
-                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = Color(0xffbd3b24))
+                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = accent)
                 card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.size(width * 0.32f), tint = Color.White)
                 else -> MixCovers(card.covers, width)
             }

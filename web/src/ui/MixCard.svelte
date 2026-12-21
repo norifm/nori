@@ -18,8 +18,9 @@
   class="mix"
   href={href("mix", mix.id)}
   class:favorite={mix.favourites}
-  style:--card={mix.favourites ? "#faf3e6" : mix.page}
-  style:--card-ink={mix.favourites ? "#52281d" : mix.ink}
+  style:--card={mix.page}
+  style:--card-ink={mix.ink}
+  style:--card-accent={mix.accent}
   {...itemMark("mix", mix.id, { title, cover: mix.covers[0] }, { source: null })}
 >
   <span class="art">{#if mix.favourites}<Icon name="seal" />{:else}<Mosaic covers={mix.covers} />{/if}</span>
@@ -38,10 +39,11 @@
     overflow: hidden;
     background: var(--card);
     color: var(--card-ink);
-    /* A new paper (the appearance changed): the card, its fade and its name change with the page. */
+    /* A new paper (the appearance or season changed): the card, its fade, its seal and its name change with the page. */
     transition:
       --card var(--recolor),
-      --card-ink var(--recolor);
+      --card-ink var(--recolor),
+      --card-accent var(--recolor);
   }
   .art {
     position: relative;
@@ -58,7 +60,7 @@
   .favorite :global(.icon) {
     width: 46%;
     height: 46%;
-    color: #bd3b24;
+    color: var(--card-accent);
   }
   .mix:not(.favorite) .art::after {
     content: "";

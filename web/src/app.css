@@ -62,13 +62,18 @@
   inherits: true;
   initial-value: transparent;
 }
-/* A mix card's paper and ink (MixCard), so its words, its fade and its paper change together. */
+/* A mix card's paper, ink and seal accent (MixCard), so its words, its seal, its fade and its paper change together. */
 @property --card {
   syntax: "<color>";
   inherits: true;
   initial-value: transparent;
 }
 @property --card-ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --card-accent {
   syntax: "<color>";
   inherits: true;
   initial-value: transparent;
