@@ -28,8 +28,11 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 /// Freshness window of most reads.
 const BROWSE: i64 = 2 * MINUTE;
-/// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it.
+/// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it
+/// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
+/// When a random draw that is over was kept: never fresh, whatever its window.
+const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
 /// How long a saved provider page is shown before its source answers again.
@@ -165,6 +168,11 @@ pub(crate) fn this_year() -> i32 {
     nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
+/// The last local midnight at `now_ms`, the local clock `offset_s` seconds ahead of UTC.
+fn local_midnight(now_ms: i64, offset_s: i64) -> i64 {
+    now_ms - (now_ms + offset_s * 1000).rem_euclid(DAY)
+}
+
 /// The key `read`'s page is kept under, before the source's scope ([`crate::providers::Provider::scope`]),
 /// and how long it is fresh; None for a read never kept. Writes and refreshes drop pages by key prefix
 /// ([`stale`], [`crate::browse::home_refresh_drops`]).
@@ -296,6 +304,16 @@ impl Client {
             | Write::ReplacePlaylist { id, .. } | Write::DeletePlaylist { id } => (&["page:playlists"], self.playlist_key(id)),
             Write::CreateRadio { .. } | Write::DeleteRadio { .. } => (&["page:radio"], None),
             Write::Scrobble { .. } | Write::SaveQueue { .. } => (&[], None),
+        }
+    }
+
+    /// Ends the random draws of an earlier session or an earlier local day, here and in each of the
+    /// profile's other sources, as Home is read: they show until the source answers with others. Only Home
+    /// does this, so a row's full view opened from it never draws albums the shelf does not show.
+    pub fn random_draws_renewed(&self) {
+        self.core.random_draws_renewed();
+        for (_, c) in self.core.others() {
+            c.core.random_draws_renewed();
         }
     }
 
@@ -809,7 +827,7 @@ impl Client {
                 (self.core.provider().parse(self, &read, &body).ok(), digest(&body), ts)
             }
         };
-        let fresh = page.as_ref().is_some_and(|p| !lists_provider_items(p)) && crate::db::now_ms() - at < window;
+        let fresh = page.as_ref().is_some_and(|p| !lists_provider_items(p)) && at != DRAW_OVER && crate::db::now_ms() - at < window;
         Ok(Stored { page: page.map(|p| self.overlaid(&read, p)), digest: Some(digest), fresh })
     }
 
@@ -981,6 +999,23 @@ impl crate::Core {
         self.cache_evict(HOME.into())
     }
 
+    /// [`Client::random_draws_renewed`] for this source. A draw on its way is a new one, so unlike
+    /// [`crate::Core::cache_stale`] this leaves `cache_revision`, and the answer is kept.
+    fn random_draws_renewed(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = crate::db::now_ms();
+        if self.draws_renewed_ms.load(Relaxed) >= local_midnight(now, nori_library::library::local_offset_s(now / 1000)) {
+            return;
+        }
+        let prefix = format!("page:albums/{}/", AlbumSort::Random.api());
+        let c = self.db.lock();
+        if let Err(e) = c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", rusqlite::params![prefix, DRAW_OVER]) {
+            return crate::alog::info(&format!("the random albums stay as drawn: {e}"));
+        }
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(&prefix)).for_each(|(_, kept)| kept.at = DRAW_OVER);
+        self.draws_renewed_ms.store(now, Relaxed);
+    }
+
     /// Keeps `kept` under `key` unless a write since `revision` made what it shows stale.
     fn keep_checked(&self, key: String, mut kept: Kept, revision: u64) {
         if self.settling(&key) {
@@ -1067,6 +1102,32 @@ mod tests {
     /// window, an hour, longer than any test runs.
     fn stored(c: &Client, read: Read) -> Stored {
         c.read_stored_within(read, DAY).unwrap()
+    }
+
+    #[test]
+    fn a_random_draws_day_is_the_local_one() {
+        // 01:30 UTC on day 10: 03:30 two hours ahead, 20:30 on day 9 five hours behind.
+        let now = 10 * DAY + 90 * MINUTE;
+        assert_eq!(local_midnight(now, 2 * 3600), 10 * DAY - 2 * HOUR);
+        assert_eq!(local_midnight(now, -5 * 3600), 9 * DAY + 5 * HOUR);
+    }
+
+    /// A write that makes every album list stale neither ends the draw shown nor revives one that is over.
+    #[test]
+    fn a_write_leaves_random_draws_as_they_are() {
+        let (c, fake) = setup();
+        let random = Read::AlbumList { kind: AlbumSort::Random, size: 20, offset: 0, genre: None };
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a","name":"A"}]}}}"#);
+        c.random_draws_renewed();
+        block(c.read_fetch(random.clone(), None, None)).unwrap();
+        c.core.cache_stale("page:albums/").unwrap();
+        c.random_draws_renewed();
+        assert!(c.read_stored(random.clone()).unwrap().fresh);
+        c.core.draws_renewed_ms.fetch_sub(DAY, std::sync::atomic::Ordering::Relaxed);
+        c.random_draws_renewed();
+        c.core.cache_stale("page:albums/").unwrap();
+        let over = c.read_stored(random).unwrap();
+        assert!(over.page.is_some() && !over.fresh);
     }
 
     #[test]

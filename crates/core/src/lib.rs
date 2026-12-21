@@ -211,6 +211,9 @@ pub struct Core {
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     cache_revision: AtomicU64,
+    /// When this session last let Home draw other random albums ([`Core::random_draws_renewed`]), in
+    /// milliseconds; 0 before it did.
+    draws_renewed_ms: std::sync::atomic::AtomicI64,
     /// A provider's answers this session, by cache key, with when they came ([`Client::kept_stored`]).
     kept: Mutex<std::collections::HashMap<String, cache_policy::Kept>>,
     asking: cache_policy::Asking,
@@ -426,6 +429,7 @@ impl Core {
             ratings: Mutex::default(),
             remote: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            draws_renewed_ms: Default::default(),
             kept: Mutex::default(),
             asking: Default::default(),
             home: Mutex::default(),
@@ -751,11 +755,12 @@ impl Core {
     }
 
     /// Kept answers whose key starts with `prefix` are stale: still shown (offline too) until the
-    /// source answers anew.
+    /// source answers anew. A random draw goes by its own rule: one still shown stays so, and one that is
+    /// over ([`cache_policy::DRAW_OVER`]) stays over.
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
-        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
-        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = 0);
+        c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = kept.at.min(0));
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

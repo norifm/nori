@@ -271,6 +271,7 @@ impl Client {
             Vec::new()
         };
         let feed = self.home_feed_kept()?;
+        self.random_draws_renewed();
         let rows = if self.library_home() { rows } else { Vec::new() };
         let shelves = home_shelves(rows)
             .iter()
@@ -419,6 +420,51 @@ mod tests {
         let opened = c.read_stored(first_page).unwrap().page.map(|p| p.albums().into_iter().map(|a| a.id).collect::<Vec<_>>());
         assert_eq!(shelf, ["c", "a", "b"]);
         assert_eq!(opened, Some(shelf), "the full view's first page is the shelf's own");
+    }
+
+    /// The random row draws other albums when Home is read in a later session, and only then: until Home
+    /// asks again, the row's full view keeps showing the shelf's own draw, and so does Home itself.
+    #[test]
+    fn a_later_session_draws_the_random_row_anew() {
+        let dir = nori_testdir::TempDir::new("random-row");
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let session = || {
+            let core = crate::Core::new(db.clone(), "t".into(), Default::default()).unwrap();
+            core.configure(crate::ServerConfig { url: "h".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+            let fake = std::sync::Arc::new(crate::client::tests::Fake::default());
+            let c = Client::new(core, fake.clone(), Default::default());
+            c.set_profile(NetProfile { url: "h".into(), ..Default::default() });
+            (c, fake)
+        };
+        let draw = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{id}","name":"{id}"}}]}}}}}}"#);
+        let read = || shelf_read(&home_shelves(vec![HomeRow::Random])[0]).unwrap();
+        let home = |c: &Client| c.home_kept(vec![HomeRow::Random], false).unwrap().shelves.remove(0);
+        let ids = |p: Option<Page>| p.map(|p| p.albums().into_iter().map(|a| a.id).collect::<Vec<_>>());
+
+        let (c, fake) = session();
+        assert_eq!(home(&c), None);
+        fake.answer(&draw("first"));
+        assert_eq!(ids(block(c.read_refreshed(read())).unwrap()), Some(vec!["first".to_string()]));
+        assert_eq!(albums(&home(&c)), ["first"]);
+        assert!(block(c.read_refreshed(read())).unwrap().is_none(), "Home read again in the same session keeps its draw");
+        assert_eq!(fake.asked().len(), 1, "and asks nothing");
+        drop(c);
+
+        let (c, fake) = session();
+        assert_eq!(albums(&home(&c)), ["first"], "the page is whole at once, on the last draw");
+        fake.fail(crate::transport::FailureKind::Connect);
+        assert!(block(c.read_refreshed(read())).unwrap().is_none());
+        assert_eq!(albums(&home(&c)), ["first"], "unreachable: the last draw stays");
+        fake.answer(&draw("second"));
+        assert_eq!(ids(block(c.read_refreshed(read())).unwrap()), Some(vec!["second".to_string()]), "then another");
+        assert_eq!(albums(&home(&c)), ["second"]);
+
+        let asked = fake.asked().len();
+        let full = shelf_read(&crate::browse::home_row_page(HomeRow::Random, 0).unwrap()).unwrap();
+        let mut opened = Vec::new();
+        block(c.read_each(full, |p| opened.push(ids(Some(p)).unwrap()))).unwrap();
+        assert_eq!(opened, [["second"]], "See all opens on the shelf's draw");
+        assert_eq!(fake.asked().len(), asked, "and draws no other");
     }
 
     struct Quiet;
