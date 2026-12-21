@@ -356,6 +356,11 @@ fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
     }
 }
 
+/// Whether `s` is the song entry `e` names.
+pub(crate) fn fits(s: &Song, e: &M3uEntry) -> bool {
+    fit(s, e).is_some()
+}
+
 /// Whether a title names a live recording.
 fn live(title: &str) -> bool {
     words_of(title).split(' ').any(|w| w == "live")
