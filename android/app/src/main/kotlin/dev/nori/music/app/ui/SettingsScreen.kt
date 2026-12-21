@@ -156,9 +156,19 @@ internal fun ChipRow(
     modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier }, multiple: Boolean = false,
     onClick: (Int) -> Unit,
 ) {
+    val underline = if (!multiple) remember(labels) { SlidingUnderlineState() } else null
+    val active = if (!multiple) labels.indices.firstOrNull(lit) ?: -1 else -1
     androidx.compose.ui.layout.Layout(
-        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING, outlined = multiple) { onClick(i) } } },
-        modifier.fillMaxWidth(),
+        {
+            labels.forEachIndexed { i, l ->
+                Chip(
+                    l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING,
+                    drawUnderline = multiple,
+                    onLabelPlaced = underline?.let { state -> { state.placeLabel(i, it) } },
+                ) { onClick(i) }
+            }
+        },
+        modifier.fillMaxWidth().then(if (underline != null) Modifier.slidingUnderline(underline, active) else Modifier),
     ) { measurables, constraints ->
         val gap = 8.dp.roundToPx()
         val ease = 2 * (CHIP_SIDE_PADDING - CHIP_TIGHT_PADDING).roundToPx()
@@ -851,7 +861,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) { row.libraries.forEach { l -> Chip(l.label, l.on, outlined = true) { vm.set(l.name, l.tapped) } } }
+                            ) { row.libraries.forEach { l -> Chip(l.label, l.on) { vm.set(l.name, l.tapped) } } }
                         }
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
                     }

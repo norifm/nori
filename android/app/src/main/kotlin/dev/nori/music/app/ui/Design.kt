@@ -3,6 +3,7 @@ package dev.nori.music.app.ui
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.layout.positionInParent
@@ -1030,9 +1031,56 @@ fun SearchField(
 }
 
 /** Keep the mark close to the label without shrinking its touch target. */
-private fun DrawScope.selectionLine(color: Color, left: Float, width: Float) {
-    val top = minOf(size.height - 2.dp.toPx(), center.y + 10.sp.toPx())
-    drawRoundRect(color, Offset(left, top), Size(width, 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+internal fun DrawScope.selectionLine(color: Color, left: Float, width: Float, centerY: Float = center.y) {
+    if (width <= 0.5f) return
+    val h = 2.dp.toPx()
+    val top = minOf(size.height - h, centerY + 10.sp.toPx())
+    drawRoundRect(color, Offset(left, top), Size(width, h), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+}
+
+/**
+ * Measures each choice's label bounds relative to its container so a single accent underline
+ * glides smoothly from the old choice to the new one, across one row or a wrapped grid.
+ */
+internal class SlidingUnderlineState {
+    private var host: androidx.compose.ui.layout.LayoutCoordinates? = null
+    private val labels = HashMap<Int, androidx.compose.ui.layout.LayoutCoordinates>()
+    val targets = androidx.compose.runtime.mutableStateMapOf<Int, androidx.compose.ui.geometry.Rect>()
+
+    private fun update(index: Int, coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        val container = host ?: return
+        if (!container.isAttached || !coords.isAttached) return
+        val topLeft = container.localPositionOf(coords, Offset.Zero)
+        val next = androidx.compose.ui.geometry.Rect(
+            topLeft.x, topLeft.y,
+            topLeft.x + coords.size.width.toFloat(),
+            topLeft.y + coords.size.height.toFloat(),
+        )
+        if (targets[index] != next) targets[index] = next
+    }
+
+    fun placeHost(coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        host = coords
+        labels.forEach { (i, c) -> update(i, c) }
+    }
+
+    fun placeLabel(index: Int, coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        labels[index] = coords
+        update(index, coords)
+    }
+}
+
+@Composable
+internal fun Modifier.slidingUnderline(state: SlidingUnderlineState, active: Int): Modifier {
+    val target = state.targets[active]
+    val rect = target?.let { androidx.compose.animation.core.animateRectAsState(it, AppMotion.move(), label = "choice line") }
+    val accent = MaterialTheme.colorScheme.primary
+    return this
+        .onGloballyPositioned(state::placeHost)
+        .drawBehind {
+            val r = rect?.value ?: return@drawBehind
+            selectionLine(accent, r.left, r.width, centerY = r.center.y)
+        }
 }
 
 /** A count rolling to its new value, by [AppMotion]'s rules: with movement made direct, a fade. */
@@ -1115,24 +1163,59 @@ fun SectionStrip(
 /** How far a [Chip]'s words stand from its sides. */
 internal val CHIP_SIDE_PADDING = 14.dp
 
-/** Underline a single choice. Independent toggles and links keep their own surface. */
+/**
+ * A single choice or independent toggle, underlined in the accent while selected.
+ * When a parent draws one travelling underline across a group, pass [drawUnderline] = false
+ * and report label bounds through [onLabelPlaced].
+ */
 @Composable
-fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, outlined: Boolean = false, onClick: () -> Unit) {
+fun Chip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    sidePadding: Dp = CHIP_SIDE_PADDING,
+    drawUnderline: Boolean = true,
+    onLabelPlaced: ((androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    // The pill is 34 dp: Material's 48 dp touch floor would add 7 dp of air above and below it.
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) { Surface(
-        onClick = onClick, shape = PillShape,
-        color = if (selected && outlined) scheme.surfaceContainer else Color.Transparent,
-        contentColor = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
-        border = if (selected && outlined) hairlineBorder() else null,
-        modifier = modifier,
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val textColor by androidx.compose.animation.animateColorAsState(
+        if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "chip ink",
+    )
+    // Independent toggles animate their own underline in and out; single-choice groups share one.
+    val underlineProgress by androidx.compose.animation.core.animateFloatAsState(
+        if (selected && drawUnderline) 1f else 0f, AppMotion.move(), label = "chip line",
+    )
+    val accent = scheme.primary
+    Box(
+        modifier
+            .remoteRing(PillShape)
+            .clip(PillShape)
+            .focusShown(press, scheme.onSurface)
+            .semantics { this.selected = selected }
+            .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .height(34.dp)
+            .padding(horizontal = sidePadding),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.height(34.dp).padding(horizontal = sidePadding), Alignment.Center) {
-            Text(label, Modifier.drawBehind {
-                if (selected && !outlined) selectionLine(scheme.primary, 0f, size.width)
-            }.padding(vertical = 3.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1)
-        }
-    } }
+        Text(
+            label,
+            Modifier
+                .then(if (onLabelPlaced != null) Modifier.onGloballyPositioned(onLabelPlaced) else Modifier)
+                .drawBehind {
+                    val p = underlineProgress
+                    if (p > 0.01f) {
+                        val w = size.width * p
+                        selectionLine(accent.copy(alpha = p), (size.width - w) / 2f, w)
+                    }
+                }
+                .padding(vertical = 3.dp),
+            color = textColor,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+        )
+    }
 }
 
 /**

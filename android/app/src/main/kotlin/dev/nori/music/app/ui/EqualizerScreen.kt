@@ -109,21 +109,26 @@ fun EqualizerScreen(vm: SettingsViewModel) {
         }
 
         val graphic = p.eqMode == EqMode.GRAPHIC
+        val modeLine = remember { SlidingUnderlineState() }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                Chip(say.eqGraphic, graphic, sidePadding = 10.dp) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
-                Chip(say.eqParametric, !graphic, sidePadding = 10.dp) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).slidingUnderline(modeLine, if (graphic) 0 else 1)) {
+                Chip(say.eqGraphic, graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(0, it) }) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
+                Chip(say.eqParametric, !graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(1, it) }) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
             }
             TextAction(say.reset, { vm.resetBands() })
         }
         if (graphic) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {
-                remember { dev.nori.music.ffi.settings.graphicLayouts() }.forEach { layout ->
-                    val count = layout.toInt()
-                    Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp) {
+            val layouts = remember { dev.nori.music.ffi.settings.graphicLayouts().map { it.toInt() } }
+            val layoutLine = remember(layouts) { SlidingUnderlineState() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()).slidingUnderline(layoutLine, layouts.indexOf(p.eqGraphic.size)),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                layouts.forEachIndexed { index, count ->
+                    Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { layoutLine.placeLabel(index, it) }) {
                         if (count != p.eqGraphic.size) vm.setEqLayout(count)
                     }
                 }
