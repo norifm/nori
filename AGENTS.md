@@ -98,9 +98,10 @@ Preserve recoverable data. Keep fixes small and avoid speculative abstractions.
 - Test shared behavior in Rust. Use `nori_testdir::TempDir` for files. In engine tests, advance
   the virtual clock with the rig and check what the card heard. Signal external wakes through
   `Virtual::woke_engine`. Device scripts use `wait_for` or `wait_until` instead of fixed sleeps.
-- Iterate with a focused check such as `cargo test -j4 -p nori-player --test pipeline`.
-  Queue heavy commands through `tools/check.sh` or `tools/with-resource.py build <command>`.
-  Use at most four Cargo jobs and a separate `target/` per worktree. See [Building](docs/developers/building.md).
+- Iterate with a focused check such as `tools/check.sh rust -p nori-player --test pipeline`.
+  Queue every other build through `tools/with-resource.py build <command>`. The queue shares the cores,
+  so don't pass `-j` or set `CARGO_INCREMENTAL=0`. Keep a separate `target/` per worktree.
+  See [Building](docs/developers/building.md).
 - Run focused checks locally. Use [Testing](docs/developers/testing.md) to identify what CI
   covers on this revision and fill any gaps. Repeat checks affected by later edits.
   Report the tested revision, environment, observed behavior and anything unverified.

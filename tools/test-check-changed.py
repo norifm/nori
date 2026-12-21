@@ -42,6 +42,14 @@ class BuildSelection(unittest.TestCase):
             self.assertEqual(changed["build_flags"](selected, graph[1]), ["--workspace"])
 
 
+    def test_unified_features_need_no_wider_build(self):
+        graph = workspace()
+        selected = affected(["crates/engine/tests/core.rs"], *graph)
+        with patch.dict(os.environ, CARGO_RESOLVER_FEATURE_UNIFICATION="workspace"):
+            self.assertEqual(changed["build_flags"](selected, graph[1]), ["-p", "nori-engine", "-p", "nori-testdir"])
+            self.assertEqual(changed["build_flags"](None, graph[1]), ["--workspace"])
+
+
 class TestKeys(unittest.TestCase):
     def test_checkout_edits_only_expire_the_checkout_tests(self):
         packages = {"crates/cli/": "nori-cli", "crates/testdir/": "nori-testdir"}

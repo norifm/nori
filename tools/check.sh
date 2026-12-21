@@ -3,11 +3,19 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
+# With a nightly Cargo, every crate selection gets the workspace's features, as in CI. Otherwise `-p nori-core`
+# and `-p nori-host` resolve different features and rebuild each other's dependencies. Web, iPod and release
+# builds keep their own features.
+workspace_features() {
+  case "$(cargo --version)" in
+    *-nightly*) export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace ;;
+  esac
+}
 case "${1:-}" in
-  rust) shift; exec python3 "$here/with-resource.py" build cargo nextest run --test-threads 4 "$@" ;;
-  changed) exec python3 "$here/with-resource.py" build python3 "$here/check-changed.py" ;;
-  clippy) shift; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
-  rust-doc) shift; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
+  rust) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo nextest run --test-threads 4 "$@" ;;
+  changed) workspace_features; exec python3 "$here/with-resource.py" build python3 "$here/check-changed.py" ;;
+  clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
+  rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
     # CI's wasm clippy, both modules, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"

@@ -5,6 +5,7 @@ from pathlib import Path
 import select
 import subprocess
 import sys
+import tempfile
 import unittest
 import uuid
 
@@ -49,6 +50,46 @@ class Resources(unittest.TestCase):
         self.read(first)
         self.read(self.start(self.resource + '-other'))
         self.assertIsNone(first.poll())
+
+    def budget(self, command, **environment):
+        """What a queued build is given, in a queue of its own."""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NORI_HELD_RESOURCES")}
+            env.update(TMPDIR=tmp, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", **environment)
+            done = subprocess.run([sys.executable, WRAPPER, "build", *command], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(list(Path(tmp).glob("*/build-jobs")), [])
+            return done
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_queued_build_uses_the_machine_despite_its_own_job_limit(self):
+        # Every script waits until six run at once, which `-j2` alone never allows.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = [f"part{n}" for n in range(6)]
+            (root / "Cargo.toml").write_text(f"[workspace]\nresolver = '2'\nmembers = {names}\n")
+            for name in names:
+                (root / name / "src").mkdir(parents=True)
+                (root / name / "src/lib.rs").write_text("")
+                (root / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n')
+                (root / name / "build.rs").write_text("""fn main() {
+                    let here = std::path::PathBuf::from(std::env::var("MEET").unwrap());
+                    std::fs::write(here.join(std::env::var("CARGO_PKG_NAME").unwrap()), "").unwrap();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while std::fs::read_dir(&here).unwrap().count() < 6 {
+                        assert!(std::time::Instant::now() < until, "ran alone");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }""")
+            (root / "meet").mkdir()
+            command = ["cargo", "build", "-j2", "--offline", "--manifest-path", str(root / "Cargo.toml"),
+                       "--target-dir", str(root / "target")]
+            if (os.cpu_count() or 1) >= 10:
+                self.budget(command, MEET=str(root / "meet"))
+
+    def test_an_explicit_cap_wins(self):
+        show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
+        self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
     def test_nested_resource_does_not_deadlock(self):
         child = self.start(self.resource, [sys.executable, WRAPPER, self.resource,

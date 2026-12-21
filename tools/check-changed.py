@@ -14,6 +14,8 @@ from affected import ALWAYS, affected, checkout_only, workspace
 
 
 def build_flags(selected, users):
+    if selected is not None and os.environ.get("CARGO_RESOLVER_FEATURE_UNIFICATION") == "workspace":
+        return [flag for name in sorted(selected) for flag in ("-p", name)]
     # Shared changes use the workspace feature set. A client on its own can reuse its normal build.
     if selected is None or {"nori-cli", "nori-desktop"} <= selected:
         return ["--workspace"]
