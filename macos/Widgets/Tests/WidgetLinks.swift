@@ -9,12 +9,20 @@ struct WidgetLinksTest {
         defer { try? FileManager.default.removeItem(at: root) }
         setenv("NORI_WIDGET_DIR", root.path, 1)
 
-        let key = SymmetricKey(size: .bits256)
         precondition(WidgetCommand.directory.path == root.path)
+        precondition(WidgetCommand.loadKey() == nil)
+        // Bare open link works even before a session key exists.
+        precondition(WidgetCommand.classify(WidgetCommand.openURL.absoluteString, key: nil)?.0 == .openApp)
+
+        let key = SymmetricKey(size: .bits256)
         precondition(WidgetCommand.publish(key))
         let attributes = try FileManager.default.attributesOfItem(atPath: WidgetCommand.keyFile.path)
         precondition(attributes[.posixPermissions] as? Int == 0o600)
-        let widgetKey = SymmetricKey(data: try Data(contentsOf: WidgetCommand.keyFile))
+        guard let widgetKey = WidgetCommand.loadKey() else {
+            preconditionFailure("expected published key to load")
+        }
+        precondition(widgetKey == key)
+
         let command = ["op": "playAlbum", "id": "冬?x=1&y=two+three", "source": "local"]
         let url = try WidgetCommand.link(command, key: widgetKey).absoluteString
         precondition(WidgetCommand.decode(url, key: key) as? [String: String] == command)
@@ -22,11 +30,36 @@ struct WidgetLinksTest {
         precondition(WidgetCommand.decode("nori-widget://command?op=toggle", key: key) == nil)
         let altered = url.replacingOccurrences(of: "data=", with: "data=AAAA")
         precondition(WidgetCommand.decode(altered, key: key) == nil)
+        precondition(WidgetCommand.classify(altered, key: key) == nil)
+        precondition(WidgetCommand.classify("nori-widget://command?op=toggle", key: key) == nil)
+
+        // Verify background vs app-opening delivery classification for every widget action.
+        precondition(WidgetCommand.classify(WidgetCommand.openURL.absoluteString, key: key)?.0 == .openApp)
+        for op in ["toggle", "play", "playAlbum"] {
+            let link = try WidgetCommand.link(["op": op], key: key).absoluteString
+            let classified = WidgetCommand.classify(link, key: key)
+            precondition(classified?.0 == .backgroundOrLaunch)
+            precondition(classified?.1?["op"] as? String == op)
+        }
+        for op in ["pause", "next", "previous", "favorite", "jump"] {
+            let link = try WidgetCommand.link(["op": op], key: key).absoluteString
+            let classified = WidgetCommand.classify(link, key: key)
+            precondition(classified?.0 == .backgroundOnly)
+            precondition(classified?.1?["op"] as? String == op)
+        }
+        let openRoute = try WidgetCommand.link(["op": "open", "route": "album", "id": "alb-1"], key: key).absoluteString
+        let openClassified = WidgetCommand.classify(openRoute, key: key)
+        precondition(openClassified?.0 == .openRoute)
+        precondition(openClassified?.1?["route"] as? String == "album")
+
+        let unknown = try WidgetCommand.link(["op": "unknown"], key: key).absoluteString
+        precondition(WidgetCommand.classify(unknown, key: key) == nil)
 
         let next = SymmetricKey(size: .bits256)
         precondition(WidgetCommand.publish(next))
-        let replacement = SymmetricKey(data: try Data(contentsOf: WidgetCommand.keyFile))
+        let replacement = WidgetCommand.loadKey()
         precondition(replacement == next)
         precondition(WidgetCommand.decode(url, key: next) == nil)
+        precondition(WidgetCommand.classify(url, key: next) == nil)
     }
 }

@@ -44,11 +44,12 @@ def verify(artifact):
             assert (root / "Applications").readlink() == Path("/Applications")
             subprocess.run(["codesign", "--verify", "--deep", "--strict", str(root / "nori.app")], check=True)
             binary = root / "nori.app/Contents/MacOS/nori"
-            appex_bin = root / "nori.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets"
+            host_bin = root / "nori.app/Contents/Helpers/NoriWidgetHost.app/Contents/MacOS/NoriWidgetHost"
+            appex_bin = root / "nori.app/Contents/Helpers/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets"
             bridge = root / "nori.app/Contents/Frameworks/libNoriWidgetBridge.dylib"
             if appex_bin.is_file():
                 want = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).split()
-                for nested in (appex_bin, bridge):
+                for nested in (host_bin, appex_bin, bridge):
                     got = subprocess.check_output(["lipo", "-archs", str(nested)], text=True).split()
                     assert got == want, f"{nested.name} arch {got} != {want}"
             if runs_here(binary):
