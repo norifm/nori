@@ -5,6 +5,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { choices } from "./choices";
+  import { underline } from "./underline";
   import Cover from "./Cover.svelte";
 
   const LASTS = ["Day", "Week", "Month", "Year"];
@@ -46,7 +47,7 @@
     </span>
   </header>
   <h3 class="group-label label">{W.shareLasts}</h3>
-  <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])}>
+  <div class="choices lasts" use:choices={LASTS.map((l) => W.shareLastsChoice[l])} use:underline={lasts}>
     {#each LASTS as l (l)}
       <button type="button" class="chip" class:on={l === lasts} aria-pressed={l === lasts} data-share-lasts={l} onclick={() => (lasts = l)}><span>{W.shareLastsChoice[l]}</span></button>
     {/each}

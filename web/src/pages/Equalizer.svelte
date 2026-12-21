@@ -10,6 +10,7 @@
   import { W } from "../words";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
+  import { underline } from "../ui/underline";
 
   let eq = $state<Equalizer | null>(null);
   let failed = $state<string | undefined>();
@@ -270,11 +271,13 @@
     {#if eq.bypass}<p class="bypass">{W.eq.bypass[eq.bypass] ?? ""}</p>{/if}
     <div class="group plate">
       <div class="chips-line wrap">
-        <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && ((chosen = -1), void set("eqMode", "GRAPHIC"))}>{W.eq.graphic}</button>
-        <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
+        <div class="chips-line eq-modes" use:underline={eq.graphic}>
+          <button class="chip" class:on={eq.graphic} aria-pressed={eq.graphic} onclick={() => !eq!.graphic && ((chosen = -1), void set("eqMode", "GRAPHIC"))}>{W.eq.graphic}</button>
+          <button class="chip" class:on={!eq.graphic} aria-pressed={!eq.graphic} onclick={() => eq!.graphic && ((chosen = -1), void set("eqMode", "PARAMETRIC"))}>{W.eq.parametric}</button>
+        </div>
         <button class="reset" onclick={() => { chosen = -1; void send(() => ask<string>("eq_tool", "reset", 0)); }}>{W.eq.reset}</button>
         {#if eq.graphic}
-          <div class="chips-line layouts">
+          <div class="chips-line layouts" use:underline={eq.count}>
             {#each eq.layouts as n (n)}
               <button class="chip" class:on={eq.count === n} aria-pressed={eq.count === n} onclick={() => eq!.count !== n && ((chosen = -1), void set("eqLayout", String(n)))}>{W.eq.bands(n)}</button>
             {/each}

@@ -20,7 +20,7 @@ export function gridColumns(natural: number[], room: number, gap: number): numbe
 export function choices(row: HTMLElement, _words?: unknown) {
   row.classList.add("fitted");
   const fit = () => {
-    const chips = [...row.children] as HTMLElement[];
+    const chips = [...row.children].filter((c): c is HTMLElement => !c.classList.contains("selection-line"));
     row.style.gridTemplateColumns = `repeat(${chips.length}, max-content)`;
     const natural = chips.map((c) => c.offsetWidth);
     const room = row.clientWidth;

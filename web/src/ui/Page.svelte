@@ -11,6 +11,7 @@
   import type { Failure } from "../errors";
   import { W } from "../words";
   import { revealTab } from "./revealTab";
+  import { underline } from "./underline";
   import FindField from "./FindField.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
@@ -95,7 +96,7 @@
   {/if}
   {#if section && sections.length}
     <div class="library-rows">
-      <div use:revealTab={section} class="chips library-chips" role="tablist" aria-label={W.library}>
+      <div use:revealTab={section} use:underline={{ key: section, id: "library" }} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
       </div>
     </div>

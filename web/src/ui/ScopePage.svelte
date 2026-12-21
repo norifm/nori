@@ -19,6 +19,7 @@
   import Hero from "./Hero.svelte";
   import Icon from "./Icon.svelte";
   import { revealTab } from "./revealTab";
+  import { underline } from "./underline";
   import Page from "./Page.svelte";
   import SongList from "./SongList.svelte";
 
@@ -96,7 +97,7 @@
 {/snippet}
 
 {#snippet tabs()}
-  <div class="views" use:revealTab={now?.shown} role="tablist" aria-label={title}>
+  <div class="views" use:revealTab={now?.shown} use:underline={now?.shown} role="tablist" aria-label={title}>
     <!-- Reserve the tab row until the counts arrive. -->
     {#if !now && shown}{#each Object.values(sections) as s (s)}<span class="chip held" role="tab" aria-selected="false" aria-hidden="true">{W.librarySections[s]} <small>00</small></span>{/each}{/if}
     {#each now?.views ?? [] as v (v)}<button class="chip" class:on={v === now?.shown} role="tab" aria-selected={v === now?.shown} data-view={v} onclick={() => void pick(v)}>{W.librarySections[sections[v]]} <small>{summary?.[v]}</small></button>{/each}
