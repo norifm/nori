@@ -106,17 +106,104 @@ pub struct EndRead {
 /// The fewest beats of the model's that replace an end's.
 const MIN_MODEL_BEATS: usize = 8;
 
-/// Puts the model's result for one end into `row`: its beats, which know which beat better than the classical
-/// tracker's; its grid when confident and settled (`GRID_NEURAL`), else only the `GRID_CHECKED` mark. Returns whether
-/// the grid was adopted.
+// An end is cut out of the original stream. Its local onset window
+// can put the same kick a few milliseconds later than the full scan.
+const SAME_ATTACK_MS: i64 = (super::REFINE_REACH_S * 1_000.) as i64;
+
+fn attack(beats: &[Beat], time: i64) -> Option<&Beat> {
+    let i = beats.partition_point(|b| b.at_ms < time.saturating_sub(SAME_ATTACK_MS));
+    beats.get(i).filter(|b| b.at_ms.abs_diff(time) <= SAME_ATTACK_MS as u64)
+}
+
+// A faster pulse can run between the accents for a whole phrase. Keep
+// four clear bar starts if the new reading misses all four and cannot
+// anchor a single bar to an attack of its own.
+fn misses_phrase(end: MixEnd, before: &[Beat], after: &[Beat]) -> bool {
+    fn bars(beats: &[Beat], end: MixEnd) -> impl Iterator<Item = Beat> + '_ {
+        (0..beats.len())
+            .map(move |i| beats[if end == MixEnd::Intro { i } else { beats.len() - 1 - i }])
+            .filter(|b| b.downbeat)
+            .take(4)
+    }
+    bars(before, end).filter(|b| b.sure && attack(after, b.at_ms).is_none()).count() == 4
+        && !bars(after, end).any(|b| b.sure)
+}
+
+// Keep the existing clock if the same bars would lock at both ends
+// of the mix window. A steady tempo alone can't establish this.
+fn same_clock(row: &TrackAnalysis, end: MixEnd, grid: EndGrid) -> bool {
+    let (bpm, at, phase, meter) = classical(row, end);
+    let (confidence, stability, from, to, edge, direction) = match end {
+        MixEnd::Intro => (row.intro_bpm_confidence, row.intro_stability, row.intro_grid_from_ms, row.intro_grid_to_ms, row.silence_start_ms, 1.),
+        MixEnd::Outro => (row.outro_bpm_confidence, row.outro_stability, row.outro_grid_from_ms, row.outro_grid_to_ms, row.silence_end_ms, -1.),
+    };
+    if !(bpm > 0. && bpm.is_finite() && confidence >= MIN_BPM_CONFIDENCE && stability >= MIN_STABILITY)
+        || meter != grid.beats_per_bar || grid.span_ms.is_some() || from != 0 || to != 0 {
+        return false;
+    }
+    let period = 60_000. / bpm;
+    let other = 60_000. / grid.bpm;
+    let nearest = |time: f64, start: f64, beat: f64| {
+        let bar = beat * meter as f64;
+        start + ((time - start) / bar).round() * bar
+    };
+    let anchor = nearest(edge as f64, at + phase as f64 * period, period);
+    let start = nearest(anchor, grid.offset_ms + grid.downbeat_phase as f64 * other, other);
+    let drift = direction * GRID_MS as f64 * (other - period) / period;
+    let tolerance = super::REFINE_SPREAD_S * 1_000.;
+    (start - anchor).abs() <= tolerance && (start - anchor + drift).abs() <= tolerance
+}
+
+// A window ending at the breakdown has no evidence about the coda.
+// Keep the measured continuation only if the pulse actually carries on.
+fn retain_coda(row: &TrackAnalysis, beats: &mut Vec<Beat>) {
+    let Some((_, end)) = window(row, MixEnd::Outro, (0, row.silence_end_ms)) else { return };
+    if end >= row.silence_end_ms {
+        return;
+    }
+    let Some(last) = beats.last() else { return };
+    let start = (end - SAME_ATTACK_MS).max(last.at_ms.saturating_add(super::SHORTEST_BEAT_MS));
+    let before = &row.outro_beats;
+    let rest = &before[before.partition_point(|b| b.at_ms < start)..];
+    if rest.first().is_some_and(|b| b.at_ms.saturating_sub(last.at_ms) <= super::LONGEST_BEAT_MS)
+        && rest.iter().take(MIN_MODEL_BEATS).filter(|b| b.sure).count() >= 3 {
+        beats.extend_from_slice(rest);
+    }
+}
+
+/// Update one end after the optional read. Keep reliable attacks and bar alignment
+/// from the full scan when the cut agrees. Mark the end checked even without a
+/// usable grid. Returns whether the new grid was adopted.
 pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
-    if read.beats.len() >= MIN_MODEL_BEATS {
+    let before = match end {
+        MixEnd::Intro => &row.intro_beats,
+        MixEnd::Outro => &row.outro_beats,
+    };
+    let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
+    let enough = read.beats.len() >= MIN_MODEL_BEATS;
+    let miss = partial && enough && misses_phrase(end, before, &read.beats);
+    let adopted = read.grid.filter(confident).and_then(|g| settle_bar(row, end, g))
+        .filter(|g| !(miss || partial && same_clock(row, end, *g)));
+    if enough && !miss {
+        let mut beats = read.beats.clone();
+        if partial {
+            for b in &mut beats {
+                // A window can change the local threshold for a clear attack.
+                // Keep the full measurement within half a 50 Hz frame, but let
+                // a distinct attack correct the old timing.
+                if let Some(first) = attack(before, b.at_ms).filter(|a| !b.sure || a.at_ms.abs_diff(b.at_ms) <= 10) {
+                    (b.at_ms, b.sure) = (first.at_ms, first.sure);
+                }
+            }
+        }
         match end {
-            MixEnd::Intro => row.intro_beats = read.beats.clone(),
-            MixEnd::Outro => row.outro_beats = read.beats.clone(),
+            MixEnd::Intro => row.intro_beats = beats,
+            MixEnd::Outro => {
+                retain_coda(row, &mut beats);
+                row.outro_beats = beats;
+            }
         }
     }
-    let adopted = read.grid.filter(confident).and_then(|g| settle_bar(row, end, g));
     match (end, adopted) {
         (MixEnd::Intro, Some(g)) => {
             (row.intro_bpm, row.intro_bpm_confidence, row.intro_beat_offset_ms, row.intro_stability, row.intro_downbeat_phase) =
@@ -195,7 +282,7 @@ pub fn window(row: &TrackAnalysis, end: MixEnd, have: (i64, i64)) -> Option<(i64
             // window before the breakdown to establish the tempo.
             let coda = stop.saturating_sub(row.exit_ms);
             let sung = (1..=GRID_MS / 2).contains(&coda) && row.vocal_end_ms >= stop - coda / 2;
-            let stop = if !sung && row.exit_ms - start >= GRID_MS { row.exit_ms } else { stop };
+            let stop = if !sung && row.exit_ms.saturating_sub(start) >= GRID_MS { row.exit_ms } else { stop };
             ((stop - READ_MS).max(start), stop)
         }
     };
@@ -382,6 +469,67 @@ mod tests {
             beats_per_bar: 4,
             ..Default::default()
         }
+    }
+
+    fn phrase(start: i64) -> Vec<Beat> {
+        (0..16).map(|i| Beat { at_ms: start + 500 * i, downbeat: i % 4 == 0, sure: true }).collect()
+    }
+
+    #[test]
+    fn a_shorter_read_can_find_a_new_beat_without_moving_the_mix() {
+        let mut r = TrackAnalysis {
+            intro_bpm: 120., intro_bpm_confidence: 0.95, intro_stability: 0.9,
+            intro_beats: phrase(2_000), ..row()
+        };
+        r.intro_beats[3].sure = false;
+        let mut beats = phrase(2_004);
+        beats[6].at_ms += 25;
+        beats[7].at_ms += 25;
+        beats[7].sure = false;
+        let mut grid = EndGrid { bpm: 120.01, offset_ms: 4., confidence: 0.96, stability: 0.95, beats_per_bar: 4, ..EndGrid::default() };
+        assert!(!merge(&mut r, MixEnd::Intro, &EndRead { grid: Some(grid), beats }));
+        assert_eq!((r.intro_bpm, r.intro_grid_source), (120., GRID_CHECKED));
+        assert_eq!((r.intro_beats[3].at_ms, r.intro_beats[3].sure), (3_500, false));
+        assert_eq!(r.intro_beats[6].at_ms, 5_029, "a distinct, clear attack");
+        assert_eq!((r.intro_beats[7].at_ms, r.intro_beats[7].sure), (5_500, true));
+        // Almost the same starting beat but the clocks part within the next 30 seconds.
+        grid.bpm = 120.5;
+        assert!(merge(&mut r, MixEnd::Intro, &grid_only(Some(grid))));
+        assert_eq!(r.intro_bpm, 120.5);
+    }
+
+    #[test]
+    fn four_audible_bars_survive_an_unanchored_offbeat_read() {
+        let mut r = TrackAnalysis { intro_beats: phrase(2_000), ..row() };
+        let mut offbeats = phrase(2_250);
+        for b in &mut offbeats {
+            b.sure = !b.downbeat;
+        }
+        let grid = EndGrid { bpm: 120., offset_ms: 250., confidence: 0.95, stability: 0.96, beats_per_bar: 4, ..EndGrid::default() };
+        let mut read = EndRead { grid: Some(grid), beats: offbeats };
+        assert!(!merge(&mut r, MixEnd::Intro, &read));
+        assert_eq!(r.intro_beats, phrase(2_000));
+        read.beats[4].sure = true;
+        assert!(merge(&mut r, MixEnd::Intro, &read));
+        assert_eq!(r.intro_beats, read.beats);
+    }
+
+    #[test]
+    fn the_closing_breakdown_does_not_erase_a_measured_coda() {
+        let mut r = TrackAnalysis { exit_ms: 190_000, outro_beats: phrase(190_000), ..row() };
+        let read = EndRead { grid: None, beats: phrase(182_000) };
+        let mut quiet = r.clone();
+        for b in &mut quiet.outro_beats {
+            b.sure = false;
+        }
+        merge(&mut quiet, MixEnd::Outro, &read);
+        assert_eq!(quiet.outro_beats, read.beats);
+        merge(&mut r, MixEnd::Outro, &read);
+        assert_eq!(&r.outro_beats[..16], &read.beats);
+        assert_eq!(&r.outro_beats[16..], &phrase(190_000));
+        let mut fresh = row();
+        carry(&r, &mut fresh);
+        assert_eq!(fresh.outro_beats, r.outro_beats);
     }
 
     #[test]

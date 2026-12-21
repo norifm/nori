@@ -424,6 +424,9 @@ const REPEAT_LEVEL_DB: f32 = 3.0;
 
 /// The music at each end whose beats are kept, seconds.
 const END_BEATS_S: f64 = 60.0;
+// Spacing accepted by the beat tracker, including where two reads meet.
+const SHORTEST_BEAT_MS: i64 = 205;
+const LONGEST_BEAT_MS: i64 = 1_750;
 /// A beat moves onto an attack at most this far from where a tracker put it, seconds, weighed toward it over the
 /// spread: a network's beats are right about which beat, not exactly when.
 const REFINE_REACH_S: f64 = 0.04;

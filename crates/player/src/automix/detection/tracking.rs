@@ -83,7 +83,7 @@ fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
     for (i, p) in peaks.iter().enumerate() {
         // Any elapsed rest may end the previous run. A restart is also
         // possible on a meter change, but costs several ordinary attacks.
-        while next < i && p.time - peaks[next].time >= 0.205 {
+        while next < i && p.time - peaks[next].time >= crate::automix::SHORTEST_BEAT_MS as f64 / 1_000. {
             for (position, step) in paths[next].iter().enumerate() {
                 if step.score - RESTART > restart.score {
                     restart = Step {
@@ -98,7 +98,7 @@ fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
         let mut row = [restart; PREVIOUS.len()];
         for j in (0..next).rev() {
             let gap = p.time - peaks[j].time;
-            if gap > 1.75 {
+            if gap > crate::automix::LONGEST_BEAT_MS as f64 / 1_000. {
                 break;
             }
             for (slot, &prev) in row.iter_mut().zip(&PREVIOUS) {
