@@ -95,27 +95,27 @@ impl Linear {
 // symmetry gives GELU on both sides of zero. Beyond six the tail contributes under 1e-8.
 fn gelu(values: &mut [f32]) {
     use wide::f32x4 as V;
-    const COEFFICIENTS: [f32; 11] = [
-        0.917_004_05,
-        -0.091_458_34,
-        -0.031_922_627,
-        -0.000_686_376_9,
-        0.001_524_814_8,
-        0.000_017_324_697,
-        -0.000_051_673_134,
-        0.000_004_816_082_3,
-        1.949_533_3e-7,
-        -4.881_476e-8,
-        1.990_614_1e-9,
+    const COEFFICIENTS: [V; 11] = [
+        V::splat(0.917_004_05),
+        V::splat(-0.091_458_34),
+        V::splat(-0.031_922_627),
+        V::splat(-0.000_686_376_9),
+        V::splat(0.001_524_814_8),
+        V::splat(0.000_017_324_697),
+        V::splat(-0.000_051_673_134),
+        V::splat(0.000_004_816_082_3),
+        V::splat(1.949_533_3e-7),
+        V::splat(-4.881_476e-8),
+        V::splat(1.990_614_1e-9),
     ];
     let (blocks, tail) = values.as_chunks_mut::<4>();
     assert!(tail.is_empty());
     for block in blocks {
         let v = V::new(*block);
-        let x = v.abs().fast_min(V::splat(6.));
-        let mut p = V::splat(COEFFICIENTS[10]);
+        let x = v.abs().fast_min(const { V::splat(6.) });
+        let mut p = COEFFICIENTS[10];
         for &c in COEFFICIENTS[..10].iter().rev() {
-            p = p.mul_add(x, V::splat(c));
+            p = p.mul_add(x, c);
         }
         let p = p * p;
         let p = p * p;

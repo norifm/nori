@@ -20,24 +20,33 @@ const _: () = assert!(CHUNK.is_multiple_of(STEP * 8));
 #[inline(always)]
 fn exp_negative(x: Lane) -> Lane {
     use wide::{bytemuck::cast, i32x8};
-    let x = x.fast_max(Lane::splat(-88.0));
+    // Keep the vectors constant. Apple builds can otherwise call
+    // memset_pattern16 for each coefficient in every eight scores.
+    const COEFFICIENTS: [Lane; 6] = [
+        Lane::splat(1. / 5040.),
+        Lane::splat(1. / 720.),
+        Lane::splat(1. / 120.),
+        Lane::splat(1. / 24.),
+        Lane::splat(1. / 6.),
+        Lane::splat(0.5),
+    ];
+    let x = x.fast_max(const { Lane::splat(-88.0) });
     let n = (x * Lane::LOG2_E).round_ties_even();
-    let power: Lane = cast((n.fast_trunc_int() + i32x8::splat(127)) << 23);
-    let r = n.mul_neg_add(Lane::splat(0.693_359_4), x);
-    let r = n.mul_add(Lane::splat(0.000_212_194_44), r);
-    let p = Lane::splat(1. / 5040.).mul_add(r, Lane::splat(1. / 720.));
-    let p = p.mul_add(r, Lane::splat(1. / 120.));
-    let p = p.mul_add(r, Lane::splat(1. / 24.));
-    let p = p.mul_add(r, Lane::splat(1. / 6.));
-    let p = p.mul_add(r, Lane::splat(0.5));
+    let power: Lane = cast((n.fast_trunc_int() + const { i32x8::splat(127) }) << 23);
+    let r = n.mul_neg_add(const { Lane::splat(0.693_359_4) }, x);
+    let r = n.mul_add(const { Lane::splat(0.000_212_194_44) }, r);
+    let mut p = COEFFICIENTS[0];
+    for &c in &COEFFICIENTS[1..] {
+        p = p.mul_add(r, c);
+    }
     let p = p.mul_add(r * r, r);
-    (p + Lane::splat(1.)) * power
+    (p + Lane::ONE) * power
 }
 
 fn softmax(row: &mut [f32]) {
     let (blocks, tail) = row.as_chunks_mut::<8>();
     assert!(tail.is_empty());
-    let maxima = blocks.iter().fold(Lane::splat(f32::NEG_INFINITY), |acc, &v| acc.fast_max(Lane::new(v)));
+    let maxima = blocks.iter().fold(Lane::NEG_INFINITY, |acc, &v| acc.fast_max(Lane::new(v)));
     let max = Lane::splat(maxima.to_array().into_iter().fold(f32::NEG_INFINITY, f32::max));
     let scale = Lane::splat(1. / (HEAD as f32).sqrt());
     let mut total = Lane::ZERO;
