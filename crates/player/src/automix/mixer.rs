@@ -83,7 +83,7 @@ pub(super) fn fader_gains(p: &TransitionPlan, out_gain_db: f32, in_gain_db: f32)
         let (trim_out, trim_in) = ride.map_or(base, |r| r.trims(base, |span| progress(span, t)));
         let g_out = out_level(p.fade_curve, progress(out_fade, t), tail.map(|(floor, s)| (floor, progress(s, t)))) * out_gain * db_to_gain(trim_out);
         let inc = opening(p.fade_curve, progress(in_fade, t), p.opening);
-        let g_in = pickup(p.opening, t, in_fade.0).max(inc * db_to_gain(trim_in));
+        let g_in = incoming(p.opening, t, in_fade.0, inc, trim_in);
         (g_out, g_in)
     }
 }
@@ -225,12 +225,19 @@ fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
+fn ramp_db(opening: Option<Opening>) -> Option<f32> {
+    match opening {
+        Some(Opening::Ramp { from_db }) if (-40.0..0.0).contains(&from_db) => Some(from_db),
+        _ => None,
+    }
+}
+
 /// A linear-in-dB fade needs a short attack to start from silence.
 /// The outgoing curve, filter clocks and bass swap are independent.
 #[inline]
 fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
-    match start {
-        Some(Opening::Ramp { from_db: db }) if (-40.0..0.0).contains(&db) && x < 1.0 => {
+    match ramp_db(start) {
+        Some(db) if x < 1.0 => {
             let attack = (x * 12.0).min(1.0);
             attack * db_to_gain(db as f64 * (1.0 - x))
         }
@@ -238,18 +245,37 @@ fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
     }
 }
 
-/// The pickup replaces any deeper cut until just before the band
-/// enters. It never multiplies another boost. Keep the deck share
-/// and bass handoff on their original clocks.
+/// A count-in must come through even under a closed fader. A longer
+/// phrase still fades in with the deck. Never stack two boosts.
+#[inline]
+fn incoming(opening: Option<Opening>, at: f64, start: f64, fader: f64, trim_db: f64) -> f64 {
+    let lift = pickup(opening, at, start);
+    let trim = db_to_gain(trim_db);
+    if matches!(opening, Some(Opening::Lead { .. })) {
+        fader * lift.max(trim)
+    } else {
+        lift.max(fader * trim)
+    }
+}
+
 #[inline]
 fn pickup(opening: Option<Opening>, at: f64, start: f64) -> f64 {
-    let Some(Opening::Pickup { lift_db, end_ms }) = opening else { return 0.0 };
-    let left = end_ms as f64 - at;
-    if at <= start || left <= 0.0 || end_ms as f64 - start > 3400.0 || !(0.0..=20.0).contains(&lift_db) {
+    let (begin, end, from, to) = match opening {
+        Some(Opening::Pickup { lift_db, end_ms }) if end_ms as f64 - start <= 3400.0 => {
+            (start, end_ms as f64, lift_db, lift_db)
+        }
+        Some(Opening::Lead { window, from_db, to_db }) if window.end_ms as f64 - start <= 9000.0 => {
+            ((window.start_ms as f64).max(start), window.end_ms as f64, from_db, to_db)
+        }
+        _ => return 0.0,
+    };
+    if at <= begin || at >= end || !(0.0..=20.0).contains(&from) || !(0.0..=20.0).contains(&to) {
         return 0.0;
     }
-    let attack = ((at - start) / 100.0).min(1.0);
-    raised_cos(attack.min(left / 240.0)) * db_to_gain(lift_db as f64)
+    // A deck already playing under the last word needs a slower rise.
+    let attack = (at - begin) / if begin > start + 1.0 { 600.0 } else { 100.0 };
+    let db = f64::from(from) + f64::from(to - from) * (at - begin) / (end - begin);
+    raised_cos(attack.min(1.0).min((end - at) / 240.0)) * db_to_gain(db)
 }
 
 #[inline]
@@ -717,7 +743,12 @@ impl BreakFill {
             let rising = self.landing > 4.0 * self.phrase;
             let body = if rising { (self.phrase * scale * 2.5).min(self.reference * 0.8) } else { 0.0 };
             let goal = goal.max(body).max((arrival * scale).min(self.reference));
-            (goal - self.power / self.observed, self.max_return)
+            // A softer line is still music. Wait until the dry signal
+            // is at least 6 dB below the target, then ease the return
+            // in toward silence. Keep a little memory between beats.
+            let dry = self.power / self.observed;
+            let quiet = (1.0 - 4.0 * dry.max(self.body / 16.0) / goal.max(1e-20)).max(0.0);
+            ((goal - dry) * quiet * quiet, self.max_return)
         } else {
             (0.49 * self.reference - self.power, 5.0)
         };
@@ -1785,7 +1816,14 @@ impl Mixer {
                 (k * own_out, k * own_in)
             } else {
                 let lows = out * out * own_out + inc * inc * own_in;
-                let k = if lows > 0.0 { ((out * out + inc * inc).min(1.0) / lows).sqrt() } else { 1.0 };
+                // A dB ramp deliberately starts below the outgoing level.
+                // Once the bass changes hands, restoring the old power
+                // here would undo that cut on the incoming bass alone.
+                let k = if lows > 0.0 && ramp_db(self.opening).is_none() {
+                    ((out * out + inc * inc).min(1.0) / lows).sqrt()
+                } else {
+                    1.0
+                };
                 (k * own_out.sqrt(), k * own_in.sqrt())
             };
             (self.swap_section(lows_out), self.swap_section(lows_in), self.hold_shelf.high(held))
@@ -1821,7 +1859,7 @@ impl Mixer {
         }
         Fades {
             out: out * self.out_gain * db_to_gain(trim_out),
-            inc: pickup(self.opening, p as f64 * 1000.0 / self.rate, self.in_fade.start as f64 * 1000.0 / self.rate).max(inc * db_to_gain(trim_in)),
+            inc: incoming(self.opening, p as f64 * 1000.0 / self.rate, self.in_fade.start as f64 * 1000.0 / self.rate, inc, trim_in),
             held,
             low_out,
             low_in,
@@ -2647,6 +2685,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bass_swap_respects_a_deliberately_quiet_entrance() {
+        let mut p = plan();
+        p.kind = TransitionKind::MixRampFade;
+        p.opening = Some(Opening::Ramp { from_db: -30.0 });
+        let quiet = vec![0.0; 48_000];
+        let bass = sine(50.0, quiet.len());
+        let ramp = mix(&p, &quiet, &bass);
+        p.bass_swap = Some(BassSwap { at_ms: 0, len_ms: 200, cut_hz: 400.0 });
+        let handed = mix(&p, &quiet, &bass);
+        // The end of the swap must not open the incoming fader.
+        for at in (14_400..43_200).step_by(4800) {
+            let db = 20.0 * (rms(&handed[at..at + 4800]) / rms(&ramp[at..at + 4800])).log10();
+            assert!(db.abs() < 1.0, "{:.2} s into the ramp: {db:+.1} dB", at as f64 / RATE);
+        }
+    }
+
     /// Beat-matched kicks land together: the same low tone on both decks, in phase, sums to one song's level through a
     /// swap inside a longer in fade, as long as it, and after it.
     #[test]
@@ -3261,6 +3316,51 @@ mod tests {
     }
 
     #[test]
+    fn lifting_a_quiet_line_still_follows_its_crossfade() {
+        let mut p = plan();
+        p.duration_ms = 5000;
+        p.in_fade_end_ms = 3000;
+        p.opening = Some(Opening::Lead {
+            window: Window { start_ms: 0, end_ms: 4200 }, from_db: 18.0, to_db: 12.0,
+        });
+        let quiet = vec![0.01; 240_000];
+        let heard = mix(&p, &vec![0.0; quiet.len()], &quiet);
+        let gain = |ms: usize| heard[ms * 48] * 100.0;
+        assert!(gain(150) < 1.0, "the first syllable jumps to {}x", gain(150));
+        assert!(gain(750) < gain(1500) && gain(1500) < gain(2400));
+        assert!((gain(4250) - 1.0).abs() < 0.001);
+        for ms in [50, 150, 750, 1500, 2400, 4000, 4250] {
+            assert!((gain(ms) as f64 - deck_gains(&p)(ms as f64).1).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn a_quiet_line_waits_for_the_other_voice_and_releases_before_the_band() {
+        let mut p = plan();
+        p.duration_ms = 6000;
+        p.in_fade_end_ms = 1500;
+        let quiet = vec![0.01; 288_000];
+        let silence = vec![0.0; quiet.len()];
+        let ordinary = mix(&p, &silence, &quiet);
+        let window = Window { start_ms: 1000, end_ms: 5100 };
+        p.opening = Some(Opening::Lead { window, from_db: 18.0, to_db: 10.0 });
+        let audio = mix(&p, &silence, &quiet);
+        assert_eq!(audio[..48_000], ordinary[..48_000]);
+        assert!(audio[1800 * 48] > audio[4400 * 48] && audio[4400 * 48] > 0.03);
+        assert_eq!(audio[5100 * 48..], ordinary[5100 * 48..]);
+        for ms in [1000, 1300, 1600, 4000, 5000, 5100] {
+            let predicted = deck_gains(&p)(ms as f64).1;
+            assert!((audio[ms * 48] as f64 - 0.01 * predicted).abs() < 0.0001);
+        }
+        for db in [f32::NAN, f32::INFINITY, -1.0, 21.0] {
+            let invalid = Some(Opening::Lead { window, from_db: db, to_db: 10.0 });
+            assert_eq!(pickup(invalid, 1800.0, 0.0), 0.0);
+        }
+        p.squeeze(4000);
+        assert!(p.opening.is_none());
+    }
+
+    #[test]
     fn reflections_follow_the_dry_signal_across_buffers_and_stop_on_format_change() {
         let mut p = outgoing_only(2000);
         p.room_tail_ms = 1200;
@@ -3295,6 +3395,23 @@ mod tests {
         for (rate, encoding) in [(44100, Encoding::Float), (48000, Encoding::Pcm16)] {
             assert!(render(200, rate, encoding)[..19200].iter().all(|&x| x == 0.0));
         }
+    }
+
+    #[test]
+    fn a_quieter_line_is_not_a_break_between_phrases() {
+        let mut p = outgoing_only(5000);
+        p.reverb = Some(Reverb {
+            send: Window { start_ms: 0, end_ms: 5000 }, decay_s: 10.0, wet_db: 0.0,
+            low_cut_hz: 250.0, fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+        });
+        let mut line = noise(240_000);
+        let scale = 0.1 / rms(&line[..48_000]);
+        for (i, sample) in line.iter_mut().enumerate() {
+            *sample *= scale as f32 * if (48_000..192_000).contains(&i) { 0.4 } else { 1.0 };
+        }
+        let heard = mix(&p, &line, &vec![0.0; line.len()]);
+        let error: Vec<_> = heard.iter().zip(&line).map(|(x, y)| x - y).collect();
+        assert!(rms(&error) < 0.001, "a sustained line opened the return at RMS {}", rms(&error));
     }
 
     #[test]

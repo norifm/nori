@@ -222,13 +222,20 @@ fn heard_from(b: &TrackAnalysis) -> i64 {
 /// Bars back from the end a handover may leave on.
 const EXIT_BARS_BACK: i64 = 8;
 
+// The grid tolerates a downbeat up to a quarter beat before the music.
+// A pickup still has to start within the recording.
+fn first_downbeat(b: &TrackAnalysis, music: f64, beat: f64) -> f64 {
+    let n = downbeat_from(music, b.beat_offset_ms, beat, bar_beats(b), b.downbeat_phase as i64);
+    (b.beat_offset_ms + n as f64 * beat).max(0.0)
+}
+
 /// Where the incoming song's music starts, and where it comes in: its first downbeat when that is at most a beat
 /// after the start of its music (a pickup), else that start.
 fn entry(b: Option<&TrackAnalysis>, in_dur: i64) -> (f64, f64) {
     let music = music_start(b, in_dur) as f64;
     let first = b.filter(|b| grid_ok(b)).and_then(|b| {
         let beat_b = 60_000.0 / b.bpm;
-        let d = b.beat_offset_ms + downbeat_from(music, b.beat_offset_ms, beat_b, bar_beats(b), b.downbeat_phase as i64) as f64 * beat_b;
+        let d = first_downbeat(b, music, beat_b);
         (d - music <= beat_b && !sings_before(b, d.round())).then_some(d)
     });
     (music, first.unwrap_or(music))
@@ -841,10 +848,11 @@ const MELT_SUNG_SHARE: f64 = 0.3;
 const MELT_IN_HZ: f32 = 600.0;
 const MELT_OUT_HZ: f32 = 800.0;
 
-/// Where a Smooth handover's two-beat crossing starts: around a downbeat after the last line, or, where the singing
-/// runs to the song's stop or end, at its last word.
+/// A Smooth handover crosses around a downbeat after the last line, or,
+/// where the singing runs to the song's stop or end, at its last word.
 struct Crossing {
     at: f64,
+    fall: f64,
     word: bool,
     on_line: bool,
     /// What placing it costs: a downbeat off a trusted grid may be wrong; a last word is wherever it falls.
@@ -853,14 +861,20 @@ struct Crossing {
 
 fn crossing(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Option<Crossing> {
     let x = leave(a, out_dur, beat, beat, 2.0 * beat, |_| true)?;
-    let cross = if x.word {
-        Crossing { at: x.at, word: true, on_line: false, cost: 0.0 }
-    } else {
-        Crossing { at: x.at - beat, word: false, on_line: x.on_line, cost: if on_grid { 0.0 } else { OFF_GRID_COST } }
-    };
-    // Both crossings close the outgoing deck after two beats. The
-    // tail can carry a word already sung, but cannot supply its end.
-    (a.vocals.is_empty() || cross.at + 2.0 * beat >= a.vocal_end_ms as f64).then_some(cross)
+    let at = if x.word { x.at } else { x.at - beat };
+    let mut fall = 2.0 * beat;
+    let line = through_line(a) as f64;
+    if line > at + fall {
+        // At the file's end last_word leaves three beats. Use the
+        // third for the release instead of cutting the send early.
+        // A timed word still gets the full hold of a plain fade.
+        if !x.word || !a.vocals.is_empty() || line > at + 3.0 * beat || line > out_dur as f64 {
+            return None;
+        }
+        fall = (3.0 * beat).min(out_dur as f64 - at);
+    }
+    let cost = if x.word || on_grid { 0.0 } else { OFF_GRID_COST };
+    Some(Crossing { at, fall, word: x.word, on_line: x.on_line, cost })
 }
 
 impl Crossing {
@@ -919,11 +933,12 @@ fn centred(p: &Pair, kind: TransitionKind, x: &Crossing, beat: f64, at: f64) -> 
     }
     let ms = |t: f64| (t - start).round() as i64;
     let mut m = handover(kind, start, x.at - start, at, dur);
-    (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(x.at), ms(x.at + 2.0 * beat));
-    (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(x.at), ms(x.at + 2.0 * beat));
+    let end = ms(x.at + x.fall).min(p.room.out_dur - m.out_start_ms);
+    (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(x.at), end);
+    (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(x.at), end);
     m.in_gain_db = loudness_trim(Some(a), p.b, p.s);
     let sent = if x.word { 2.0 * beat } else { beat };
-    Some((m, Window { start_ms: ms(x.at - sent), end_ms: ms(x.at + 2.0 * beat) }))
+    Some((m, Window { start_ms: ms(x.at - sent), end_ms: end }))
 }
 
 /// The tail heard after a centred crossing.
@@ -1060,8 +1075,8 @@ pub(super) fn rise(p: &Pair) -> Option<Move> {
     let bar = bar_beats(a) as f64 * beat;
     let x = crossing(a, p.room.out_dur, beat, on_grid)?;
     let (music, at) = entry(Some(b), p.room.in_dur);
-    let len = (RISE_BEATS * beat).min(RISE_MAX_MS).min(p.room.max_len as f64 - 2.0 * beat);
-    let (start, dur) = (x.at - len, len + 2.0 * beat);
+    let len = (RISE_BEATS * beat).min(RISE_MAX_MS).min(p.room.max_len as f64 - x.fall);
+    let (start, dur) = (x.at - len, len + x.fall);
     if len < RISE_MIN_MS || start < a.silence_start_ms as f64 || sings_before(b, music + dur) || (p.room.in_dur as f64) - music < 2.0 * dur {
         return None;
     }
@@ -1242,7 +1257,10 @@ const BEATLESS_SUNG_SHARE: f64 = 0.25;
 const BEATLESS_MIN_MS: f64 = 6_000.0;
 
 pub(super) fn lead_voice(bars: &[BarProfile], at: f64) -> bool {
-    bar_at(bars, at).is_some_and(|x| x.voice >= 0.5 && x.level_db >= EFFECT_SOURCE_DB)
+    // On a sparse ending the singer can carry a bar without the band.
+    bar_at(bars, at).is_some_and(|x| {
+        (x.voice >= 0.5 && x.level_db >= EFFECT_SOURCE_DB) || (x.voice >= 0.75 && x.level_db >= -18.0)
+    })
 }
 
 /// A short word can leave most of its bar empty. Use the measured bar only on
@@ -1525,7 +1543,7 @@ pub(super) fn loop_ramp(p: &Pair) -> Option<Move> {
     // The incoming song locks on its first downbeat, its pickup (up to a bar) played before it.
     let music = music_start(Some(b), p.room.in_dur) as f64;
     let (beat_b, bar_b) = (60_000.0 / b.bpm, bar_ms(b));
-    let at = b.beat_offset_ms + downbeat_from(music, b.beat_offset_ms, beat_b, bar_beats(b), b.downbeat_phase as i64) as f64 * beat_b;
+    let at = first_downbeat(b, music, beat_b);
     let pickup = (at - music).min(bar_b);
     if at - music > MAX_SKIP_MS as f64 {
         return None;

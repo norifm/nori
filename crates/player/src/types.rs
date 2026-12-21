@@ -140,7 +140,7 @@ pub struct TrackAnalysis {
     /// 0..beats_per_bar-1: which grid beats start a bar.
     pub downbeat_phase: i32,
     pub downbeat_confidence: f32,
-    /// 4, or 3 for a waltz; 0 (old rows) means 4.
+    /// Two, three or four beats per bar. Older rows with no meter default to four.
     pub beats_per_bar: i32,
     /// Integrated loudness of the mono downmix, BS.1770 K-weighting and gating. -70 for silence.
     pub lufs: f32,
@@ -655,6 +655,9 @@ pub enum Opening {
     /// Bring up a quiet count-in. Return to the ordinary fader before
     /// the first loud block, at this time relative to the overlap.
     Pickup { lift_db: f32, end_ms: i64 },
+    /// An exposed opening phrase. Ease between two bounded gains,
+    /// after the outgoing word and back to the fader before the band.
+    Lead { window: Window, from_db: f32, to_db: f32 },
 }
 
 /// A transition between two tracks. "Relative" fields count from the transition's start.
