@@ -285,7 +285,12 @@ Every address for a private hostname must qualify.
 nori's own DLNA and Chromecast casters (`crates/plugins/src/casters`) use the same host as a
 plugin under the ids `nori.dlna` and `nori.chromecast`. Each runs native code on its own thread. It
 hears the output picker only while `castDevices` is on. It hears the player only while it casts.
-The DLNA caster stands aside while the `community.dlna` plugin is on, so a renderer is offered once.
+The `community.dlna` plugin, which the DLNA caster replaced, is turned off when nori starts: while it is
+on the caster stands aside, so a renderer is offered once.
+
+A renderer may take seconds to start a song, and until it says PLAYING it may refuse a seek or stop when
+told of the next song. The DLNA caster waits for PLAYING before it sends either, and takes a STOPPED
+before that as the renderer still starting for the first seconds.
 
 Their sound mode serves `/a/wav` as LMS-uPnP serves its continuous stream: chunked, with what was
 sent kept so a renderer that reopens it at an offset reads the same bytes. Renderers built on

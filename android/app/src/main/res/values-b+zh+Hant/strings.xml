@@ -381,6 +381,8 @@
     <string name="settings_hint_cast_devices">你網路中的 DLNA 和 Chromecast 裝置</string>
     <string name="settings_cast_original">投放原始檔案</string>
     <string name="settings_hint_cast_original">不使用等化器和 AutoMix。裝置必須能連到你的伺服器</string>
+    <string name="settings_cast_volume_step">音量鍵幅度</string>
+    <string name="settings_hint_cast_volume_step">投放時每按一次音量鍵的變化幅度</string>
     <string name="settings_hint_remote_control">遙控、在其他裝置播放、Jam、群組工作階段、一起聽</string>
     <string name="settings_headphone_sound">耳機音效</string>
     <string name="settings_headphone_natural">自然</string>

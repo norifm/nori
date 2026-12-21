@@ -202,6 +202,14 @@ impl Plugins {
         self.lan.set_media(Some(media));
     }
 
+    /// What a volume key changes a cast's volume by, of 100: the user's setting.
+    pub(crate) fn cast_volume_step(&self) -> i32 {
+        match self.side.stored("castVolumeStep") {
+            Some(crate::Value::Level(step)) => (step.round() as i32).clamp(1, 100),
+            _ => 5,
+        }
+    }
+
     /// Where nori's audio goes while a plugin casts it ([`Cards`]); the client's engine.
     pub fn set_cards(&self, cards: Cards) {
         self.lan.set_cards(cards);
@@ -229,8 +237,8 @@ impl Plugins {
         let Some(c) = self.lan.cast() else { return false };
         // A deep sink's volume is nori's to send.
         let step = match button {
-            CastButton::VolumeUp => 5,
-            CastButton::VolumeDown => -5,
+            CastButton::VolumeUp => self.cast_volume_step() as i16,
+            CastButton::VolumeDown => -(self.cast_volume_step() as i16),
             CastButton::Stop => 0,
         };
         if step != 0 && self.lan.deep_volume((c.volume.unwrap_or(50) as i16 + step).clamp(0, 100) as u8) {

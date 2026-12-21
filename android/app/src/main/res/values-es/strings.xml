@@ -390,6 +390,8 @@
     <string name="settings_hint_cast_devices">Dispositivos DLNA y Chromecast de tu red</string>
     <string name="settings_cast_original">Transmitir el archivo original</string>
     <string name="settings_hint_cast_original">Sin ecualizador ni AutoMix. El dispositivo debe llegar a tu servidor</string>
+    <string name="settings_cast_volume_step">Paso del volumen</string>
+    <string name="settings_hint_cast_volume_step">Cuánto cambia el volumen cada tecla al transmitir</string>
     <string name="settings_hint_remote_control">Control remoto, reproducir en otro dispositivo, Jam, sesión en grupo, escuchar juntos</string>
     <string name="settings_headphone_sound">Sonido en auriculares</string>
     <string name="settings_headphone_natural">Natural</string>

@@ -1487,6 +1487,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "remoteControl" => tr("Remote control and jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
         "castOriginal" => tr("Cast the original file"),
+        "castVolumeStep" => tr("Volume key step"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
         "songsAheadWifi" => tr("Prepare songs ahead"),
@@ -1507,6 +1508,7 @@ fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
         ("crossfadeSec", v) => off_or(v, &|v| tr("%1$s s").replace("%1$s", v)),
+        ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", v) => season_tiles().iter().find(|t| t.2 == v).map_or(v, |t| t.0).into(),
         ("theme", "SYSTEM") => tr("System").into(),

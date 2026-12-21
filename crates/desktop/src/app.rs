@@ -2551,7 +2551,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_wheel_volume, h, |a, steps| {
-        let v = nori_core::stage::wheel_volume(a.ui().get_volume(), steps);
+        let v = nori_core::stage::volume_by(a.ui().get_volume(), steps * a.volume_step());
         a.set_volume(v);
     });
     on!(ui.on_seek, h, |a, f| a.seek(f));
@@ -6990,6 +6990,15 @@ impl App {
             let origin = fetch.origin();
             self.on_session(|s| s.play(songs.to_vec(), 0, shuffle, Some(origin)));
         }
+    }
+
+    /// What a volume key changes the volume by, of 100: a cast's device goes by its own setting.
+    fn volume_step(&self) -> i32 {
+        match self.root.plugins().host.cast() {
+            Some(c) if c.volume.is_some() => self.root.app.settings.with_effective(|p| p.cast_volume_step),
+            _ => None,
+        }
+        .unwrap_or(nori_core::stage::VOLUME_STEP)
     }
 
     fn set_volume(&mut self, v: f32) {

@@ -251,6 +251,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "remoteControl" to (R.string.settings_remote_control to R.string.settings_hint_remote_control),
     "castDevices" to (R.string.settings_cast_devices to R.string.settings_hint_cast_devices),
     "castOriginal" to (R.string.settings_cast_original to R.string.settings_hint_cast_original),
+    "castVolumeStep" to (R.string.settings_cast_volume_step to R.string.settings_hint_cast_volume_step),
     "wifi" to (R.string.settings_quality_wifi to 0),
     "mobile" to (R.string.settings_quality_mobile to 0),
     "download" to (R.string.settings_quality_download to 0),
@@ -548,6 +549,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         NAMED[name]?.let { labels -> return options.indexOf(v).takeIf { it in labels.indices }?.let { str(labels[it]) } ?: v }
         return when (name) {
             "crossfadeSec" -> offOr(v, ::seconds)
+            "castVolumeStep" -> "$v%"
             "lyricsSize" -> when (v) {
                 "0" -> str(R.string.settings_lyrics_size_small)
                 "1" -> str(R.string.settings_lyrics_size_medium)
