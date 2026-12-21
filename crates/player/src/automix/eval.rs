@@ -1599,6 +1599,9 @@ fn end_grids_hold_before_a_coda() {
     let end = plan::at_end(&a.track).0;
     assert!(plan::grid_ok(&end), "{:.1} bpm conf {:.2} stab {:.2}", end.bpm, end.bpm_confidence, end.stability);
     assert!((end.bpm - truth.bpm).abs() < 0.5, "{} against {}", end.bpm, truth.bpm);
+    let coda = truth.exit.expect("the closing pads");
+    let last = a.track.outro_beats.last().expect("drums before the coda").at_ms as f64 / 1000.0;
+    assert!((last - coda).abs() < 60.0 / truth.bpm + 0.05, "last beat at {last}s, drums stop at {coda}s");
 }
 
 /// Each end's bars read what plays in them: a beat or none, singing or none, the bass or none.

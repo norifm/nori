@@ -458,6 +458,20 @@ fn a_sustained_solo_with_vibrato_leaves_room_for_the_next_singer() {
     assert_eq!(finish("solo", &f).track.vocal_end_ms, 0);
 }
 
+#[test]
+fn neural_refinement_uses_the_same_onsets_as_full_analysis() {
+    for rate in [16_000, 22_050, 44_100, 48_000, 96_000] {
+        let mut x: Vec<_> = (0..rate * 2 + 19).map(|i| (i as f32 * 0.13).sin() * ((i % 3751) < 251) as u8 as f32).collect();
+        x[173] = f32::NAN;
+        let mut a = analysis::Analyzer::new(rate, 0);
+        for chunk in x.chunks(381) {
+            a.feed(chunk);
+        }
+        let f = a.take_features();
+        assert_eq!(analysis::Analyzer::onsets(rate, &x), (f.onset, f.fps, f.t0));
+    }
+}
+
 /// Features carrying only a voice curve, ten frames a second, for `secs`.
 fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
     analysis::Features {
@@ -481,6 +495,7 @@ fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
         voice,
         voice_loudness: Vec::new(),
         instrumental: false,
+        estimates: detection::Estimates::default(),
         head: None,
         tail: None,
     }

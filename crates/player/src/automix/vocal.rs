@@ -253,10 +253,20 @@ fn harmonic(f0: f32, at: f32) -> bool {
     r >= 1.0 && (at - r * f0).abs() <= HARMONIC_BINS + HARMONIC_SHARE * at
 }
 
-/// The offset from `at` to the nearest of `sorted` within `reach` bins.
-fn nearest(sorted: &[f32], at: f32, reach: f32) -> Option<f32> {
-    let i = sorted.partition_point(|q| *q < at);
-    [i.checked_sub(1), Some(i)].into_iter().flatten().filter_map(|j| sorted.get(j)).map(|q| at - q).filter(|d| d.abs() <= reach).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+/// All three frames' peaks arrive in frequency order. Advance to the pair
+/// around `at` and keep the lower neighbor for the next search.
+fn nearest(sorted: &mut &[f32], at: f32, reach: f32) -> Option<f32> {
+    while sorted.len() >= 2 && sorted[1] <= at {
+        *sorted = &sorted[1..];
+    }
+    let mut delta = at - sorted.first()?;
+    if let Some(&next) = sorted.get(1) {
+        let other = at - next;
+        if other.abs() < delta.abs() {
+            delta = other;
+        }
+    }
+    (delta.abs() <= reach).then_some(delta)
 }
 
 impl Tracker {
@@ -322,6 +332,7 @@ impl Tracker {
         let g = GAMMA * self.amp_norm;
         let mut done = 0usize;
         self.peaks.clear();
+        let (mut last, mut prior) = (&self.before[0][..], &self.before[1][..]);
         for j in 0..w {
             let k = j + 3;
             let p = self.pow[k];
@@ -337,8 +348,8 @@ impl Tracker {
                 let (a, b, c) = (self.pow[k - 1].max(1e-20).ln(), p.max(1e-20).ln(), self.pow[k + 1].max(1e-20).ln());
                 let d = a - 2.0 * b + c;
                 let at = (self.lo + j) as f32 + if d < -1e-9 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
-                let cents = nearest(&self.before[0], at, LASTS_BINS)
-                    .and(nearest(&self.before[1], at, 2.0 * LASTS_BINS))
+                let cents = nearest(&mut last, at, LASTS_BINS)
+                    .and_then(|_| nearest(&mut prior, at, 2.0 * LASTS_BINS))
                     .map(|d| 1200.0 / std::f32::consts::LN_2 * d / at);
                 let linear = g * p.sqrt();
                 self.peaks.push(Peak { at, amp: (1.0 + linear).ln(), linear, level_move, cents });
@@ -435,11 +446,12 @@ impl Tracker {
                 let mut s = 0.0f32;
                 for &(pat, pamp) in lasting {
                     let r = (pat * inv_f0).round();
-                    if r >= 1.0 && (pat - r * f0).abs() <= HARMONIC_BINS + HARMONIC_SHARE * pat {
-                        let idx = (r as usize) - 1;
-                        let decay = if idx < HARMONIC_POW.len() { HARMONIC_POW[idx] } else { HARMONIC_DECAY.powf(r - 1.0) };
-                        s += pamp * decay;
-                    }
+                    // This is the hot loop. Computing the weight before
+                    // the test lets the CPU select it without branching
+                    // on every possible partial. r can round down to 0.
+                    let idx = (r as usize).saturating_sub(1);
+                    let decay = HARMONIC_POW.get(idx).copied().unwrap_or_else(|| HARMONIC_DECAY.powf(r - 1.0));
+                    s += if (pat - r * f0).abs() <= HARMONIC_BINS + HARMONIC_SHARE * pat && r >= 1.0 { pamp * decay } else { 0.0 };
                 }
                 if s > best.map_or(0.0, |b| b.1) {
                     best = Some((f0, s));
@@ -563,6 +575,16 @@ mod tests {
     use super::super::analysis::Analyzer;
     use super::super::eval::{corpus_all, Song, Style, FULL, SUNG};
     use super::*;
+
+    #[test]
+    fn peak_search_advances_without_losing_the_lower_neighbor() {
+        let mut peaks: &[f32] = &[2.0, 3.5, 6.0];
+        for (at, expected) in [(0.0, None), (1.5, Some(-0.5)), (2.75, Some(0.75)), (3.0, Some(-0.5)),
+                               (3.75, Some(0.25)), (4.75, None), (5.0, Some(-1.0)), (7.5, None)] {
+            assert_eq!(nearest(&mut peaks, at, 1.0), expected);
+        }
+        assert!(nearest(&mut &[][..], 1.0, 2.0).is_none());
+    }
 
     fn curve_of(song: &Song) -> (VocalCurve, super::super::eval::Truth, f64) {
         let (x, truth) = song.render();

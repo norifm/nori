@@ -11,7 +11,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::loudness::Meter;
-use super::vocal;
+use super::{detection, vocal};
 use crate::types::Edge;
 
 pub(crate) const TARGET_RATE: f64 = 22050.0;
@@ -78,6 +78,7 @@ pub struct Features {
     pub voice_loudness: Vec<f32>,
     /// The lead lacks the pitch and timbre changes expected of singing.
     pub instrumental: bool,
+    pub(super) estimates: detection::Estimates,
     /// The frame's spectrum in [`EDGE_HZ`]'s eight bands, in [`Features::band_db`] steps: its timbre.
     pub timbre: Vec<[u8; EDGE_BANDS]>,
     /// The file's first and last [`EDGE_FRAMES`] whole frames (about 200 ms); None for a shorter file.
@@ -141,11 +142,15 @@ impl Features {
 
     /// The song's vocal activity curve, as stored.
     pub fn voice_curve(&self) -> vocal::VocalCurve {
-        vocal::VocalCurve::from_raw(&self.voice, &self.voice_loudness, self.fps, self.t0)
+        let mut curve = vocal::VocalCurve::from_raw(&self.voice, &self.voice_loudness, self.fps, self.t0);
+        self.estimates.color_voice(&mut curve);
+        curve
     }
 }
 
 pub struct Analyzer {
+    onsets_only: bool,
+    detector: Option<detection::Input>,
     rate: f64,
     dec: usize,
     sr: f64,
@@ -220,6 +225,19 @@ fn hann(n: usize) -> Vec<f32> {
 impl Analyzer {
     /// `expected_ms` (0 if unknown) only sizes the buffers up front.
     pub fn new(rate: u32, expected_ms: u64) -> Self {
+        Self::with_mode(rate, expected_ms, false)
+    }
+
+    /// Beat This! needs only the attacks on which to place its beats. Keep
+    /// its mono window on the same clock and spectral flux as a full pass.
+    #[cfg(any(test, feature = "neural-beats"))]
+    pub(super) fn onsets(rate: u32, x: &[f32]) -> (Vec<f32>, f64, f64) {
+        let mut a = Self::with_mode(rate, x.len() as u64 * 1000 / rate.max(1) as u64, true);
+        a.feed(x);
+        (a.f.onset, a.f.fps, a.f.t0)
+    }
+
+    fn with_mode(rate: u32, expected_ms: u64, onsets_only: bool) -> Self {
         let rate = rate.max(1000) as f64;
         let dec = ((rate / TARGET_RATE).round() as usize).max(1);
         let sr = rate / dec as f64;
@@ -288,6 +306,8 @@ impl Analyzer {
         let frames = (expected_ms as f64 / 1000.0 / HOP_S) as usize + 16;
         let blocks = (expected_ms / 100) as usize + 4;
         Analyzer {
+            onsets_only,
+            detector: if onsets_only { None } else { detection::Input::new(sr, n, hop, frames) },
             rate,
             dec,
             sr,
@@ -358,6 +378,7 @@ impl Analyzer {
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
                 instrumental: false,
+                estimates: detection::Estimates::default(),
                 head: None,
                 tail: None,
             },
@@ -374,7 +395,9 @@ impl Analyzer {
 
     /// Mono samples in [-1, 1].
     pub fn feed(&mut self, x: &[f32]) {
-        self.meter.feed(x);
+        if !self.onsets_only {
+            self.meter.feed(x);
+        }
         for v in x {
             let v = if v.is_finite() { *v } else { 0.0 };
             self.acc += v;
@@ -562,7 +585,9 @@ impl Analyzer {
             let n = self.n;
             Self::window_into(&self.ring, self.written, &self.win, &mut self.input[..n]);
             self.fft.process_immutable_with_scratch(&self.input[..n], &mut self.buf, &mut self.scratch);
-            self.voice.frame(&self.buf);
+            if !self.onsets_only {
+                self.voice.frame(&self.buf);
+            }
         }
 
         let mut total = 0f32;
@@ -580,16 +605,6 @@ impl Analyzer {
             total += p;
             fsum += (bin + 1) as f64 * p as f64;
         }
-        fsum *= bin_hz;
-        for &p in &bp[self.vocal_bins.clone()] {
-            vocal += p;
-        }
-        for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
-            low += p;
-            let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
-            flux_low += (l - *prev).max(0.0);
-            *prev = l;
-        }
         let mut flux = 0f32;
         for (b, &(lo, hi)) in self.bands.iter().enumerate() {
             if hi <= lo {
@@ -601,6 +616,20 @@ impl Analyzer {
             self.level[b] = l;
         }
         self.prev = self.level;
+        self.f.onset.push(flux);
+        if self.onsets_only {
+            return;
+        }
+        fsum *= bin_hz;
+        for &p in &bp[self.vocal_bins.clone()] {
+            vocal += p;
+        }
+        for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
+            low += p;
+            let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
+            flux_low += (l - *prev).max(0.0);
+            *prev = l;
+        }
         // A whole frame (its window all inside the file) counts towards its edges.
         let edge: [f32; EDGE_BANDS] = core::array::from_fn(|i| {
             let (lo, hi) = self.edge_bins[i];
@@ -617,12 +646,16 @@ impl Analyzer {
             self.tail_at = (self.tail_at + 1) % EDGE_FRAMES;
             self.whole_frames += 1;
         }
-        self.f.onset.push(flux);
         self.f.low_onset.push(flux_low);
         self.f.power.push(total * self.pow_norm);
         self.f.low_power.push(low * self.pow_norm);
         self.f.vocal.push(vocal / (total + 1e-12));
         self.f.centroid.push((fsum / (total as f64 + 1e-9)) as f32);
+        if self.hops % 2 == 1 {
+            if let Some(detector) = &mut self.detector {
+                detector.frame(bp);
+            }
+        }
 
         if self.hops.is_multiple_of(CHROMA_EVERY) {
             if self.hops == 0 {
@@ -706,11 +739,15 @@ impl Analyzer {
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
                 instrumental: false,
+                estimates: detection::Estimates::default(),
                 head: None,
                 tail: None,
             },
         );
         f.instrumental = self.voice.instrumental();
+        if let Some(detector) = &mut self.detector {
+            f.estimates = detector.take();
+        }
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
         f.duration_s = self.samples as f64 / self.rate;

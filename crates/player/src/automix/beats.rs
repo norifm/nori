@@ -61,7 +61,7 @@ fn classical(row: &TrackAnalysis, end: MixEnd) -> (f64, f64, i32, i32) {
         MixEnd::Intro => row.intro_beats_per_bar,
         MixEnd::Outro => row.outro_beats_per_bar,
     };
-    let meter = if own > 0 { own } else if row.beats_per_bar == 3 { 3 } else { 4 };
+    let meter = super::end_meter(row, own);
     match end {
         MixEnd::Intro => (row.intro_bpm, row.intro_beat_offset_ms, row.intro_downbeat_phase, meter),
         MixEnd::Outro => (row.outro_bpm, row.outro_beat_offset_ms, row.outro_downbeat_phase, meter),
@@ -313,18 +313,14 @@ fn read_window(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEn
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
     // The window's onsets: the attacks its beats are moved onto, and what a run's beats are checked against.
-    let f = {
-        let mut a = super::analysis::Analyzer::new(rate, (x.len() as u64 * 1000) / rate.max(1) as u64);
-        a.feed(x);
-        a.take_features()
-    };
-    let beats: Vec<_> = super::refine(&t.beats, &f.onset, f.fps, f.t0 + from_s)
+    let (onset, fps, t0) = super::analysis::Analyzer::onsets(rate, x);
+    let beats: Vec<_> = super::refine(&t.beats, &onset, fps, t0 + from_s)
         .into_iter()
         .zip(&t.beats)
         .map(|((at, sure), b)| Beat { at_ms: (at * 1000.0).round() as i64, downbeat: t.downbeats.iter().any(|d| (d - b).abs() < 1e-6), sure })
         .collect();
     let heard = |g: &super::neural::NeuralGrid| {
-        g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(&f.onset, f.fps, f.t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
+        g.span_s.is_some_and(|(a, b)| super::tempo::on_beat(&onset, fps, t0 + from_s, 60.0 / g.bpm, g.offset_s, (a, b)) >= super::tempo::RUN_MIN_ON_BEAT)
     };
     let span = x.len() as f64 / rate as f64;
     let fit = |end: MixEnd| {

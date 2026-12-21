@@ -143,24 +143,50 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     [decoded, run, left]
 }
 
-/// At 40 seconds both reads cover the same recording. Their tempo fits,
-/// however, should use the first and last 30 seconds respectively.
-fn short_song(model: &BeatThis) {
+/// Even at exactly 60 seconds both reads cover the same recording.
+/// Fit the first and last 30 seconds separately on the shared predictions.
+fn short_song(model: &BeatThis, secs: usize) {
     let mut ends = Ends::new(44_100);
-    pieces(40, |x| ends.feed(x, 2));
-    let row = nori_player::types::TrackAnalysis { silence_end_ms: 40_000, ..Default::default() };
+    pieces(secs, |x| ends.feed(x, 2));
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
     let mut read = ends.reader(model, &row);
     let intro = read(MixEnd::Intro);
     let before = mark();
     let outro = read(MixEnd::Outro);
     assert!(peak() - before < 1 << 20, "the second grid allocated another model window");
     assert_eq!(intro.beats, outro.beats);
-    assert!(intro.grid.unwrap().anchor_ms < 20_000.0);
-    assert!(outro.grid.unwrap().anchor_ms > 20_000.0);
+    let middle = row.silence_end_ms as f64 / 2.0;
+    assert!(intro.grid.unwrap().anchor_ms < middle);
+    assert!(outro.grid.unwrap().anchor_ms > middle);
+}
+
+// Put several complete windows through the compact model. The sparse
+// click test alone may skip it because it has little high-frequency energy.
+fn compact_model_heap() {
+    let base = mark();
+    let mut analyzer = Analyzer::new(44_100, 120_000);
+    let mut state = 152_u32;
+    let mut samples = [0.0; 4096];
+    for _ in 0..44_100 * 120 / samples.len() {
+        for sample in &mut samples {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *sample = state as i32 as f32 * 1e-10;
+        }
+        analyzer.feed(&samples);
+    }
+    let before = mark();
+    let features = analyzer.take_features();
+    let extra = peak() - before;
+    eprintln!("compact inference: {:.2} MiB over the streaming analyzer", mb(extra));
+    assert!(extra < 3 << 20, "compact inference retained more than two windows of scratch");
+    drop(features);
+    drop(analyzer);
+    assert!(LIVE.load(Ordering::Relaxed) - base < 1 << 20, "analysis retained song data");
 }
 
 #[test]
 fn beat_model_heap_is_bounded() {
+    compact_model_heap();
     if let Some(resident) = rss_mb() {
         eprintln!("resident {resident:.1} MiB before the model");
     }
@@ -188,7 +214,8 @@ fn beat_model_heap_is_bounded() {
             eprintln!("  resident {held:.1} MiB after the song, {trimmed:.1} MiB once freed memory is handed back");
         }
     }
-    short_song(&model);
+    short_song(&model, 40);
+    short_song(&model, 60);
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));

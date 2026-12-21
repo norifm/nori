@@ -336,9 +336,39 @@ pub fn mixramp(blocks_k: &[f32], lufs: f64) -> Option<(i64, i64)> {
     Some((centre(first?), centre(last?)))
 }
 
+/// Limit the search for a lead vocal to material that could compete
+/// with another deck. A whispered coda can be clearly recognizable
+/// after a long fade yet be inaudible at the level of the mix.
+pub(super) fn lead_window(blocks_k: &[f32], lufs: f64, song: (f64, f64)) -> (f64, f64) {
+    let ms = |t: f64| (t * 1000.0).round() as i64;
+    let block = |t| (ms(t) / BLOCK_MS).max(0) as usize;
+    let (a, b) = (block(song.0), block(song.1).min(blocks_k.len()));
+    let Some(blocks) = blocks_k.get(a..b) else { return song };
+    // Keep an extra 10 dB beneath MixRamp for exposed pickups, and
+    // allow a 400 ms attack or decay just outside the active blocks.
+    let present = |v: &f32| lufs_of(*v as f64) >= lufs + MIXRAMP_DB - 10.0;
+    let (Some(first), Some(last)) = (blocks.iter().position(present), blocks.iter().rposition(present)) else { return song };
+    let seconds = |i| ((a + i) as i64 * BLOCK_MS) as f64 / 1000.0;
+    (song.0.max(seconds(first) - 0.4), song.1.min(seconds(last + 1) + 0.4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lead_window_follows_the_song_level_and_stops_before_a_hidden_track() {
+        let mut blocks = [1e-6; 300];
+        blocks[30] = 0.0004;
+        blocks[70..160].fill(0.1);
+        blocks[190..208].fill(0.00001);
+        blocks[260..].fill(0.25);
+        let song = (1.0, 25.0);
+        for gain in [1.0, 0.01] {
+            let scaled = blocks.map(|v| v * gain);
+            assert_eq!(lead_window(&scaled, integrated(&scaled), song), (2.6, 16.4));
+        }
+        assert_eq!(lead_window(&[], -70.0, song), song);
+    }
     use ebur128::{EbuR128, Mode};
 
     #[test]

@@ -11,7 +11,8 @@ use rustfft::{Fft, FftPlanner};
 
 use super::tempo;
 
-pub(crate) const MELS: usize = 128;
+use super::mel::{Bank, MELS};
+
 pub(crate) const FPS: f64 = 50.0;
 /// Frames read at once: 30 s, the model's training length.
 pub const WINDOW: usize = 1500;
@@ -23,29 +24,6 @@ pub const CHUNK: usize = WINDOW + 2 * BORDER;
 /// third run for that frame alone.
 const READ_FRAMES: usize = 2 * WINDOW;
 const MODEL_RATE: f64 = 22050.0;
-const F_MIN: f64 = 30.0;
-const F_MAX: f64 = 11000.0;
-
-fn hz_to_mel(f: f64) -> f64 {
-    // Slaney mel.
-    let f_sp = 200.0 / 3.0;
-    if f >= 1000.0 {
-        1000.0 / f_sp + (f / 1000.0).ln() / (6.4f64.ln() / 27.0)
-    } else {
-        f / f_sp
-    }
-}
-
-fn mel_to_hz(m: f64) -> f64 {
-    let f_sp = 200.0 / 3.0;
-    let min_log_mel = 1000.0 / f_sp;
-    if m >= min_log_mel {
-        1000.0 * ((6.4f64.ln() / 27.0) * (m - min_log_mel)).exp()
-    } else {
-        f_sp * m
-    }
-}
-
 /// torchaudio's `MelSpectrogram` with Beat This!'s settings; FFT length and hop scale with the rate (near 22 kHz)
 /// so frames stay 46 ms long, 50 a second.
 pub struct LogMel {
@@ -53,8 +31,7 @@ pub struct LogMel {
     hop: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
-    /// Per mel band: first FFT bin and the triangle's weights from there.
-    filters: Vec<(usize, Vec<f32>)>,
+    filters: Bank<MELS>,
     norm: f32,
 }
 
@@ -66,23 +43,7 @@ impl LogMel {
         // Periodic Hann, as torch.hann_window.
         let window = (0..n_fft).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n_fft as f64).cos()) as f32).collect();
         let bins = n_fft / 2 + 1;
-        let bin_hz = |i: usize| i as f64 * (rate / 2.0) / (bins - 1) as f64;
-        let (m0, m1) = (hz_to_mel(F_MIN), hz_to_mel(F_MAX));
-        let pts: Vec<f64> = (0..MELS + 2).map(|i| mel_to_hz(m0 + (m1 - m0) * i as f64 / (MELS + 1) as f64)).collect();
-        let filters = (0..MELS)
-            .map(|m| {
-                let (lo, mid, hi) = (pts[m], pts[m + 1], pts[m + 2]);
-                let weights: Vec<(usize, f32)> = (0..bins)
-                    .map(|i| {
-                        let f = bin_hz(i);
-                        (i, ((f - lo) / (mid - lo)).min((hi - f) / (hi - mid)).max(0.0) as f32)
-                    })
-                    .filter(|(_, w)| *w > 0.0)
-                    .collect();
-                let first = weights.first().map_or(0, |w| w.0);
-                (first, weights.iter().map(|w| w.1).collect())
-            })
-            .collect();
+        let filters = Bank::new(rate, n_fft, bins);
         LogMel { n_fft, hop, fft, window, filters, norm: 1.0 / (n_fft as f32).sqrt() }
     }
 
@@ -111,14 +72,19 @@ impl LogMel {
             for (m, b) in mag.iter_mut().zip(&buf) {
                 *m = b.norm() * self.norm;
             }
-            let mut row = [0f32; MELS];
-            for (r, (first, w)) in row.iter_mut().zip(&self.filters) {
-                let e: f32 = w.iter().zip(&mag[*first..]).map(|(a, b)| a * b).sum();
-                *r = (1.0 + 1000.0 * e).ln();
-            }
-            out.push(row);
+            out.push(self.filters.log_mel(&mag));
         }
         out
+    }
+
+    /// Only frame centers inside the playable samples belong to the cut.
+    /// The centered transform can add a frame at EOF. At exactly 30 s
+    /// that frame alone costs a second run. At 60 s it also makes the
+    /// two ends look like different cuts.
+    fn tracking_frames(&self, x: &[f32]) -> Vec<[f32; MELS]> {
+        let mut frames = self.frames(x);
+        frames.truncate(x.len().div_ceil(self.hop));
+        frames
     }
 }
 
@@ -240,7 +206,7 @@ impl BeatThis {
             return (Tracked::default(), false);
         }
         let (y, sr) = decimate(x, rate);
-        let mel = LogMel::new(sr).frames(&y);
+        let mel = LogMel::new(sr).tracking_frames(&y);
         let n = mel.len();
         let from = if intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;
@@ -342,10 +308,7 @@ mod tests {
         assert_eq!(frames.len(), 22050 / 441 + 1);
         let mid = frames[frames.len() / 2];
         let top = (0..MELS).max_by(|a, b| mid[*a].total_cmp(&mid[*b])).unwrap();
-        let centre = |m: usize| {
-            let (m0, m1) = (hz_to_mel(F_MIN), hz_to_mel(F_MAX));
-            mel_to_hz(m0 + (m1 - m0) * (m + 1) as f64 / (MELS + 1) as f64)
-        };
+        let centre = |m: usize| super::super::mel::points()[m + 1];
         assert!((centre(top) / 1000.0 - 1.0).abs() < 0.05, "loudest band centred at {} Hz", centre(top));
         assert!(mid[10] < 0.1 * mid[top], "a band far below stays quiet");
         assert!(mel.frames(&vec![0.0; 22050]).iter().all(|f| f.iter().all(|v| *v == 0.0)));
@@ -375,6 +338,16 @@ mod tests {
         }
         let expected: Vec<_> = (51..WINDOW).step_by(100).map(|i| i as f64 / FPS).collect();
         assert_eq!(peaks(&down), expected);
+    }
+
+    #[test]
+    fn a_frame_at_eof_does_not_cost_another_model_window() {
+        let mel = LogMel::new(MODEL_RATE);
+        let samples = vec![0.0; WINDOW * mel.hop + 1];
+        let runs = |n| chunk_starts(mel.tracking_frames(&samples[..n]).len(), CHUNK).len();
+        assert_eq!(runs(samples.len() - 2), 1);
+        assert_eq!(runs(samples.len() - 1), 1);
+        assert_eq!(runs(samples.len()), 2, "the last center now has a sample");
     }
 
     /// As beat_this's split_piece; every frame of any stretch is answered for.

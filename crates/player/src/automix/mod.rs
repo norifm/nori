@@ -12,8 +12,10 @@
 pub mod analysis;
 pub mod beats;
 mod curve;
+mod detection;
 mod drums;
 pub mod loudness;
+mod mel;
 pub mod mixer;
 mod phrase;
 #[cfg(any(test, feature = "neural-beats"))]
@@ -113,8 +115,9 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 35 measures how much of an entrance the bass swap hides.
-pub const ANALYSIS_VERSION: i32 = 35;
+/// Version 36 uses joint voice and rhythm estimates for the vocal curve,
+/// bar profiles, beat lists and transition grids.
+pub const ANALYSIS_VERSION: i32 = 36;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;
@@ -288,8 +291,7 @@ const PULSE_HIT: f32 = 0.5;
 /// The bars at one end of the music: the first [`END_BARS`] from its start, or the last back from its end, on
 /// `grid` (`meter` beats to the bar), else in [`BLOCK_S`] blocks. A bar's pulse is the share of its beats (on
 /// `beat_s`) that hit at [`PULSE_HIT`] of `strong`; its voice the share of its voice curve at `sung` or over.
-#[allow(clippy::too_many_arguments)]
-fn end_bars(f: &Features, grid: &Grid, meter: i64, beat_s: f64, music: (f64, f64), intro: bool, sung: Option<f32>, strong: f32) -> Vec<BarProfile> {
+fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: bool, sung: Option<f32>, strong: f32) -> Vec<BarProfile> {
     let gridded = grid.bpm > 0.0 && grid.bpm.is_finite();
     let bar_s = if gridded { 60.0 / grid.bpm * meter as f64 } else { BLOCK_S };
     // The first bar line at or after the music's start, or the last whole bar's before its end.
@@ -319,15 +321,17 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, beat_s: f64, music: (f64, f64
         .take_while(|&s| s >= music.0 - 0.5 * bar_s && s + 0.5 * bar_s <= music.1)
         .map(|s| {
             let e = s + bar_s;
-            // The strongest onset within two frames of each beat.
-            let pulse = if beat_s > 0.0 && strong > 0.0 {
-                let k0 = ((s - grid.offset_ms / 1000.0) / beat_s).ceil() as i64;
-                let beats: Vec<f64> = (k0..).map(|k| grid.offset_ms / 1000.0 + k as f64 * beat_s).take_while(|&b| b < e).collect();
+            // Count exactly the beats in this bar. Converting its start
+            // back to a floating grid index can lose the downbeat or
+            // include the next one at the end of the bar.
+            let beat = bar_s / meter.max(1) as f64;
+            let pulse = if gridded && strong > 0.0 {
                 let peak = |b: f64| {
                     let j = frame(b) as i64;
                     (j - 2..=j + 2).filter_map(|i| usize::try_from(i).ok().and_then(|i| f.onset.get(i))).fold(0f32, |m, v| m.max(*v))
                 };
-                beats.iter().filter(|&&b| peak(b) >= PULSE_HIT * strong).count() as f32 / beats.len().max(1) as f32
+                let hits = (0..meter).filter(|&k| peak(s + k as f64 * beat) >= PULSE_HIT * strong).count();
+                hits as f32 / meter.max(1) as f32
             } else {
                 0.0
             };
@@ -337,11 +341,10 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, beat_s: f64, music: (f64, f64
                 level_db: db(window_mean(&f.power, f.fps, f.t0, s, e), song),
                 low_db: db(window_mean(&f.low_power, f.fps, f.t0, s, e), song_low),
                 pulse,
-                voice: voice_frames,
+                voice: voice_frames.max(f.estimates.sung_share(s, e)),
                 change: 0.0,
                 ..BarProfile::default()
             };
-            let beat = bar_s / meter.max(1) as f64;
             let sounds = (0..meter.max(1)).map(|k| beat_sound(f, s + k as f64 * beat, s + (k + 1) as f64 * beat)).collect();
             (bar, chroma_of(f, s, e), sounds)
         })
@@ -368,7 +371,10 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, beat_s: f64, music: (f64, f64
     let repeat = |i: usize, n: usize| bars.get(i + n).map(|later| alike(&bars[i].2, &later.2));
     let keep = bars.len().min(END_BARS);
     let from = if intro { 0 } else { bars.len() - keep };
-    (from..from + keep).map(|i| BarProfile { change: change[i], repeat1: repeat(i, 1), repeat4: repeat(i, 4), repeat8: repeat(i, REPEAT_FAR), ..bars[i].0 }).collect()
+    (from..from + keep).map(|i| {
+        let change = f.estimates.change(bars[i].0.start_ms as f64 / 1000.0, change[i]);
+        BarProfile { change, repeat1: repeat(i, 1), repeat4: repeat(i, 4), repeat8: repeat(i, REPEAT_FAR), ..bars[i].0 }
+    }).collect()
 }
 
 /// A beat's sound: its pitch classes, its timbre (band levels, dB) and its level (dB).
@@ -479,6 +485,12 @@ pub(crate) fn refine(beats: &[f64], onset: &[f32], fps: f64, t0: f64) -> Vec<(f6
     beats.iter().zip(found).map(|(&b, r)| r.map_or((b + shift, false), |r| (r, true))).collect()
 }
 
+/// A grid from one end may have its own meter. Bound values from
+/// stored analysis before they determine the number of beats in a bar.
+fn end_meter(row: &TrackAnalysis, local: i32) -> i32 {
+    [local, row.beats_per_bar].into_iter().find(|m| (2..=4).contains(m)).unwrap_or(4)
+}
+
 /// Refined beats as stored: cleaned ([`curve::cleaned`]), every `meter`-th one starting a bar, counted along the beats
 /// themselves from the phase their kick and chords give ([`structure::bar_phase`]), so a drifting tempo does not move
 /// the bars.
@@ -537,7 +549,7 @@ pub(crate) fn window_grid(f: &Features, from_s: f64, to_s: f64, meter: i64, late
     if b <= a {
         return Grid::default();
     }
-    let t = tempo::estimate(&f.onset[a..b], f.fps, f.t0 + a as f64 / f.fps);
+    let t = tempo::estimate_with(&f.onset[a..b], f.fps, f.t0 + a as f64 / f.fps, f.estimates.pulse(from_s, to_s));
     if !(t.bpm > 0.0 && t.bpm.is_finite()) {
         return Grid::default();
     }
@@ -588,9 +600,9 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
     let silent = s1 <= s0;
     let music = if silent { (0.0, f.duration_s) } else { (s0 as f64 / 1000.0, s1 as f64 / 1000.0) };
 
-    let t = if silent { tempo::Tempo::default() } else { tempo::estimate(&f.onset, f.fps, f.t0) };
+    let t = if silent { tempo::Tempo::default() } else { tempo::estimate_with(&f.onset, f.fps, f.t0, f.estimates.pulse(music.0, music.1)) };
     let db = structure::downbeat(&t, f, music, None);
-    let meter = if db.beats_per_bar == 3 { 3 } else { 4 };
+    let meter = db.meter();
     let grid_ok = t.bpm > 0.0 && t.confidence >= CUE_MIN_CONFIDENCE && t.stability >= CUE_MIN_STABILITY;
     // A short hidden track after a long silence: the song proper ends at the silence, and its outro, end grid and
     // end voices are measured there.
@@ -612,7 +624,18 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
     // Where to leave: a closing breakdown, or the gap before a hidden track.
     let exit = if silent { None } else { structure::breakdown(&t, &db, f, music, song.1, grid_ok) }.or(leave.map(|(g0, _)| g0 as f64 / 1000.0));
     let stop = if silent { None } else { loudness::cold_stop(&f.blocks_raw, (song.1 * 1000.0).round() as i64) };
-    let vocal = if silent || f.instrumental { None } else { vocal_span(f, if bar_s >= 1.0 { bar_s } else { 2.0 }, (music.0, song.1)) };
+    let vocal = if silent {
+        None
+    } else {
+        let measured = if f.instrumental { None } else { vocal_span(f, if bar_s >= 1.0 { bar_s } else { 2.0 }, song) };
+        // Keep the full vocal curve for lyric alignment. Only a lead
+        // above the rest of the mix can justify waiting to bring a deck in.
+        let lead = loudness::lead_window(&f.blocks_k, lufs, song);
+        f.estimates.vocals(lead, measured).map(|(first, last)| {
+            let first = measured.map_or(first, |(start, _)| f.estimates.first_phrase(f, start.max(lead.0), first));
+            (first, last)
+        })
+    };
 
     // How far each end holds its level, in bars from the first bar line (two-second blocks without a grid).
     let steady_intro = if silent {
@@ -651,17 +674,29 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         };
         let whole = Grid { bpm: t.bpm, offset_ms: t.offset_s * 1000.0, downbeat_phase: db.phase, ..Grid::default() };
         let pick = |g: &Grid| if g.bpm > 0.0 && g.bpm.is_finite() { *g } else { whole };
-        let beat = |g: &Grid| if g.bpm > 0.0 && g.bpm.is_finite() { 60.0 / g.bpm } else { 0.0 };
         let (gi, go) = (pick(&intro_grid), pick(&outro_grid));
         let beats_of = |from: f64, to: f64| {
             let these: Vec<f64> = t.beats.iter().copied().filter(|b| (from..to).contains(b)).collect();
-            end_beats(&refine(&these, &f.onset, f.fps, f.t0), f, meter)
+            f.estimates.end_beats(f, from, to, &these).unwrap_or_else(|| {
+                end_beats(&refine(&these, &f.onset, f.fps, f.t0), f, meter)
+            })
         };
+        // A pad can keep swelling in time long after the drums leave.
+        // Keep the closing bars for the fade, but only offer that passage
+        // for beat matching if the measured attacks return.
+        let mut ending = beats_of(song.1 - END_BEATS_S, song.1);
+        if let Some(at) = exit {
+            let last = ((at + REFINE_REACH_S) * 1000.0).round() as i64;
+            let cut = ending.partition_point(|beat| beat.at_ms <= last);
+            if !ending[cut..].iter().any(|beat| beat.sure) {
+                ending.truncate(cut);
+            }
+        }
         (
-            end_bars(f, &gi, meter, beat(&gi), music, true, sung, strong),
-            end_bars(f, &go, meter, beat(&go), song, false, sung, strong),
+            end_bars(f, &gi, meter, music, true, sung, strong),
+            end_bars(f, &go, meter, song, false, sung, strong),
             beats_of(music.0, music.0 + END_BEATS_S),
-            beats_of(song.1 - END_BEATS_S, song.1),
+            ending,
         )
     };
 
