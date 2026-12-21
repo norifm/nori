@@ -1,24 +1,86 @@
 import AppKit
+import CoreServices
 import CryptoKit
+import Foundation
 import WidgetKit
 
 // The Rust host loads this bridge when it first publishes the widget snapshot.
-private final class WidgetLinks: NSObject {
-    static let shared = WidgetLinks()
+private final class WidgetBridge: NSObject {
+    static let shared = WidgetBridge()
     private let key = SymmetricKey(size: .bits256)
+    private let hostAppURL: URL?
+    private let hostExecutableURL: URL?
     private let commands = DispatchQueue(label: "dev.nori.widget-commands", qos: .userInitiated)
+    private let reloads = DispatchQueue(label: "dev.nori.widget-reloads", qos: .utility)
 
     private override init() {
+        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/NoriWidgetHost.app")
+        let exe = candidate.appendingPathComponent("Contents/MacOS/NoriWidgetHost")
+        if FileManager.default.isExecutableFile(atPath: exe.path) {
+            self.hostAppURL = candidate
+            self.hostExecutableURL = exe
+        } else {
+            self.hostAppURL = nil
+            self.hostExecutableURL = nil
+        }
         super.init()
-        guard WidgetCommand.publish(key) else {
+
+        if !WidgetCommand.publish(key) {
             NSLog("nori: cannot prepare widget links")
+        }
+
+        if let hostAppURL {
+            registerHostApp(hostAppURL)
+        } else {
+            // Fallback for unpacked/legacy layouts where NoriWidgets.appex lives directly in nori.app.
+            DispatchQueue.main.async {
+                NSAppleEventManager.shared().setEventHandler(
+                    self, andSelector: #selector(self.open(_:reply:)),
+                    forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
+                )
+            }
+        }
+    }
+
+    private func registerHostApp(_ url: URL) {
+        // Ensure LaunchServices knows the embedded background widget host and clears
+        // launch-disabled so PlugInKit registers its nested NoriWidgets.appex.
+        _ = LSRegisterURL(url as CFURL, true)
+        let bundleID = Bundle(url: url)?.bundleIdentifier ?? "dev.nori.desktop.widget-host"
+        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.addsToRecentItems = false
+            config.arguments = ["--register"]
+            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+        }
+    }
+
+    func reload(kind: String?) {
+        guard let hostExecutableURL else {
+            if let kind {
+                WidgetCenter.shared.reloadTimelines(ofKind: kind)
+            } else {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
             return
         }
-        DispatchQueue.main.async {
-            NSAppleEventManager.shared().setEventHandler(
-                self, andSelector: #selector(self.open(_:reply:)),
-                forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
-            )
+        reloads.sync {
+            let proc = Process()
+            proc.executableURL = hostExecutableURL
+            proc.arguments = kind.map { ["--reload", $0] } ?? ["--reload"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            let done = DispatchSemaphore(value: 0)
+            proc.terminationHandler = { _ in done.signal() }
+            do {
+                try proc.run()
+                if done.wait(timeout: .now() + 2.5) == .timedOut {
+                    proc.terminate()
+                }
+            } catch {
+                NSLog("nori: cannot run widget host reload: %@", error.localizedDescription)
+            }
         }
     }
 
@@ -34,12 +96,10 @@ private final class WidgetLinks: NSObject {
 
 @_cdecl("nori_widgets_reload_all")
 public func noriWidgetsReloadAll() {
-    _ = WidgetLinks.shared
-    WidgetCenter.shared.reloadAllTimelines()
+    WidgetBridge.shared.reload(kind: nil)
 }
 
 @_cdecl("nori_widgets_reload_kind")
 public func noriWidgetsReloadKind(_ kind: UnsafePointer<CChar>) {
-    _ = WidgetLinks.shared
-    WidgetCenter.shared.reloadTimelines(ofKind: String(cString: kind))
+    WidgetBridge.shared.reload(kind: String(cString: kind))
 }

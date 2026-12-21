@@ -17,6 +17,24 @@ enum WidgetCommand {
 
     static var keyFile: URL { directory.appendingPathComponent("widget.key") }
 
+    static let openURL = URL(string: "nori-widget://open")!
+
+    enum Delivery: Equatable {
+        /// Brings nori forward (launching it if closed) without a route command.
+        case openApp
+        /// Sends a route command and brings nori forward (or launches it).
+        case openRoute
+        /// Sends a control command silently; launches nori only if nori is not running.
+        case backgroundOrLaunch
+        /// Sends a control command silently; never opens or launches nori.
+        case backgroundOnly
+    }
+
+    static func loadKey() -> SymmetricKey? {
+        guard let bytes = try? Data(contentsOf: keyFile), bytes.count == 32 else { return nil }
+        return SymmetricKey(data: bytes)
+    }
+
     // Publish a complete key before asking WidgetKit to rebuild its links.
     static func publish(_ key: SymmetricKey) -> Bool {
         let temp = directory.appendingPathComponent(UUID().uuidString)
@@ -49,6 +67,28 @@ enum WidgetCommand {
               let clear = try? AES.GCM.open(box, using: key)
         else { return nil }
         return try? JSONSerialization.jsonObject(with: clear) as? [String: Any]
+    }
+
+    static func classify(_ url: String, key: SymmetricKey?) -> (Delivery, [String: Any]?)? {
+        guard url.utf8.count <= 24_000, let parts = URLComponents(string: url),
+              parts.scheme == "nori-widget"
+        else { return nil }
+        if parts.host == "open" {
+            return (.openApp, nil)
+        }
+        guard let key, let command = decode(url, key: key),
+              let op = command["op"] as? String
+        else { return nil }
+        switch op {
+        case "open":
+            return (.openRoute, command)
+        case "toggle", "play", "playAlbum":
+            return (.backgroundOrLaunch, command)
+        case "pause", "next", "previous", "favorite", "jump":
+            return (.backgroundOnly, command)
+        default:
+            return nil
+        }
     }
 
     /// Sends a single JSON line command to the running nori desktop app over the container socket.
