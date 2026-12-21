@@ -6,6 +6,26 @@ pub mod board;
 
 pub use nori_library::mixes::*;
 
+impl Core {
+    /// The indexed songs of albums whose release types say live, of each of the profile's sources. A song
+    /// doesn't carry its album's types; what its names say, [`crate::Song::is_live`] tells.
+    pub(crate) fn live_album_songs(&self) -> Result<Vec<ItemKey>> {
+        let c = self.db.lock();
+        // Joined from the few live albums to their songs by the album index.
+        let mut q = c.prepare_cached(&format!(
+            "SELECT nullif(s.server, sid()), s.id FROM items a CROSS JOIN items s
+             WHERE a.server {} AND a.kind={} AND a.release_types IS NOT NULL
+               AND instr(char(30) || lower(a.release_types) || char(30), char(30) || 'live' || char(30)) > 0
+               AND s.server=a.server AND s.kind={} AND s.album_id=a.id",
+            db::IN_PROFILE,
+            db::ItemKind::Album as i64,
+            db::ItemKind::Song as i64
+        ))?;
+        let keys = db::decoded(q.query_map([], |r| db::key_of(r, 0))?, "live albums' songs")?;
+        Ok(keys)
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// The songs left out of every mix, of each of the profile's sources.

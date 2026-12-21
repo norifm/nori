@@ -52,6 +52,7 @@
     <string name="settings_auto_fill_basis_genre">Ten sam gatunek</string>
     <string name="settings_auto_fill_basis_era">Ten sam okres</string>
     <string name="settings_auto_fill_remote">Dodawaj utwory zdalne</string>
+    <string name="settings_auto_fill_live">Dodawaj utwory na żywo</string>
     <string name="settings_similar_listenbrainz">Podobna muzyka z ListenBrainz</string>
     <string name="settings_offline_mode">Tryb offline</string>
     <string name="settings_bridge_offline">Odtwarzaj pobrane utwory offline</string>
@@ -360,6 +361,7 @@
     <string name="settings_hint_auto_fill">Odtwarzaj dalej, autouzupełnianie, utwory, albumy, więcej muzyki</string>
     <string name="settings_hint_auto_fill_basis">Podobna muzyka, ten sam wykonawca, gatunek lub okres</string>
     <string name="settings_hint_auto_fill_remote">Autoodtwarzanie może wybrać utwory spoza biblioteki</string>
+    <string name="settings_hint_auto_fill_live">Autoodtwarzanie może wybrać nagrania z koncertów</string>
     <string name="settings_hint_similar_listenbrainz">Pyta ListenBrainz o szybkie miksy i autoodtwarzanie. Wysyła wykonawcę i tytuł</string>
     <string name="settings_hint_bridge_offline">Po utracie połączenia z serwerem odtwarzaj pobrane utwory</string>
     <string name="settings_hint_play_on_bluetooth">Po podłączeniu słuchawek, głośnika lub samochodu wznów odtwarzanie od miejsca zatrzymania</string>

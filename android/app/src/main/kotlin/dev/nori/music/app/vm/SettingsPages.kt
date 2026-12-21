@@ -207,6 +207,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "autoFill" to (R.string.settings_auto_fill to R.string.settings_hint_auto_fill),
     "autoFillBasis" to (R.string.settings_auto_fill_basis to R.string.settings_hint_auto_fill_basis),
     "autoFillRemote" to (R.string.settings_auto_fill_remote to R.string.settings_hint_auto_fill_remote),
+    "autoFillLive" to (R.string.settings_auto_fill_live to R.string.settings_hint_auto_fill_live),
     "similarListenBrainz" to (R.string.settings_similar_listenbrainz to R.string.settings_hint_similar_listenbrainz),
     "offlineMode" to (R.string.settings_offline_mode to 0),
     "bridgeOffline" to (R.string.settings_bridge_offline to R.string.settings_hint_bridge_offline),

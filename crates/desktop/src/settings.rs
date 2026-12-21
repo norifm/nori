@@ -443,6 +443,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "autoFill" => (tr("When the queue ends"), ""),
         "autoFillBasis" => (tr("Chosen by"), ""),
         "autoFillRemote" => (tr("Include remote songs"), ""),
+        "autoFillLive" => (tr("Include live songs"), ""),
         "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")),
         "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),

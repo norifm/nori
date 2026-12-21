@@ -19,6 +19,7 @@ mod error;
 #[cfg(feature = "std")]
 pub mod heap;
 pub mod lines;
+pub mod live;
 #[cfg(feature = "std")]
 pub mod locked;
 pub mod model;
