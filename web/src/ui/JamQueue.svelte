@@ -117,7 +117,7 @@
     max-height: min(232px, 30vh);
     overflow-y: auto;
   }
-  .requests[data-more] {
+  .requests:global([data-more]) {
     mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
   }
   .request {
