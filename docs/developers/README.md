@@ -28,6 +28,7 @@ These pages describe the code on `master`.
 | Control the desktop app from a launcher or script | [Local API](local-api.md) |
 | Work on the iPod touch port | [iPod internals](ipod-internals.md) |
 | Diagnose CPU use or audio wakeups | [Performance](perf.md) and [Desktop profiling](desktop-performance.md) |
+| Submit nori to F-Droid or Flathub | [App stores](app-stores.md) |
 | Work on payments | [Support nori](support.md) |
 
 ## Write a plugin
