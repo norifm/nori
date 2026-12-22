@@ -1660,13 +1660,15 @@ impl Inner {
     }
 
     /// The devices in reach (group ids) that answered no command in time, which is given up. They may
-    /// sleep with their connection open, which a sync server need not notice.
+    /// sleep with their connection open, which a sync server need not notice. A door they had did not
+    /// take the command either, and is let go.
     fn silent(&mut self, now: i64) -> Vec<String> {
-        let mut silent: Vec<String> = self.unanswered.iter().filter(|u| u.until <= now && !self.away.contains_key(&u.to)).filter_map(|u| self.routes.get(&u.to).cloned()).collect();
-        silent.sort();
-        silent.dedup();
+        let ids: HashSet<String> = self.unanswered.iter().filter(|u| u.until <= now && !self.away.contains_key(&u.to)).map(|u| u.to.clone()).collect();
         self.give_up(now);
-        silent
+        if !ids.is_empty() {
+            self.retain_peers(|p| !ids.contains(&p.member.id));
+        }
+        ids.iter().filter_map(|id| self.routes.get(id).cloned()).collect()
     }
 
     /// Drops the commands given up at `now`: unanswered in time by a device in reach.
@@ -3470,6 +3472,10 @@ impl Outward {
         // A door seen on this network that does not take it (the device asleep, its address stale): the
         // group's room reaches the device where it is connected.
         if let Some((device, outgoing)) = then {
+            let remote = client.core.remote.lock().upgrade();
+            if let Some(remote) = remote {
+                remote.door_shut(&outgoing);
+            }
             if !self.say_event(device, &outgoing) {
                 crate::alog::info("remote: not sent through the sync server either");
             }
@@ -5376,6 +5382,22 @@ impl Remote {
         self.end_away();
         self.follow_active();
         self.shown.changed();
+    }
+
+    /// Command `outgoing` goes through the group's room: its device's door did not take it. Unanswered
+    /// there too, the device is away.
+    fn door_shut(self: &Arc<Self>, outgoing: &Outgoing) {
+        let (Some(to), Some(Body::Command { id, .. })) = (&outgoing.to, &outgoing.body) else { return };
+        let now = self.now();
+        {
+            let mut i = self.inner.lock();
+            i.give_up(now);
+            if i.unanswered.len() == UNANSWERED_KEPT {
+                i.unanswered.remove(0);
+            }
+            i.unanswered.push(Unanswered { to: to.clone(), id: *id, outgoing: outgoing.clone(), until: now + FORESEEN_US });
+        }
+        self.end_away();
     }
 
     /// The user pressed something for a device reached through the group's room (`far`) and waits: a

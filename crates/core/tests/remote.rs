@@ -5380,6 +5380,43 @@ fn a_command_the_door_does_not_take_goes_through_the_group() {
     relay.close();
 }
 
+/// A device that sleeps answers neither at its door nor in the group's room: after a press it leaves the
+/// list like one farther away, though the poll its door holds is still open. Awake, it is back.
+#[test]
+fn a_device_nearby_that_sleeps_leaves_the_list() {
+    let relay = Relay::new();
+    let announced = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    phone.playing(&["s1", "s2"], 0);
+    phone.remote.clone().serve(true);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let door = announced.0.lock().clone().expect("the door announced");
+    desk.remote.clone().watch(true);
+    desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    let id = phone.remote.id();
+    desk.until("the phone nearby", |r| r.devices().into_iter().find(|d| d.id == id && d.nearby && d.state.is_some()));
+    desk.remote.clone().pick(Some(id.clone()));
+    desk.until("the phone's controls", |r| r.active());
+
+    let net = &phone.group.as_ref().unwrap().1;
+    net.sleep(true);
+    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    let start = relay.sim.now_us();
+    desk.remote.clone().send(id.clone(), Op::Pause);
+    desk.until("the controls back here", |r| (r.active().is_none() && r.devices().is_empty()).then_some(()));
+    let after = (relay.sim.now_us() - start) / 1_000_000;
+    assert!((10..15).contains(&after), "gone {after} s after the press");
+
+    relay.sim.pass(Duration::from_secs(120));
+    net.sleep(false);
+    desk.until("the phone listed again", |r| r.devices().into_iter().find(|d| d.id == id && d.state.is_some()));
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(phone.ops.try_recv().is_err(), "the old press is not carried out");
+    desk.remote.clone().send(id, Op::Pause);
+    assert_eq!(phone.told(), Op::Pause, "a new press arrives");
+    relay.close();
+}
+
 /// A profile that does not sync is no profile of my devices: neither of them is offered the other.
 #[test]
 fn a_profile_that_does_not_sync_offers_no_device() {
