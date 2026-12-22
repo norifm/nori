@@ -17,6 +17,7 @@
   import Icon from "./Icon.svelte";
   import PlayingBars from "./PlayingBars.svelte";
   import JamQueue from "./JamQueue.svelte";
+  import { Near } from "./near.svelte";
   import { sortable } from "./sortable";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
@@ -75,23 +76,33 @@
    * and the browser lays out the whole list for each, so clearing 10,000 songs froze the page for minutes. */
   const MANY = 50;
   let drawn = new Set<string>();
+  /** The rows the last change brought or took, and when. */
+  let changed = new Set<string>();
+  let changedAt = 0;
   let redrawn = 0;
   const whole = $derived.by(() => {
     const keys = new Set(items.map((item) => item.key));
-    let changed = 0;
-    for (const k of keys) if (!drawn.has(k)) changed++;
-    for (const k of drawn) if (!keys.has(k)) changed++;
-    if (changed > MANY) redrawn++;
-    drawn = keys;
+    changed = new Set();
+    for (const k of keys) if (!drawn.has(k)) changed.add(k);
+    for (const k of drawn) if (!keys.has(k)) changed.add(k);
+    if (changed.size > MANY) redrawn++;
+    [drawn, changedAt] = [keys, performance.now()];
     return redrawn;
   });
+  /** A long queue draws the rows near sight, its captions and the song heard. */
+  const stays = $derived([...items.keys()].filter((i) => items[i].head || items[i].at === current));
+  const near = new Near(() => items.length, ".row", () => stays);
+  /** A long queue's rows also come into the page and leave it as it scrolls: only a change of the queue
+   * itself moves or folds them. */
+  const settled = () => near.long && performance.now() - changedAt > GLIDE_MS;
+  const fold = (node: Element, { key }: { key: string }) => (still() || settled() || (near.long && !changed.has(key)) ? { duration: 0 } : slide(node, { duration: 180 }));
   /** Rows glide to their new places, except while a dropped row lands where it was drawn already, and rows
    * nowhere near sight, which move at once: each glide starts a row at a time, and the browser lays out the
    * whole list again for each, so taking one song out of 10,000 froze the page for most of a minute. */
   const moved = (node: Element, places: { from: DOMRect; to: DOMRect }) => {
     const seen = list?.getBoundingClientRect();
     const near = (r: DOMRect) => !!seen && r.bottom > seen.top - seen.height && r.top < seen.bottom + seen.height;
-    if (still() || node.closest(".landing") || !(near(places.from) || near(places.to))) return { duration: 0 };
+    if (still() || settled() || node.matches(".gap, .landing *") || !(near(places.from) || near(places.to))) return { duration: 0 };
     return flip(node, places, { duration: GLIDE_MS, easing: cubicOut });
   };
   // The song heard is the list's first row, what played above it: when the list opens, and when the next
@@ -100,7 +111,8 @@
   let pinned = true;
   const shuffled = $derived(!!n?.shuffle);
   let shownShuffle: boolean | undefined;
-  const playing = () => list?.querySelector<HTMLElement>(".current");
+  // By its place too: the row of the song before may still be leaving, marked as it was.
+  const playing = () => list?.querySelector<HTMLElement>(`.current[data-at="${current}"]`);
   let direction = $state<"arrow-up" | "arrow-down" | null>(null);
   $effect(() => {
     void current;
@@ -191,18 +203,24 @@
     {/if}
   </div>
 {/if}
-<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true }}>
+<ol class="queue" id="queue" bind:this={list} onscrollend={rested} use:near.watch use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true, edgeScroll: true, long: () => (near.long ? { first: current + 1, count: after } : null), hold: (at) => near.hold(at === null ? null : items.findIndex((item) => item.q && item.at === at)) }}>
   <!-- A new play order, or most rows changed at once, replaces the rows in place, without a move or a fold
        for every song. -->
   {#key shuffled}{#key whole}
-    {#each items as item, ki (keyAt(items, ki, (item) => item.key))}
-      {@const q = item.q}
+    {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(items, p.at, (item) => item.key))}
+      {@const item = items[p.at]}
+      {@const q = p.gap ? undefined : item.q}
       {@const at = item.at}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <li
-        class={q ? "row" : "head"}
+        class={p.gap ? "gap" : q ? "row" : "head"}
+        style:height={p.gap ? near.tall(p) : undefined}
+        aria-hidden={p.gap ? "true" : undefined}
+        aria-setsize={near.long && q ? rows.length : undefined}
+        aria-posinset={near.long && q ? at + 1 : undefined}
+        data-piece={p.at}
         animate:moved
-        transition:slide={{ duration: still() ? 0 : 180 }}
+        transition:fold={{ key: p.gap ? "" : item.key }}
         oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
         class:current={q && at === current}
         aria-current={q && at === current ? "true" : undefined}
@@ -232,7 +250,7 @@
           {#if at !== current}
             <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
           {/if}
-        {:else}
+        {:else if !p.gap}
           {item.head}
           {#if at === current + 1 && n?.from && n.nextSongs}
             <span class="remaining clip">{W.nextCaption(n.nextSongs, n.nextSeconds)}</span>

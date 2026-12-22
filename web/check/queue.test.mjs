@@ -68,3 +68,25 @@ test("an older reply cannot overwrite an empty queue or carry it into a new sess
     return report(rows);
   });
 });
+
+test("a changed queue brings only its new rows, over the ones held when it was asked", async () => {
+  const reads = new PlaybackReads();
+  const first = await reads.read(0, async () => report(rows));
+  // A song put second in the list, played last but one; the rows after it moved down the list.
+  const added = { index: 1, id: "new" };
+  const change = { start: 1, end: 1, rows: [{ index: 0, id: "a", title: "Twice" }, added], order: [3, 0, 1, 2] };
+  const slow = Promise.withResolvers();
+  const late = reads.read(0, () => slow.promise);
+  const next = await reads.read(0, async () => report(change));
+  assert.deepEqual(next.now.queue, [{ ...rows[0], index: 3 }, rows[1], added, { ...rows[2], index: 2 }]);
+  assert.notEqual(next.key, first.key);
+  assert.equal(first.now.queue[0].index, 2, "the rows drawn before are left as they were");
+  slow.resolve(report(change));
+  assert.equal(await late, undefined, "answered late");
+  // A row that stays where it was is the same one, so nothing draws it again.
+  const cut = await reads.read(0, async () => report({ start: 2, end: 0, rows: [], order: [3, 0] }));
+  assert.equal(cut.now.queue[0], next.now.queue[0]);
+  assert.equal(cut.now.queue.length, 2);
+  // Rows of an older library are not built on.
+  assert.equal(await reads.read(1, async () => report(change)), undefined);
+});

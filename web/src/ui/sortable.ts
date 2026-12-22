@@ -16,11 +16,17 @@ const MOUSE_SLOP = 4;
 const PRESS_MS = 350;
 const PRESS_SLOP = 8;
 
-type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: true | "page" };
+/** `long`: while the list draws only its rows near sight (near.svelte.ts), the places its rows have, from
+ * `first` on; `hold` has it keep the row dragged (null: let go). */
+type Options = { moved: (from: number, to: number) => unknown; whole?: boolean; edgeScroll?: true | "page"; long?: () => { first: number; count: number } | null; hold?: (at: number | null) => void };
+
+type Rect = { top: number; bottom: number; height: number };
+/** The rows a drag moves among, by place, as they stood when it began. */
+type Rows = { first: () => number; last: () => number; row: (i: number) => HTMLElement | undefined; rect: (i: number) => Rect; drawn: () => HTMLElement[] };
 
 export function sortable(list: HTMLElement, options: Options) {
   let opts = options;
-  let held: { row: HTMLElement; rows: HTMLElement[]; rects: DOMRect[]; at: number; to: number; y: number; pointer: number; start: number; origin: number } | null = null;
+  let held: { row: HTMLElement; rows: Rows; long: boolean; at: number; to: number; y: number; pointer: number; start: number; origin: number } | null = null;
   /** A row pressed, not taken yet. */
   let pressed: { row: HTMLElement; id: number; x: number; y: number; touch: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
   /** A drag just ended: the click it ends in is not a click on the row. */
@@ -45,19 +51,58 @@ export function sortable(list: HTMLElement, options: Options) {
     el.style.transition = ms && !reduced() ? `transform ${ms}ms ease-out` : "none";
     el.style.transform = dy ? `translateY(${dy}px)` : "";
   };
-  const reset = (rows: HTMLElement[]) => {
-    for (const r of rows) {
+  const reset = (rows: Rows) => {
+    for (const r of rows.drawn()) {
       place(r, 0, 0);
       r.classList.remove("held");
     }
     list.classList.remove("landing");
+    coming?.disconnect();
+    coming = undefined;
+    opts.hold?.(null);
   };
 
+  const all = () => [...list.querySelectorAll<HTMLElement>("[data-row]")];
+  /** Rows all drawn: each by its element, where it stands. */
+  const whole = (rows: HTMLElement[]): Rows => {
+    const rects = rows.map((r) => r.getBoundingClientRect());
+    return { first: () => 0, last: () => rows.length - 1, row: (i) => rows[i], rect: (i) => rects[i], drawn: () => rows };
+  };
+  /** A long list's, of which some are drawn: as tall as `row`, at `at`, one after another. */
+  const some = (row: HTMLElement, at: number): Rows => {
+    const { top, height } = row.getBoundingClientRect();
+    const span = () => opts.long?.() ?? { first: at, count: 1 };
+    return {
+      first: () => span().first,
+      last: () => span().first + span().count - 1,
+      row: (i) => list.querySelector<HTMLElement>(`[data-row][data-at="${i}"]`) ?? undefined,
+      rect: (i) => ({ top: top + (i - at) * height, bottom: top + (i - at + 1) * height, height }),
+      drawn: () => [...new Set([...all(), row])],
+    };
+  };
+  /** Watches a long list while a row of it is held: a row drawn meanwhile steps aside as those it joins. */
+  let coming: MutationObserver | undefined;
+  /** How far row `i` steps aside, px. */
+  const aside = (i: number, at: number, to: number, tall: number) => (i > at && i <= to ? -tall : i < at && i >= to ? tall : 0);
+
   function take(row: HTMLElement, pointer: number, y: number) {
-    const rows = [...list.querySelectorAll<HTMLElement>("[data-row]")];
-    const at = rows.indexOf(row);
+    const long = !!opts.long?.();
+    const drawn = long ? [] : all();
+    const at = long ? Number(row.dataset.at) : drawn.indexOf(row);
     if (at < 0) return;
-    held = { row, rows, rects: rows.map((r) => r.getBoundingClientRect()), at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? scroller().scrollTop - scroller().getBoundingClientRect().top : 0 };
+    const rows = long ? some(row, at) : whole(drawn);
+    if (long) {
+      opts.hold?.(at);
+      coming = new MutationObserver(() => {
+        if (!held) return;
+        // Its song has another place now: what was held is no longer what would be moved.
+        if (Number(row.dataset.at) !== at) return cancel();
+        const tall = rows.rect(at).height;
+        for (const r of all()) if (r !== row && !r.style.transform) place(r, aside(Number(r.dataset.at), at, held.to, tall), 0);
+      });
+      coming.observe(list, { childList: true });
+    }
+    held = { row, rows, long, at, to: at, y, pointer, start: y, origin: opts.edgeScroll ? scroller().scrollTop - scroller().getBoundingClientRect().top : 0 };
     row.setPointerCapture(pointer);
     row.classList.add("held");
     dragged = true;
@@ -112,28 +157,31 @@ export function sortable(list: HTMLElement, options: Options) {
 
   function position() {
     if (!held) return;
-    const { row, rows, rects, at, y, start, origin } = held;
-    const tall = rects[at].height;
+    const { row, rows, at, y, start, origin } = held;
+    const here = rows.rect(at);
+    const tall = here.height;
     let dy = y - start;
     if (opts.edgeScroll) {
       // Keep the lifted row visible when the pointer leaves the list.
       const bounds = viewport();
-      const rowTop = Math.max(bounds.top, Math.min(rects[at].top + dy, bounds.bottom - tall));
+      const rowTop = Math.max(bounds.top, Math.min(here.top + dy, bounds.bottom - tall));
       // During a drag both the scroll offset and the header above the queue can change.
-      dy = rowTop - rects[at].top + (scroller().scrollTop - scroller().getBoundingClientRect().top - origin);
+      dy = rowTop - here.top + (scroller().scrollTop - scroller().getBoundingClientRect().top - origin);
     }
-    const mid = rects[at].top + tall / 2 + dy;
-    const center = (i: number) => rects[i].top + rects[i].height / 2;
+    const mid = here.top + tall / 2 + dy;
+    const center = (i: number) => rows.rect(i).top + rows.rect(i).height / 2;
     // With edge scrolling, drop in the closest slot even at the last visible row.
     const boundary = (i: number) => opts.edgeScroll ? (center(i) + center(i + 1)) / 2 : center(i < at ? i : i + 1);
     let to = held.to;
-    while (to < rows.length - 1 && mid > boundary(to)) to++;
-    while (to > 0 && mid < boundary(to - 1)) to--;
+    const [first, last] = [rows.first(), rows.last()];
+    while (to < last && mid > boundary(to)) to++;
+    while (to > first && mid < boundary(to - 1)) to--;
     place(row, dy, 0);
     if (held.to === to) return;
     // Only the rows crossed since the previous frame need to change.
     for (let i = Math.min(held.to, to); i <= Math.max(held.to, to); i++) {
-      if (i !== at) place(rows[i], i > at && i <= to ? -tall : i < at && i >= to ? tall : 0, STEP_MS);
+      const passed = i === at ? undefined : rows.row(i);
+      if (passed) place(passed, aside(i, at, to, tall), STEP_MS);
     }
     held.to = to;
   }
@@ -142,15 +190,16 @@ export function sortable(list: HTMLElement, options: Options) {
     if (!held) return 0;
     const area = scroller();
     const { top, bottom, height } = viewport();
-    const row = held.rects[held.at].height;
+    const { rows, at } = held;
+    const row = rows.rect(at).height;
     const band = Math.min(row, height / 4);
     if (band <= 0) return 0;
     const y = held.y;
     const scrolled = area.scrollTop - area.getBoundingClientRect().top - held.origin;
     // The queue may have history above the first movable song and padding below the last.
-    if (y < top + band && held.rects[0].top - scrolled < top - 0.5 && area.scrollTop > 0)
+    if (y < top + band && rows.rect(rows.first()).top - scrolled < top - 0.5 && area.scrollTop > 0)
       return -10 * row * Math.min(1, (top + band - y) / band);
-    if (y > bottom - band && held.rects[held.rects.length - 1].bottom - scrolled > bottom + 0.5 && area.scrollTop + area.clientHeight < area.scrollHeight)
+    if (y > bottom - band && rows.rect(rows.last()).bottom - scrolled > bottom + 0.5 && area.scrollTop + area.clientHeight < area.scrollHeight)
       return 10 * row * Math.min(1, (y - bottom + band) / band);
     return 0;
   }
@@ -187,15 +236,17 @@ export function sortable(list: HTMLElement, options: Options) {
     if (!held) return;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    const { row, rows, rects, at, to } = held;
+    const { row, rows, long, at, to } = held;
     held = null;
     if (to === at) {
       place(row, 0, STEP_MS);
       row.classList.remove("held");
+      coming?.disconnect();
+      opts.hold?.(null);
       return;
     }
     // Its slot: where the row it lands on starts, or ends when it went down.
-    const slot = to > at ? rects[to].bottom - rects[at].bottom : rects[to].top - rects[at].top;
+    const slot = to > at ? rows.rect(to).bottom - rows.rect(at).bottom : rows.rect(to).top - rows.rect(at).top;
     dropping = true;
     place(row, slot, DROP_MS);
     setTimeout(() => {
@@ -208,15 +259,16 @@ export function sortable(list: HTMLElement, options: Options) {
       };
       // A cover or playing indicator can change before the new row order arrives.
       const watch = new MutationObserver(() => {
-        if (list.querySelectorAll("[data-row]")[at] !== row) finish();
+        if (long ? !row.isConnected || Number(row.dataset.at) !== at : list.querySelectorAll("[data-row]")[at] !== row) finish();
       });
       watch.observe(list, { childList: true });
       const timeout = setTimeout(finish, LANDING_MS);
       // The rows' places as drawn now: the list may have changed during the drop. A row gone from it (its
       // song taken out meanwhile) has no place left to move from or to.
-      if (!rows[at].isConnected || !rows[to].isConnected) return;
-      if (opts.edgeScroll && (!rows[at].hasAttribute("data-row") || !rows[to].hasAttribute("data-row"))) return;
-      void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));
+      const slotRow = rows.row(to);
+      if (!row.isConnected || !slotRow?.isConnected) return;
+      if (opts.edgeScroll && (!row.hasAttribute("data-row") || !slotRow.hasAttribute("data-row"))) return;
+      void opts.moved(Number(row.dataset.at), Number(slotRow.dataset.at));
     }, reduced() ? 0 : DROP_MS);
   };
 

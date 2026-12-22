@@ -16,6 +16,7 @@
   import Cards from "./Cards.svelte";
   import { filterEmpty } from "./FilterDialog.svelte";
   import Icon from "./Icon.svelte";
+  import { Near } from "./near.svelte";
   import Reads from "./Reads.svelte";
 
   let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet } = $props();
@@ -70,6 +71,7 @@
     const { of, starts } = grouped;
     return starts.map((s, i) => of.slice(s, starts[i + 1] ?? of.length));
   });
+  const near = new Near(() => shelves.length, ".artist");
 </script>
 
 <script lang="ts" module>
@@ -85,8 +87,11 @@
 {:else if first.data && !albums.length && favorites}<p class="empty"><Icon name="seal" />{W.noFavoriteAlbums}</p>
 {:else if first.data && !albums.length}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>
 {:else if sort === "artistRows"}
-  {#each shelves as row, ki (keyAt(shelves, ki, (row) => itemKey(row[0].id, row[0])))}
-    <section class="artist">
+  <div use:near.watch>
+  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(shelves, p.at, (row) => itemKey(row[0].id, row[0])))}
+    {#if p.gap}<div class="gap" style:height={near.tall(p)}></div>{:else}
+    {@const row = shelves[p.at]}
+    <section class="artist" data-piece={p.at}>
       {#if row[0].artistId}
         <a class="name" href={itemHref("artist", row[0].artistId, row[0])}><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span><Icon name="nav-arrow-right" /></a>
       {:else}
@@ -94,7 +99,9 @@
       {/if}
       <Cards albums={row} row sub={(a) => (a.year ? String(a.year) : "")} />
     </section>
+    {/if}
   {/each}
+  </div>
 {:else}
   <Cards {albums} />
 {/if}

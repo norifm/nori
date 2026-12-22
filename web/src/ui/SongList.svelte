@@ -15,6 +15,7 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import { Near } from "./near.svelte";
   import PlayingBars from "./PlayingBars.svelte";
   import { sortable } from "./sortable";
 
@@ -37,6 +38,7 @@
   /** Song `s` with its seal as shown, for its menu. */
   const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
+  const near = new Near(() => drawn.length, "li:not(.gap)");
   /** What a click on row `i` of `list` does, and its menu's Play: the list as it was when the menu opened. */
   const play = (i: number, list = songs) => (one ? player.play([list[i]], 0, false, kind, id) : player.play(list, i, false, kind, id));
   const menu = (e: MouseEvent, s: Song, i: number) => {
@@ -60,11 +62,13 @@
     <span class="seal"></span><span class="len">{W.songHeads.time}</span><span class="room"></span>{#if moved}<span class="room"></span>{/if}
   </div>
 {/if}
-<ol class="songs" class:numbered use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page" }}>
-  {#each drawn as i (`${i}:${songs[i].id}`)}
+<ol class="songs" class:numbered use:near.watch use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page", long: () => (near.long ? { first: 0, count: drawn.length } : null), hold: (at) => near.hold(at) }}>
+  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : `${drawn[p.at]}:${songs[drawn[p.at]].id}`)}
+    {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+    {@const i = drawn[p.at]}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} use:keyed={keysOf(s, i)}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined} use:keyed={keysOf(s, i)}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
@@ -88,6 +92,7 @@
         }}><Icon name="menu" /></button>
       {/if}
     </li>
+    {/if}
   {/each}
 </ol>
 {#if drawn.length < at.length}<button class="text-action all" onclick={() => (all = true)}>{W.showAll}</button>{/if}
@@ -110,7 +115,7 @@
     padding-right: 8px;
     border-radius: 10px;
   }
-  li:hover {
+  li:not(.gap):hover {
     background: var(--hover);
   }
   li:has(> .play:active) {
