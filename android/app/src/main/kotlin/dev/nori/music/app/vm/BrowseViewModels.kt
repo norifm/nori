@@ -892,9 +892,12 @@ class RadioViewModel(app: Application) : NoriViewModel(app) {
     private val refresh = MutableStateFlow(0)
     @OptIn(ExperimentalCoroutinesApi::class)
     val stations: StateFlow<Load<List<RadioStation>>> = refresh.flatMapLatest { nori.library.radio() }.asLoad()
+    /** The station playing with what it announces, or null: its row says so. */
+    val playing: StateFlow<dev.nori.music.ffi.model.Song?> = nori.player.state.map { s -> s.current?.takeIf { s.radio } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     fun play(s: RadioStation) = nori.player.playRadio(s)
+    fun coverUrl(id: String?) = nori.library.coverUrl(id, dev.nori.music.data.Covers.rules.row.toInt())
     fun add(name: String, url: String) = viewModelScope.launch { runCatching { nori.library.createRadio(name, url) }; refresh.value++ }
-    fun delete(id: String) = viewModelScope.launch { runCatching { nori.library.deleteRadio(id) }; refresh.value++ }
+    fun delete(s: RadioStation) = viewModelScope.launch { runCatching { nori.library.deleteRadio(s) }; refresh.value++ }
 }
 
 // ---- detail screens; ids arrive through [open] because the UI layer owns navigation ----

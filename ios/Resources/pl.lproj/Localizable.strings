@@ -359,6 +359,7 @@
 "New group" = "Nowa grupa";
 "New mix" = "Nowy miks";
 "New playlist" = "Nowa playlista";
+"New station" = "Nowa stacja";
 "Next" = "Następny";
 "Night" = "Noc";
 "No device shows this code on %@. Both devices need the same sync server." = "Żadne urządzenie nie pokazuje tego kodu na %@. Oba urządzenia potrzebują tego samego serwera synchronizacji.";
@@ -372,6 +373,7 @@
 "No processing" = "Bez przetwarzania";
 "No profile yet" = "Jeszcze brak profilu";
 "No profiles yet" = "Jeszcze brak profili";
+"No stations yet" = "Jeszcze brak stacji";
 "None" = "Brak";
 "Norwegian Krone" = "Korona norweska";
 "Not Now" = "Nie teraz";
@@ -455,6 +457,7 @@
 "Quality" = "Jakość";
 "Queue" = "Kolejka";
 "Quick picks" = "Szybki wybór";
+"Radio" = "Radio";
 "Random" = "Losowo";
 "Reaching the sync server…" = "Łączenie z serwerem synchronizacji…";
 "Recently added" = "Ostatnio dodane";
@@ -558,6 +561,7 @@
 "Stop download" = "Zatrzymaj pobieranie";
 "Stop syncing %@?" = "Przestać synchronizować %@?";
 "Storage" = "Pamięć";
+"Stream URL" = "Adres strumienia";
 "Streamed music" = "Pamięć podręczna muzyki";
 "Summer" = "Lato";
 "Sundays" = "w niedziele";

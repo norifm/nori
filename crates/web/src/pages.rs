@@ -85,6 +85,8 @@ pub enum Ask {
     },
     /// A decade's songs, by its first year, and what its page holds ([`scope_page`]).
     Decade { start: u32 },
+    /// The radio stations.
+    Stations,
     /// The top-level music folders.
     Folders,
     /// One folder's subfolders and songs, by id, in the source it comes from.
@@ -152,6 +154,7 @@ impl Ask {
             Ask::Playlists { .. } => Read::PlaylistList,
             Ask::Playlist { id, .. } => Read::PlaylistById { id },
             Ask::Genres { .. } => Read::GenreList,
+            Ask::Stations => Read::RadioList,
             Ask::Folders => Read::FolderIndex,
             Ask::Folder { id, .. } => Read::FolderById { id },
             Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades { .. } | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
@@ -203,6 +206,14 @@ pub enum Change {
     #[serde(rename_all = "camelCase")]
     MovePlaylistSong { playlist: nori_core::Playlist, song_ids: Vec<String>, from: u32, to: u32 },
     DeletePlaylist { playlist: nori_core::Playlist },
+    /// A radio station kept on the server (`Client::station_create`).
+    CreateStation { name: String, url: String },
+    /// A station by its id, off the server of `source`.
+    DeleteStation {
+        id: String,
+        #[serde(default)]
+        source: Option<String>,
+    },
     /// A heart on a song, album or artist (`what`), or off.
     Star {
         what: String,
@@ -260,6 +271,12 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
         Change::EditPlaylist { playlist, song_ids, index, edit } => (playlist, PlaylistChange::Edit { songs: song_ids, index, edit }),
         Change::MovePlaylistSong { playlist, song_ids, from, to } => (playlist, PlaylistChange::Move { songs: song_ids, from, to }),
         Change::DeletePlaylist { playlist } => (playlist, PlaylistChange::Delete),
+        Change::CreateStation { name, url } => {
+            return client.clone().station_create(name, url).await.map_err(net_error)
+        }
+        Change::DeleteStation { id, source } => {
+            return client.clone().station_delete(nori_core::RadioStation { id, source, ..Default::default() }).await.map_err(net_error)
+        }
         Change::Star { what, id, source, on } => return client.clone().star_in(source, starrable(&what)?, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error),
     };
     match client.clone().playlist_change(playlist, change).await.map_err(net_error)? {
@@ -578,7 +595,9 @@ pub async fn mix(client: &Client, id: String) -> Result<String, JsValue> {
 
 /// A cover's address for `px` square; empty for a source the profile does not have.
 pub fn cover(core: &Core, id: &str, px: u32) -> String {
-    core.cover_address(id.to_string(), nori_core::covers::cover_rendition(px)).unwrap_or_default()
+    let address = core.cover_address(id.to_string(), nori_core::covers::cover_rendition(px)).unwrap_or_default();
+    // A station's tile has no address a browser could ask.
+    nori_core::radio::station_tile_data(&address).unwrap_or(address)
 }
 
 /// `item` as JSON with its cover's address, its heart as this session marked it (`starred_in`), and beside it
@@ -627,6 +646,9 @@ fn artists(core: &Core, v: &[Artist]) -> Value {
 pub fn song(core: &Core, s: &Song) -> Value {
     let mut v = with_cover(core, s, s.cover_art.as_ref(), s.source.as_deref(), (Starrable::Song, &s.id, s.starred));
     v["key"] = Value::String(nori_core::Keyed::key(s).text().into_owned());
+    if nori_core::is_radio(&s.id) {
+        v["station"] = Value::Bool(true);
+    }
     v
 }
 
@@ -691,6 +713,9 @@ fn page(client: &Client, mut p: Page) -> Value {
         Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "m3u": nori_core::m3u::local_playlist_id(v.playlist.id.clone()), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling, "imported": v.imported }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "playlists": v.playlists.iter().map(|p| playlist(client, p)).collect::<Vec<_>>() }),
         Page::Genres { v } => json!({ "genres": v }),
+        Page::Stations { v } => {
+            json!({ "stations": v.iter().map(|s| json!({ "id": s.id, "source": s.source, "name": s.name, "song": song(core, &s.song()) })).collect::<Vec<_>>() })
+        }
         Page::DirectoryPage { v } => json!({
             "id": v.id,
             "name": v.name,

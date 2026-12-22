@@ -22,6 +22,7 @@ import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.RadioStation
+import dev.nori.music.ffi.model.stationSong
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.Mirror
 import dev.nori.music.ffi.Press
@@ -49,7 +50,8 @@ data class PlayerState(
     val order: List<Int> = emptyList(),
     /** Indices of the songs added by hand (Play next, Add to queue). */
     val queued: Set<Int> = emptySet(),
-    val radio: String? = null,
+    /** The station playing here as it is shown, with what it announces (the core's `on_air`); null for a song. */
+    val onAir: Song? = null,
     val playing: Boolean = false,
     /** The displayed song's clock advances, including while watching a jam. */
     val advancing: Boolean = playing,
@@ -82,7 +84,10 @@ data class PlayerState(
     /** A jam guest's controls by its role (the core's `jam_controls`): which show, and whether play joins it here again. */
     val jam: dev.nori.music.ffi.JamControls? = null,
 ) {
-    val current: Song? get() = queue.getOrNull(index)
+    val current: Song? get() = onAir ?: queue.getOrNull(index)
+
+    /** A live stream plays: it has no length, no lyrics and nothing to favorite. */
+    val radio: Boolean get() = current?.isRadio == true
 
     /** Whether the page offers [control] of a jam guest's [jam]: this phone's own player offers them all. */
     private fun offers(control: (dev.nori.music.ffi.remote.Controls) -> Reach): Boolean =
@@ -169,9 +174,6 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** The jam this phone is a guest in, while it is one: its controls go by its role. */
     private var jamGuest = false
 
-    /** A station asked for while another device played, played once the music is back here. */
-    private var pendingStation: RadioStation? = null
-
     private fun mirrored(m: Mirror?, guest: Boolean, jam: dev.nori.music.ffi.JamControls?) {
         val was = mirror
         mirror = m
@@ -183,7 +185,6 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
                 _mixing.value = false
                 _mixOut.value = null
                 controller?.let { publish(it, queueChanged = true) } ?: run { _state.value = PlayerState() }
-                pendingStation?.let { pendingStation = null; playRadio(it) }
             }
         }
         answer(mirrorAsked)
@@ -203,7 +204,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             connected = true, queue = queue, index = at,
             nextIndex = m.next?.toInt() ?: -1, previousIndex = m.previous?.toInt() ?: -1,
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
-            queued = emptySet(), radio = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
+            queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
@@ -484,10 +485,6 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** Whether [heldSongs] are the core's queue as it is now. */
     private fun holdsCoreQueue() = viewRev >= 0 && PlaylistJni.rev(nori.sessionHandle) == viewRev
 
-    /** The last radio title worked out, and what it was worked out from: asked again only when those change. */
-    private var radioAnnounced: String? = null
-    private var radioStation: String? = null
-    private var radioShown: String? = null
 
     private fun publish(p: Player, queueChanged: Boolean) {
         // The session follows the mirrored device then; the page reads it from the core instead.
@@ -522,9 +519,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             index = if (p.mediaItemCount == 0) -1 else heardIndex ?: p.currentMediaItemIndex,
             nextIndex = if (p.mediaItemCount == 0) -1 else p.nextMediaItemIndex,
             previousIndex = if (p.mediaItemCount == 0) -1 else p.previousMediaItemIndex,
-            // For a stream the live metadata carries what the station announces (ICY title); which of that and
-            // the station's name shows is the core's (words.rs radio_title).
-            radio = item?.takeIf { it.isRadio }?.let { radioTitle(p.mediaMetadata.title?.toString(), it.mediaMetadata.title?.toString()) },
+            onAir = PlaybackService.rustPlayer?.onAir?.takeIf { it.key == item?.key },
             playing = p.isPlaying, advancing = p.isPlaying, buffering = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady,
             // A weighted shuffle plays a pre-spread list with the player's shuffle off so the order sticks;
             // the core keeps the control lit until the user turns it off or starts a plain Play.
@@ -542,20 +537,6 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             sleep = nori.session.sleep(),
         )
         _mixOut.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixOut(s.index, s.durationMs) }
-    }
-
-    /**
-     * What a stream shows as its title (words.rs radio_title). Every player event of a radio stream
-     * lands here, and nearly all of them leave the announcement as it was, so the core is asked only
-     * when it changed.
-     */
-    private fun radioTitle(announced: String?, station: String?): String? {
-        if (radioShown == null || announced != radioAnnounced || station != radioStation) {
-            radioAnnounced = announced
-            radioStation = station
-            radioShown = dev.nori.music.ffi.radioTitle(announced, station)
-        }
-        return radioShown
     }
 
     /**
@@ -583,6 +564,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     }
 
     private fun items(songs: List<Song>): List<MediaItem> = songs.toMediaItems(nori.session) { CarArt.cover(context, it.coverArt, NOTIFICATION_ART)?.toString() }
+        .map { if (it.isRadio) it.asStation() else it }
 
     // ---- queue ----
 
@@ -659,14 +641,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         if (c.playbackState == Player.STATE_IDLE) c.prepare()
     }
 
-    fun playRadio(station: RadioStation) = with { c ->
-        // A station plays on this phone (the remote protocol carries none): a jam guest's listening is
-        // the host's, and while another device plays, the music comes back here first ([mirrored]).
-        if (jamGuest) return@with
-        if (mirror != null) { pendingStation = station; nori.remotes.pick(null); return@with }
-        c.setMediaItem(station.toMediaItem(nori.language.words.getString(R.string.radio_artist)))
-        c.prepare()
-        c.play()
+    /** [station] as the queue, on the device playing; a jam guest's listening is the host's. */
+    fun playRadio(station: RadioStation) {
+        if (!jamGuest) play(listOf(stationSong(station)))
     }
 
     /** Runs [action] on the main thread once the service is up (connecting to it starts it). */

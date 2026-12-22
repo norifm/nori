@@ -31,6 +31,15 @@ import com.google.common.util.concurrent.ListenableFuture
 import dalvik.annotation.optimization.CriticalNative
 import dalvik.annotation.optimization.FastNative
 import dev.nori.music.Nori
+import dev.nori.music.caught
+import dev.nori.music.data.key
+import dev.nori.music.ffi.model.Song
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * nori-engine, the Rust player (crates/android/src/player.rs): the core's queue played into an AudioTrack
@@ -124,8 +133,6 @@ internal object RustPlayerJni {
      * what the chip leaves in (a song's encoder delay and padding, where it does not do gapless offload).
      */
     @JvmStatic @FastNative external fun pcmWhy(h: Long): String?
-    /** A radio station queued as [id], streaming at [url]. */
-    @JvmStatic external fun radio(h: Long, id: String, url: String)
     /** What the engine holds, for the perf report: `[song loaders, their KB, those read from the disk, the beat model's KB]` into [out]. */
     @JvmStatic external fun memory(h: Long, out: LongArray)
     /** Actual file facts of the audible song when it matches ([source], [id]) and has opened: writes `[bitRate, size, samplingRate, bitDepth, channelCount]` into [nums] and returns `[suffix, contentType]`, or null. */
@@ -288,8 +295,30 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     fun pauseAtEnd(on: Boolean) = RustPlayerJni.pauseAtEnd(h, on)
     /** Times the song playing started again by itself (repeat one); see [position]. */
     private var loops = 0
-    /** What the radio station playing announced (ICY), shown as the song's title as ExoPlayer shows it. */
+    /** What the radio station playing announced (ICY): its title, and on a second line the address of its picture, if any. */
     private var announced: String? = null
+    /** The radio station playing as it is shown while it announces something (the core's `on_air`); null otherwise. */
+    var onAir: Song? = null
+        private set
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + caught)
+    private var airCover: Job? = null
+
+    private fun onAnnounced(said: String?) {
+        announced = said
+        airCover?.cancel()
+        showOnAir()
+        val station = onAir?.key ?: return
+        if ('\n' in said!! || nori.settings.value.offlineMode) return
+        // Sent without a picture: the library may have the song's cover.
+        airCover = scope.launch {
+            if (runCatching { nori.client.airCover(station, said) }.getOrDefault(false)) { showOnAir(); invalidateState() }
+        }
+    }
+
+    private fun showOnAir() {
+        val item = items.getOrNull(current)?.takeIf { it.isRadio }
+        onAir = if (item == null) null else announced?.let { nori.core.onAir(item.key, it.substringBefore('\n'), it.substringAfter('\n', "").ifEmpty { null }) }
+    }
     /** The lines a plugin shows for a song (the core's `Session::now_playing`), by its id. */
     private var shownAs: Pair<String, dev.nori.music.ffi.model.Shown>? = null
 
@@ -511,11 +540,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return b.build()
     }
 
-    /** The radio station playing, titled with what it announced, as ExoPlayer merges ICY into the metadata; null otherwise. */
+    /** The radio station playing, with the song it announces; null otherwise. */
     private fun announcement(): androidx.media3.common.MediaMetadata? {
-        val said = announced ?: return null
-        val item = items.getOrNull(current)?.takeIf { it.isRadio } ?: return null
-        return item.mediaMetadata.buildUpon().setTitle(said).build()
+        val shown = onAir ?: return null
+        val item = items.getOrNull(current)?.takeIf { it.key == shown.key } ?: return null
+        return item.mediaMetadata.buildUpon().setTitle(shown.title).setArtist(shown.artist).setAlbumTitle(shown.album)
+            .setArtworkUri(CarArt.cover(context, shown.coverArt, NOTIFICATION_ART)).build()
     }
 
     /** The song playing with the lines a plugin gave it; null otherwise. */
@@ -618,6 +648,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         unwatchNetwork()
         watchVolume(false)
         main.removeCallbacks(drain)
+        scope.cancel()
         val handle = h
         h = 0L
         follow()
@@ -641,7 +672,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
         val was = items.getOrNull(current)?.mediaId
         replaceItems(mediaItems)
-        stations(mediaItems)
         edited()
         val at = if (startIndex == C.INDEX_UNSET || items.isEmpty()) timeline().getFirstWindowIndex(shuffle).coerceAtLeast(0) else startIndex.coerceIn(0, items.size - 1)
         if (items.isEmpty()) { current = 0; RustPlayerJni.pause(h); return done() }
@@ -668,21 +698,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         items.addAll(at, mediaItems)
         uids.addAll(at, List(mediaItems.size) { nextUid++ })
         if (had && at <= current) current += mediaItems.size
-        stations(mediaItems)
         edited()
         return done()
-    }
-
-    /** A radio station's address is its item's own (the core's queue keeps ids only): handed to the engine as it is queued. */
-    private fun stations(added: List<MediaItem>) {
-        for (item in added) {
-            if (!item.isRadio) continue
-            val uri = item.localConfiguration?.uri ?: item.requestMetadata.mediaUri ?: continue
-            // A provider's live stream is a song: the core knows where it plays from.
-            if (uri.scheme == SONG_SCHEME) continue
-            val url = uri.toString()
-            RustPlayerJni.radio(h, item.mediaId, url)
-        }
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
@@ -743,7 +760,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             items.add(at, item)
             uids.add(at, nextUid++)
         }
-        stations(back.map { it.second })
         edited()
         invalidateState()
     }
@@ -814,7 +830,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_STOPPED -> stoppedByItself()
                 EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
                 EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_TITLE -> announced = RustPlayerJni.eventText(h)
+                EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
                 // A mix was planned, became audible or ended. Update local and remote observers.
                 EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
                 EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
@@ -930,8 +946,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         val said = arrivals.song(jumps)
         // Said before the engine made the last jump sent: the page is already where that jump goes.
         if (said == Arrivals.Song.STALE || i !in items.indices) return
-        if (i != current) announced = null
-        current = i
+        if (i != current) { current = i; onAnnounced(null) }
         if (said == Arrivals.Song.JUMPED) return
         // A song ending into the next one.
         discontinuity = Discontinuity.MOVED

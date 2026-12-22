@@ -463,6 +463,10 @@ impl ByteSource for Resolving {
         self.bytes.push(fill.resolved_by(Some(Arc::new(self.clone())))).map(|fill| fill.resolved_by(None))
     }
 
+    fn push_live(&self, tuning: crate::source::Tuning) -> Option<crate::source::Tuning> {
+        self.bytes.push_live(tuning.resolved_by(Some(Arc::new(self.clone())))).map(|t| t.resolved_by(None))
+    }
+
     fn resolve(&self, url: &str) -> Result<String, OpenError> {
         match self.resolver.resolve(url) {
             Some(served) => served.map_err(provider_error),

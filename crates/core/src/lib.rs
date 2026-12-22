@@ -29,6 +29,7 @@ pub mod overview;
 pub mod stage;
 pub mod update;
 pub mod support;
+pub mod radio;
 pub mod remote;
 pub mod jam_pick;
 pub mod jam_share;
@@ -201,6 +202,8 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
+    aired: Mutex<Option<(String, String)>>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
     /// This session's star changes, overlaid on the server's favourites.
@@ -370,6 +373,7 @@ impl Core {
             id: server,
             db,
             server: RwLock::new(api::Server::default()),
+            aired: Mutex::default(),
             board: Mutex::new(board),
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),

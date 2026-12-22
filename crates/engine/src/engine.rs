@@ -32,7 +32,7 @@ use crate::library::{Library, OpenResult, Sources};
 use crate::offload::{Offload, OffloadOutput, OnCpu, Step, Tail};
 use crate::output::{AudioOutput, Device, RingTrack, WAKE_LOW_US};
 use crate::panic_words;
-use crate::source::{Fetching, Held, Loader};
+use crate::source::{Announced, Fetching, Held, Loader};
 
 mod focus;
 mod follow;
@@ -148,8 +148,8 @@ pub enum Event {
     Buffering(bool),
     /// Playback stopped by itself (the queue's rules). `plays`: see [`Engine::superseded`].
     Stopped { plays: u64 },
-    /// A live stream's announced title, when playback reaches it.
-    Title(String),
+    /// What a live stream announces, when playback reaches it.
+    Title(Announced),
     /// A mix became audible (`true`) or ended.
     Mixing(bool),
     /// The mix planned out of the audible song changed ([`Status::mix_out`]).
@@ -263,6 +263,8 @@ pub struct Status {
     pub held: bool,
     /// Actual file facts of the audible song (`id`), once open.
     pub file_quality: Option<nori_player::types::FileQuality>,
+    /// What the audible song (`id`), a live stream, last announced ([`Event::Title`]).
+    pub announced: Option<Announced>,
 }
 
 impl Default for Status {
@@ -294,6 +296,7 @@ impl Default for Status {
             waiting: false,
             held: false,
             file_quality: None,
+            announced: None,
         }
     }
 }
@@ -991,8 +994,8 @@ struct Told {
     /// Position event interval and the next one due, ms.
     positions: Option<i64>,
     next_position: i64,
-    /// A live stream's title, and when playback reaches it.
-    title: Option<(String, i64)>,
+    /// A live stream's title, when playback reaches it, and the stream's queue index.
+    title: Option<(Announced, i64, usize)>,
     /// While playing, the place last said (song, ms, engine ms when, the pace said), which clients run on.
     said: Option<(usize, i64, i64, f64)>,
     /// When the music written takes the place heard [`PLACE_DUE_MS`] or [`PLACE_NEAR_MS`] from the one
@@ -1022,6 +1025,8 @@ const PANICS_KEPT_ON: usize = 3;
 const STALL_RESTART_MS: i64 = 10_000;
 /// A turn this long is logged ([`Worker::step`]).
 const SLOW_TURN_MS: i64 = 1_000;
+/// How long a title due before its stream is the one heard waits.
+const TITLE_AGAIN_MS: i64 = 100;
 /// Playing with no music heard this long is logged, with what the engine holds, and again once it comes.
 const SLOW_MUSIC_MS: i64 = 3_000;
 /// A standing position is looked at once more at this point, so a watching client sees it.
@@ -3083,15 +3088,20 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Says a live stream's title once playback reaches it (after what the output holds).
     fn announce(&mut self, now: i64) {
-        if self.told.title.as_ref().is_some_and(|t| now >= t.1) {
-            let (t, _) = self.told.title.take().expect("checked");
+        if let Some((t, _, i)) = self.told.title.take_if(|t| now >= t.1) {
+            if self.told.heard.as_ref().is_some_and(|h| h.0 == i) {
+                self.status.lock().announced = Some(t.clone());
             (self.events)(Event::Title(t));
+            } else if self.p.reading_index() == Some(i) {
+                // Its stream is not the one heard yet.
+                self.told.title = Some((t, now + TITLE_AGAIN_MS, i));
+            }
         }
         let Some(i) = self.p.reading_index().filter(|_| !self.offloading()) else { return };
         let fresh = self.loading_at(i).and_then(Loader::announced);
         if let Some(t) = fresh {
             let track = &self.p.sink.track;
-            self.told.title = Some((t, now + (track.filled_us() + track.latency_us()) / 1000));
+            self.told.title = Some((t, now + (track.filled_us() + track.latency_us()) / 1000, i));
         }
     }
 
@@ -3414,6 +3424,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 s.index = Some(i);
                 s.id = id.cloned();
                 s.file_quality = None;
+                s.announced = None;
             }
             s.position_ms = ms;
             s.at = at;

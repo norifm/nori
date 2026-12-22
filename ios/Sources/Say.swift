@@ -497,6 +497,11 @@ enum Say {
     static var songsTitle: String { L("Songs") }
     static var genres: String { L("Genres") }
     static var folders: String { L("Folders") }
+    static var stations: String { L("Radio") }
+    static var newStation: String { L("New station") }
+    static var streamUrl: String { L("Stream URL") }
+    static var noStations: String { L("No stations yet") }
+    static var live: String { L("Live") }
     static var favorites: String { L("Favorites") }
     static var smartPlaylists: String { L("Smart playlists") }
     static var downloaded: String { L("Downloaded") }

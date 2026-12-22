@@ -7,7 +7,7 @@ use nori_core::{OriginKind, PageOrigin, Song};
 
 use nori_plugins::{ItemKind, Items};
 
-use crate::app::{App, Cmd, Item, Load, Overlay, Page, Panel, PluginCmd, Sel, Target};
+use crate::app::{App, Cmd, Focus, Item, Load, Overlay, Page, Panel, PluginCmd, Sel, Target, View};
 use crate::backend::Fetch;
 
 /// A line of a menu.
@@ -38,6 +38,8 @@ pub enum MenuAct {
     Edit(PlaylistEdit),
     EditPlaylist,
     DeletePlaylist,
+    /// The radio station of the row it was opened on, off its server.
+    DeleteStation(nori_core::RadioStation),
     CopyM3u,
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
     Plugin(nori_plugins::MenuEntry, u8),
@@ -77,6 +79,7 @@ impl App {
                 let mut lines = self.song_lines(&song, from_player);
                 let folded = split_more(&mut lines);
                 if !from_player {
+                    lines.extend(self.station_at_hand(&song).map(|s| MenuLine::Act(MenuAct::DeleteStation(s))));
                     lines.extend(self.row_edits(&song, at).into_iter().map(|e| MenuLine::Act(MenuAct::Edit(e))));
                 }
                 let rating = self.ratings.get(&song.id).copied().unwrap_or(song.user_rating);
@@ -206,6 +209,10 @@ impl App {
             (MenuAct::Page(a), _) => self.page_act(a),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),
             (MenuAct::Edit(_), None) => {}
+            (MenuAct::DeleteStation(s), _) => {
+                let title = crate::i18n_gen::tr("Delete “%1$s”?").replace("%1$s", &s.name);
+                self.overlay = Some(Overlay::Confirm { other: None, title, lines: vec![], yes: crate::i18n_gen::tr("Delete").into(), cmd: Box::new(Cmd::StationDelete(s)), link: None, scroll: 0 });
+            }
             (a @ (MenuAct::EditPlaylist | MenuAct::DeletePlaylist), _) => {
                 let playlist = match item {
                     Item::Playlist(p) => Some(p),
@@ -252,6 +259,14 @@ impl App {
         let Some(Page::Playlist { detail: Load::Ready(d), editable: true, order, places, .. }) = self.page() else { return None };
         let own = *places.get(at)? as usize;
         d.songs.get(own).is_some_and(|s| s.id == song.id).then_some((&**d, own, order.is_own()))
+    }
+
+    /// The station of the stations' list that `song` plays, while that list has the menu.
+    fn station_at_hand(&self, song: &Song) -> Option<nori_core::RadioStation> {
+        if self.view != View::Radio || self.focus != Focus::Main || self.page().is_some() {
+            return None;
+        }
+        self.library.stations.ready()?.iter().find(|s| nori_core::Keyed::key(&s.song()) == nori_core::Keyed::key(song)).cloned()
     }
 
     /// What `song`'s row `at` of the account's own playlist shown offers to change.

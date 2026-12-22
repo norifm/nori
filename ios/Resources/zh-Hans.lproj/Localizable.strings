@@ -359,6 +359,7 @@
 "New group" = "新建群组";
 "New mix" = "新合辑";
 "New playlist" = "新建歌单";
+"New station" = "新建电台";
 "Next" = "下一首";
 "Night" = "夜间";
 "No device shows this code on %@. Both devices need the same sync server." = "%@ 上没有设备显示此配对码。两台设备需要使用同一个同步服务器。";
@@ -372,6 +373,7 @@
 "No processing" = "无处理";
 "No profile yet" = "暂无档案";
 "No profiles yet" = "暂无档案";
+"No stations yet" = "还没有电台";
 "None" = "无";
 "Norwegian Krone" = "挪威克朗";
 "Not Now" = "以后再说";
@@ -455,6 +457,7 @@
 "Quality" = "音质";
 "Queue" = "播放队列";
 "Quick picks" = "快速精选";
+"Radio" = "电台";
 "Random" = "随机";
 "Reaching the sync server…" = "正在连接同步服务器…";
 "Recently added" = "最近添加";
@@ -558,6 +561,7 @@
 "Stop download" = "停止下载";
 "Stop syncing %@?" = "停止同步 %@？";
 "Storage" = "存储";
+"Stream URL" = "流地址";
 "Streamed music" = "在线播放缓存";
 "Summer" = "夏季";
 "Sundays" = "周日";

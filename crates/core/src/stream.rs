@@ -1,7 +1,7 @@
 //! Stream and download URLs and cache keys, and the prefetch list. Keys and network state are nori-net's.
 
 use crate::client::Client;
-use crate::ItemKey;
+use crate::{is_radio, ItemKey};
 
 pub use nori_net::stream::*;
 
@@ -215,8 +215,20 @@ impl Client {
     /// The URL and cache key to stream `id`, through the source it comes from, at that source's quality
     /// on this network.
     pub(crate) fn stream_target(&self, id: &ItemKey, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> Option<StreamTarget> {
+        if let Some(url) = self.station_url(id) {
+            return Some(StreamTarget { url, key: id.text().into_owned() });
+        }
         let s = self.in_song_source(id, |c| c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile)))?;
         Some(StreamTarget { url: s.url, key: stream_cache_key(id, &s.quality) })
+    }
+
+    /// The address of the queued radio station `id` ([`crate::RadioStation::song`]); None for any other
+    /// song, a provider's live stream too, which its provider resolves.
+    fn station_url(&self, id: &ItemKey) -> Option<String> {
+        if !is_radio(&id.id) {
+            return None;
+        }
+        self.core.session.song(id)?.path.filter(|p| ["http://", "https://"].iter().any(|s| p.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s))))
     }
 
     /// The songs to prefetch now ([`nori_queue::Session::precache`], minus downloaded or queued downloads

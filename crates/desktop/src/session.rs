@@ -101,6 +101,8 @@ pub enum Msg {
     Indexed(String),
     /// A playlist write the server took, and what to say: the playlists are read again.
     Playlist { text: String, change: PlaylistChange },
+    /// A radio station was added or deleted: the stations are read again.
+    Stations,
     /// A playlist that did not take the songs, and why.
     PlaylistRefused(nori_core::menus::PlaylistRefusal),
     /// A playlist write that failed or was refused: the page shown may already show it, so it is read again.

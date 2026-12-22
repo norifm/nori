@@ -137,6 +137,7 @@ import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.playback.Repeat
+import dev.nori.music.playback.isRadio
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -173,7 +174,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     var changes by remember { mutableIntStateOf(0) }
     val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it; changes++ }
     // A radio station or live stream has no lyrics: an open lyrics panel gives way to the artwork.
-    val radio = state.radio != null
+    val radio = state.radio
     LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) choose(Panel.ART) }
     // The sleeve as drawn, null until it is laid out: what the page behind it is lined up with and what the cover
     // flies to and from. Written on layout, read in the draw phase; it only moves when the window does.
@@ -681,7 +682,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     Column(Modifier.weight(1f)) {
                         // Title and artist change with the record; a hard swap while the sleeve is still
                         // sliding reads as a pop. Cross-fade the block on the song id.
-                        val meta = remember(state.current, state.radio) { playerTitleMeta(state.current, state.radio) }
+                        val meta = remember(state.current) { playerTitleMeta(state.current) }
                         androidx.compose.animation.AnimatedContent(
                             targetState = meta,
                             transitionSpec = {
@@ -730,7 +731,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                             // A jam guest's seals would be the host's; a provider may have them signed in.
                             val tap = LocalSealTap.current
                             NoiseTitleButton(vm)
-                            if (LocalRules.current.stars) TitleButton(
+                            if (LocalRules.current.stars && !radio) TitleButton(
                                 if (starred) Kanji.Sealed else Kanji.Seal,
                                 say.favourite, starred, rememberStamp(),
                             ) { tap(s, !starred) }
@@ -888,9 +889,10 @@ internal data class PlayerTitleMeta(
     val source: String?,
 )
 
-internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
-    PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
-} ?: PlayerTitleMeta(null, say.playerIdle(radio), "", "", null, null, null)
+/** A station's own title is what it announces, so what it plays next changes the block as the next song does. */
+internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?) = song?.let {
+    PlayerTitleMeta(if (it.isRadio) "${it.id} ${it.title}" else it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
+} ?: PlayerTitleMeta(null, say.playerIdle, "", "", null, null, null)
 
 /**
  * Where the sound is going, and one tap to change it: the glyph is what plays - another device of

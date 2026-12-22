@@ -4742,6 +4742,11 @@ impl Remote {
 
     fn carry_out(self: &Arc<Self>, via: &Via, from: &str, id: u64, mut op: Op) -> Result<(), Refusal> {
         let in_jam = matches!(via, Via::Jam(_) | Via::LanJam);
+        // Only the account's own devices name an address to play from ([`Remote::prepare_song`]): a jam
+        // member's could be any this device reaches.
+        if in_jam {
+            each_song(&mut op, |s| s.path = None);
+        }
         if is_jam(&op) {
             let kick = match &op {
                 Op::Kick { member } => Some(member.clone()),
@@ -4851,7 +4856,10 @@ impl Remote {
 
     /// Only the owner can interpret a file path. Send the library ID and opaque picture.
     fn prepare_song(&self, song: &mut Song) {
-        song.path = None;
+        // A station's path is its stream's address, all there is to play it by.
+        if !crate::is_radio(&song.id) {
+            song.path = None;
+        }
         crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);
     }
 
@@ -4859,11 +4867,7 @@ impl Remote {
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
         // Foreseen as named here, sent as the device names it.
         let mut sent = op.clone();
-        match &mut sent {
-            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| self.prepare_song(s)),
-            Op::Restore { song, .. } | Op::Request { song } => self.prepare_song(song),
-            _ => {}
-        }
+        each_song(&mut sent, |s| self.prepare_song(s));
         if let Some(n) = self.naming() { sent = n.out_op(sent); }
         if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
             if self.refuse_other_source(&device) || self.refuse_sources_songs(&device, songs) {
@@ -5764,9 +5768,8 @@ impl Naming {
 
     /// `op`'s songs and sources as `rename` names them.
     fn op(&self, mut op: Op, rename: fn(&Self, &mut Option<String>)) -> Op {
+        each_song(&mut op, |s| self.song(s, rename));
         match &mut op {
-            Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(|s| self.song(s, rename)),
-            Op::Restore { song, .. } | Op::Request { song } => self.song(song, rename),
             Op::Star { source, .. } => rename(self, source),
             Op::LibraryMarks { marks } => marks.iter_mut().for_each(|m| rename(self, &mut m.source)),
             _ => {}
@@ -5822,6 +5825,15 @@ impl Naming {
                 self.in_entries(entries);
             }
         }
+    }
+}
+
+/// `f` for each song `op` carries.
+fn each_song(op: &mut Op, f: impl FnMut(&mut Song)) {
+    match op {
+        Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(f),
+        Op::Restore { song, .. } | Op::Request { song } => std::iter::once(song).for_each(f),
+        _ => {}
     }
 }
 
@@ -6254,6 +6266,9 @@ mod tests {
         g.core.session.set(vec![song("a", "1")], Some(0), false, None);
         assert_eq!(laptop.carry_out(&Via::Group, "phone", 2, take()), Ok(()));
         assert_eq!(*player.0.lock(), [Op::Pause], "handed over");
+        let station = Op::Add { songs: vec![crate::RadioStation { id: "9".into(), stream_url: "http://fm4.example/live".into(), ..Default::default() }.song()], next: false };
+        assert_eq!(laptop.carry_out(&Via::Group, "phone", 3, station.clone()), Ok(()));
+        assert_eq!(player.0.lock().last(), Some(&station), "a station from the account's own device plays from its address");
 
         let (phone, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://a".into(), ..Default::default() });
         let phone = Remote::new(phone, RemoteMe { name: "P".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None, None);

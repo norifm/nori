@@ -414,6 +414,7 @@ struct Lists {
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<nori_core::browse::GenreTile>,
     decades: Vec<nori_core::browse::Decade>,
+    stations: Vec<nori_core::RadioStation>,
     favorite_albums: Vec<Card>,
     favorite_artists: Vec<Card>,
     /// Others' playlists saved to the account's library, where its source keeps such.
@@ -1513,6 +1514,7 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
         genres: has(Genres),
         decades: has(Decades),
         folders: has(Folders),
+        radio: has(Radio),
         favorites: has(Favourites),
         downloads: place(Downloads),
         history: place(History),
@@ -1531,7 +1533,7 @@ fn scope_view_of(view: View) -> Option<nori_core::browse::SongsView> {
 }
 
 fn is_library_section(view: View) -> bool {
-    matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Decades | View::Folders)
+    matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Decades | View::Folders | View::Radio)
 }
 
 fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
@@ -1544,6 +1546,7 @@ fn library_section_offered(tabs: &LibraryTabs, view: View) -> bool {
         View::Genres => tabs.genres,
         View::Decades => tabs.decades,
         View::Folders => tabs.folders,
+        View::Radio => tabs.radio,
         View::Downloads => tabs.downloads,
         View::History => tabs.history,
         _ => false,
@@ -1559,12 +1562,12 @@ fn go_offered(tabs: &LibraryTabs, view: View) -> bool {
     }
 }
 
-/// The section of [`keys::GO`] `[` (`on` false) or `]` leads to from `view`, past those the profile lacks; none
+/// The section of [`keys::STEPS`] `[` (`on` false) or `]` leads to from `view`, past those the profile lacks; none
 /// past the ends or from elsewhere, as the terminal's `[` and `]` step.
 fn go_step(tabs: &LibraryTabs, view: View, on: bool) -> Option<View> {
-    let at = keys::GO.iter().position(|&v| v == view)?;
+    let at = keys::STEPS.iter().position(|&v| v == view)?;
     let offered = |v: &View| go_offered(tabs, *v);
-    if on { keys::GO[at + 1..].iter().copied().find(offered) } else { keys::GO[..at].iter().rev().copied().find(offered) }
+    if on { keys::STEPS[at + 1..].iter().copied().find(offered) } else { keys::STEPS[..at].iter().rev().copied().find(offered) }
 }
 
 /// A page's own row of chips, which `[` and `]` step through before the sections: how many it has, the one
@@ -1599,7 +1602,7 @@ impl ChipRow {
 }
 
 fn first_library_section(tabs: &LibraryTabs) -> View {
-    [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders, View::Downloads, View::History]
+    [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades, View::Folders, View::Radio, View::Downloads, View::History]
         .into_iter()
         .find(|&v| library_section_offered(tabs, v))
         .unwrap_or(View::Albums)
@@ -2978,6 +2981,18 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_library, h, |a| a.open_library());
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
+    ui.on_station_ready(|name, url| nori_core::browse::radio_can_add(name.into(), url.trim().into()));
+    on!(ui.on_play_station, h, |a, card| if let Some(s) = a.station(&card) { a.on_session(|h| h.play(vec![s.song()], 0, false, None)) });
+    on!(ui.on_add_station, h, |a, name, url| {
+        a.ui().set_station_open(false);
+        a.stations_change(move |h| h.station_create(name.into(), url.into()));
+    });
+    on!(ui.on_delete_station, h, |a, card| {
+        a.ui().set_delete_open(false);
+        if let Some(s) = a.station(&card).cloned() {
+            a.stations_change(move |h| h.station_delete(s));
+        }
+    });
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
     on!(ui.on_play_decade, h, |a, start| a.play_fetch(Fetch::Decade(start as u32)));
     on!(ui.on_scope_view_picked, h, |a, at| a.pick_scope_view(at));
@@ -3929,6 +3944,7 @@ impl App {
             }
             View::Decades => Some(Req::Page(PageAsk::Decades)),
             View::Folders => Some(Req::Page(PageAsk::Folders)),
+            View::Radio => Some(Req::Page(PageAsk::Stations)),
             View::Search => Some(Req::Page(PageAsk::Browse)),
             View::History => {
                 self.history_pages.reset();
@@ -4676,6 +4692,10 @@ impl App {
                 self.lists.decades = v;
                 self.narrowed();
             }
+            Data::Page(PageGot::Stations(v)) => {
+                self.lists.stations = v;
+                self.narrowed();
+            }
             Data::Page(PageGot::Decade { songs, summary }) if shown => {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
                 self.scope_read(PageAsk::Decade(start), words::decade(start), songs, summary);
@@ -5311,6 +5331,10 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         if ui.get_view() == View::Decades {
             ui.set_decade_list(decade_lines(&decades_shown(&self.lists.decades, ui.get_oldest_first(), &self.find)));
+            return;
+        }
+        if ui.get_view() == View::Radio {
+            put_cards(ui.get_stations(), self.lists.stations.iter().filter(|s| find.keeps(&[&s.name])).map(station_card).collect(), |m| ui.set_stations(m));
             return;
         }
         let pick = |v: &[Card]| kept_cards(&find, v);
@@ -7160,6 +7184,23 @@ impl App {
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Delete), done, change);
     }
 
+    /// The radio station `card` stands for.
+    fn station(&self, card: &Card) -> Option<&nori_core::RadioStation> {
+        self.lists.stations.iter().find(|s| s.id == card.id.as_str() && s.source == source_of(&card.source))
+    }
+
+    /// Adds or deletes a radio station, off this thread; the page then reads its list again.
+    fn stations_change(&self, change_it: impl FnOnce(&nori_host::session::Handle) -> Result<(), nori_core::transport::NetError> + Send + 'static) {
+        let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-station-write", move || {
+            tx.send(match change_it(&handle) {
+                Ok(()) => Msg::Stations,
+                Err(e) => Msg::Note { text: words::net_error(&e), error: true },
+            });
+        });
+    }
+
     /// Changes a playlist where it is kept, off this thread; `done` is said once that took it.
     fn playlist_change(&self, change_it: impl FnOnce(&nori_host::session::Handle) -> Result<PlaylistChanged, nori_core::transport::NetError> + Send + 'static, done: String, change: PlaylistChange) {
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
@@ -8668,7 +8709,7 @@ impl App {
         self.songs_facets = None;
         // Read again where the list is scrolled to and narrowed by kept.
         let view = self.ui().get_view();
-        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Favorites) {
+        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Radio | View::Favorites) {
             self.read_view(view, false);
         }
     }
@@ -8803,6 +8844,11 @@ impl App {
                 self.library_changed();
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
+            Msg::Stations => {
+                if self.ui().get_view() == View::Radio {
+                    self.load(Req::Page(PageAsk::Stations));
+                }
+            }
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
             Msg::PlaylistUnchanged(change) => self.reread_playlist_page(change),
             Msg::Shared(Some(link)) => {
@@ -11101,7 +11147,10 @@ impl App {
         ui.set_now_source(card_source(&song.source));
         ui.set_now_credits(credits(&song));
         ui.set_duration_ms((song.duration as i64 * 1000) as i32);
-        ui.set_live(nori_core::is_radio(&song.id));
+        let station = nori_core::is_radio(&song.id);
+        ui.set_live(station);
+        ui.set_playing_station(if station { nori_core::unradio(&song.id).into() } else { "".into() });
+        ui.set_playing_station_source(card_source(&song.source));
         let art = song.cover_art.clone().unwrap_or_default();
         ui.set_now_art(art.as_str().into());
         let c = self.art.borrow().colours.get(&art).cloned();
@@ -11197,7 +11246,11 @@ impl App {
         position_shown(&ui, self.player.as_ref(), now.position_now() as i32);
         self.lyrics_seen();
         // A queue changed may have changed the song's record too (a seal corrected).
-        if queue.is_some() || now.song.as_ref().map(nori_core::Keyed::key) != self.heard {
+        // A station goes on under what it announces next.
+        let announced = now.song.as_ref().is_some_and(|s| {
+            nori_core::is_radio(&s.id) && self.song.as_ref().is_none_or(|was| was.title != s.title)
+        });
+        if queue.is_some() || announced || now.song.as_ref().map(nori_core::Keyed::key) != self.heard {
             self.song_shown(now.song.clone());
         }
         // Music started, or the player came to show the offered song: Home lets the offer go.
@@ -11342,6 +11395,12 @@ fn cards(it: impl Iterator<Item = Card>) -> ModelRc<Card> {
 }
 
 /// The cards whose title or line `find` keeps.
+/// A radio station's card.
+fn station_card(s: &nori_core::RadioStation) -> Card {
+    let song = s.song();
+    Card { kind: 9, id: s.id.as_str().into(), source: card_source(&s.source), title: s.name.as_str().into(), sub: song.artist.into(), art: song.cover_art.unwrap_or_default().into(), ..Default::default() }
+}
+
 fn kept_cards(find: &nori_core::pages::Find, v: &[Card]) -> Vec<Card> {
     v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned().collect()
 }
@@ -14428,7 +14487,7 @@ pub(crate) mod tests {
         .unwrap();
         let ui = window();
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
-        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(crate::LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
         ui.set_albums(cards(40, "Album"));
         ui.set_artists(cards(40, "Artist"));
@@ -16987,7 +17046,7 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true };
         let mut off = Vec::new();
         // The pill beside the sidebar in the least window on macOS, up to the widest pill; the current tab is
         // named, while there is room, even while the others are not.
@@ -20162,7 +20221,7 @@ pub(crate) mod tests {
         let jumped = Rc::new(RefCell::new(Vec::new()));
         let seen_go = jumped.clone();
         ui.on_go(move |v| seen_go.borrow_mut().push(v));
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         ui.show().unwrap();
         for view in [View::All, View::Albums, View::Artists, View::Songs, View::Playlists, View::Genres, View::Decades] {
             ui.set_view(view);
@@ -20219,6 +20278,58 @@ pub(crate) mod tests {
         click(&ui, "Genres");
         click(&ui, "Decades");
         assert_eq!(*did.borrow(), ["genre Rock", "decade 1990", "Genres", "Decades"]);
+    }
+
+    /// The Radio tab lists the stations by name: a click plays one, its Delete asks first, and a new one is
+    /// added once its name and address make one.
+    #[test]
+    fn radio_stations_play_from_a_click_and_are_added_and_deleted() {
+        let ui = shown_window(1280.0, 820.0);
+        crate::words::bind(ui.global::<crate::L10n>());
+        ui.set_library_tabs(LibraryTabs { albums: true, radio: true, ..Default::default() });
+        ui.on_station_ready(|name, url| nori_core::browse::radio_can_add(name.into(), url.trim().into()));
+        let did = Rc::new(RefCell::new(Vec::<String>::new()));
+        let said = did.clone();
+        ui.on_play_station(move |s| said.borrow_mut().push(format!("play {}", s.id)));
+        let (said, weak) = (did.clone(), ui.as_weak());
+        ui.on_delete_station(move |s| {
+            weak.unwrap().set_delete_open(false);
+            said.borrow_mut().push(format!("delete {}", s.id));
+        });
+        let said = did.clone();
+        ui.on_add_station(move |name, url| said.borrow_mut().push(format!("add {name} {url}")));
+        ui.set_view(View::Radio);
+        ui.show().unwrap();
+        settled(&ui);
+        assert!(middle(&ui, "No stations yet").is_some());
+
+        let station = |id: &str, name: &str| {
+            station_card(&nori_core::RadioStation { id: id.into(), name: name.into(), ..Default::default() })
+        };
+        ui.set_stations(ModelRc::new(VecModel::from(vec![station("1", "FIP"), station("2", "NTS")])));
+        settled(&ui);
+        click(&ui, "NTS");
+        assert_eq!(*did.borrow(), ["play 2"]);
+        click(&ui, "Delete");
+        assert!(middle(&ui, "Delete “FIP”?").is_some());
+        assert_eq!(did.borrow().len(), 1, "asked first");
+        // The dialog's, over the rows'.
+        let last = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Delete").last().unwrap();
+        let (at, size) = (last.absolute_position(), last.size());
+        press(ui.window(), at.x + size.width / 2.0, at.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+        settled(&ui);
+        assert_eq!(did.borrow().last().unwrap(), "delete 1");
+
+        click(&ui, "New station");
+        assert!(ui.get_station_open());
+        ui.set_station_name("NTS 2".into());
+        settled(&ui);
+        click(&ui, "Add");
+        assert_eq!(did.borrow().len(), 2, "no address yet");
+        ui.set_station_url("https://nts.example/2".into());
+        settled(&ui);
+        click(&ui, "Add");
+        assert_eq!(did.borrow().last().unwrap(), "add NTS 2 https://nts.example/2");
     }
 
     /// The Decades tab turns around and narrows its own list: Find takes a year of a decade, and the empty
@@ -20352,7 +20463,7 @@ pub(crate) mod tests {
     #[test]
     fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
-        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true };
+        let all = LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true };
         ui.set_library_tabs(all);
         ui.set_now_title("Light Which Shakes Quietly".into());
         ui.set_now_artist("Yutaka Hirose".into());
@@ -20435,7 +20546,7 @@ pub(crate) mod tests {
         let card = |id: &str, title: &str, sub: &str, kind: i32| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, ..Default::default() };
         let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards };
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
         let picked = Rc::new(std::cell::Cell::new((LibrarySort::Favorite, false)));
         let seen = picked.clone();
@@ -20515,7 +20626,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         let cards = |kind: i32| ModelRc::new(VecModel::from(vec![card("a", kind), card("b", kind)]));
         let ui = shown_window(1280.0, 860.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         for set in [AppWindow::set_library_sorts, AppWindow::set_album_sorts, AppWindow::set_song_sorts, AppWindow::set_artist_sorts, AppWindow::set_playlist_sorts, AppWindow::set_genre_sorts] {
             set(&ui, strings(&["Name"]));
@@ -20586,7 +20697,7 @@ pub(crate) mod tests {
         // The least pages: the narrowest window that docks the sidebar, the window's least width (AppWindow's
         // min-width) with nothing beside the page; then a wide one.
         let ui = shown_window(760.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
@@ -20679,7 +20790,7 @@ pub(crate) mod tests {
     fn folders_chip_sits_after_decades_and_opens_nested_folders() {
         use i_slint_backend_testing::ElementHandle;
         let ui = shown_window(1280.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let folder = |id: &str, name: &str, source: &str| Card { id: id.into(), title: name.into(), source: source.into(), ..Default::default() };
         ui.set_folder_tree(ModelRc::new(VecModel::from(vec![
             FolderNode { id: "f-1".into(), source: "".into(), name: "Ambient".into(), depth: 0, expanded: false, has_children: true, selected: false },
@@ -20741,7 +20852,7 @@ pub(crate) mod tests {
             (0..60).flat_map(|i| std::iter::once(node(i)).chain((0..3).filter(move |_| read && open == Some(i)).map(move |c| sub(i, c)))).collect()
         }
         let ui = shown_window(1280.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         ui.set_folder_tree(ModelRc::new(VecModel::from(tree(None, false))));
         ui.set_folder_chosen("f-0".into());
         // As the app answers an arrow: it turns at once, and the folder's folders come in once read.

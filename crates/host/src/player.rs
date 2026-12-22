@@ -71,6 +71,7 @@ pub struct Now {
     /// The play button shows playing: a jam guest's as its controls say (paused here while the jam plays
     /// on), else while the music plays.
     pub playing: bool,
+    /// The song; a radio station's as it is on air ([`nori_core::Core::on_air`]).
     pub song: Option<Song>,
     /// The song's list index.
     pub index: Option<usize>,
@@ -252,7 +253,7 @@ impl Handle {
     fn now_here(&self) -> Now {
         let (repeat, shuffle, len) = self.core.session.playlist(|p| (p.repeat(), p.lit(), p.len() as u32));
         let held = self.remote().is_some_and(|r| r.play_held());
-        let (now, id, file_quality) = self.engine.status_with(|st| {
+        let (now, id, file_quality, announced) = self.engine.status_with(|st| {
             let now = Now {
                 state: if held { State::Playing } else { st.state },
                 playing: held || st.state == State::Playing,
@@ -272,9 +273,17 @@ impl Handle {
                 device: None,
                 jam: false,
             };
-            (now, st.id.clone(), st.file_quality.clone())
+            (now, st.id.clone(), st.file_quality.clone(), st.announced.clone())
         });
-        let song = id.and_then(|id| self.core.session.song(&id)).map(|s| self.analyses.song_now(s, file_quality));
+        let song = id.and_then(|id| self.core.session.song(&id)).map(|s| {
+            if let Some(on_air) = announced.and_then(|a| self.core.on_air(nori_core::Keyed::key(&s), Some(a.title), a.picture)) {
+                on_air
+            } else if nori_core::is_radio(&s.id) {
+                s
+            } else {
+                self.analyses.song_now(s, file_quality)
+            }
+        });
         Now { song, ..now }
     }
 
@@ -386,7 +395,7 @@ impl nori_mpris::Controls for Handle {
         }
         let now = self.now_of(&playback);
         let song = now.song.clone().unwrap_or_default();
-        let lines = now.song.as_ref().and_then(|s| self.core.session.now_playing(nori_core::Keyed::key(s))).unwrap_or_else(|| nori_core::deciders::Shown::of(&song));
+        let lines = now.song.as_ref().filter(|s| !nori_core::is_radio(&s.id)).and_then(|s| self.core.session.now_playing(nori_core::Keyed::key(s))).unwrap_or_else(|| nori_core::deciders::Shown::of(&song));
         let mut shown = nori_mpris::Now {
             playing: now.state == State::Playing,
             loaded: now.state == State::Paused,

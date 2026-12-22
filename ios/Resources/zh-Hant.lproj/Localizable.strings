@@ -359,6 +359,7 @@
 "New group" = "新增群組";
 "New mix" = "新合輯";
 "New playlist" = "新增播放清單";
+"New station" = "新增電台";
 "Next" = "下一首";
 "Night" = "夜間";
 "No device shows this code on %@. Both devices need the same sync server." = "%@ 上沒有裝置顯示此配對碼。兩台裝置需要使用同一個同步伺服器。";
@@ -372,6 +373,7 @@
 "No processing" = "無處理";
 "No profile yet" = "尚無設定檔";
 "No profiles yet" = "尚無設定檔";
+"No stations yet" = "還沒有電台";
 "None" = "無";
 "Norwegian Krone" = "挪威克朗";
 "Not Now" = "以後再說";
@@ -455,6 +457,7 @@
 "Quality" = "音質";
 "Queue" = "播放佇列";
 "Quick picks" = "快速精選";
+"Radio" = "電台";
 "Random" = "隨機";
 "Reaching the sync server…" = "正在連接同步伺服器…";
 "Recently added" = "最近新增";
@@ -558,6 +561,7 @@
 "Stop download" = "停止下載";
 "Stop syncing %@?" = "停止同步 %@？";
 "Storage" = "儲存空間";
+"Stream URL" = "串流網址";
 "Streamed music" = "串流音樂快取";
 "Summer" = "夏季";
 "Sundays" = "週日";

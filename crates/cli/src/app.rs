@@ -54,6 +54,8 @@ pub enum View {
     Playlists,
     Genres,
     Folders,
+    /// The radio stations.
+    Radio,
     Favorites,
     Downloads,
     History,
@@ -87,6 +89,7 @@ impl View {
             View::Playlists => tr("Playlists"),
             View::Genres => tr("Genres"),
             View::Folders => tr("Folders"),
+            View::Radio => tr("Radio"),
             View::Favorites => tr("Favorites"),
             View::History => tr("History"),
             View::Stats => tr("Listening"),
@@ -180,6 +183,9 @@ pub enum Cmd {
     StandIns { serial: u32, row: usize, entry: nori_core::M3uEntry, query: String },
     /// The edited name and the path of a replacement cover, if picked.
     PlaylistDetails { playlist: Playlist, name: String, picture: Option<String> },
+    /// A radio station kept on the server, or taken off it.
+    StationAdd { name: String, url: String },
+    StationDelete(nori_core::RadioStation),
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
     /// Reads which of these songs are downloaded.
     ReadDownloads(Vec<nori_core::ItemKey>),
@@ -1305,6 +1311,7 @@ pub fn section_view(section: LibrarySection) -> Option<View> {
         LibrarySection::Playlists => Some(View::Playlists),
         LibrarySection::Genres => Some(View::Genres),
         LibrarySection::Folders => Some(View::Folders),
+        LibrarySection::Radio => Some(View::Radio),
         _ => None,
     }
 }
@@ -1458,6 +1465,8 @@ pub struct Library {
     pub genres_sel: Sel,
     pub folders: Load<Vec<Artist>>,
     pub folders_sel: Sel,
+    pub stations: Load<Vec<nori_core::RadioStation>>,
+    pub stations_sel: Sel,
     /// The artists' order (`browse::artist_sorts`).
     pub artist_sort: nori_core::browse::ArtistSort,
     /// The playlists' order (`browse::playlist_sorts`).
@@ -1505,6 +1514,8 @@ impl Default for Library {
             genres_sel: Sel::default(),
             folders: Load::Idle,
             folders_sel: Sel::default(),
+            stations: Load::Idle,
+            stations_sel: Sel::default(),
             song_sort: nori_core::browse::song_sort_saved(Default::default()),
             playlists_sel: Sel::default(),
             all: Load::Idle,
@@ -1530,6 +1541,8 @@ pub enum Place {
     History,
     /// The shown list shuffled: random albums, or every song.
     Shuffle,
+    /// A radio station added, over the stations.
+    NewStation,
 }
 
 /// A line of a library section: a place, the gap after them, an artist's shelf in Artist order (by the
@@ -2355,6 +2368,9 @@ pub enum Target {
     MoveDownloads(Option<String>),
     /// A new group's name.
     GroupName,
+    /// A new radio station's name, asked first, then its stream's address.
+    StationName,
+    StationUrl(String),
     /// A Spotify playlist's or album's link, to import.
     PlaylistLink,
     /// Where an import comes from: "file" or "link".
@@ -2545,7 +2561,7 @@ impl Target {
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
             Target::ImportFile => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(Cmd::ImportFile),
             // The app keeps these itself.
-            Target::PlaylistAlbum(_) | Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
+            Target::StationName | Target::StationUrl(_) | Target::PlaylistAlbum(_) | Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
@@ -2601,6 +2617,7 @@ pub enum ListRef {
     Playlists,
     Genres,
     Folders,
+    Radio,
     Favorites,
     History,
     Search,
@@ -3023,11 +3040,19 @@ impl App {
         self.rules.account && matches!(view, View::Albums | View::Songs)
     }
 
+    /// What stands over the entries of the library's section `view`.
+    fn place_over(&self, view: View) -> Option<Place> {
+        match view {
+            View::Radio => Some(Place::NewStation),
+            _ => self.shuffles(view).then_some(Place::Shuffle),
+        }
+    }
+
     /// The lines of the library's section open: its places, then its entries; in Artist order the
     /// albums under a line for each artist.
     pub fn library_lines(&self) -> Vec<LibLine> {
         let l = &self.library;
-        let mut out: Vec<LibLine> = self.shuffles(self.view).then_some(LibLine::Place(Place::Shuffle)).into_iter().collect();
+        let mut out: Vec<LibLine> = self.place_over(self.view).map(LibLine::Place).into_iter().collect();
         // Its own lines, and whether it has any before the filter.
         let (lines, any) = match self.view {
             View::Albums | View::Artists | View::Songs => (l.lists.lines(self.view, &l.find), l.lists.len(self.view) > 0),
@@ -3044,10 +3069,11 @@ impl App {
                 }
                 (lines, at > 0)
             }
-            View::Playlists | View::Genres | View::Folders => {
+            View::Playlists | View::Genres | View::Folders | View::Radio => {
                 let entries = match self.view {
                     View::Playlists => l.playlists.ready().map_or(0, Vec::len),
                     View::Genres => l.genres.ready().map_or(0, Vec::len),
+                    View::Radio => l.stations.ready().map_or(0, Vec::len),
                     _ => l.folders.ready().map_or(0, Vec::len),
                 };
                 let find = nori_core::pages::Find::new(&l.find.text);
@@ -3057,6 +3083,7 @@ impl App {
                             View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             View::Folders => l.folders.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                            View::Radio => l.stations.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             _ => true,
                         }
                 };
@@ -3095,7 +3122,7 @@ impl App {
     /// Selects the first entry of the library's section `view` once its first page came, past its places,
     /// unless the selection is already further on.
     fn onto_entries(&mut self, view: View) {
-        let places = usize::from(self.shuffles(view));
+        let places = usize::from(self.place_over(view).is_some());
         let heading = usize::from(view == View::All || (view == View::Playlists && self.library.playlists.ready().is_some_and(|v| self.library.playlists_shared_at < v.len())));
         let first = if places > 0 { places + 1 + heading } else { heading };
         let l = &mut self.library;
@@ -3107,6 +3134,7 @@ impl App {
             View::Playlists => (&mut l.playlists_sel, l.playlists.ready().is_some_and(|v| !v.is_empty())),
             View::Genres => (&mut l.genres_sel, l.genres.ready().is_some_and(|v| !v.is_empty())),
             View::Folders => (&mut l.folders_sel, l.folders.ready().is_some_and(|v| !v.is_empty())),
+            View::Radio => (&mut l.stations_sel, l.stations.ready().is_some_and(|v| !v.is_empty())),
             _ => return,
         };
         if has && first > 0 && sel.at < first {
@@ -3130,6 +3158,7 @@ impl App {
             View::Playlists => l.playlists_sel,
             View::Genres => l.genres_sel,
             View::Folders => l.folders_sel,
+            View::Radio => l.stations_sel,
             _ => return None,
         };
         self.library_lines().get(sel.at).copied()
@@ -3261,6 +3290,10 @@ impl App {
                 l.folders = Load::Loading;
                 self.read_list(view);
             }
+            View::Radio if matches!(l.stations, Load::Idle) => {
+                l.stations = Load::Loading;
+                self.read_list(view);
+            }
             View::Favorites if matches!(l.favorites, Load::Idle) => {
                 l.favorites = Load::Loading;
                 self.read_list(view);
@@ -3328,6 +3361,7 @@ impl App {
             View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, reversed: l.library_reversed, seed: l.all_seed })),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
             View::Folders => self.cmds.push(Cmd::Load(Req::Folders)),
+            View::Radio => self.cmds.push(Cmd::Load(Req::Stations)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
         }
@@ -3814,6 +3848,13 @@ impl App {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }
             }
+            Msg::Reload(Req::Stations) => {
+                if self.view == View::Radio {
+                    self.read_rows(View::Radio);
+                } else {
+                    self.library.stations = Load::Idle;
+                }
+            }
             Msg::Reload(req) => {
                 if self.pages.iter().any(|p| p.req().as_ref() == Some(&req)) {
                     self.cmds.push(Cmd::Load(req));
@@ -4019,13 +4060,13 @@ impl App {
                 self.say(tr("Playing on {name}").replace("{name}", &name), false);
                 self.output = name;
             }
-            Event::Title(t) => self.say(tr("On air: {title}").replace("{title}", &t), false),
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
             Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
+            // What a station announces is its song's title, read with what plays.
+            Event::Title(_) | Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
         }
     }
 
@@ -4139,6 +4180,11 @@ impl App {
                 self.onto_entries(View::Folders);
             }
             (Req::Folders, Err(e)) => self.library.folders = Load::Failed(e),
+            (Req::Stations, Ok(Data::Stations(v))) => {
+                self.library.stations = Load::Ready(v);
+                self.onto_entries(View::Radio);
+            }
+            (Req::Stations, Err(e)) => self.library.stations = Load::Failed(e),
             (Req::Browse, Ok(Data::Browse(b))) => {
                 self.search.browse = Some(b);
                 self.search.settle(true);
@@ -4615,6 +4661,7 @@ impl App {
             View::Playlists => l.playlists.ready().is_some(),
             View::Genres => l.genres.ready().is_some(),
             View::Folders => l.folders.ready().is_some(),
+            View::Radio => l.stations.ready().is_some_and(|v| !v.is_empty()),
             View::Favorites => l.favorites.ready().is_some(),
             _ => false,
         };
@@ -5744,6 +5791,23 @@ impl App {
                                 self.go(View::Settings);
                             }
                         }
+                        // A station takes a name and an address: what makes none of them asks again.
+                        Target::StationName => {
+                            let name = typed.trim().to_string();
+                            self.overlay = Some(if name.is_empty() {
+                                Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName }
+                            } else {
+                                Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: "https://".into(), secret: false, target: Target::StationUrl(name) }
+                            });
+                        }
+                        Target::StationUrl(name) => {
+                            let url = typed.trim().to_string();
+                            if nori_core::browse::radio_can_add(name.clone(), url.clone()) {
+                                self.cmds.push(Cmd::StationAdd { name, url });
+                            } else {
+                                self.overlay = Some(Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: typed, secret: false, target: Target::StationUrl(name) });
+                            }
+                        }
                         Target::PlaylistLink if !typed.trim().is_empty() => self.open_import(Load::Loading, Some(typed.trim().to_string())),
                         Target::StandInSearch(row) => self.stand_ins(row, typed.trim().to_string()),
                         Target::ImportName if !typed.trim().is_empty() => self.import_named(typed.trim().to_string()),
@@ -6201,6 +6265,9 @@ impl App {
         if !shown(View::Folders) {
             l.folders = Load::Idle;
         }
+        if !shown(View::Radio) {
+            l.stations = Load::Idle;
+        }
         if !shown(View::Favorites) {
             l.favorites = Load::Idle;
         }
@@ -6229,7 +6296,7 @@ impl App {
             return;
         }
         match self.view {
-            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Folders | View::Favorites => return self.read_list(self.view),
+            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Folders | View::Radio | View::Favorites => return self.read_list(self.view),
             View::History => return self.read_view(View::History),
             View::Settings => self.settings.facts_asked = false,
             View::Stats => self.stats.server = None,
@@ -6271,6 +6338,7 @@ impl App {
             View::All => (&mut self.library.all_sel, lines),
             View::Genres => (&mut self.library.genres_sel, lines),
             View::Folders => (&mut self.library.folders_sel, lines),
+            View::Radio => (&mut self.library.stations_sel, lines),
             View::Favorites => (&mut self.library.favorites_sel, favorites),
             View::History => (&mut self.library.history_sel, history),
             View::Stats => (&mut self.stats.sel, self.stats.room),
@@ -6336,7 +6404,7 @@ impl App {
                 View::Settings => self.settings.skip_titles(down),
                 View::Search => self.search.settle(down),
                 View::Home => self.home.settle(down),
-                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => {
+                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders | View::Radio => {
                     let len = self.library_lines().len();
                     let step = if down { 1 } else { -1 };
                     while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) {
@@ -6445,12 +6513,13 @@ impl App {
             View::Home => self.home.item(),
             // An artist's shelf stands for the artist, as its line opens their page.
             View::Albums | View::Artists | View::Songs => l.lists.item(self.view, self.library_line()?),
-            View::All | View::Playlists | View::Genres | View::Folders => match self.library_line()? {
+            View::All | View::Playlists | View::Genres | View::Folders | View::Radio => match self.library_line()? {
                 LibLine::Entry(i) => match self.view {
                     View::All => l.all.ready()?.iter().flat_map(|s| &s.items).nth(i).cloned(),
                     View::Genres => l.genres.ready()?.get(i).cloned().map(Item::Genre),
                     View::Folders => l.folders.ready()?.get(i).cloned().map(Item::Folder),
-                    _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
+                        View::Radio => l.stations.ready()?.get(i).map(|s| Item::Song([s.song()].into(), 0)),
+                        _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
                 },
                 LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) | LibLine::Shelf(_) => None,
             },
@@ -6615,6 +6684,8 @@ impl App {
             // Seals are where songs carry them, downloads the account's.
             (Action::Star, _) if !self.rules.stars => self.dirty = false,
             (Action::Download, _) if !self.rules.downloads => self.dirty = false,
+            // A radio station is no song to keep.
+            (Action::Star | Action::Download, Item::Song(ref songs, i)) if nori_core::is_radio(&songs[i].id) => self.dirty = false,
             (Action::Download, item) => match item {
                 Item::Song(songs, i) => self.cmds.push(Cmd::Download(vec![songs[i].clone()])),
                 Item::Album(al) => self.cmds.push(Cmd::DownloadFetch(Fetch::Album(al.id, al.source))),
@@ -7067,6 +7138,8 @@ impl App {
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
     fn tap(&mut self, songs: &[Song], i: usize) {
         match self.effective.tap_action {
+            // A station is tuned to, whatever a tap does to songs.
+            _ if nori_core::is_radio(&songs[i].id) => self.cmds.push(Cmd::Play { songs: vec![songs[i].clone()], start: 0, shuffle: false, from: None }),
             TapAction::PlayOne => self.cmds.push(Cmd::Play { songs: vec![songs[i].clone()], start: 0, shuffle: false, from: None }),
             TapAction::Queue => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], false)),
             TapAction::PlayNext => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], true)),
@@ -7192,6 +7265,9 @@ impl App {
     /// Flips an item's heart (`listed`: its record's flag): the core marks it at once and says so
     /// ([`Msg::Starred`]); a song in the queue of another device playing shows here at once.
     fn star(&mut self, kind: Starrable, key: nori_core::ItemKey, listed: bool) {
+        if nori_core::is_radio(&key.id) {
+            return;
+        }
         let on = !self.starred(kind, &key, listed);
         // A like is stamped on the playing song's seal.
         if on && kind == Starrable::Song && self.song.as_ref().is_some_and(|s| nori_core::Keyed::is(s, &key)) {
@@ -8170,6 +8246,9 @@ impl App {
             Place::Favorites => self.go(View::Favorites),
             Place::Downloads => self.go(View::Downloads),
             Place::History => self.go(View::History),
+            Place::NewStation => {
+                self.overlay = Some(Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName })
+            }
             Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
         }
     }

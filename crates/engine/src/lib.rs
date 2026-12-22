@@ -45,7 +45,7 @@ pub use nori_player::decode::Platform;
 pub use nori_player::pipeline::{App, Queue, Sound};
 pub use nori_player::types::MixSpan;
 pub use output::{AudioOutput, Device, DeviceWatch, Feed, Heard, OutputFormat, OutputKind};
-pub use source::{answer_span, Body, ByteSource, Cancel, Fetching, Filling, Held, Loader, Next, OpenError, Waits, Window};
+pub use source::{answer_span, Announced, Body, ByteSource, Cancel, Fetching, Filling, Held, Loader, Next, OpenError, Tuning, Waits, Window};
 pub use store::{CacheOrder, Store};
 pub use wav::WavOutput;
 

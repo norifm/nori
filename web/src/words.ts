@@ -177,8 +177,14 @@ export const W = localized({
   single: "Single",
   empty: "Nothing here yet",
   /** A list with nothing in it, by the core's `LibrarySection`, and the line under. */
-  none: { All: "No playlists or favorites yet", Albums: "No albums", Artists: "No artists", Songs: "No songs", Playlists: "No playlists", Genres: "No genres", Decades: "Decades", Folders: "No folders", Favourites: "No favorites", History: "Nothing played yet" } as Record<string, string>,
+  none: { All: "No playlists or favorites yet", Albums: "No albums", Artists: "No artists", Songs: "No songs", Playlists: "No playlists", Genres: "No genres", Decades: "Decades", Folders: "No folders", Radio: "No stations yet", Favourites: "No favorites", History: "Nothing played yet" } as Record<string, string>,
   noneLine: { Decades: "No songs with a release year", Playlists: "Playlists you make or save gather here.", Favourites: "Songs you mark with the seal gather here.", History: "Or listening history is off in Settings, under Library." } as Record<string, string>,
+  /** Where the seek bar would be while a radio station plays. */
+  live: "Live",
+  newStation: "New station",
+  stationName: "Name",
+  streamUrl: "Stream URL",
+  stationFailed: (e: unknown) => serverProblem(e) || t("Failed"),
   noneYet: "Your library has none yet.",
   /** Under a list its field left nothing of. */
   nothingHas: (text: string) => t("Nothing here has “{text}” in its name.").replace("{text}", text),
@@ -199,7 +205,7 @@ export const W = localized({
     Starred: "Favorite albums",
   } as Record<string, string>,
   /** The Library's sections, by the core's `LibrarySection`. */
-  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Favourites: "Favorites", History: "History" } as Record<string, string>,
+  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Radio: "Radio", Favourites: "Favorites", History: "History" } as Record<string, string>,
   /** A decade by its first year: "1990s". */
   decade: (start: number) => tf("%1$ds", start),
   /** A folder's title: its name, or Folder when unnamed. */

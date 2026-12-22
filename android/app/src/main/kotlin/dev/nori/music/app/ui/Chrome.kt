@@ -59,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithCache
 import dev.nori.music.look.CoverLook
+import dev.nori.music.playback.isRadio
 import dev.nori.music.data.Pending
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -184,7 +185,7 @@ private fun ChromePill(
 ) {
     val chrome = ChromeColours(look)
     val state by player.state.collectAsStateWithLifecycle()
-    if ((state.current?.title ?: state.radio) == null) {
+    if (state.current == null) {
         Pill(PillShape, chrome, Modifier.fillMaxWidth()) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
@@ -211,7 +212,7 @@ private fun ChromeDock(
     val chrome = ChromeColours(look)
     val state by player.state.collectAsStateWithLifecycle()
     val tabsWidth = DOCK_TAB * tabs.size
-    if ((state.current?.title ?: state.radio) == null) {
+    if (state.current == null) {
         Pill(PillShape, chrome, Modifier.width(tabsWidth)) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
@@ -625,7 +626,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
-    val title = state.current?.title ?: state.radio ?: return
+    if (state.current == null) return
     // Gone, it leaves the sheet the whole window to rise over.
     androidx.compose.runtime.DisposableEffect(sheet) { onDispose { sheet.miniEdge = 0f } }
     val turn = LocalGlyphTurn.current
@@ -671,7 +672,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
         // On a TV the remote goes along the bar: the song, its seal, play. They are inside the bar's own tap,
         // and a remote's search never goes from the bar into what it holds, so the seal and play were out of reach.
         val links = if (LocalTv.current) remember { MiniLinks() } else null
-        val sealShown = LocalRules.current.stars && state.current != null && !state.jamGuest
+        val sealShown = LocalRules.current.stars && !state.radio && !state.jamGuest
         val toSeal = if (sealShown) links?.seal else null
         val toPlay = if (state.offersPlayPause || state.guestAudio != null) links?.play else null
         // [end] (the first tab's left) on the last of them there is.
@@ -716,13 +717,13 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                         // showing: the neighbours wait off either edge at alpha zero, and a long title
                         // there walked after every change of song, a frame each time, on every page.
                         Text(
-                            s?.title?.let(say::title) ?: title, Modifier.readable(iterations = if (real && played && !covered.value) READ_OUT else 0),
+                            s?.title?.let(say::title).orEmpty(), Modifier.readable(iterations = if (real && played && !covered.value) READ_OUT else 0),
                             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         val error = if (real) state.error?.let(say::playbackError) else null
                         Text(
-                            remember(error, s?.artist, say) { say.barLine(error, s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            remember(error, s, say) { say.barLine(error, if (s?.isRadio == true && s.album.isNotEmpty()) "${s.artist} · ${s.album}" else s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (real && state.error != null) scheme.error else look.color(CoverLook.ON_VARIANT),
                         )
@@ -758,7 +759,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                 }
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
-                if (LocalRules.current.stars) song?.let { s ->
+                if (LocalRules.current.stars && !state.radio) song?.let { s ->
                     val starred = seal.of(s)
                     Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = quiet) { tap(s, !starred) } }
                 }

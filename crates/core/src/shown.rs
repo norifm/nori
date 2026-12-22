@@ -20,12 +20,6 @@ pub fn session_buttons(song: bool, starred: bool, shuffle: bool) -> SessionButto
     SessionButtons { buttons, starred: song && starred, shuffling: shuffle }
 }
 
-/// A radio stream's title: the announced ICY title, else the station name.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn radio_title(announced: Option<String>, station: Option<String>) -> Option<String> {
-    announced.filter(|a| !a.trim().is_empty()).or(station)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,13 +29,6 @@ mod tests {
         let b = session_buttons(false, true, false);
         assert_eq!((b.buttons, b.starred), (vec![NoriButton::Shuffle, NoriButton::Repeat], false), "no seal or radio without a library song");
         assert_eq!(session_buttons(true, true, false).buttons, [NoriButton::Shuffle, NoriButton::Favorite, NoriButton::Repeat, NoriButton::Radio]);
-
-        // Radio title prefers announcement.
-        let s = |v: &str| Some(v.to_string());
-        assert_eq!(radio_title(s("Artist - Song"), s("FM 4")), s("Artist - Song"));
-        assert_eq!(radio_title(s("  "), s("FM 4")), s("FM 4"));
-        assert_eq!(radio_title(None, s("FM 4")), s("FM 4"));
-        assert_eq!(radio_title(None, None), None);
     }
 
 }

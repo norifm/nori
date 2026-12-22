@@ -168,6 +168,12 @@ impl ByteSource for Fetch<Js> {
         crate::stream::push(fill, move || wake.call());
         None
     }
+
+    fn push_live(&self, tuning: nori_engine::Tuning) -> Option<nori_engine::Tuning> {
+        let wake = self.0.clone();
+        crate::stream::push_live(tuning, move || wake.call());
+        None
+    }
 }
 
 /// A profile's session, open.

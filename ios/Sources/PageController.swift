@@ -147,7 +147,8 @@ class PageController: TablePage {
         let item = rows[path.section].section.items[path.row]
         guard !item.disabled else { return }
         guard item.kind == "song" else { return menu(for: item) }
-        SongMenu.show(item, token: list, index: item.index, from: self, edited: { [weak self] in self?.reload() }) { [weak self] page in
+        let delete = kind == NORI_PAGE_RADIO ? { [weak self] in self?.delete(station: item) ?? () } : nil
+        SongMenu.show(item, token: list, index: item.index, from: self, edited: { [weak self] in self?.reload() }, delete: delete) { [weak self] page in
             self?.navigationController?.pushViewController(page, animated: true)
         }
     }
@@ -279,7 +280,7 @@ class PageController: TablePage {
             tableView.setEditing(false, animated: false)
         }
         if rows.isEmpty && a.head.isEmpty {
-            showEmpty(Say.nothingHere, "")
+            showEmpty(kind == NORI_PAGE_RADIO ? Say.noStations : Say.nothingHere, "")
         } else {
             empty.isHidden = true
         }
@@ -861,7 +862,12 @@ class PageController: TablePage {
         guard item.kind == "song", !item.disabled else { return none }
         let (index, list) = (Int32(item.index), self.list)
         let action: UIContextualAction
-        if left && nori_ios_playlist_edits(list, index) & NORI_EDIT_REMOVE != 0 {
+        if left && kind == NORI_PAGE_RADIO {
+            action = UIContextualAction(style: .destructive, title: Say.remove) { [weak self] _, _, done in
+                self?.delete(station: item)
+                done(false)
+            }
+        } else if left && nori_ios_playlist_edits(list, index) & NORI_EDIT_REMOVE != 0 {
             action = UIContextualAction(style: .destructive, title: Say.remove) { [weak self] _, _, done in
                 DispatchQueue.global(qos: .userInitiated).async {
                     let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_playlist_edit(list, index, NORI_EDIT_REMOVE))
@@ -876,7 +882,7 @@ class PageController: TablePage {
         } else {
             let code = nori_ios_row_swipe(left ? 1 : 0, Core.shared.isFavorite(item) ? 1 : 0)
             let starring = code == NORI_SWIPE_FAVORITE || code == NORI_SWIPE_UNFAVORITE
-            guard code >= 0, !(item.external && (starring || code == NORI_SWIPE_DOWNLOAD)) else { return none }
+            guard code >= 0, !((item.external || item.station) && (starring || code == NORI_SWIPE_DOWNLOAD)) else { return none }
             let title: String
             switch code {
             case NORI_SWIPE_QUEUE: title = Say.addToQueue
@@ -984,6 +990,21 @@ class PageController: TablePage {
         }
     }
 
+    /// Asks, then deletes `station` off its server and reads this page again.
+    private func delete(station: Item) {
+        let (list, index) = (self.list, Int32(station.index))
+        let ask = Sheet(Say.deleteNamed(station.title) + "?")
+        ask.add(Say.deleteNamed(station.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in
+            off({ takeAction(nori_ios_station_delete(list, index)) }) { [weak self] (result: Result<Bool, BridgeFailure>) in
+                switch result {
+                case .success: self?.reload()
+                case .failure(let error): Toast.show(error.code.map { Say.failure($0, error.detail) } ?? Say.failed)
+                }
+            }
+        }
+        ask.show(from: self)
+    }
+
     /// Asks, then deletes `playlist` on the server and reads this page again.
     private func delete(playlist: Item) {
         let ask = Sheet(Say.deleteNamed(playlist.title) + "?")
@@ -1003,11 +1024,11 @@ class PageController: TablePage {
 }
 
 extension UIControl {
-    /// Runs `run` on a tap; the closure is kept with the control.
-    func addAction(_ run: @escaping () -> Void) {
+    /// Runs `run` on a tap, or on `event`; the closure is kept with the control.
+    func addAction(for event: UIControl.Event? = nil, _ run: @escaping () -> Void) {
         let target = Action(run)
         objc_setAssociatedObject(self, &Action.key, target, .OBJC_ASSOCIATION_RETAIN)
-        addTarget(target, action: #selector(Action.fire), for: self is UISwitch ? .valueChanged : .touchUpInside)
+        addTarget(target, action: #selector(Action.fire), for: event ?? (self is UISwitch ? .valueChanged : .touchUpInside))
     }
 }
 

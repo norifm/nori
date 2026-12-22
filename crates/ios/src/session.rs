@@ -362,7 +362,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         }
         Event::Title(t) => {
             p.kind = REPORT_TITLE;
-            p.text = c(t);
+            p.text = c(&t.title);
         }
         Event::Mixing(on) => {
             p.kind = REPORT_MIXING;

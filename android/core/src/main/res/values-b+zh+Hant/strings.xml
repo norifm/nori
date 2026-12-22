@@ -47,7 +47,6 @@
     <string name="downloads_nothing">沒有正在下載的內容</string>
     <string name="eta_seconds">剩餘 %1$d 秒</string>
     <string name="eta_clock">剩餘 %1$s</string>
-    <string name="radio_artist">電台</string>
     <string name="jam_sub">Jam · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">收藏</string>

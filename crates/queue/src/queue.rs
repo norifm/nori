@@ -50,7 +50,7 @@ pub fn window_song_of(song: Option<&Song>, id: &ItemKey) -> WindowSong {
             disc: song.disc_number as i32,
             track: song.track as i32,
             tag_bpm: song.bpm as f32,
-            radio: false,
+            radio: is_radio(&id.id),
         },
         None => WindowSong { id: id.clone(), title: id.to_string(), radio: is_radio(&id.id), ..Default::default() },
     }

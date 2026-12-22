@@ -69,7 +69,6 @@
     <string name="eta_clock">%1$s left</string>
 
     <!-- The player. -->
-    <string name="radio_artist">Radio</string>
     <!-- Under a jam's song in the notification: whose jam it is. -->
     <string name="jam_sub">Jam · %1$s</string>
     <!-- A USB DAC that gives no name of its own. -->

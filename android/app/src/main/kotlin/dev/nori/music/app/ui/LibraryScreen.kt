@@ -91,7 +91,9 @@ import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
 import dev.nori.music.app.vm.RadioViewModel
+import dev.nori.music.playback.RADIO_PREFIX
 import dev.nori.music.app.vm.StarredViewModel
+import dev.nori.music.data.key
 
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
@@ -1183,11 +1185,12 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
 @Composable
 private fun Radio(vm: RadioViewModel = viewModel()) {
     val load by vm.stations.collectAsStateWithLifecycle()
+    val playing by vm.playing.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.RadioStation?>(null) }
-    DeleteQuestion(deleting, { it.name }, { vm.delete(it.id) }, { deleting = null })
+    DeleteQuestion(deleting, { it.name }, { vm.delete(it) }, { deleting = null })
     NoriDialog(adding, { adding = false }) {
         AlertCard(
             title = { Text(say.newStation) },
@@ -1201,10 +1204,19 @@ private fun Radio(vm: RadioViewModel = viewModel()) {
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { ActionRow(say.newStation, Iconoir.Plus, { name = ""; url = ""; adding = true }) }
             if (stations.isEmpty()) item { EmptyNote(Note.NO_STATIONS) }
-            items(stations, key = { it.id }) { s ->
+            items(stations, key = { "${it.source} ${it.id}" }) { s ->
+                val song = remember(s) { dev.nori.music.ffi.model.stationSong(s) }
+                val on = playing?.takeIf { it.key == song.key }
                 NavRow(
-                    s.name, { vm.play(s) },
-                    leading = { Icon(Iconoir.AntennaSignal, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
+                    s.name, { vm.play(s) }, lit = on != null,
+                    // What is on, while it plays and says so.
+                    subtitle = on?.takeIf { it.title != s.name }?.let { "${it.title} · ${it.artist}" } ?: song.artist,
+                    leading = {
+                        Box(contentAlignment = Alignment.Center) {
+                            Cover(vm.coverUrl(song.coverArt), 48.dp, mark = s.source)
+                            if (on != null) Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).background(Color.Black.copy(alpha = 0.55f)), Alignment.Center) { PlayingBars(Color.White, Modifier.size(18.dp)) }
+                        }
+                    },
                     action = { MoreButton(listOf(say.delete to { deleting = s })) },
                 )
             }

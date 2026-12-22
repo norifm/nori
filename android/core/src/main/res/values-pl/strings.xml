@@ -68,7 +68,6 @@
     <string name="downloads_nothing">Nic się nie pobiera</string>
     <string name="eta_seconds">Zostało %1$d s</string>
     <string name="eta_clock">Zostało %1$s</string>
-    <string name="radio_artist">Radio</string>
     <string name="jam_sub">Jam · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">Dodaj do ulubionych</string>

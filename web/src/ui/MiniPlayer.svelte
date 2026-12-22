@@ -22,12 +22,12 @@
     <span class="art"><Cover src={s.cover} /></span>
     <span class="text">
       <span class="title clip">{s.title}</span>
-      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : remote.jam?.musicWaits ? W.waitingForServer : s.artist}</span>
+      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : remote.jam?.musicWaits ? W.waitingForServer : s.station && s.album ? `${s.artist} · ${s.album}` : s.artist}</span>
     </span>
   </button>
   {#if !n?.asks}
     <OutputButton />
-    <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
+    {#if !s.station}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
   {/if}
   {#if remote.adminSpeaker}<Volume speakerOnly />{/if}
   {#if remote.guestAudio || !remote.can("playPause")}

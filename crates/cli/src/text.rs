@@ -1918,6 +1918,7 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
         MenuAct::EditPlaylist => edit_playlist().into(),
         MenuAct::CopyM3u => tr("Copy M3U").into(),
         MenuAct::DeletePlaylist => tr("Delete playlist").into(),
+        MenuAct::DeleteStation(_) => tr("Delete").into(),
         MenuAct::Plugin(e, v) if e.scale > 0 => format!("{}  {}{}", e.label, "★".repeat(*v as usize), "☆".repeat(e.scale.saturating_sub(*v) as usize)),
         MenuAct::Plugin(e, _) => e.label.clone(),
     }
@@ -2244,6 +2245,7 @@ pub fn place(p: crate::app::Place) -> &'static str {
         Place::Downloads => tr("Downloads"),
         Place::History => tr("History"),
         Place::Shuffle => tr("Shuffle"),
+        Place::NewStation => tr("New station"),
     }
 }
 

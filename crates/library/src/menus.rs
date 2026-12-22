@@ -81,6 +81,15 @@ pub enum SongDownload {
 pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownload, player: bool, lyrics: bool, stars: bool, account: bool, shares: bool, playlists: bool, downloads: bool, radio: bool, guest: bool, page: Option<PageOrigin>) -> Vec<SongMenuItem> {
     let mut out = Vec::with_capacity(16);
     let mut add = |action: SongAction, more: bool, enabled: bool| out.push(SongMenuItem { place: place_of(&action), action, more, enabled });
+    // A station is no song of the library: it has a place in the queue alone.
+    if nori_model::is_radio(&song.id) && song.album_id.is_none() && song.artist_id.is_none() {
+        add(SongAction::PlayNext, false, true);
+        add(SongAction::AddToQueue, false, true);
+        if player && !guest {
+            add(SongAction::SleepTimer, true, true);
+        }
+        return out;
+    }
     if stars {
         add(SongAction::Favourite { on: !starred }, false, true);
     }
@@ -864,6 +873,14 @@ mod tests {
         );
         let done = song_menu(Song::default(), false, false, SongDownload::Done, false, false, true, true, true, true, true, true, false, None);
         assert!(done.iter().any(|i| i.action == SongAction::RemoveDownload));
+    }
+
+    #[test]
+    fn a_station_is_only_queued() {
+        let station = nori_model::RadioStation { id: "1".into(), name: "FM 4".into(), stream_url: "http://fm4".into(), ..Default::default() }.song();
+        let of = |player| actions(&song_menu(station.clone(), false, false, SongDownload::None, player, true, true, true, true, true, true, true, false, None));
+        assert_eq!(of(false), [(SongAction::PlayNext, false), (SongAction::AddToQueue, false)]);
+        assert_eq!(of(true).last(), Some(&(SongAction::SleepTimer, true)));
     }
 
     #[test]

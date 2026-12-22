@@ -26,6 +26,8 @@ struct Item {
     let count: Int
     let year: Int
     let external: Bool
+    /// A radio station: it runs on without an end, and has no pages or seal.
+    let station: Bool
     let disabled: Bool
     let starred: Bool
     let track: Int
@@ -64,6 +66,7 @@ struct Item {
         count = d["n"] as? Int ?? 0
         year = d["y"] as? Int ?? 0
         external = d["x"] as? Bool ?? false
+        station = d["station"] as? Bool ?? false
         disabled = d["disabled"] as? Bool ?? false
         starred = d["st"] as? Bool ?? false
         track = d["n"] as? Int ?? 0
@@ -602,7 +605,7 @@ final class Core {
     private func reported(kind: Int32, id: String, text: String, flag: Int32, count: Int32, ms: Int64) {
         switch kind {
         case NORI_REPORT_STATE, NORI_REPORT_SONG, NORI_REPORT_LOOPED, NORI_REPORT_POSITION, NORI_REPORT_BUFFERING,
-             NORI_REPORT_MIXING, NORI_REPORT_MIX_OUT, NORI_REPORT_PLACED, NORI_REPORT_STOPPED:
+             NORI_REPORT_MIXING, NORI_REPORT_MIX_OUT, NORI_REPORT_PLACED, NORI_REPORT_STOPPED, NORI_REPORT_TITLE:
             refresh()
         case NORI_REPORT_REMOTE:
             refresh()

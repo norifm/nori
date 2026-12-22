@@ -453,7 +453,7 @@ pub fn main(argv: Vec<String>) {
                 Event::Stopped { .. } => println!("stopped"),
                 Event::Buffering(on) => println!("{}", if on { "buffering" } else { "playing again" }),
                 Event::Looped { index, .. } => println!("again: {}", shown(index)),
-                Event::Title(t) => println!("on air: {t}"),
+                Event::Title(t) => println!("on air: {}", t.title),
                 // No offline bridge here: the error rules stop playback.
                 Event::Bridge { .. } => println!("stopped: the network is gone"),
                 Event::Waiting(on) => println!("{}", if on { "waiting for the network" } else { "trying again" }),
