@@ -3,8 +3,10 @@
 import os
 from pathlib import Path
 import select
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 import uuid
 
@@ -49,6 +51,157 @@ class Resources(unittest.TestCase):
         self.read(first)
         self.read(self.start(self.resource + '-other'))
         self.assertIsNone(first.poll())
+
+    def budget(self, command, **environment):
+        """What a queued build is given, in a queue of its own."""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NORI_HELD_RESOURCES")}
+            env.update(TMPDIR=tmp, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", **environment)
+            done = subprocess.run([sys.executable, WRAPPER, "build", *command], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(list(Path(tmp).glob("*/build-jobs*")), [])
+            return done
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_queued_build_uses_the_machine_despite_its_own_job_limit(self):
+        # Every script waits until six run at once, which `-j2` alone never allows.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = [f"part{n}" for n in range(6)]
+            (root / "Cargo.toml").write_text(f"[workspace]\nresolver = '2'\nmembers = {names}\n")
+            for name in names:
+                (root / name / "src").mkdir(parents=True)
+                (root / name / "src/lib.rs").write_text("")
+                (root / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n')
+                (root / name / "build.rs").write_text("""fn main() {
+                    let here = std::path::PathBuf::from(std::env::var("MEET").unwrap());
+                    std::fs::write(here.join(std::env::var("CARGO_PKG_NAME").unwrap()), "").unwrap();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    while std::fs::read_dir(&here).unwrap().count() < 6 {
+                        assert!(std::time::Instant::now() < until, "ran alone");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }""")
+            (root / "meet").mkdir()
+            command = ["cargo", "build", "-j2", "--offline", "--manifest-path", str(root / "Cargo.toml"),
+                       "--target-dir", str(root / "target")]
+            if (os.cpu_count() or 1) >= 10:
+                self.budget(command, MEET=str(root / "meet"))
+
+    def test_an_explicit_cap_wins(self):
+        show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
+        self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
+
+    def builds(self, memory):
+        """Start builds of worktrees by name, on a large machine where a second build needs `memory` free."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        text = Path(WRAPPER).read_text()
+        for line in ("SECOND_BUILD_CORES = 10\n", "SECOND_BUILD_MEMORY = 8 * 1024**3\n"):
+            self.assertIn(line, text)
+        text = text.replace("SECOND_BUILD_CORES = 10\n", "SECOND_BUILD_CORES = 1\n")
+        text = text.replace("SECOND_BUILD_MEMORY = 8 * 1024**3\n", f"SECOND_BUILD_MEMORY = {memory}\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NEXTEST_TEST_THREADS", "NORI_HELD_RESOURCES")}
+        env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0")
+        show = "import os,sys; print(os.nice(0), os.environ['NEXTEST_TEST_THREADS'], flush=True); sys.stdin.readline()"
+
+        def start(worktree):
+            script = Path(tmp.name) / worktree / "tools/with-resource.py"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(text)
+            child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", show], env=env, text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.children.append(child)
+            return child
+        return start
+
+    def waits(self, child):
+        self.assertEqual(child.stderr.readline().strip(), "waiting for nori resource: build")
+        self.assertFalse(select.select([child.stdout], [], [], 2.5)[0], "ran beside the others")
+
+    def test_a_second_worktree_builds_on_the_spare_cores(self):
+        start = self.builds(memory=0)
+        nice = os.nice(0)
+        first = start("one")
+        self.assertEqual(self.read(first), f"{nice} {max(4, os.cpu_count() - 4)}")
+        same = start("one")
+        second = start("two")
+        self.assertEqual(self.read(second), f"{min(nice + 10, 19)} 4")
+        third = start("three")
+        self.waits(third)
+        self.waits(same)
+        # Either may get the machine next, one at a time. The second one's wait for it ended with its own place.
+        first.communicate("\n", timeout=5)
+        waiting = [same, third]
+        while waiting:
+            ran = select.select([child.stdout for child in waiting], [], [], 5)[0]
+            self.assertEqual(len(ran), 1)
+            child = next(child for child in waiting if child.stdout in ran)
+            self.assertEqual(self.read(child), f"{nice} {max(4, os.cpu_count() - 4)}")
+            child.communicate("\n", timeout=5)
+            waiting.remove(child)
+        self.assertIsNone(second.poll())
+
+    def test_a_second_build_waits_for_memory(self):
+        start = self.builds(memory=1 << 60)
+        first = start("one")
+        self.read(first)
+        second = start("two")
+        self.waits(second)
+        first.communicate("\n", timeout=5)
+        self.read(second)
+
+    @unittest.skipIf(os.name == "nt", "a shell script")
+    def test_the_compiler_wrapper(self):
+        wrapper = Path(__file__).with_name("sccache.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("rustc", "clippy-driver", "sccache"):
+                tool = Path(tmp) / name
+                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n'
+                                '[ "$1" != env ] || env\n')
+                tool.chmod(0o755)
+
+            def compile(tool, crate, path="/usr/bin:/bin"):
+                env = {k: v for k, v in os.environ.items() if k != "RUSTC_BOOTSTRAP"}
+                return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
+                                               env=dict(env, PATH=path, TMPDIR=tmp, CARGO_PRIMARY_PACKAGE="1")).strip()
+
+            env = dict(os.environ, PATH="/usr/bin:/bin", **{"CARGO_BIN_EXE_nori-cli": "here"})
+            self.assertIn("CARGO_BIN_EXE_nori-cli=here", subprocess.check_output([wrapper, f"{tmp}/rustc", "env"], text=True, env=env))
+            # Without sccache it compiles directly.
+            self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
+            self.assertEqual(compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin"),
+                             f"sccache bootstrap= primary= {tmp}/rustc --crate-name nori_core")
+            self.assertEqual(compile("rustc", "nori_desktop_ui"),
+                             "rustc bootstrap=1 primary= --crate-name nori_desktop_ui -Zthreads=0")
+            self.assertEqual(compile("clippy-driver", "nori_core"),
+                             "clippy-driver bootstrap= primary=1 --crate-name nori_core")
+
+    @unittest.skipUnless(shutil.which("lockf") or shutil.which("flock"), "needs a lock command")
+    def test_two_worktrees_take_turns_with_the_interface(self):
+        wrapper = Path(__file__).with_name("sccache.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("rustc", "clippy-driver"):
+                (Path(tmp) / tool).write_text('#!/bin/sh\necho start; read line; exit 3\n')
+                (Path(tmp) / tool).chmod(0o755)
+
+            def compile(tool):
+                child = subprocess.Popen([wrapper, f"{tmp}/{tool}", "--crate-name", "nori_desktop_ui"], text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         env=dict(os.environ, PATH="/usr/bin:/bin", TMPDIR=tmp))
+                self.children.append(child)
+                return child
+
+            first = compile("rustc")
+            self.assertEqual(self.read(first), "start")
+            second = compile("rustc")
+            # Clippy runs beside the tests of the same build.
+            self.assertEqual(self.read(compile("clippy-driver")), "start")
+            self.assertFalse(select.select([second.stdout], [], [], 0.5)[0], "ran beside the other")
+            first.communicate("\n", timeout=5)
+            self.assertEqual(first.returncode, 3)
+            self.assertEqual(self.read(second), "start")
 
     def test_nested_resource_does_not_deadlock(self):
         child = self.start(self.resource, [sys.executable, WRAPPER, self.resource,

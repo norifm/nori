@@ -97,5 +97,5 @@ Generated artifacts:
 4. Add the required plural forms to `REQUIRED_PLURALS` in `tools/i18n.py` and create
    `i18n/<lang>.json`. Run `python3 tools/i18n.py generate` and `python3 tools/i18n.py check`.
 5. If adding a language changes the stored format, regenerate the fixture with
-   `NORI_BLESS=1 cargo test -j4 -p nori-settings --test stored_format`. Review the
+   `NORI_BLESS=1 cargo test -p nori-settings --test stored_format`. Review the
    changes to `crates/settings/testdata/stored_format.txt` before committing.
