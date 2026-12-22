@@ -797,6 +797,9 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         Some(false) => said.push(tr("Asks to connect to any website.").into()),
         None => {}
     }
+    if c.usb {
+        said.push(tr("Reaches USB audio devices.").into());
+    }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
     }

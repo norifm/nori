@@ -62,6 +62,16 @@ pub struct Device {
     pub vendor: u32,
 }
 
+/// A USB device's HID interface, as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Usb {
+    pub vendor: u16,
+    pub product: u16,
+    pub interface: u8,
+    /// How each report that only asks starts, in hex.
+    pub reads: Vec<String>,
+}
+
 /// A large file the manifest names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asset {
@@ -110,6 +120,8 @@ pub struct Section {
     /// Its songs' public addresses: the start of the ids it takes and the address, `{id}` for the rest of
     /// the id; none from a plugin built before them.
     pub song_link: Option<(String, String)>,
+    /// The USB devices it speaks HID to; empty from a plugin built before them.
+    pub usb: Vec<Usb>,
 }
 
 /// Reads the section's fields in order.
@@ -224,7 +236,12 @@ impl Section {
                 a.scale = i.byte()?;
             }
         }
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link })
+        let usb = if i.0.is_empty() {
+            Vec::new()
+        } else {
+            (0..i.u16()?).map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()? })).collect::<Option<Vec<_>>>()?
+        };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, usb })
     }
 
     /// Its extension points, by name.

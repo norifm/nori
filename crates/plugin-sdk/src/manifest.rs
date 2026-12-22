@@ -218,6 +218,19 @@ impl DeviceFilter {
     }
 }
 
+/// A USB device whose HID interface it speaks to (`usb-hid`). nori opens only a device matching one, and
+/// sends it only reports that start as its `reads` do.
+#[derive(Clone, Copy)]
+pub struct UsbFilter {
+    pub vendor: u16,
+    pub product: u16,
+    /// The number of the HID interface its reports go to.
+    pub interface: u8,
+    /// How each report that only asks starts, from its report ID on, in hex: `"07 bb 0b"`. `??` stands for
+    /// any byte. Each names two bytes or more.
+    pub reads: &'static [&'static str],
+}
+
 /// A song's public address: one whose id starts with `ids` is shared as `url`, its `{id}` the rest of the
 /// song's id.
 #[derive(Clone, Copy)]
@@ -261,11 +274,13 @@ pub struct Manifest {
     pub pipes: &'static [&'static str],
     /// A provider's songs' public addresses, which Share gives.
     pub song_link: Option<SongLink>,
+    /// The USB devices it speaks HID to (`usb-hid`).
+    pub usb: &'static [UsbFilter],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[] }
     }
 }
 
@@ -497,6 +512,13 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
     k = 0;
     while k < m.menu.len() {
         o = o.byte(m.menu[k].scale);
+        k += 1;
+    }
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        let u = &m.usb[k];
+        o = o.u16(u.vendor as usize).u16(u.product as usize).byte(u.interface).strs(u.reads);
         k += 1;
     }
     o

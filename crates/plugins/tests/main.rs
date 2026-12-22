@@ -14,3 +14,4 @@ mod preparation;
 mod repos;
 mod scrobbler;
 mod session;
+mod usb;

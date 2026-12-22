@@ -1145,6 +1145,8 @@
     <string name="plugins_may_sound">Zmieniać dźwięk</string>
     <string name="plugins_may_bluetooth">Dostęp do urządzeń Bluetooth</string>
     <string name="plugins_allow_bluetooth">Zezwól na Bluetooth</string>
+    <string name="plugins_may_usb">Dostęp do urządzeń audio USB</string>
+    <string name="plugins_allow_usb">Zezwól na dostęp USB</string>
     <string name="device_noise_off">Normalnie</string>
     <string name="device_noise_canceling">ANC</string>
     <string name="device_noise_transparency">Przezroczysty</string>

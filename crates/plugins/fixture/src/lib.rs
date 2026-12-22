@@ -2,12 +2,16 @@
 
 // The headphones are a plugin of their own, and rows-only exports its lifecycle alone: the test
 // plugin's other points go unused.
-#![cfg_attr(any(feature = "headphones", feature = "rows-only"), allow(dead_code))]
+#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "rows-only"), allow(dead_code))]
 
 #[cfg(feature = "headphones")]
 mod headphones;
 #[cfg(feature = "headphones")]
 nori_plugin_sdk::plugin!(headphones::Headphones, headphones::MANIFEST, device_control, hooks, lifecycle);
+#[cfg(feature = "usb")]
+mod usb;
+#[cfg(feature = "usb")]
+nori_plugin_sdk::plugin!(usb::Usb, usb::MANIFEST, lifecycle);
 mod automix;
 mod deciders;
 mod lan;
@@ -383,5 +387,5 @@ const MANIFEST: Manifest = Manifest {
 
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
-#[cfg(not(any(feature = "headphones", feature = "rows-only")))]
+#[cfg(not(any(feature = "headphones", feature = "usb", feature = "rows-only")))]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification);

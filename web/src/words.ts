@@ -633,6 +633,7 @@ export const W = localized({
     Serving: "Needs to serve other devices",
     Casting: "Needs to send audio to a device",
     Bluetooth: "Needs Bluetooth",
+    Usb: "Needs a USB device",
     DeviceControl: "Needs to control your headphones",
     Wake: "Needs to start while nori is closed",
     LocalApps: "Needs apps on this computer",
