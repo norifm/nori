@@ -204,14 +204,14 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
-    let me = nori_core::remote::RemoteMe { name: crate::DEVICE_NAME.into(), kind: DeviceKind::Desktop };
+    let me = nori_core::remote::RemoteMe { name: crate::device_name(), kind: DeviceKind::Desktop };
     let mut v = json!({
         "paired": paired,
         "on": prefs.sync,
         "server": prefs.sync_server.clone().unwrap_or_default(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
         "gives": !prefs.servers.is_empty(),
-        "name": crate::DEVICE_NAME,
+        "name": crate::device_name(),
         "devices": nori_core::remote::group_devices(sync.devices(), me, kinds)
             .iter()
             .map(|d| json!({ "device": d.device, "name": d.name, "kind": format!("{:?}", d.kind), "online": d.online, "lastMs": d.last_ms }))

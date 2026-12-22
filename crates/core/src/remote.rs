@@ -3129,6 +3129,17 @@ async fn join_lan(_: Arc<dyn Transport>, _: Option<Arc<Remote>>, _: Vec<String>,
     Err(JamError::BrowserLan)
 }
 
+/// What a browser is called to the other devices and in a jam, by its user agent: "Chrome (Mac)", or
+/// "Browser" when it says nothing known.
+pub fn browser_name(user_agent: &str) -> String {
+    let named = |known: &[(&str, &'static str)]| known.iter().find(|(part, _)| user_agent.contains(part)).map(|&(_, name)| name);
+    // The others name Chrome and Safari too, and Chrome names Safari.
+    let browser = named(&[("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("Chrome/", "Chrome"), ("CriOS/", "Chrome"), ("Safari/", "Safari")]).unwrap_or("Browser");
+    // An iPhone says "like Mac OS X", and Android says Linux.
+    let system = named(&[("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"), ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux")]);
+    system.map_or_else(|| browser.to_string(), |system| format!("{browser} ({system})"))
+}
+
 /// What a client calls each kind of device, for [`device_names`].
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -6643,6 +6654,20 @@ mod tests {
         // A command foreseen here runs on from when it was sent.
         m.foresee(1, &Op::Pause, clock::now_us());
         assert!(!view(&m).playing && view(&m).position_at(900_000_000) == view(&m).position_ms);
+    }
+
+    #[test]
+    fn a_browser_goes_by_its_name_and_system() {
+        for (user_agent, name) in [
+            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", "Chrome (Mac)"),
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0", "Edge (Windows)"),
+            ("Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0", "Firefox (Linux)"),
+            ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1", "Safari (iPhone)"),
+            ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36", "Samsung Internet (Android)"),
+            ("", "Browser"),
+        ] {
+            assert_eq!(browser_name(user_agent), name);
+        }
     }
 
     #[test]

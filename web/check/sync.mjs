@@ -119,7 +119,7 @@ try {
   await page.click("#pair-join");
   check(await until(() => window.nori.page === "home", undefined, 60000), "the browser pairs and opens the profile that came");
   check((await sync()).paired, "the browser is paired");
-  check(await desk.until("devices", /Browser:online/), "the terminal lists the browser online");
+  check(await desk.until("devices", /Chrome \([^)]+\):online/), "the terminal lists the browser online");
 
   // A library on another device needs its owner, never this browser's folder permission.
   // The two-terminal check in tools/sync-check.py supplies the silent files.
@@ -274,7 +274,7 @@ try {
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
   check(await until(() => document.querySelectorAll("#your-devices .group-row .text-action").length === 1), "only the selected device disappears");
-  check(await desk.until("devices", /^devices Browser:online$/), "the remaining terminal reconnects to the browser");
+  check(await desk.until("devices", /^devices Chrome \([^)]+\):online$/), "the remaining terminal reconnects to the browser");
   check(await laptop.until("devices", /^devices\s*$/), "the removed terminal is alone");
   await shot("unpaired-laptop");
 
@@ -284,7 +284,7 @@ try {
   await page.click("#reset-pairing");
   await until(() => document.querySelector("#confirm-yes"));
   await page.click("#confirm-yes");
-  check(await desk.until("devices", /^devices (?!.*Browser:online)/), "after Reset pairing the terminal no longer sees the browser online");
+  check(await desk.until("devices", /^devices (?!.*Chrome \([^)]+\):online)/), "after Reset pairing the terminal no longer sees the browser online");
 
   // The laptop pairs into the browser's new group and unpairs it: the browser says so over every page until
   // its × closes it, through a reload too, and closed it stays closed.
@@ -298,9 +298,9 @@ try {
   await page.click("#pair-confirm");
   await laptop.until("pairing", /^pairing Join /);
   await laptop.ask("join");
-  check(await until(() => !document.querySelector("#pair-sheet")) && (await laptop.until("devices", /Browser:online/)), "the laptop pairs again");
+  check(await until(() => !document.querySelector("#pair-sheet")) && (await laptop.until("devices", /Chrome \([^)]+\):online/)), "the laptop pairs again");
   await page.evaluate(() => (location.hash = "#/home"));
-  const browserId = (await laptop.ask("device-ids")).match(/([A-Za-z0-9_-]+) "Browser"/)?.[1];
+  const browserId = (await laptop.ask("device-ids")).match(/([A-Za-z0-9_-]+) "Chrome \([^)]+\)"/)?.[1];
   check(browserId && (await laptop.ask(`unpair ${browserId}`)) === "unpair true", "the laptop unpairs the browser");
   const end = Date.now() + 30000;
   while ((await sync()).devices.length && Date.now() < end) await sleep(250);

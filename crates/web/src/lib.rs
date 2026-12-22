@@ -147,7 +147,11 @@ pub struct Nori {
 }
 
 /// What this browser is called to the other devices: in a jam, under remote control and in its group.
-pub(crate) const DEVICE_NAME: &str = "Browser";
+pub(crate) fn device_name() -> String {
+    let get = |of: &JsValue, key: &str| js_sys::Reflect::get(of, &key.into()).ok();
+    let user_agent = get(&js_sys::global(), "navigator").and_then(|n| get(&n, "userAgent")).and_then(|a| a.as_string());
+    nori_core::remote::browser_name(&user_agent.unwrap_or_default())
+}
 
 /// Album grids whose pages are kept.
 const KEPT_GRIDS: usize = 8;
@@ -252,12 +256,12 @@ impl Nori {
 
     /// Shows a code to pair this browser into a group; `sync_state` then holds it.
     pub fn sync_code(&self) {
-        self.sync.pair_show(DEVICE_NAME.into());
+        self.sync.pair_show(device_name());
     }
 
     /// Takes another device's code, pasted; why it was refused at once, if it was.
     pub fn sync_take(&self, link: String) -> Option<String> {
-        self.sync.pair_take(link, nori_core::sync::Came::Link, DEVICE_NAME.into()).map(|r| format!("{r:?}"))
+        self.sync.pair_take(link, nori_core::sync::Came::Link, device_name()).map(|r| format!("{r:?}"))
     }
 
     /// The user confirmed the pairing `sync_state` asked about; `keep` keeps a copy at a first pairing.
