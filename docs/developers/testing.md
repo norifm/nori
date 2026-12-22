@@ -462,6 +462,7 @@ with that reason.
 | `artist-shuffle` | Pause 40 seconds into a song, then shuffle an artist. The new song should play from the start without getting stuck loading. | Media3 index conversion in `PlayerConnection.play` |
 | `bridge` | Play the downloaded copy while the server is unreachable. | Network loss and recovery |
 | `download-notification` | Tapping the download notification opens the queue | The notification's intent |
+| `background-download` | A download asked for with nori off the screen runs without its notification, and has it once nori is back | Android's refusal to put the service in the foreground |
 | `downloads` | Several downloads at once, resumed after a force stop | media3's DownloadManager |
 | `mobile-data` | Mobile downloads wait for permission. After switching to Wi-Fi, the next download starts as soon as the current one finishes. Also test losing mobile data. | ConnectivityManager and pooled OkHttp connections |
 | `no-internet` | Download over Wi-Fi that reaches only the server. | Media3 download requirements on an unvalidated network |

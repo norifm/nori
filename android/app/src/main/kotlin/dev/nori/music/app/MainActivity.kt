@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).remotes.appShown(true)
         Nori.get(this).http.watch.follow(inFront)
         Nori.get(this).sync.shown(true)
+        Nori.get(this).downloads.shown()
         // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
         Nori.get(this).retryOpen()
         Nori.get(this).syncWhenDue()
