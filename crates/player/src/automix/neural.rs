@@ -1,6 +1,8 @@
 //! The optional end reader. Nori's own rhythm model follows the beats and bars of the
 //! minute at either end of a song, where a mix may happen.
 
+#[cfg(target_arch = "aarch64")]
+mod narrow;
 mod network;
 mod rhythm;
 
@@ -67,7 +69,7 @@ impl LogMel {
             }
             self.fft.process_with_scratch(&mut buf, &mut scratch);
             for (m, b) in mag.iter_mut().zip(&buf) {
-                *m = b.norm() * self.norm;
+                *m = b.norm_sqr().sqrt() * self.norm;
             }
             out.push(self.filters.log_mel(&mag));
         }

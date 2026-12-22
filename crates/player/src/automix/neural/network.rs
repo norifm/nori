@@ -4,6 +4,8 @@
 //!
 //! The analysis worker runs it, never the audio thread.
 
+#[cfg(target_arch = "aarch64")]
+use super::narrow;
 use super::{MELS, WINDOW};
 use wide::{f32x4, f32x8};
 
@@ -31,7 +33,7 @@ impl Weights {
     }
 }
 
-/// Signed bytes with a scale for each output. They stay in the executable and only become floats while
+/// Signed bytes with a scale for each output. They stay in the executable and are only unpacked while
 /// their layer runs, so a loaded model holds a few hundred kilobytes instead of 37 MB.
 struct Matrix {
     values: &'static [u8],
@@ -49,6 +51,57 @@ impl Matrix {
             out.extend(row.iter().zip(&self.scale).map(|(&v, s)| f32::from(v as i8) * s));
         }
         out
+    }
+
+    fn unpack(&self) -> Factor {
+        #[cfg(target_arch = "aarch64")]
+        if narrow::available() {
+            return Factor::Bytes(narrow::Packed::weights(self.values, &self.scale));
+        }
+        Factor::Floats(self.expand(), self.inputs())
+    }
+}
+
+/// The right side of a product, in the form this processor multiplies fastest.
+enum Factor {
+    Floats(Vec<f32>, usize),
+    #[cfg(target_arch = "aarch64")]
+    Bytes(narrow::Packed),
+}
+
+impl Factor {
+    fn multiply(&self, x: &[f32], out: &mut [f32]) {
+        match self {
+            Self::Floats(weights, inputs) => multiply(x, weights, out, *inputs, false, 1.),
+            #[cfg(target_arch = "aarch64")]
+            Self::Bytes(weights) => weights.multiply(x, out),
+        }
+    }
+}
+
+/// Queries scored at once. All 750 rows of a window would spill the scores out of cache.
+const ROWS: usize = 96;
+
+/// Score `query` against each `key`, turn the scores into shares and add up the `value`s in those shares.
+fn attend(query: &[f32], key: &[f32], value: &[f32], scores: &mut [f32], mixed: &mut [f32]) {
+    let length = key.len() / HEAD;
+    let scale = 1. / (HEAD as f32).sqrt();
+    let batches = query.chunks(ROWS * HEAD).zip(mixed.chunks_mut(ROWS * HEAD));
+    #[cfg(target_arch = "aarch64")]
+    if narrow::available() {
+        let (key, value) = (narrow::Packed::rows(key, HEAD, scale), narrow::Halves::new(value));
+        for (query, mixed) in batches {
+            let scores = &mut scores[..query.len() / HEAD * length];
+            key.multiply(query, scores);
+            value.mix(scores, mixed);
+        }
+        return;
+    }
+    for (query, mixed) in batches {
+        let scores = &mut scores[..query.len() / HEAD * length];
+        multiply(query, key, scores, HEAD, true, scale);
+        scores.chunks_exact_mut(length).for_each(softmax);
+        multiply(scores, value, mixed, length, false, 1.);
     }
 }
 
@@ -154,7 +207,9 @@ fn normalize(x: &[f32], scale: &[f32]) -> Vec<f32> {
     let width = scale.len();
     let mut out = vec![0.; x.len()];
     for (row, dst) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
-        let factor = (width as f32).sqrt() / row.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+        // Add eight sums side by side, which the compiler may not do on its own.
+        let squares = row.as_chunks::<8>().0.iter().fold(f32x8::ZERO, |sum, &v| f32x8::new(v).mul_add(f32x8::new(v), sum));
+        let factor = (width as f32).sqrt() / squares.reduce_add().sqrt().max(1e-12);
         for ((d, v), gain) in dst.iter_mut().zip(row).zip(scale) {
             *d = v * factor * gain;
         }
@@ -184,12 +239,12 @@ impl Linear {
     }
 
     fn apply(&self, x: &[f32]) -> Vec<f32> {
-        self.apply_with(&self.weights.expand(), x)
+        self.apply_with(&self.weights.unpack(), x)
     }
 
-    fn apply_with(&self, weights: &[f32], x: &[f32]) -> Vec<f32> {
+    fn apply_with(&self, weights: &Factor, x: &[f32]) -> Vec<f32> {
         let mut y = vec![0.; x.len() / self.weights.inputs() * self.bias.len()];
-        multiply(x, weights, &mut y, self.weights.inputs(), false, 1.);
+        weights.multiply(x, &mut y);
         y.chunks_exact_mut(self.bias.len()).for_each(|row| add(row, &self.bias));
         y
     }
@@ -217,7 +272,7 @@ impl Convolution {
         let frames = x.len() / bins / inputs;
         let times = frames.div_ceil(self.every);
         let rows = (bins + 2 * self.pad - self.height) / self.step + 1;
-        let weights = self.kernel.weights.expand();
+        let weights = self.kernel.weights.unpack();
         // Only materialize the patches of 64 frames at a time to bound the scratch space.
         const BATCH: usize = 64;
         let mut patches = vec![0.; BATCH * rows * width];
@@ -226,11 +281,16 @@ impl Convolution {
             let count = BATCH.min(times - first) * rows;
             for (at, patch) in patches[..count * width].chunks_exact_mut(width).enumerate() {
                 let (center, low) = ((first + at / rows) * self.every, at % rows * self.step);
-                for (i, dst) in patch.chunks_exact_mut(inputs).enumerate() {
-                    // One frame of silence surrounds the window.
-                    let (time, bin) = (center + i / self.height, low + i % self.height);
-                    if (1..=frames).contains(&time) && (self.pad..bins + self.pad).contains(&bin) {
-                        dst.copy_from_slice(&x[((time - 1) * bins + bin - self.pad) * inputs..][..inputs]);
+                // The bins of one frame lie side by side. Silence surrounds the window and pads its edges.
+                let (from, to) = (low.max(self.pad), (low + self.height).min(bins + self.pad));
+                for (i, dst) in patch.chunks_exact_mut(self.height * inputs).enumerate() {
+                    let time = center + i;
+                    if (1..=frames).contains(&time) {
+                        let (before, rest) = dst.split_at_mut((from - low) * inputs);
+                        let (inside, after) = rest.split_at_mut((to - from) * inputs);
+                        before.fill(0.);
+                        inside.copy_from_slice(&x[((time - 1) * bins + from - self.pad) * inputs..][..inside.len()]);
+                        after.fill(0.);
                     } else {
                         dst.fill(0.);
                     }
@@ -262,11 +322,9 @@ impl Attention {
 
     /// Add the attention within each run of `length` rows.
     fn apply(&self, x: &mut [f32], length: usize, rotation: &[(f32, f32)]) {
-        // Queries scored at once. All 750 rows of a window would spill the scores out of cache.
-        const ROWS: usize = 96;
         let channels = self.norm.len();
         let heads = channels / HEAD;
-        let (qkv, output) = (self.qkv.expand(), self.output.expand());
+        let (qkv, output) = (self.qkv.unpack(), self.output.unpack());
         let [mut query, mut key, mut value, mut mixed] = [(); 4].map(|_| vec![0.; length * HEAD]);
         let mut scores = vec![0.; ROWS * length];
         // Keep whole runs together so each query sees the entire time or frequency axis.
@@ -274,7 +332,7 @@ impl Attention {
             let input = normalize(data, &self.norm);
             let gates = self.gate.apply(&input);
             let mut all = vec![0.; input.len() * 3];
-            multiply(&input, &qkv, &mut all, channels, false, 1.);
+            qkv.multiply(&input, &mut all);
             let mut joined = input;
             for (run, all) in all.chunks_exact(length * 3 * channels).enumerate() {
                 for head in 0..heads {
@@ -286,12 +344,7 @@ impl Attention {
                         rotate(&mut key[to.clone()], &row[channels + at..][..HEAD], turn);
                         value[to].copy_from_slice(&row[2 * channels + at..][..HEAD]);
                     }
-                    for (query, mixed) in query.chunks(ROWS * HEAD).zip(mixed.chunks_mut(ROWS * HEAD)) {
-                        let scores = &mut scores[..query.len() / HEAD * length];
-                        multiply(query, &key, scores, HEAD, true, 1. / (HEAD as f32).sqrt());
-                        scores.chunks_exact_mut(length).for_each(softmax);
-                        multiply(scores, &value, mixed, length, false, 1.);
-                    }
+                    attend(&query, &key, &value, &mut scores, &mut mixed);
                     for (t, row) in mixed.as_chunks::<HEAD>().0.iter().enumerate() {
                         let offset = (run * length + t) * heads + head;
                         let gate = 1. / (1. + (-gates[offset]).exp());
@@ -302,7 +355,7 @@ impl Attention {
                 }
             }
             let mut change = vec![0.; joined.len()];
-            multiply(&joined, &output, &mut change, channels, false, 1.);
+            output.multiply(&joined, &mut change);
             add(data, &change);
         }
     }
@@ -326,7 +379,7 @@ impl FeedForward {
     }
 
     fn apply(&self, x: &mut [f32]) {
-        let (expand, reduce) = (self.expand.weights.expand(), self.reduce.weights.expand());
+        let (expand, reduce) = (self.expand.weights.unpack(), self.reduce.weights.unpack());
         for data in x.chunks_mut(1024 * self.norm.len()) {
             let mut hidden = self.expand.apply_with(&expand, &normalize(data, &self.norm));
             gelu(&mut hidden);
@@ -567,12 +620,17 @@ mod tests {
         // A full window, and a short song with an odd number of frames.
         let full = [(0, [1.93808, 0.7755]), (1, [0.76872, 0.17938]), (100, [2.45297, 1.34078]), (250, [2.25366, -0.45327]), (1499, [-1.9174, -2.79661])];
         let short = [(0, [1.77775, 0.66648]), (1, [0.68544, 0.10995]), (100, [1.81954, 0.96257]), (250, [1.73383, -0.60523]), (406, [-4.13696, -4.70542])];
+        // Rounding every row to bytes moves these scores by up to 0.2, and by 0.03 on real music.
+        #[cfg(target_arch = "aarch64")]
+        let allowed = if narrow::available() { 0.25 } else { 1e-3 };
+        #[cfg(not(target_arch = "aarch64"))]
+        let allowed = 1e-3;
         for (frames, expected) in [(WINDOW, full), (407, short)] {
             let scores = network.run(&probe(frames));
             assert_eq!(scores.len(), frames);
             for (at, expected) in expected {
                 for (actual, target) in scores[at].iter().zip(expected) {
-                    assert!((actual - target).abs() < 1e-3, "frame {at} of {frames}: {actual} vs {target}");
+                    assert!((actual - target).abs() < allowed, "frame {at} of {frames}: {actual} vs {target}");
                 }
             }
         }
