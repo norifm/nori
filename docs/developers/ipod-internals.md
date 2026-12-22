@@ -249,7 +249,8 @@ tries by itself on iOS.
 - **Offload.** The library has no `OffloadOutput`, so nori decodes every song itself.
 - **nori's Motion setting.** The iPod follows the system's Reduce Motion, not the `motion` setting.
 - **The core's settings pages.** Swift picks its own rows (`SettingsGroup`, `Say.settings`) instead of
-  reading `settings_pages`. `SettingsClient` has no iPod variant.
+  reading `settings_pages`. `SettingsClient` has no iPod variant, so mirror a change to the shared sections,
+  their order or which rows dim there by hand.
 - **The perf recorder.** iOS gives no per-thread count of context switches. The bench reads the app's CPU
   and memory from outside.
 - **Formatting tests.** `Fmt` has no shared test vectors with Android's `Fmt.kt`. For localized
