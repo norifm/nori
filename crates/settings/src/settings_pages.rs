@@ -371,6 +371,7 @@ impl Page<'_> {
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
+            self.setting("autoFillLive").under().enabled(p.auto_fill.is_some()),
         ];
         if !self.f.parts.contains(&SettingsPart::Library) {
             queue.push(self.setting("similarListenBrainz"));

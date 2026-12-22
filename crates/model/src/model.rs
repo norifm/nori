@@ -397,6 +397,12 @@ impl Song {
         self.is_external || is_provider_id(&self.id)
     }
 
+    /// Whether its title or its album's name says it is a live recording. The album's release types,
+    /// which a song doesn't carry, may say so too ([`Album::is_live`]).
+    pub fn is_live(&self) -> bool {
+        crate::live::title_is_live(&self.title) || crate::live::album_is_live(&self.album)
+    }
+
     fn dress(&mut self) {
         self.line = crate::lines::song_line(self.explicit_status, &self.artist, None);
     }
@@ -505,6 +511,11 @@ impl Album {
     /// A provider's album, not yet in the library.
     pub fn is_provider(&self) -> bool {
         self.is_external || is_provider_id(&self.id)
+    }
+
+    /// Whether it is a live album, by its release types or its name.
+    pub fn is_live(&self) -> bool {
+        self.release_types.iter().any(|t| t.eq_ignore_ascii_case("live")) || crate::live::album_is_live(&self.name)
     }
 
     fn dress(&mut self) {

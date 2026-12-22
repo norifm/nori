@@ -52,6 +52,7 @@
     <string name="settings_auto_fill_basis_genre">El mismo género</string>
     <string name="settings_auto_fill_basis_era">La misma época</string>
     <string name="settings_auto_fill_remote">Incluir canciones remotas</string>
+    <string name="settings_auto_fill_live">Incluir canciones en directo</string>
     <string name="settings_similar_listenbrainz">Música similar de ListenBrainz</string>
     <string name="settings_offline_mode">Modo sin conexión</string>
     <string name="settings_bridge_offline">Sin conexión, usar descargas</string>
@@ -343,6 +344,7 @@
     <string name="settings_hint_auto_fill">Seguir sonando, autorrelleno, canciones, álbumes, más música</string>
     <string name="settings_hint_auto_fill_basis">Música similar, mismo artista, género o época</string>
     <string name="settings_hint_auto_fill_remote">La autorreproducción puede elegir canciones que aún no tienes</string>
+    <string name="settings_hint_auto_fill_live">La autorreproducción puede elegir grabaciones en directo</string>
     <string name="settings_hint_similar_listenbrainz">Pide a ListenBrainz mixes instantáneos y autorreproducción. Envía el artista y la canción</string>
     <string name="settings_hint_bridge_offline">Si el servidor se cae, sigue sonando desde las descargas</string>
     <string name="settings_hint_play_on_bluetooth">Auriculares, altavoz o coche: la cola sigue donde se quedó</string>

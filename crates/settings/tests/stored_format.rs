@@ -97,6 +97,7 @@ fn sample() -> StoredPrefs {
         play_on_bluetooth: true,
         auto_fill_basis: AutoFillBasis::Genre,
         auto_fill_remote: true,
+        auto_fill_live: false,
         similar_listenbrainz: false,
         eq_enabled: true,
         eq_bands: vec![band_from(1, 105.0, -3.5, 0.7, 1), band_from(9, 12_345_678.0, 2.0, 0.00001, 2)],

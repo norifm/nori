@@ -728,6 +728,7 @@ export const W = localized({
     autoFill: "When the queue ends",
     autoFillBasis: "Chosen by",
     autoFillRemote: "Include remote songs",
+    autoFillLive: "Include live songs",
     similarListenBrainz: "Similar music from ListenBrainz",
     compressor: "Compressor",
     replayGain: "Volume leveling",
