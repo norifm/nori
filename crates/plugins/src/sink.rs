@@ -710,7 +710,8 @@ mod tests {
         reading
     }
 
-    /// What a device heard until the sink let it go: the head, and the body unchunked if it came so.
+    /// What a device heard until the sink let it go: the head, and the body unchunked if it came so. One
+    /// that stops reading is let go in the middle of a chunk.
     fn answer(device: TcpStream) -> (String, Vec<u8>) {
         let got = heard(device);
         let split = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
@@ -718,10 +719,10 @@ mod tests {
         let mut body = got[split..].to_vec();
         if head.contains("Transfer-Encoding: chunked") {
             let (mut plain, mut at) = (Vec::new(), 0);
-            while let Some(eol) = body[at..].windows(2).position(|w| w == b"\r\n") {
+            while let Some(eol) = body.get(at..).and_then(|b| b.windows(2).position(|w| w == b"\r\n")) {
                 let n = usize::from_str_radix(std::str::from_utf8(&body[at..at + eol]).unwrap(), 16).unwrap();
                 at += eol + 2;
-                plain.extend_from_slice(&body[at..at + n]);
+                plain.extend_from_slice(&body[at..body.len().min(at + n)]);
                 at += n + 2;
             }
             body = plain;

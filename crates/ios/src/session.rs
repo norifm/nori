@@ -1672,7 +1672,7 @@ mod tests {
         let with_profile = |dir: &std::path::Path, id: &str| {
             let settings = crate::app::app(dir).unwrap().settings.clone();
             let prefs = settings.current().unwrap();
-            settings.put(nori_core::settings::StoredPrefs { servers: vec![SavedServer { id: id.into(), ..profile() }], active_server_id: id.into(), sync: true, ..prefs });
+            settings.put(nori_core::settings::StoredPrefs { servers: vec![SavedServer { id: id.into(), ..profile() }], active_server_id: id.into(), sync: true, third_party_lookups: false, ..prefs });
             settings.writer.flush();
             settings
         };
