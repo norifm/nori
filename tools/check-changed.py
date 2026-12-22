@@ -14,7 +14,15 @@ from tested import git_paths
 # These name the terminal, agent session or call, or the place in the build queue. With them in the key, no
 # result outlived its session.
 SESSION = ("AI_AGENT", "CARGO_MAKEFLAGS", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "NEXTEST_TEST_THREADS", "OLDPWD",
-           "PWD", "SHLVL", "SSH_", "T3CODE_", "TERM_", "TMUX", "XPC_", "__CF")
+           "PWD", "SHLVL", "SSH_", "T3CODE_", "TERM_", "TMUX", "XDG_ACTIVATION_TOKEN", "XPC_", "__CF")
+# What a running test, a library in it or a tool it starts can read. Agents and terminals each set dozens of other
+# variables and their own PATH, which only matters for the tools in tested.Inputs.with_tools. What a build reads
+# shows in the program it makes.
+READ_BY_TESTS = ("ALL_PROXY", "ALSA_", "CARGO", "COLORFGBG", "COLORTERM", "COMPUTERNAME", "DBUS_", "DISPLAY", "DYLD_",
+                 "FLATPAK_ID", "FONTCONFIG_", "HOME", "HTTP", "LANG", "LC_", "LD_", "NEXTEST_", "NORI_", "NO_COLOR",
+                 "NO_PROXY", "PIPEWIRE_", "PULSE_", "RUST", "SLINT_", "SSL_", "TERM", "TMPDIR", "TZ", "WASMTIME_",
+                 "WAYLAND_", "WGPU_", "WINIT_", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                 "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "all_proxy", "http", "no_proxy")
 
 
 def build_flags(selected, users):
@@ -38,8 +46,8 @@ def build_flags(selected, users):
     return flags
 
 
-def environment():
-    return sorted((k, v) for k, v in os.environ.items() if not k.startswith(SESSION))
+def environment(names=("",)):
+    return sorted((k, v) for k, v in os.environ.items() if k.startswith(names) and not k.startswith(SESSION))
 
 
 def run_checks(build, crates, keys, scratch, again=False):
@@ -88,8 +96,9 @@ def main():
     again = os.getenv("NORI_RETEST") == "1"
 
     def read():
-        inputs = tested.Inputs.with_tools(packages, environment())
-        return inputs, {name: inputs.key(name, dependencies, inputs.sources, json.dumps(build).encode()) for name in selected}
+        inputs = tested.Inputs.with_tools(packages, environment(READ_BY_TESTS))
+        built_with = json.dumps([build, environment()]).encode()
+        return inputs, {name: inputs.key(name, dependencies, inputs.sources, built_with) for name in selected}
 
     inputs, stamps = read()
     saved = {} if again else tested.load(cache)

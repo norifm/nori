@@ -153,6 +153,23 @@ class TestKeys(unittest.TestCase):
         self.assertNotEqual(key(RUSTFLAGS="-Copt-level=1"), key(RUSTFLAGS="-Copt-level=2"))
         self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
 
+    def test_every_variable_a_test_can_read_is_in_its_programs_key(self):
+        listed = changed["READ_BY_TESTS"]
+
+        def key(**env):
+            with patch.dict(os.environ, env):
+                return changed["environment"](listed)
+
+        self.assertEqual(key(MCP_ANY="1", PATH="/a"), key(MCP_ANY="2", PATH="/b"))
+        self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
+        # Build scripts read these, and with_tools covers the tools in PATH. A terminal's own name stays out on purpose.
+        known = ("OUT_DIR", "PATH", "PROFILE", *listed, *changed["SESSION"])
+        read = {name for source in tested.git_paths("ls-files", "crates/*.rs")
+                for name in re.findall(r'\bvar(?:_os)?\(\s*"(\w+)"', Path(source).read_text())}
+        self.assertGreater(len(read), 20)
+        self.assertEqual({name for name in read if not name.startswith(known)}, set(),
+                         "add them to READ_BY_TESTS in tools/check-changed.py")
+
 
 @unittest.skipUnless(shutil.which("cargo-nextest"), "needs nextest")
 class Programs(unittest.TestCase):

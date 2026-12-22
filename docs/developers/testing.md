@@ -53,7 +53,8 @@ For the crates that do need a check, `tools/tested.py` compares the built test p
 before, in any worktree on this machine. The linker leaves out what a program never calls, so an edit in
 `nori-core` rebuilds dozens of programs but changes only a few, and only those run. Files that tests read, such as
 `testdata`, count as part of a program. Files outside a crate must be listed in `READ_BY` in
-`tools/affected.py`, or CI and this check miss edits to them.
+`tools/affected.py`, or CI and this check miss edits to them. Environment variables that tests read belong in
+`READ_BY_TESTS` in `tools/check-changed.py`.
 
 A failed test doesn't stop the run, so you see every failure at once, and the next check repeats only the programs
 that failed or changed.
