@@ -1256,7 +1256,7 @@ if (!only || only.includes("eq")) {
       return range.getBoundingClientRect().left;
     };
     const bands = modes.querySelector(".layouts");
-    return [start(modes.firstElementChild), start(bands.firstElementChild)];
+    return [start(modes.querySelector(".chip")), start(bands.querySelector(".chip"))];
   });
   expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
   await page.setViewport(viewport);
@@ -1270,12 +1270,22 @@ if (!only || only.includes("eq")) {
   };
   await openProfiles();
   expect(!(await page.$("#sound-profiles input")), "the profile picker offers saved sounds before asking for a name");
+  const longName = "Check sound" + "StudioReference".repeat(4);
   await page.click("#sound-profiles .save-as");
-  await page.type("#sound-profiles .save .field", "Check sound" + "StudioReference".repeat(4));
+  await page.type("#sound-profiles .save .field", longName);
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);
   await listed(true);
+  // Saving under an already-taken name asks before replacing, and keeps one profile.
+  await page.click("#sound-profiles .save-as");
+  await page.type("#sound-profiles .save .field", longName);
+  await page.click("#sound-profiles .save .chip");
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
+  await page.waitForSelector("#confirm", { hidden: true });
+  await page.waitForSelector("#sound-profiles .save-as");
   const saved = await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()));
+  const replaced = saved.filter((x) => x.includes("Check sound")).length;
   const at = saved.findIndex((x) => x.includes("Check sound"));
   const remove = (await page.$$("#sound-profiles .profile .glyph"))[at];
   await remove.click();
@@ -1289,11 +1299,28 @@ if (!only || only.includes("eq")) {
   await page.click("#confirm-yes");
   await listed(false);
   await dismissPicker();
+  const curve = () => page.$eval(".curve path.line", (p) => p.getAttribute("d"));
+  const curveBefore = await curve();
   await page.click("#open-headphones");
   await page.waitForSelector("#headphones");
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
+  await dismissPicker();
+  const untouched = (await curve()) === curveBefore;
+  const focused = await page.evaluate(() => document.activeElement?.id);
+  // Pasting text with no filters keeps the dialog open with the text kept.
+  await page.click("#open-paste");
+  await page.waitForSelector("#eq-paste textarea");
+  await page.type("#eq-paste textarea", "no filters here");
+  await page.click("#eq-paste .end button:last-child");
+  await page.waitForSelector("#eq-paste .wrong", { timeout: 10000 });
+  const pasteKept = await page.$eval("#eq-paste textarea", (t) => t.value);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("#eq-paste"), { timeout: 10000 });
+  const pasteFocused = await page.evaluate(() => document.activeElement?.id);
   // The headphones clicked are the ones applied, though the field changed after their row was drawn and
   // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones");
   if (headphones.download) {
     await page.click("#headphones .chip");
     await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
@@ -1319,6 +1346,14 @@ if (!only || only.includes("eq")) {
   });
   const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
   await dismissPicker();
+  // A pasted preset becomes the curve in the mode shown: the graphic equalizer fits its sliders to it.
+  const curveApplied = await curve();
+  await page.click("#open-paste");
+  await page.waitForSelector("#eq-paste textarea");
+  await page.type("#eq-paste textarea", "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.00");
+  await page.click("#eq-paste .end button:last-child");
+  await page.waitForFunction(() => !document.querySelector("#eq-paste"), { timeout: 10000 });
+  const pasted = { changed: (await curve()) !== curveApplied, mode: await page.$eval(".plate .eq-modes .chip.on", (b) => b.textContent.trim()) };
   await openProfiles();
   const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
   await (await page.$$("#sound-profiles .profile .line"))[before].click();
@@ -1329,9 +1364,11 @@ if (!only || only.includes("eq")) {
   await page.click("#confirm-yes");
   await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
   await dismissPicker();
-  report.eq = { saved, headphones, clicked, said };
-  expect(at >= 0, "a sound saved under a name is listed and removed");
+  report.eq = { saved, replaced, headphones, untouched, focused, pasteKept, pasteFocused, pasted, clicked, said };
+  expect(at >= 0 && replaced === 1, "a sound saved under a name asks before replacing, keeps one, and is removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
+  expect(untouched && focused === "open-headphones", "closing the headphones dialog leaves the sound unchanged and returns focus");
+  expect(pasteKept === "no filters here" && pasteFocused === "open-paste" && pasted.changed && pasted.mode === "Graphic", "pasting keeps invalid text, returns focus on close, and fits a valid preset to the graphic sliders");
   expect(said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
 }
 

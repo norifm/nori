@@ -3106,7 +3106,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_autoeq_download, h, |a| a.autoeq_download());
     on!(ui.on_eq_profile_apply, h, |a, i| a.profile_apply(i.max(0) as usize));
     on!(ui.on_eq_profile_delete, h, |a, name| a.profile_delete(&name));
-    on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name));
+    on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name, false));
+    on!(ui.on_eq_profile_replace, h, |a, name| a.profile_save(&name, true));
+    on!(ui.on_eq_paste, h, |a, text| a.eq_paste(text.into()));
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
         ui.set_eq_curve_w(w);
@@ -5225,9 +5227,7 @@ impl App {
         ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
         if ui.get_view() == View::Decades {
-            let mut shown: Vec<_> = self.lists.decades.iter().filter(|d| find.keeps(&[&words::decade(d.start)])).cloned().collect();
-            if ui.get_oldest_first() { shown.reverse(); }
-            ui.set_decades(decade_lines(&shown));
+            ui.set_decade_list(decade_lines(&decades_shown(&self.lists.decades, ui.get_oldest_first(), &self.find)));
             return;
         }
         let pick = |v: &[Card]| kept_cards(&find, v);
@@ -8878,6 +8878,7 @@ impl App {
                             if let Some(change) = change {
                                 self.on_session(|s| s.applied(change.effect));
                             }
+                            ui.set_eq_chosen(-1);
                             words::autoeq_applied(&name)
                         }
                         Err(e) => words::sound_error(&e).into(),
@@ -10462,11 +10463,30 @@ impl App {
             "auto-preamp" => Some(SoundTool::AutoPreamp { automatic: true }),
             "manual-preamp" => Some(SoundTool::AutoPreamp { automatic: false }),
             "remove-band" => Some(SoundTool::RemoveBand { index: i as u32 }),
+            "add-band" => Some(SoundTool::AddBand { freq: 1000.0, gain_db: 0.0 }),
             "reset" => Some(SoundTool::ResetBands),
             _ => None,
         };
         if let Some(tool) = tool {
             self.sound_tool(tool);
+        }
+    }
+
+    /// Makes the preset in `text` the equalizer and closes its dialog, which stays with why when it can't.
+    fn eq_paste(&mut self, text: String) {
+        use nori_core::settings::SoundError;
+        let ui = self.ui();
+        match self.root.app.settings.sound_tool(nori_core::settings_store::SoundTool::Import { text }) {
+            Ok(change) => {
+                if let Some(change) = change {
+                    self.on_session(|s| s.applied(change.effect));
+                }
+                ui.set_eq_paste_open(false);
+                ui.set_eq_chosen(-1);
+                self.settings_shown();
+            }
+            Err(SoundError::NoFilters) => ui.set_eq_paste_note(crate::i18n_gen::tr("No filters found in that text").into()),
+            Err(e) => ui.set_eq_paste_note(words::sound_error(&e).into()),
         }
     }
 
@@ -10551,7 +10571,7 @@ impl App {
         ui.set_eq_autoeq_count(count as i32);
         ui.set_eq_autoeq_search_words(words::autoeq_search(count).into());
         self.profiles = s.core.profiles().unwrap_or_default();
-        let lines = self.profiles.iter().map(|p| crate::EqLine { title: p.name.as_str().into(), detail: words::profile_use(&p.outputs).into() }).collect::<Vec<_>>();
+        let lines = self.profiles.iter().map(|p| crate::EqLine { title: p.name.as_str().into(), detail: words::profile_use(&p.outputs).into(), loss: words::profile_loss(&p.outputs).into() }).collect::<Vec<_>>();
         ui.set_eq_profiles(ModelRc::new(VecModel::from(lines)));
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
@@ -10563,7 +10583,7 @@ impl App {
     }
 
     fn show_autoeq_hits(&self) {
-        let lines = self.autoeq_hits.iter().map(|e| crate::EqLine { title: e.name.as_str().into(), detail: words::autoeq_caption(e).into() }).collect::<Vec<_>>();
+        let lines = self.autoeq_hits.iter().map(|e| crate::EqLine { title: e.name.as_str().into(), detail: words::autoeq_caption(e).into(), ..Default::default() }).collect::<Vec<_>>();
         self.ui().set_eq_autoeq_hits(ModelRc::new(VecModel::from(lines)));
     }
 
@@ -10628,10 +10648,19 @@ impl App {
         self.settings_shown();
     }
 
-    fn profile_save(&mut self, name: &str) {
+    /// Saves this sound as profile `name`. A name already saved is asked about first, unless `replace` is the
+    /// yes to that.
+    fn profile_save(&mut self, name: &str, replace: bool) {
         let name = name.trim();
         let (Some(s), Some(prefs)) = (&self.session, self.root.app.settings.current()) else { return };
         if name.is_empty() {
+            return;
+        }
+        if let Some(taken) = self.profiles.iter().find(|p| p.name == name).filter(|_| !replace) {
+            let ui = self.ui();
+            ui.set_eq_profile_note("".into());
+            ui.set_eq_profile_replace_line(words::profile_replace(&taken.outputs).into());
+            ui.set_eq_profile_replacing(name.into());
             return;
         }
         if let Err(e) = s.core.profile_save_sound(name.to_string(), prefs.sound()) {
@@ -11527,6 +11556,15 @@ fn play_shuffled(h: &nori_host::session::Handle, albums: bool) -> Result<(), Str
     let (songs, from) = nori_core::transport::block_on(h.client.shuffle_library(albums)).map_err(|e| words::net_error(&e))?;
     h.play(songs, 0, false, Some(from));
     Ok(())
+}
+
+/// The Decades tab's decades: newest first, or oldest first while `reversed`, narrowed to those `find` matches
+/// by a year or by the name shown.
+fn decades_shown(decades: &[nori_core::browse::Decade], reversed: bool, find: &str) -> Vec<nori_core::browse::Decade> {
+    use nori_core::browse::{matching_decades, sort_decades, DecadeSort};
+    let ordered = sort_decades(decades.to_vec(), DecadeSort::Decade, reversed);
+    let names = ordered.iter().map(|d| words::decade(d.start)).collect();
+    matching_decades(ordered, names, find)
 }
 
 /// The decades as their lines: a decade's name, its first year, how many songs it has.
@@ -12518,6 +12556,99 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn choosing_a_graphic_band_leaves_output_where_it_is() {
+        use i_slint_backend_testing::ElementHandle;
+        // Wide, and narrow enough for a LevelRow to stack its label over its slider.
+        for width in [1280.0, 420.0] {
+            let rig = super::search_tests::rig(width, 1000.0, true);
+            let ui = &rig.ui;
+            crate::words::bind(ui.global::<crate::L10n>());
+            crate::eq::fill(ui, &nori_core::settings::StoredPrefs { eq_enabled: true, ..Default::default() });
+            ui.set_view(View::Equalizer);
+            rig.settle();
+            let output = || ElementHandle::find_by_accessible_label(ui, "Output").next().expect("Output shows").absolute_position().y;
+            let before = output();
+            ui.set_eq_chosen(2);
+            rig.settle();
+            assert!(ElementHandle::find_by_accessible_label(ui, "Gain +").next().is_some(), "the band's controls show");
+            assert_eq!(output(), before, "{width} wide");
+        }
+    }
+
+    #[test]
+    fn a_taken_profile_name_is_asked_about_and_escape_goes_back_to_it() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::Key;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        ui.on_trimmed(|s| s.trim().into());
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (saves, replaces, weak) = (heard.clone(), heard.clone(), ui.as_weak());
+        ui.on_eq_profile_save(move |name| {
+            saves.borrow_mut().push(format!("save {name}"));
+            weak.unwrap().set_eq_profile_replacing(name);
+        });
+        ui.on_eq_profile_replace(move |name| replaces.borrow_mut().push(format!("replace {name}")));
+        ui.set_eq_panel(crate::EqPanel::Profiles);
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        click("Save the sound as…");
+        for key in "Studio".chars() {
+            chord(ui, &[], key.to_string());
+        }
+        chord(ui, &[], Key::Return);
+        rig.settle();
+        chord(ui, &[], Key::Escape);
+        rig.settle();
+        assert!(ui.get_dialog_open() && ui.get_eq_profile_replacing().is_empty(), "Escape answers no and keeps the dialog");
+        chord(ui, &[], Key::Return);
+        rig.settle();
+        click("Replace");
+        assert_eq!(*heard.borrow(), ["save Studio", "save Studio", "replace Studio"], "the name stayed to send again");
+        chord(ui, &[], Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open(), "Escape closes it with the name's field gone");
+    }
+
+    #[test]
+    fn a_pasted_preset_is_typed_at_once_and_sent_as_it_is() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        ui.on_trimmed(|s| s.trim().into());
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = sent.clone();
+        ui.on_eq_paste(move |text| heard.borrow_mut().push(text.to_string()));
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        click("Paste a preset");
+        click("Import");
+        for key in ["a", "\n", "b"] {
+            chord(ui, &[], key);
+        }
+        rig.settle();
+        click("Import");
+        assert_eq!(*sent.borrow(), ["a\nb"], "nothing sent while empty; Enter is a new line");
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open());
+    }
+
+    #[test]
     fn home_filters_appear_only_when_offered_and_all_clears_the_choice() {
         use i_slint_backend_testing::ElementHandle;
         let rig = super::search_tests::rig(900.0, 540.0, false);
@@ -12622,7 +12753,7 @@ pub(crate) mod tests {
         ui.set_artists(many("Artist", 1));
         ui.set_playlists(many("Playlist", 2));
         ui.set_genres(many("Genre", 6));
-        ui.set_decades(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
+        ui.set_decade_list(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
         let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
@@ -12879,7 +13010,7 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_play_card(move |kind, id, _, _, shuffle| seen.borrow_mut().push(format!("play {kind} {id} {shuffle}")));
         ui.set_genres(cards((1..=60).map(|n| Card { title: format!("Genre {n}").into(), id: format!("g{n}").into(), kind: 6, ..Default::default() })));
-        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { start: 2010, name: "2010s".into(), count: 2 }])));
+        ui.set_decade_list(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 2020, name: "2020s".into(), count: 3 }, crate::DecadeLine { start: 2010, name: "2010s".into(), count: 2 }])));
         ui.set_view(View::Genres);
         ui.show().unwrap();
         settled(&ui);
@@ -19957,6 +20088,71 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["genre Rock", "decade 1990", "Genres", "Decades"]);
     }
 
+    /// The Decades tab turns around and narrows its own list: Find takes a year of a decade, and the empty
+    /// search's decades stay whole and newest first meanwhile.
+    #[test]
+    fn decades_turn_around_and_find_a_year_without_changing_the_search() {
+        use i_slint_backend_testing::ElementHandle;
+        use nori_core::browse::Decade;
+        let all = [2020, 2010, 1990, 1980].map(|start| Decade { start, song_count: 4 });
+        let ui = shown_window(1280.0, 820.0);
+        crate::words::bind(ui.global::<crate::L10n>());
+        ui.set_library_tabs(LibraryTabs { genres: true, decades: true, ..Default::default() });
+        ui.set_decades(decade_lines(&all));
+        let list = move |ui: &AppWindow, find: &str| ui.set_decade_list(decade_lines(&decades_shown(&all, ui.get_oldest_first(), find)));
+        list(&ui, "");
+        let (weak, turned) = (ui.as_weak(), list.clone());
+        ui.on_reverse_decades(move || {
+            let ui = weak.unwrap();
+            ui.set_oldest_first(!ui.get_oldest_first());
+            turned(&ui, "");
+        });
+        ui.set_view(View::Decades);
+        ui.show().unwrap();
+        settled(&ui);
+        let shown = |ui: &AppWindow| {
+            let mut lines: Vec<_> = ["2020s", "2010s", "1990s", "1980s"].into_iter().filter_map(|name| middle(ui, name).map(|at| (at.1, name))).collect();
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lines.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&ui), ["2020s", "2010s", "1990s", "1980s"]);
+        click(&ui, "Sort by Decade, Newest first");
+        settled(&ui);
+        assert_eq!(shown(&ui), ["1980s", "1990s", "2010s", "2020s"]);
+        for (find, found) in [("2015", vec!["2010s"]), ("201", vec!["2010s"]), ("1997", vec!["1990s"]), ("19", vec!["1980s", "1990s"]), ("2031", vec![])] {
+            ui.set_find_text(find.into());
+            list(&ui, find);
+            settled(&ui);
+            assert_eq!(shown(&ui), found, "Find {find}");
+        }
+        assert!(middle(&ui, "Nothing matches").is_some());
+
+        ui.set_view(View::Search);
+        ui.set_search_blank(true);
+        settled(&ui);
+        let across: Vec<_> = ["2020s", "2010s", "1990s", "1980s"].map(|name| middle(&ui, name).unwrap_or_else(|| panic!("{name} in the search")).0).into();
+        assert!(across.is_sorted(), "the search's decades, newest first: {across:?}");
+
+        ui.set_find_text("".into());
+        ui.set_view(View::Decades);
+        list(&ui, "");
+        settled(&ui);
+        click(&ui, "Sort by Decade, Oldest first");
+        settled(&ui);
+        assert_eq!(shown(&ui), ["2020s", "2010s", "1990s", "1980s"], "turned twice: every decade, newest first");
+
+        // While the list is read, its placeholder rows start under the bar.
+        ui.set_decade_list(ModelRc::default());
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch(&Req::Page(PageAsk::Decades)))));
+        ui.set_loading(true);
+        for _ in 0..3 {
+            settled(&ui);
+        }
+        let y = |kind: &str| ElementHandle::find_by_element_type_name(&ui, kind).next().unwrap_or_else(|| panic!("{kind} while reading"));
+        let (bar, sketch) = (y("ListBar"), y("PageSketch"));
+        assert!(sketch.absolute_position().y >= bar.absolute_position().y + bar.size().height, "placeholders under the bar");
+    }
+
     /// A long list's page offers a field that narrows its songs; a short one has none.
     #[test]
     fn a_long_playlist_offers_a_filter() {
@@ -20201,7 +20397,7 @@ pub(crate) mod tests {
         ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
         ui.set_favorite_albums(cards(0));
         ui.set_genres(cards(6));
-        ui.set_decades(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 1990, name: "1990s".into(), count: 4 }])));
+        ui.set_decade_list(ModelRc::new(VecModel::from(vec![crate::DecadeLine { start: 1990, name: "1990s".into(), count: 4 }])));
         ui.set_folder_tree(ModelRc::new(VecModel::from(vec![
             FolderNode { id: "f-1".into(), source: "".into(), name: "Vinyl Rips".into(), depth: 0, expanded: false, has_children: true, selected: true },
         ])));

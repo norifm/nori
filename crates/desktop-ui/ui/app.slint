@@ -504,6 +504,8 @@ export struct PluginTop {
 export struct EqLine {
     title: string,
     detail: string,
+    // What deleting a saved profile takes away from the outputs using it.
+    loss: string,
 }
 
 // The first run's words (words.rs).
@@ -2337,8 +2339,10 @@ component Dialog inherits Rectangle {
     init => { OverPage.dialog = self.pane; }
     changed pane => { OverPage.dialog = self.pane; }
     background: Theme.ground.with-alpha(0.6);
+    // For a dialog whose field went away with the keys, which Escape would otherwise miss.
+    protected function take-keys() { keys.focus(); }
     // It takes the keys as it opens; a field in it takes them after and passes Escape up to here.
-    FocusScope {
+    keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape {
@@ -3461,6 +3465,7 @@ component ScrollingTab inherits SectionTab {
 
 // List actions extend into the gutter so the first label lines up with the covers.
 component BarAction inherits Rectangle {
+    in property <string> hint: root.accessible-label;
     callback clicked;
     horizontal-stretch: 0;
     height: 34px;
@@ -3476,7 +3481,7 @@ component BarAction inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.accessible-label; } }
+    Tooltip { Hint { label: root.hint; } }
 }
 
 component PlaceAction inherits BarAction {
@@ -3591,6 +3596,9 @@ component ListBar inherits HorizontalLayout {
     // An optional action after the order, such as Import playlist.
     in property <string> action;
     callback acted();
+    // The way the order runs in words ("Newest first"), where the arrow alone does not say it.
+    in property <string> way-name;
+    property <string> sorted-by: L10n.f("Sort by %1$s", root.orders[root.order]);
     height: 34px;
     spacing: 8px;
     padding-left: -8px;
@@ -3598,7 +3606,8 @@ component ListBar inherits HorizontalLayout {
     alignment: root.shuffle || root.meta-chips.length > 0 ? stretch : start;
     BarAction {
         accessible-role: button;
-        accessible-label: L10n.f("Sort by %1$s", root.orders[root.order]);
+        accessible-label: root.way-name == "" ? root.sorted-by : root.sorted-by + ", " + root.way-name;
+        hint: root.way-name == "" ? root.sorted-by : root.way-name;
         accessible-action-default => { self.clicked(); }
         clicked => { if root.orders.length == 1 { root.ordered(0); } else { orders-menu.show(); } }
         Text {
@@ -5714,12 +5723,14 @@ component EditInput inherits TouchArea {
     in property <length> font-size <=> field.font-size;
     in property <TextHorizontalAlignment> horizontal-alignment <=> field.horizontal-alignment;
     in property <bool> single-line <=> field.single-line;
+    in property <TextVerticalAlignment> vertical-alignment <=> field.vertical-alignment;
     in property <TextWrap> wrap <=> field.wrap;
     in property <InputType> input-type <=> field.input-type;
     out property <bool> focused: field.has-focus;
     preferred-height: field.preferred-height;
     callback edited <=> field.edited;
     callback accepted <=> field.accepted;
+    callback cursor-position-changed <=> field.cursor-position-changed;
     public function select-all() { field.select-all(); }
     field := TextInput {
         accessible-label: root.field-label;
@@ -5746,7 +5757,8 @@ component EditInput inherits TouchArea {
     edit-menu := PopupWindow {
         close-policy: close-on-click-outside;
         x: root.mouse-x - self.width / 2;
-        y: root.height;
+        // Under a line of text; by the pointer in a box of many.
+        y: root.single-line ? root.height : root.mouse-y + 8px;
         height: 34px;
         Popover {
             HorizontalLayout {
@@ -9843,8 +9855,10 @@ component EqualizerPage inherits Flickable {
     callback typed(int, int, string);
     callback tool(string, int);
     callback sized(length, length);
+    callback ask-reset();
+    callback open-paste();
     // The band whose editor shows under the curve, and the one a pointer holds.
-    property <int> chosen: -1;
+    in-out property <int> chosen;
     property <int> held: -1;
     // A mouse drag moves the curve's points; the wheel scrolls.
     mouse-drag-pan-enabled: false;
@@ -9852,7 +9866,8 @@ component EqualizerPage inherits Flickable {
     property <float> gain-hi: root.ranges.length > 1 ? root.ranges[1] : 12;
     property <float> q-lo: root.ranges.length > 9 ? root.ranges[8] : 0.1;
     property <float> q-hi: root.ranges.length > 9 ? root.ranges[9] : 10;
-    property <EqBandRow> pick: root.chosen >= 0 && root.chosen < root.bands.length ? root.bands[root.chosen] : { };
+    property <bool> picked: root.chosen >= 0 && root.chosen < root.bands.length;
+    property <EqBandRow> pick: root.picked ? root.bands[root.chosen] : { };
     changed graphic => { root.chosen = -1; }
     changed count => { root.chosen = -1; }
     function set-band(i: int, x: float, db: float, q: float, kind: int, channel: int, last: bool) {
@@ -9920,7 +9935,7 @@ component EqualizerPage inherits Flickable {
                 Rectangle { horizontal-stretch: 1; }
                 TextButton {
                     text: L10n.t("Reset");
-                    clicked => { root.tool("reset", 0); root.chosen = -1; }
+                    clicked => { root.ask-reset(); }
                 }
             }
             if root.graphic: eq-layouts := UnderlineGroup {
@@ -9961,6 +9976,14 @@ component EqualizerPage inherits Flickable {
                     size: 40px;
                     border-radius: 12px;
                     clicked => { root.open-picker(EqPanel.headphones); }
+                }
+                IconButton {
+                    accessible-label: L10n.t("Paste a preset");
+                    glyph: Icons.copy;
+                    base: Theme.hover;
+                    size: 40px;
+                    border-radius: 12px;
+                    clicked => { root.open-paste(); }
                 }
             }
             // The curve the equalizer plays, a point on it for each band: drag one, or click it to edit it below.
@@ -10114,19 +10137,36 @@ component EqualizerPage inherits Flickable {
                     }
                 }
             }
-            Text {
-                text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
-                visible: self.text != "";
-                height: self.text != "" ? self.preferred-height : 0;
-                color: Theme.dim;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
         }
         // Both editors use the same band navigator and the same units as the curve.
-        if root.on && root.chosen >= 0 && root.chosen < root.bands.length: EqPlate {
+        if root.on: EqPlate {
+            // No band chosen: what the curve does, in the height a graphic band's controls take (the navigator
+            // and its LevelRow), so choosing one leaves Output where it is.
+            if !root.picked: HorizontalLayout {
+                min-height: root.graphic ? 28px + 8px + (root.column - 32px < 380px ? 66px : 38px) : 28px;
+                spacing: 12px;
+                Text {
+                    text: root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
+                    horizontal-stretch: 1;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if !root.graphic: TextButton {
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => { self.clicked(); }
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Add band");
+                    clicked => {
+                        root.chosen = root.bands.length;
+                        root.tool("add-band", 0);
+                    }
+                }
+            }
             // Step between bands, or nudge a graphic band half a decibel.
-            VerticalLayout {
+            if root.picked: VerticalLayout {
                 spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
@@ -10200,7 +10240,7 @@ component EqualizerPage inherits Flickable {
                 }
             }
             // The chosen parametric band: its kind, side, frequency, gain and width.
-            if !root.graphic: VerticalLayout {
+            if root.picked && !root.graphic: VerticalLayout {
                 spacing: 6px;
                 HorizontalLayout {
                     Text {
@@ -10296,17 +10336,21 @@ component EqualizerPage inherits Flickable {
             }
             ToggleLine {
                 title: L10n.t("Limiter");
-                detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
+                detail: L10n.t("Prevents clipping. Adds 5 ms of delay.");
                 on: root.limiter;
                 toggled(v) => { root.set("limiter", v ? "true" : "false"); }
             }
-            if root.limiter: LevelRow {
-                label: L10n.t("Ceiling");
-                shown: root.ceiling-label;
-                value: root.ceiling;
-                lo: root.ranges.length > 7 ? root.ranges[6] : -12;
-                hi: root.ranges.length > 7 ? root.ranges[7] : 0;
-                moved(v, last) => { root.level("limiter", v, last); }
+            // The limiter's own, set in under it.
+            if root.limiter: HorizontalLayout {
+                padding-left: 16px;
+                LevelRow {
+                    label: L10n.t("Ceiling");
+                    shown: root.ceiling-label;
+                    value: root.ceiling;
+                    lo: root.ranges.length > 7 ? root.ranges[6] : -12;
+                    hi: root.ranges.length > 7 ? root.ranges[7] : 0;
+                    moved(v, last) => { root.level("limiter", v, last); }
+                }
             }
         }
     }
@@ -10351,9 +10395,16 @@ component SoundOption inherits Rectangle {
 component SoundPicker inherits Dialog {
     in property <bool> headphones;
     title: root.headphones ? L10n.t("Headphones") : L10n.t("Profiles");
-    close-button: root.removing == "";
+    close-button: !root.asking;
     in-out property <bool> naming;
     in-out property <string> removing;
+    property <string> removing-loss;
+    // A saved profile whose name was typed again, and what replacing it keeps.
+    in-out property <string> replacing;
+    in property <string> replace-line;
+    property <bool> asking: root.removing != "" || root.replacing != "";
+    property <bool> typing: root.naming && !root.asking;
+    changed typing => { if !self.typing { self.take-keys(); } }
     in property <string> profile-note;
     property <string> profile-name;
     pure callback trimmed(string) -> string;
@@ -10361,10 +10412,14 @@ component SoundPicker inherits Dialog {
         let name = root.trimmed(self.profile-name);
         if name != "" {
             self.profile-save(name);
-            if root.profile-note == "" {
-                self.profile-name = "";
-                self.naming = false;
-            }
+            self.saved();
+        }
+    }
+    // Saved, the name is done with. Not saved, or asked about first, it stays.
+    function saved() {
+        if root.profile-note == "" && root.replacing == "" {
+            self.profile-name = "";
+            self.naming = false;
         }
     }
 
@@ -10382,6 +10437,7 @@ component SoundPicker inherits Dialog {
     callback profile-apply(int);
     callback profile-delete(string);
     callback profile-save(string);
+    callback profile-replace(string);
     property <string> autoeq-query;
 
     if root.headphones && root.autoeq-count == 0: HorizontalLayout {
@@ -10408,13 +10464,20 @@ component SoundPicker inherits Dialog {
         font-size: 12px;
         wrap: word-wrap;
     }
-    if !root.headphones && root.profile-note != "" && root.removing == "": Text {
+    if !root.headphones && root.profile-note != "" && !root.asking: Text {
         text: root.profile-note;
         color: Theme.danger;
         font-size: 12px;
         wrap: word-wrap;
     }
-    if root.removing == "" && (root.headphones ? root.autoeq-count > 0 : root.profiles.length > 0): Flickable {
+    if !root.headphones && root.profiles.length == 0 && !root.naming && !root.asking: Text {
+        text: L10n.t("No saved profiles");
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        height: 48px;
+    }
+    if !root.asking && (root.headphones ? root.autoeq-count > 0 : root.profiles.length > 0): Flickable {
         content-width: self.width;
         content-height: choices.preferred-height;
         height: min(root.headphones ? 360px : choices.preferred-height, max(64px, root.height - 288px));
@@ -10463,7 +10526,10 @@ component SoundPicker inherits Dialog {
                         quiet: true;
                         size: 36px;
                         icon: 17px;
-                        clicked => { root.removing = p.title; }
+                        clicked => {
+                            root.removing-loss = p.loss;
+                            root.removing = p.title;
+                        }
                     }
                 }
             }
@@ -10479,7 +10545,7 @@ component SoundPicker inherits Dialog {
             overflow: elide;
         }
         Text {
-            text: L10n.t("This can’t be undone.");
+            text: (root.removing-loss != "" ? root.removing-loss + " " : "") + L10n.t("This can’t be undone.");
             color: Theme.dim;
             font-size: 13px;
             wrap: word-wrap;
@@ -10502,7 +10568,42 @@ component SoundPicker inherits Dialog {
             }
         }
     }
-    if !root.headphones && root.removing == "" && !root.naming: HorizontalLayout {
+    if root.replacing != "": VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: L10n.f("Replace “%1$s”?", root.replacing);
+            color: Theme.text;
+            wrap: word-wrap;
+            max-height: 120px;
+            overflow: elide;
+        }
+        Text {
+            text: root.replace-line;
+            color: Theme.dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            SmallButton {
+                text: L10n.t("Cancel");
+                clicked => { root.replacing = ""; }
+            }
+            Capsule {
+                accessible-role: button;
+                accessible-label: self.text;
+                text: L10n.t("Replace");
+                clicked => {
+                    let name = root.replacing;
+                    root.replacing = "";
+                    root.profile-replace(name);
+                    root.saved();
+                }
+            }
+        }
+    }
+    if !root.headphones && !root.asking && !root.naming: HorizontalLayout {
         alignment: center;
         Capsule {
             accessible-role: button;
@@ -10513,7 +10614,7 @@ component SoundPicker inherits Dialog {
             clicked => { root.naming = true; }
         }
     }
-    if root.naming && root.removing == "": HorizontalLayout {
+    if root.typing: HorizontalLayout {
         spacing: 8px;
         Field {
             init => { self.take-focus(); }
@@ -11969,10 +12070,12 @@ export component AppWindow inherits Window {
     in property <[Card]> genres;
     callback open-genre(string);
     callback play-genre(string);
-    // What an empty search offers to browse, as Android's: the biggest genres and the decades (which the
-    // Decades page lists too); a decade opened by its first year.
+    // What an empty search offers to browse, as Android's: the biggest genres and every decade, the newest
+    // first; a decade opened by its first year.
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
+    // The Library's Decades tab: its own list, since its order and Find must not change the search's.
+    in property <[DecadeLine]> decade-list;
     callback open-decade(int);
     callback play-decade(int);
     // A genre's or a decade's page: the Library's Albums, Artists or Songs list locked to it (app.rs's
@@ -12272,7 +12375,12 @@ export component AppWindow inherits Window {
     changed full-player => { root.player-changed(); }
     changed full-panel => { root.player-changed(); }
     changed view => {
-        if root.view != View.equalizer { root.eq-picker = EqPanel.bands; }
+        if root.view != View.equalizer {
+            root.eq-picker = EqPanel.bands;
+            root.eq-paste-open = false;
+            root.eq-reset-open = false;
+            root.eq-chosen = -1;
+        }
         root.find-open = false;
         root.search-preview-open = false;
         root.player-changed();
@@ -12359,7 +12467,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decades.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decade-list.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -12422,6 +12530,17 @@ export component AppWindow inherits Window {
     callback support-open-again();
     in-out property <EqPanel> eq-panel;
     property <EqPanel> eq-picker: EqPanel.bands;
+    changed eq-picker => { root.eq-profile-replacing = ""; }
+    // The band the editor shows; -1 for none, as after a whole new sound, whose bands are others.
+    in-out property <int> eq-chosen: -1;
+    // Whether Reset would change anything, and so asks first.
+    in property <bool> eq-custom;
+    property <bool> eq-reset-open;
+    // A preset pasted as text, and why the last one was not used.
+    in-out property <bool> eq-paste-open;
+    in-out property <string> eq-paste-text;
+    in-out property <string> eq-paste-note;
+    callback eq-paste(string);
     property <bool> sound-picker-open: root.view == View.equalizer && root.eq-picker != EqPanel.bands;
     in property <bool> eq-on;
     in property <bool> eq-graphic;
@@ -12460,6 +12579,10 @@ export component AppWindow inherits Window {
     callback eq-profile-apply(int);
     callback eq-profile-delete(string);
     callback eq-profile-save(string);
+    // The saved profile `eq-profile-save` was sent the name of: it waits for a yes, `eq-profile-replace`.
+    in-out property <string> eq-profile-replacing;
+    in property <string> eq-profile-replace-line;
+    callback eq-profile-replace(string);
     callback setting-slid(string, float, bool);
     callback setting-typed(string, string);
     // A ranked row (of kind `int`: a lyrics service, a profile) dragged some places (down +), and the sheet
@@ -12591,11 +12714,13 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.sound-picker-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
         root.eq-profile-note = "";
+        root.eq-paste-open = false;
+        root.eq-reset-open = false;
         root.ask-open = false;
         root.analysis-open = false;
         root.download-location-open = false;
@@ -15146,7 +15271,8 @@ export component AppWindow inherits Window {
                 if root.view == View.genres || root.view == View.decades: Fade {
                     if waiting.sketch > 0: PageSketch {
                         x: root.page-gutter;
-                        y: Frame.library-bar-y;
+                        // Under the bar, which shows while the list is read.
+                        y: Frame.library-under-bar;
                         width: parent.width - 2 * root.page-gutter;
                         parts: root.sketch;
                         fill: parent.height - self.y;
@@ -15160,9 +15286,10 @@ export component AppWindow inherits Window {
                             height: Frame.library-under-bar - Frame.library-bar-y;
                             ListBar {
                                 property <bool> years: root.view == View.decades;
-                                orders: self.years ? [L10n.t("Year")] : root.genre-sorts;
+                                orders: self.years ? [L10n.t("Decade")] : root.genre-sorts;
                                 ways: self.years ? [root.oldest-first ? 1 : -1] : root.genre-sort-ways;
                                 order: self.years ? 0 : root.genre-sort;
+                                way-name: !self.years ? "" : root.oldest-first ? L10n.t("Oldest first") : L10n.t("Newest first");
                                 ordered(i) => { if self.years { root.reverse-decades(); } else { root.genre-sort-chosen(i); } }
                             }
                         }
@@ -15178,7 +15305,7 @@ export component AppWindow inherits Window {
                             clicked => { root.open-genre(g.id); }
                             menu(x, y) => { Go.card-menu(g, @image-url(""), x, y); }
                         }
-                        for d[i] in root.view == View.decades ? root.decades : []: PlainLine {
+                        for d[i] in root.view == View.decades ? root.decade-list : []: PlainLine {
                             opacity: waiting.answer;
                             picked: KeyPick.at == i;
                             changed picked => {
@@ -16778,7 +16905,20 @@ export component AppWindow inherits Window {
                         ceiling-label: root.eq-ceiling-label;
                         bypass: root.eq-bypass;
                         ranges: root.eq-ranges;
+                        chosen <=> root.eq-chosen;
                         open-picker(panel) => { root.eq-picker = panel; }
+                        open-paste => {
+                            root.eq-paste-text = "";
+                            root.eq-paste-note = "";
+                            root.eq-paste-open = true;
+                        }
+                        ask-reset => {
+                            if root.eq-custom {
+                                root.eq-reset-open = true;
+                            } else {
+                                root.eq-chosen = -1;
+                            }
+                        }
                         set(name, value) => { root.eq-set(name, value); }
                         level(name, v, last) => { root.setting-slid(name, v, last); }
                         band(i, x, db, q, kind, channel, last) => { root.eq-band(i, x, db, q, kind, channel, last); }
@@ -18624,6 +18764,8 @@ export component AppWindow inherits Window {
             dismissed => {
                 if self.removing != "" {
                     self.removing = "";
+                } else if self.replacing != "" {
+                    self.replacing = "";
                 } else {
                     if self.headphones { root.eq-autoeq-search(""); }
                     root.eq-profile-note = "";
@@ -18639,16 +18781,131 @@ export component AppWindow inherits Window {
             autoeq-empty: root.eq-autoeq-empty;
             profiles: root.eq-profiles;
             profile-note: root.eq-profile-note;
+            replacing <=> root.eq-profile-replacing;
+            replace-line: root.eq-profile-replace-line;
             trimmed(s) => { root.trimmed(s) }
             autoeq-search(q) => { root.eq-autoeq-search(q); }
             autoeq-pick(i) => { root.eq-autoeq-pick(i); }
             autoeq-download => { root.eq-autoeq-download(); }
             profile-apply(i) => {
                 root.eq-profile-apply(i);
-                if root.eq-profile-note == "" { root.eq-picker = EqPanel.bands; }
+                if root.eq-profile-note == "" {
+                    root.eq-picker = EqPanel.bands;
+                    root.eq-chosen = -1;
+                }
             }
             profile-delete(name) => { root.eq-profile-delete(name); }
             profile-save(name) => { root.eq-profile-save(name); }
+            profile-replace(name) => { root.eq-profile-replace(name); }
+        }
+
+        // Android's paste dialog: AutoEQ's text files or an Equalizer APO config, read by the core. Text it
+        // can't use stays, with why.
+        if root.eq-paste-open: Dialog {
+            title: L10n.t("Paste a preset");
+            sheet-width: 460px;
+            dismissed => { root.eq-paste-open = false; }
+            Text {
+                text: L10n.t("Paste an AutoEQ ParametricEQ.txt or GraphicEQ.txt, or an Equalizer APO config.");
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            // Made after the dialog has taken the keys, which the text then takes from it.
+            if root.eq-paste-open: Rectangle {
+                height: 140px;
+                border-radius: 9px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: paste-input.focused ? Theme.accent : Theme.hairline;
+                paste-scroll := Flickable {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    height: parent.height - 16px;
+                    content-width: self.width;
+                    content-height: paste-input.height;
+                    // A drag selects; the wheel scrolls.
+                    mouse-drag-pan-enabled: false;
+                    paste-input := EditInput {
+                        init => { self.focus(); }
+                        field-label: L10n.t("Paste a preset");
+                        width: parent.width;
+                        height: max(self.preferred-height, paste-scroll.height);
+                        text <=> root.eq-paste-text;
+                        color: Theme.text;
+                        font-size: 12px;
+                        single-line: false;
+                        vertical-alignment: top;
+                        wrap: word-wrap;
+                        edited => { root.eq-paste-note = ""; }
+                        cursor-position-changed(at) => {
+                            paste-scroll.content-y = min(0px, clamp(paste-scroll.content-y, -at.y, paste-scroll.height - at.y - 18px));
+                        }
+                    }
+                    if root.eq-paste-text == "": Text {
+                        y: 0px;
+                        width: parent.width;
+                        text: L10n.t("Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70");
+                        color: Theme.faint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if root.eq-paste-note != "": Text {
+                text: root.eq-paste-note;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Cancel");
+                    clicked => { root.eq-paste-open = false; }
+                }
+                Capsule {
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    text: L10n.t("Import");
+                    enabled: root.trimmed(root.eq-paste-text) != "";
+                    clicked => { root.eq-paste(root.eq-paste-text); }
+                }
+            }
+        }
+
+        // Reset clears the bands of the equalizer shown and its pre-amp, and nothing under Output but that.
+        if root.eq-reset-open: Dialog {
+            title: root.eq-graphic ? L10n.t("Reset the graphic equalizer?") : L10n.t("Reset the parametric equalizer?");
+            dismissed => { root.eq-reset-open = false; }
+            Text {
+                text: root.eq-graphic ? L10n.t("Every band goes back to 0 dB and Auto pre-amp turns on.") : L10n.t("Every band is removed and Auto pre-amp turns on.");
+                color: Theme.dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    text: L10n.t("Cancel");
+                    clicked => { root.eq-reset-open = false; }
+                }
+                Capsule {
+                    accessible-role: button;
+                    accessible-label: L10n.t("Reset");
+                    text: L10n.t("Reset");
+                    ink: Theme.danger;
+                    label: Theme.ground;
+                    clicked => {
+                        root.eq-reset-open = false;
+                        root.eq-chosen = -1;
+                        root.eq-tool("reset", 0);
+                    }
+                }
+            }
         }
         if root.device-open: Dialog {
             title: root.device-name;
