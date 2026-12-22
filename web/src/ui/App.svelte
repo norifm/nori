@@ -561,11 +561,10 @@
 {#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}
 
 <style>
-  /* The wordmark in the page's ink, its record's face the page's paper, centered in the window; a failure
-     to start said under it without moving it. */
+  /* The wordmark in the page's ink, centered in the window; a failure to start said under it
+     without moving it. */
   .starting {
-    --logo-ink: var(--ink);
-    --logo-rice: var(--page);
+    color: var(--ink);
     position: fixed;
     inset: 0;
     display: grid;
