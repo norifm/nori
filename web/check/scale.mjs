@@ -143,6 +143,15 @@ try {
   const go = (h) => `window.nori.page = undefined; location.hash = ${JSON.stringify(h)}`;
   await measure("home", go("#/"), `window.nori.page === "home"`, "main");
   await measure("albums", go("#/albums"), `document.querySelectorAll(".grid .card").length > 0`, "main");
+  await measure("songs", go("#/songs"), `document.querySelectorAll(".songs li").length > 0`, "main");
+  if (!only || only.includes("songs")) {
+    const listed = await page.evaluate(() => Number(document.querySelector(".songs li:not(.gap)").getAttribute("aria-setsize")));
+    if (listed <= Math.min(N, 200) && N > 200) throw new Error(`the Songs page stopped at ${listed} songs`);
+    console.log(`  listed on the way through: ${listed}`);
+  }
+  // A song far past the pages read, by Find: until it is listed alone.
+  const far = JSON.stringify(name(N - 1, 3));
+  await measure("songs: find", `const i = document.querySelector(".page input[type=search]"); i.value = ${far}; i.dispatchEvent(new Event("input", { bubbles: true }))`, `(t => t.length === 1 && t[0].textContent === ${far})(document.querySelectorAll(".songs li .title"))`, "main");
   await measure("artists", go("#/artists"), `document.querySelectorAll(".names li").length > 0`, "main");
   await measure("playlist", go("#/playlist/all"), `document.querySelectorAll(".songs li").length > 0`, "main");
   // The playlist played, its queue opened beside.
