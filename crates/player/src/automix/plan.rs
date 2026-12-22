@@ -2022,6 +2022,12 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     if (ratio - 1.0).abs() < 0.0005 {
         ratio = 1.0;
     }
+    // Two bars of two make one of four, and a tracker unsure of a bar often hears two. The backbeats meet either way.
+    let counted = |x: &TrackAnalysis, other: &TrackAnalysis| {
+        ((bar_beats(x), bar_beats(other)) == (2, 4)).then(|| TrackAnalysis { beats_per_bar: 4, ..x.clone() })
+    };
+    let (in_fours_a, in_fours_b) = (counted(a, b), counted(b, a));
+    let (a, b) = (in_fours_a.as_ref().unwrap_or(a), in_fours_b.as_ref().unwrap_or(b));
     let bpb = bar_beats(a);
     if bar_beats(b) != bpb {
         return Err(format!("metres differ ({}/4 against {}/4)", bpb, bar_beats(b)));
@@ -6078,9 +6084,15 @@ mod tests {
         assert_eq!(p.kind, TransitionKind::BeatMatched, "{}", p.reason);
         assert_eq!((p.out_start_ms - 120).rem_euclid(1000), 0);
         assert_eq!(p.duration_ms % 1000, 0);
-        let p = mix(&outro, &track(120.0));
-        assert_ne!(p.kind, TransitionKind::BeatMatched, "{}", p.reason);
-        assert!(p.reason.contains("metres differ"), "{}", p.reason);
+        // Against a song in four, two bars of two count as one: the mix two songs in four get.
+        let laid = |p: &TransitionPlan| (p.kind, p.out_start_ms, p.in_start_ms, p.duration_ms);
+        let fours = mix(&track(120.0), &track(120.0));
+        assert_eq!(fours.kind, TransitionKind::BeatMatched, "{}", fours.reason);
+        for (a, b) in [(&outro, &track(120.0)), (&track(120.0), &intro)] {
+            assert_eq!(laid(&mix(a, b)), laid(&fours));
+        }
+        let waltz = TrackAnalysis { beats_per_bar: 3, ..track(120.0) };
+        assert!(mix(&outro, &waltz).reason.contains("metres differ"));
         let corrupt = TrackAnalysis { intro_beats_per_bar: i32::MAX, ..outro.clone() };
         assert_eq!(mix(&outro, &corrupt).kind, TransitionKind::BeatMatched);
     }
