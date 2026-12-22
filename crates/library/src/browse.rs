@@ -613,6 +613,53 @@ pub fn sort_genre_tiles(mut genres: Vec<GenreTile>, sort: GenreSort, reversed: b
     genres
 }
 
+/// The decades list's one order, by decade: a list with a single order still shows it, so the Library's
+/// toolbar stays in place, and a tap on it turns the list around (`sort_picked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum DecadeSort {
+    Decade,
+}
+
+impl DecadeSort {
+    const ALL: [DecadeSort; 1] = [DecadeSort::Decade];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DecadeSort::Decade => "decade",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<DecadeSort> {
+        DecadeSort::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// The decades list's orders offered, in their order; the client names each ("Decade").
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn decade_sorts() -> Vec<DecadeSort> {
+    DecadeSort::ALL.to_vec()
+}
+
+/// The way the decades list runs in `sort`: the newest first.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn decade_sort_direction(sort: DecadeSort) -> SortDirection {
+    match sort {
+        DecadeSort::Decade => SortDirection::Descending,
+    }
+}
+
+/// Orders the whole of `decades` by `sort`: the newest first, the oldest first while `reversed`.
+/// Takes the full list (`Core::browse_decades`), not the Library overview's shelf, which is cut short.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn sort_decades(mut decades: Vec<Decade>, sort: DecadeSort, reversed: bool) -> Vec<Decade> {
+    match sort {
+        DecadeSort::Decade if reversed => decades.sort_by_key(|d| d.start),
+        DecadeSort::Decade => decades.sort_by_key(|d| std::cmp::Reverse(d.start)),
+    }
+    decades
+}
+
 /// Which way a list runs in one of its orders, for the client to mark beside the order's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -1209,6 +1256,32 @@ pub struct YearSpan {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn decade_years(start_year: u32) -> YearSpan {
     YearSpan { from: start_year, to: start_year + 9 }
+}
+
+/// Whether the decade from `start`, shown as `label`, matches the decades list's Find `query`. Blank text keeps
+/// every decade. Digits, with an optional "s" or "'s", match a year in the decade ("1997", "1990s") or the start
+/// of its first year ("198" for the 1980s). Otherwise, or as well, the text matches part of `label`, ignoring case
+/// and accents, as Find in Genres does. `label` is the client's translated name for the decade ("1990s",
+/// "lata 90."); pass "" for the digits alone.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn decade_matches(start: u32, label: &str, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let digits = query.strip_suffix(['s', 'S']).map(|q| q.strip_suffix(['\'', '’']).unwrap_or(q)).unwrap_or(query);
+    let numeric = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (start.to_string().starts_with(digits) || digits.parse::<u32>().is_ok_and(|year| year / 10 * 10 == start));
+    numeric || crate::pages::Find::new(query).keeps(&[label])
+}
+
+/// The decades of `decades` that match Find `query` ([`decade_matches`]), in their order. `labels` names each
+/// decade at the same position, as the client shows it; a missing label matches by the digits alone. Each kept
+/// [`Decade`] keeps its `start`, so opening one opens its own years.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn matching_decades(decades: Vec<Decade>, labels: Vec<String>, query: &str) -> Vec<Decade> {
+    decades.into_iter().enumerate().filter(|(i, d)| decade_matches(d.start, labels.get(*i).map_or("", String::as_str), query)).map(|(_, d)| d).collect()
 }
 
 /// Whether a new radio station can be added: it has a name and its stream is a web address.
@@ -1896,5 +1969,85 @@ mod tests {
             GenreTile { name: "Rap".into(), song_count: 400, cover_art: None },
         ];
         assert_eq!(sort_genre_tiles(tiles, GenreSort::Songs, false)[0].name, "Rap");
+    }
+
+    fn starts(v: &[Decade]) -> Vec<u32> {
+        v.iter().map(|d| d.start).collect()
+    }
+
+    fn decade_list() -> Vec<Decade> {
+        [(1990, 4), (2020, 1), (1970, 2), (2010, 9), (1980, 3)].into_iter().map(|(start, song_count)| Decade { start, song_count }).collect()
+    }
+
+    /// The decades list runs newest first, and a tap on its one order turns it around and back without
+    /// losing a decade or its song count.
+    #[test]
+    fn decades_run_newest_first_and_turn_around() {
+        assert_eq!(decade_sorts(), [DecadeSort::Decade]);
+        assert_eq!(DecadeSort::of_name(DecadeSort::Decade.name()), Some(DecadeSort::Decade));
+        assert_eq!(DecadeSort::of_name("bogus"), None);
+        assert_eq!(decade_sort_direction(DecadeSort::Decade), SortDirection::Descending);
+
+        let newest = sort_decades(decade_list(), DecadeSort::Decade, false);
+        assert_eq!(starts(&newest), [2020, 2010, 1990, 1980, 1970]);
+        assert_eq!(starts(&sort_decades(decade_list(), DecadeSort::Decade, true)), [1970, 1980, 1990, 2010, 2020]);
+
+        let mut pick = SortPick { order: 0, reversed: false };
+        let mut shown = newest.clone();
+        for (way, first) in [(SortDirection::Ascending, 1970), (SortDirection::Descending, 2020)] {
+            pick = sort_picked(pick, 0, decade_sort_direction(DecadeSort::Decade) != SortDirection::Shuffled);
+            assert_eq!(sort_way(decade_sort_direction(DecadeSort::Decade), pick.reversed), way);
+            shown = sort_decades(shown, DecadeSort::Decade, pick.reversed);
+            assert_eq!(shown[0].start, first);
+        }
+        assert!(!pick.reversed, "turned twice: back to the newest first");
+        assert_eq!(shown, newest, "every decade again, each with its songs");
+    }
+
+    /// Find in Decades: a year, a decade or the start of one by its digits, or the client's label.
+    #[test]
+    fn decades_match_years_decades_and_labels() {
+        let cases: &[(&str, &[u32])] = &[
+            ("1990", &[1990]),
+            ("1990s", &[1990]),
+            ("1990's", &[1990]),
+            ("1997", &[1990]),
+            (" 1997 ", &[1990]),
+            ("198", &[1980]),
+            ("19", &[1990, 1980, 1970]),
+            ("2", &[2020, 2010]),
+            ("90s", &[1990]),
+            ("2031", &[]),
+            ("1899", &[]),
+            ("19901", &[]),
+            ("jazz", &[]),
+        ];
+        let ordered = sort_decades(decade_list(), DecadeSort::Decade, false);
+        let labels: Vec<String> = ordered.iter().map(|d| format!("{}s", d.start)).collect();
+        for &(query, want) in cases {
+            assert_eq!(starts(&matching_decades(ordered.clone(), labels.clone(), query)), want, "{query:?}");
+        }
+
+        // A translated label is matched as Find in Genres matches a name: any part, ignoring case and accents.
+        let polish: Vec<String> = ordered.iter().map(|d| format!("Lata {}.", d.start % 100)).collect();
+        assert_eq!(starts(&matching_decades(ordered.clone(), polish.clone(), "lata 9")), [1990]);
+        assert_eq!(starts(&matching_decades(ordered.clone(), polish.clone(), "1997")), [1990], "the digits match whatever the label");
+        assert!(decade_matches(2000, "Années 2000", "annees"));
+        assert!(decade_matches(1990, "", "1990s") && !decade_matches(1990, "", "nineties"), "no label: the digits alone");
+        assert_eq!(starts(&matching_decades(ordered.clone(), Vec::new(), "198")), [1980], "missing labels");
+    }
+
+    /// Blank Find keeps the whole list in its order; a match keeps each decade's own years for its page.
+    #[test]
+    fn clearing_decade_find_keeps_the_whole_ordered_list() {
+        let ordered = sort_decades(decade_list(), DecadeSort::Decade, true);
+        let labels: Vec<String> = ordered.iter().map(|d| format!("{}s", d.start)).collect();
+        for blank in ["", "  "] {
+            assert_eq!(matching_decades(ordered.clone(), labels.clone(), blank), ordered);
+        }
+        let found = matching_decades(ordered.clone(), labels.clone(), "1997");
+        assert_eq!(found, [Decade { start: 1990, song_count: 4 }]);
+        assert_eq!(decade_years(found[0].start), YearSpan { from: 1990, to: 1999 }, "the 1990s open, not the decade at the found row's place");
+        assert!(matching_decades(Vec::new(), Vec::new(), "1997").is_empty());
     }
 }
