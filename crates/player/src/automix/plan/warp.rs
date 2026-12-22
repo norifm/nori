@@ -92,9 +92,12 @@ fn pair_up(p: &TransitionPlan, a: &[Beat], b: &[Beat], out_ms: f64, in_ms: f64) 
 }
 
 /// Whether, under `p`'s tempos, every pair of beats sounds within the lock: [`LOCK_SURE_MS`] on attacks,
-/// [`LOCK_SOFT_MS`] where one of the two is soft.
+/// [`LOCK_SOFT_MS`] where one of the two is soft. Soft beats all late by 50 ms are one song dragging behind the
+/// other, so on average they too keep to [`LOCK_SURE_MS`].
 fn locked(p: &TransitionPlan, pairs: &[Pair]) -> bool {
-    pairs.iter().all(|x| (p.wall_of_in_song(x.song) - p.wall_of_out_song(x.at)).abs() <= if x.sure { LOCK_SURE_MS } else { LOCK_SOFT_MS })
+    let apart = |x: &Pair| (p.wall_of_in_song(x.song) - p.wall_of_out_song(x.at)).abs();
+    pairs.iter().all(|x| apart(x) <= if x.sure { LOCK_SURE_MS } else { LOCK_SOFT_MS })
+        && pairs.iter().map(apart).sum::<f64>() <= LOCK_SURE_MS * pairs.len() as f64
 }
 
 /// The outgoing beats on attacks heard over `p`'s incoming loop, each against the nearest looped incoming beat on an

@@ -401,6 +401,9 @@ const SPOKEN_LOW_DB: f32 = -18.0;
 const SPOKEN_VOICE: f32 = 0.4;
 const SPOKEN_AFTER: f32 = 0.1;
 
+/// This many beats heard on attacks past the steady ones: the band plays on at a tempo of its own.
+const PLAYING_BEATS: usize = 3;
+
 /// Whether `[from, to)` ms of an end lies where its beats were measured and held up, `kept` of its `stored` ones (the
 /// steady run once cleaned), within `slack` (a bar: where the beats stop with the music, its last one comes up to a
 /// bar before its end) or a quarter of it where stored beats go on unsteady, what is outside them beatless bars or
@@ -409,6 +412,10 @@ fn measured_or_beatless(bars: &[crate::types::BarProfile], stored: &[crate::type
     let (Some(s0), Some(s1)) = (stored.first(), stored.last()) else { return true };
     let (first, last) = kept.first().zip(kept.last()).map_or((f64::MAX, f64::MIN), |(f, l)| (f.at_ms as f64, l.at_ms as f64));
     let beatless = |g0: f64, g1: f64| {
+        // A quiet ending can still keep time while it slows down.
+        if stored.iter().filter(|b| b.sure && (g0..g1).contains(&(b.at_ms as f64))).count() >= PLAYING_BEATS {
+            return false;
+        }
         let inside: Vec<_> = bars.iter().filter(|b| (b.start_ms as f64) < g1 && b.start_ms as f64 + slack > g0).collect();
         silent(g0, g1) || (!inside.is_empty() && inside.iter().all(|b| moves::beatless(b) || b.level_db < moves::AUDIBLE_DB))
     };
@@ -5181,6 +5188,51 @@ mod tests {
                 (p.in_heard_ms() as f64..p.duration_ms.min(last as i64) as f64).contains(&at).then(|| a.outro_beats.iter().map(|x| (p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64) - at).abs()).fold(f64::MAX, f64::min))
             }).fold(0.0, f64::max);
             assert!(worst <= 25.0, "beats {worst:.0} ms apart: {}", p.reason);
+        }
+    }
+
+    /// A soft ending that falls 45 ms behind its grid and stays there: each beat alone is near enough for one with no
+    /// attack, but the mix must not drag behind the next song from end to end.
+    #[test]
+    fn soft_beats_do_not_all_drag_behind() {
+        let late = beats_at(178_000.0, 238_000.0, |k| 45.0 * ((k - 400) as f64 / 8.0).clamp(0.0, 1.0));
+        let soft = |x: crate::types::Beat| crate::types::Beat { sure: false, ..x };
+        let a = TrackAnalysis { outro_beats: late.into_iter().map(soft).collect(), ..track(120.0) };
+        let b = TrackAnalysis { intro_beats: beats_at(100.0, 60_000.0, |_| 0.0), ..track(120.0) };
+        for s in [dj(), AutoMixSettings { style: MixStyle::Smooth, max_transition_s: 12.0, max_tempo_change_pct: MixStyle::Smooth.tempo_pct(), ..dj() }] {
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+            if !p.kind.beat_matched() {
+                continue;
+            }
+            let from = p.in_loop.map_or(p.in_heard_ms(), |l| p.in_delay_ms + l.ms * (l.repeats as i64 + 1));
+            let apart: Vec<f64> = a.outro_beats.iter().filter_map(|x| {
+                let at = p.wall_of_out_song((x.at_ms - p.out_start_ms) as f64);
+                (from as f64..p.duration_ms as f64).contains(&at).then(|| b.intro_beats.iter().map(|y| (p.wall_of_in_song((y.at_ms - p.in_start_ms) as f64) - at).abs()).fold(f64::MAX, f64::min))
+            }).collect();
+            let usual = apart.iter().sum::<f64>() / apart.len().max(1) as f64;
+            assert!(usual <= 20.0, "beats usually {usual:.0} ms apart: {}", p.reason);
+        }
+    }
+
+    /// The band stops at 218 s and closes quietly, each beat a little slower: those bars have no strong pulse, but the
+    /// grid from before the stop does not fit them.
+    #[test]
+    fn a_quiet_ending_that_slows_down_is_not_mixed_on_the_old_grid() {
+        let mut beats = beats_at(178_000.0, 218_000.0, |_| 0.0);
+        let mut at = 221_300.0;
+        for k in 0..28 {
+            beats.push(crate::types::Beat { at_ms: at as i64, downbeat: k % 4 == 0, sure: true });
+            at += 560.0 + 4.0 * k as f64;
+        }
+        let b = TrackAnalysis { intro_beats: beats_at(100.0, 60_000.0, |_| 0.0), ..track(120.0) };
+        let mut a = profiled(TrackAnalysis { outro_beats: beats, ..track(120.0) }, band);
+        for bar in a.outro_bars.iter_mut().filter(|x| x.start_ms >= 217_000) {
+            (bar.level_db, bar.low_db, bar.pulse) = (-10.0, -20.0, 0.1);
+        }
+        for s in [dj(), AutoMixSettings { style: MixStyle::Smooth, max_transition_s: 12.0, max_tempo_change_pct: MixStyle::Smooth.tempo_pct(), ..dj() }] {
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+            let heard_to = locked_to(&p);
+            assert!(!p.kind.beat_matched() || heard_to <= 221_000.0, "beat-matched to {heard_to:.0}: {}", p.reason);
         }
     }
 
