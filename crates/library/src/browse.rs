@@ -497,12 +497,21 @@ pub fn playlist_songs_ordered(songs: Vec<Song>, order: PlaylistSongOrder) -> Pla
 /// [`playlist_songs_ordered`] without taking the songs.
 pub fn playlist_songs_in_order(songs: &[Song], order: PlaylistSongOrder) -> PlaylistSongsOrdered {
     let dated = songs.iter().any(|s| s.starred_at.is_some());
-    let sorts = if songs.len() < 2 && order.is_own() {
-        Vec::new()
-    } else {
-        PlaylistSongSort::ALL.into_iter().filter(|&s| s != PlaylistSongSort::Favorite || dated || order.sort == s).collect()
-    };
-    PlaylistSongsOrdered { places: playlist_places(songs, order), sorts }
+    PlaylistSongsOrdered { places: playlist_places(songs, order), sorts: playlist_song_sorts(songs.len(), dated, order) }
+}
+
+/// [`playlist_songs_ordered`] of `count` songs in their own order, for a client that would have to hand all of
+/// them over to learn what stays as it is; `dated`: some song says when it was starred.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_songs_unsorted(count: u32, dated: bool) -> PlaylistSongsOrdered {
+    PlaylistSongsOrdered { places: (0..count).collect(), sorts: playlist_song_sorts(count as usize, dated, PlaylistSongOrder::OWN) }
+}
+
+fn playlist_song_sorts(count: usize, dated: bool, order: PlaylistSongOrder) -> Vec<PlaylistSongSort> {
+    if count < 2 && order.is_own() {
+        return Vec::new();
+    }
+    PlaylistSongSort::ALL.into_iter().filter(|&s| s != PlaylistSongSort::Favorite || dated || order.sort == s).collect()
 }
 
 fn playlist_places(songs: &[Song], order: PlaylistSongOrder) -> Vec<u32> {
@@ -530,6 +539,8 @@ fn playlist_places(songs: &[Song], order: PlaylistSongOrder) -> Vec<u32> {
         (None, None) => Ordering::Equal,
     };
     let added = |s: &Song| s.created.as_deref().map(nori_db::iso_ms).filter(|&ms| ms > 0);
+    // Read once per song, not at each comparison.
+    let dates: Vec<Option<i64>> = if sort == PlaylistSongSort::Added { songs.iter().map(added).collect() } else { Vec::new() };
     // Songs of one album stay in track order wherever the first key ties.
     let in_album = |a: &Song, b: &Song| {
         nori_db::natural_cmp(&a.album, &b.album).then_with(|| a.album_id.cmp(&b.album_id)).then(a.disc_number.cmp(&b.disc_number)).then(a.track.cmp(&b.track))
@@ -541,7 +552,7 @@ fn playlist_places(songs: &[Song], order: PlaylistSongOrder) -> Vec<u32> {
             PlaylistSongSort::Title => named(&a.title, &b.title).then_with(|| nori_db::natural_cmp(&a.artist, &b.artist)),
             PlaylistSongSort::Artist => named(&a.artist, &b.artist).then_with(|| in_album(a, b)),
             PlaylistSongSort::Album => named(&a.album, &b.album).then_with(|| in_album(a, b)),
-            PlaylistSongSort::Added => newest(added(a), added(b)).then_with(|| in_album(a, b)),
+            PlaylistSongSort::Added => newest(dates[i as usize], dates[j as usize]).then_with(|| in_album(a, b)),
             PlaylistSongSort::Favorite => newest(a.starred_at, b.starred_at),
             PlaylistSongSort::Length => turn(b.duration.cmp(&a.duration)),
         };
@@ -1520,6 +1531,13 @@ mod tests {
         let liked = playlist_songs_in_order(&songs, kept);
         assert!(liked.sorts.contains(&PlaylistSongSort::Favorite));
         assert_eq!(titles(&songs, kept), ["two", "one"], "the latest favorite first");
+        for songs in [&songs[..], &songs[..1], &[]] {
+            let dated = songs.iter().any(|s| s.starred_at.is_some());
+            assert_eq!(playlist_songs_unsorted(songs.len() as u32, dated), playlist_songs_in_order(songs, PlaylistSongOrder::OWN), "told by their count");
+        }
+        songs[0].starred_at = None;
+        songs[1].starred_at = None;
+        assert_eq!(playlist_songs_unsorted(2, false), playlist_songs_in_order(&songs, PlaylistSongOrder::OWN));
     }
 
     #[test]

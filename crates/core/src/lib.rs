@@ -59,6 +59,17 @@ pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
 pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
 
+/// The finished downloads, or the others, of the profile. `done` is written out since the index of the
+/// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
+/// download of the profile otherwise.
+fn downloads_where(done: bool) -> &'static str {
+    if done {
+        concat!("server ", db::in_profile!(), " AND done=1")
+    } else {
+        concat!("+server ", db::in_profile!(), " AND done=0")
+    }
+}
+
 /// Whether page `key` is a library list still settling ([`Core::settle_list`]).
 fn settling(c: &rusqlite::Connection, key: &str) -> bool {
     MEMBERSHIP_PAGES.iter().filter(|p| key.starts_with(*p)).any(|p| {
@@ -297,15 +308,15 @@ impl Core {
     }
 
     /// The queue's songs, origin and place, in one transaction; returns their new stamp.
-    fn write_queue(&self, queue: PlayQueue) -> Result<String> {
-        let stamp = nori_remote::new_id();
-        let json = serde_json::json!({ "songs": queue.songs, "index": queue.index, "position": queue.position_ms, "origin": queue.origin, "order": queue.order, "repeat": queue.repeat, "queued": queue.queued, "auto": queue.auto, "stamp": stamp });
+    fn write_queue(&self, mut queue: queue::StoredQueueRef) -> Result<String> {
+        queue.stamp = nori_remote::new_id();
+        let json = serde_json::to_string(&queue).map_err(|e| CoreError::Parse { reason: e.to_string() })?;
         let c = self.db.lock();
         let tx = c.unchecked_transaction()?;
-        db::kv_put(&tx, "queue", &json.to_string())?;
-        db::kv_put(&tx, "queue_place", &Self::place_json(queue.index, queue.position_ms, &stamp))?;
+        db::kv_put(&tx, "queue", &json)?;
+        db::kv_put(&tx, "queue_place", &Self::place_json(queue.index, queue.position, &queue.stamp))?;
         tx.commit()?;
-        Ok(stamp)
+        Ok(queue.stamp)
     }
 
     /// The current song's index and position in the stored queue, when its songs are still the ones
@@ -353,9 +364,7 @@ impl Core {
         }
         self.session.store(|s| {
             for (key, on) in changed {
-                if let Some((song, _)) = s.songs.get_mut(&key) {
-                    song.starred = on;
-                }
+                s.change(&key, |song| song.starred = on);
             }
         });
         self.session.records_changed();
@@ -387,12 +396,7 @@ impl Core {
         let c = self.db.lock();
         let _ = c.execute("UPDATE items SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
         let _ = c.execute("UPDATE downloads SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
-        self.session.store(|s| {
-            let key = ItemKey::own(id);
-            if let Some((song, _)) = s.songs.get_mut(&key) {
-                song.user_rating = rating;
-            }
-        });
+        self.session.store(|s| s.change(&ItemKey::own(id), |song| song.user_rating = rating));
     }
 }
 
@@ -499,12 +503,31 @@ impl Core {
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {
         let mut saved = self.saved_queue.lock();
         *saved = None;
-        self.write_queue(queue).map(drop)
+        let q = &queue;
+        let stored = queue::StoredQueueRef {
+            songs: q.songs.iter().collect(),
+            index: q.index,
+            position: q.position_ms,
+            origin: q.origin.as_ref(),
+            order: q.order.clone(),
+            repeat: q.repeat,
+            queued: q.queued.clone(),
+            auto: q.auto.clone(),
+            stamp: String::new(),
+        };
+        self.write_queue(stored).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
     pub fn queue_saved(&self) -> Result<bool> {
-        Ok(!Self::stored_queue(&self.db.lock())?.songs.is_empty())
+        /// The songs passed over, not read.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Songs {
+            songs: Vec<serde::de::IgnoredAny>,
+        }
+        let stored = db::kv_get(&self.db.lock(), "queue")?;
+        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty()))
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
@@ -534,16 +557,17 @@ impl Core {
     /// The ids of [`Self::downloads`], same order.
     pub fn download_ids(&self, done: bool) -> Result<Vec<ItemKey>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"))?;
-        let rows = st.query_map([done], |r| db::key_of(r, 0))?;
+        let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id FROM downloads WHERE {} ORDER BY ts DESC", downloads_where(done)))?;
+        let rows = st.query_map([], |r| db::key_of(r, 0))?;
         Ok(rows.filter_map(|id| id.ok()).collect())
     }
 
+    /// The finished downloads, or the others, newest first.
     pub fn downloads(&self, done: bool) -> Result<Vec<Song>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"), db::items::SONG))?;
+        let mut st = c.prepare_cached(&format!("SELECT {} FROM downloads i WHERE {} ORDER BY ts DESC", db::items::SONG, downloads_where(done)))?;
         // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
-        let songs = db::decoded(st.query_map([done], |r| db::items::song(r, 0))?, "downloads")?;
+        let songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "downloads")?;
         Ok(songs)
     }
 
@@ -861,6 +885,8 @@ impl Core {
     }
 }
 
+#[cfg(test)]
+mod scale;
 #[cfg(test)]
 mod song_page_tests;
 #[cfg(test)]

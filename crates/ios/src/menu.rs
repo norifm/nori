@@ -317,7 +317,7 @@ pub extern "C" fn nori_ios_keep_queue() -> u64 {
     nori_core::door::door(|| {
         with_session(|s| {
             let q = s.queue_shown(None);
-            let songs = q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect();
+            let songs = q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| nori_core::Song::clone(s))).collect();
             keep_list(0, songs, None)
         }).unwrap_or_default()
     })

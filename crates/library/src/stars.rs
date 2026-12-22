@@ -77,6 +77,17 @@ impl Marks {
         ids
     }
 
+    /// [`Marks::starred_ids`] without those in `listed`.
+    pub fn starred_beyond<'a>(&self, kind: Starrable, listed: impl Iterator<Item = &'a String>) -> Vec<&String> {
+        let mut ids = self.starred_ids(kind);
+        if !ids.is_empty() {
+            let mut lacks: HashSet<&str> = ids.iter().map(|id| id.as_str()).collect();
+            listed.for_each(|id| _ = lacks.remove(id.as_str()));
+            ids.retain(|id| lacks.contains(id.as_str()));
+        }
+        ids
+    }
+
     /// The favourites without what this session unstarred.
     pub fn overlay(&self, starred: Starred) -> Starred {
         let artists = self.overlay_artists(starred.artists);

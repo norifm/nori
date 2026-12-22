@@ -1,8 +1,10 @@
 //! What a song's menu, its artist line's links, the sleep timer, a row swipe, a page's head and its
 //! download entry offer; the client draws and words each action.
 
+use std::collections::HashMap;
+
 use nori_model::model::ArtistRef;
-use nori_model::{is_provider_id, DownloadPhase, Keyed, OriginKind, PageOrigin, Playlist, Song};
+use nori_model::{is_provider_id, DownloadPhase, OriginKind, PageOrigin, Playlist, Song};
 use nori_settings::settings::SwipeAction;
 
 /// Something the song menu can do.
@@ -555,17 +557,24 @@ pub fn playlist_refusal(playlist: &Playlist, songs: &[Song]) -> Option<PlaylistR
 /// by its source and id. `held` is a playlist's songs, None when they could not be read: it is offered
 /// taking every song then.
 pub fn playlist_choices(playlists: Vec<(Playlist, Option<Vec<Song>>)>, songs: &[Song]) -> Vec<PlaylistChoice> {
+    fn key(s: &Song) -> (Option<&str>, &str) {
+        (s.source.as_deref(), &s.id)
+    }
     let mut asked: Vec<&Song> = Vec::with_capacity(songs.len());
+    let mut place = HashMap::with_capacity(songs.len());
     for s in songs {
-        if !asked.iter().any(|a| a.key() == s.key()) {
+        place.entry(key(s)).or_insert_with(|| {
             asked.push(s);
-        }
+            asked.len() - 1
+        });
     }
     playlists
         .into_iter()
         .map(|(playlist, held)| {
-            let has = |s: &Song| held.as_ref().is_some_and(|h| h.iter().any(|x| x.key() == s.key()));
-            let adds: Vec<Song> = asked.iter().filter(|s| !has(s)).map(|s| (*s).clone()).collect();
+            // Each playlist's songs looked at once, however many are asked about.
+            let mut has = vec![false; asked.len()];
+            held.iter().flatten().filter_map(|s| place.get(&key(s))).for_each(|&i| has[i] = true);
+            let adds: Vec<Song> = asked.iter().zip(&has).filter(|(_, has)| !**has).map(|(s, _)| (*s).clone()).collect();
             let holds = (asked.len() - adds.len()) as u32;
             let refused = playlist_refusal(&playlist, songs);
             PlaylistChoice { playlist, adds, holds, refused }

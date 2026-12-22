@@ -1649,7 +1649,7 @@ fn queue_json(s: &nori_host::session::Session) -> Value {
 
 /// The queue in play order (`Core::queue_rows`): what has played, the song playing, what plays next.
 /// Each row's `i` is its place in the list, which the controls take.
-fn queue_sections(songs: &[Song], rows: &QueueRows, repeat: u8, shuffle: bool, shown: i32) -> Value {
+fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, shuffle: bool, shown: i32) -> Value {
     let items = |at: &[u32]| -> Vec<Value> {
         at.iter()
             .filter_map(|&i| songs.get(i as usize).map(|s| song_json(s, i as usize)))
@@ -3159,7 +3159,7 @@ mod tests {
 
     #[test]
     fn the_queue_runs_in_play_order_split_at_the_song_playing() {
-        let songs: Vec<Song> = ["a", "b", "c", "d"].map(song).to_vec();
+        let songs = ["a", "b", "c", "d"].map(|id| std::sync::Arc::new(song(id)));
         let rows = QueueRows { order: vec![2, 0, 3, 1], reorderable: false, kept: vec![0], now: 1, from: None, next_songs: 0, next_seconds: 0 };
         let v = queue_sections(&songs, &rows, 0, true, 0);
         let ids = |s: usize| -> Vec<String> {

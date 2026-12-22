@@ -218,7 +218,8 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS downloads_legacy ON downloads(id) WHERE coalesce(named, 0)=0;
          CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
-         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;",
+         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;
+         CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;",
     )?;
     let new_search = !has_table(&c, "fts")?;
     c.execute_batch(SCHEMA)?;

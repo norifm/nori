@@ -3,10 +3,12 @@
 //! and added at the playlist's end, and songs gone from it leave the playlist where the import put
 //! them there. Songs added by hand and the playlist's order stay.
 
+use std::collections::{HashMap, VecDeque};
+
 use nori_model::model::{is_provider_id, M3uEntry, Song};
 use serde::{Deserialize, Serialize};
 
-use crate::m3u::{fits, ImportPick};
+use crate::m3u::{core_title, fits, ImportPick};
 
 /// One song of an imported list and what stands for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,9 +66,9 @@ pub struct UpdatePlan {
     pub look: Vec<usize>,
 }
 
-/// Whether two reads of a list name the same song.
-fn same(a: &M3uEntry, b: &M3uEntry) -> bool {
-    a.title == b.title && a.artist == b.artist && a.duration_s == b.duration_s
+/// What two reads of a list name the same song by.
+fn name_of(e: &M3uEntry) -> (&str, &str, Option<u32>) {
+    (&e.title, &e.artist, e.duration_s)
 }
 
 /// The update of a playlist whose list was `before` and is `list` now, the playlist holding `playlist`.
@@ -74,42 +76,73 @@ fn same(a: &M3uEntry, b: &M3uEntry) -> bool {
 /// that `list` no longer does leaves the playlist, one of its rows that no other song of the list
 /// stands on. A `list` not read `whole` takes nothing out: what it lacks is kept as it was.
 pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>, whole: bool) -> UpdatePlan {
+    // Which song of `before` each of `list` was: the first by its name not taken yet.
+    let was: Vec<Option<usize>> = {
+        let mut named: HashMap<_, VecDeque<usize>> = HashMap::new();
+        before.iter().enumerate().for_each(|(i, b)| named.entry(name_of(&b.entry)).or_default().push_back(i));
+        list.iter().map(|e| named.get_mut(&name_of(e))?.pop_front()).collect()
+    };
     let mut left: Vec<Option<Imported>> = before.into_iter().map(Some).collect();
-    let kept: Vec<Imported> = list
+    let mut kept: Vec<Imported> = list
         .into_iter()
-        .map(|entry| {
-            let was = left.iter_mut().find(|i| i.as_ref().is_some_and(|i| same(&i.entry, &entry))).and_then(Option::take);
-            Imported { entry, stands: was.map_or(Stands::Missing { asked: false }, |i| i.stands) }
-        })
+        .zip(was)
+        .map(|(entry, was)| Imported { entry, stands: was.and_then(|i| left[i].take()).map_or(Stands::Missing { asked: false }, |i| i.stands) })
         .collect();
-    let mut kept = kept;
     if !whole {
         kept.extend(left.iter_mut().filter_map(Option::take));
     }
-    let mut taken = vec![false; playlist.len()];
-    // A provider's song added to a playlist is downloaded and stands in it by the library's id from then
-    // on: a provider id the playlist does not hold takes the library song its entry names, and is that
-    // song from now on. Otherwise it would never leave the playlist when the list drops it.
-    let mut take = |i: &mut Imported| {
-        let row = (0..playlist.len()).find(|&r| !taken[r] && i.stands.is(&playlist[r])).or_else(|| {
-            let Stands::Song { id, .. } = &i.stands else { return None };
-            if !is_provider_id(id) {
-                return None;
-            }
-            let row = (0..playlist.len()).find(|&r| !taken[r] && !is_provider_id(&playlist[r].id) && fits(&playlist[r], &i.entry))?;
-            i.stands = Stands::of(&playlist[row]);
-            Some(row)
-        })?;
-        taken[row] = true;
-        Some(row as u32)
-    };
+    let mut rows = Rows::of(playlist);
     for i in &mut kept {
-        take(i);
+        rows.take(i);
     }
-    let mut removed: Vec<u32> = left.iter_mut().flatten().filter_map(take).collect();
+    let mut removed: Vec<u32> = left.iter_mut().flatten().filter_map(|i| rows.take(i)).collect();
     removed.sort_unstable_by(|a, b| b.cmp(a));
     let look = kept.iter().enumerate().filter(|(_, i)| matches!(i.stands, Stands::Missing { .. })).map(|(at, _)| at).collect();
     UpdatePlan { kept, removed, look }
+}
+
+/// A playlist's rows not taken yet, by the id of the song in each.
+struct Rows<'a> {
+    playlist: &'a [Song],
+    taken: Vec<bool>,
+    by_id: HashMap<&'a str, VecDeque<usize>>,
+    /// The library's songs by their bare titles, which [`fits`] goes by; made once one is looked for.
+    by_title: Option<HashMap<String, Vec<usize>>>,
+}
+
+impl<'a> Rows<'a> {
+    fn of(playlist: &'a [Song]) -> Rows<'a> {
+        let mut by_id: HashMap<_, VecDeque<usize>> = HashMap::new();
+        playlist.iter().enumerate().for_each(|(r, s)| by_id.entry(s.id.as_str()).or_default().push_back(r));
+        Rows { playlist, taken: vec![false; playlist.len()], by_id, by_title: None }
+    }
+
+    /// The first row left that `i` stands on, taken.
+    fn take(&mut self, i: &mut Imported) -> Option<u32> {
+        let Stands::Song { id, .. } = &i.stands else { return None };
+        if let Some(rows) = self.by_id.get_mut(id.as_str()) {
+            if let Some(row) = rows.iter().position(|&r| !self.taken[r] && i.stands.is(&self.playlist[r])).and_then(|at| rows.remove(at)) {
+                self.taken[row] = true;
+                return Some(row as u32);
+            }
+        }
+        // A provider's song added to a playlist is downloaded and stands in it by the library's id from then
+        // on: a provider id the playlist does not hold takes the library song its entry names, and is that
+        // song from now on. Otherwise it would never leave the playlist when the list drops it.
+        if !is_provider_id(id) {
+            return None;
+        }
+        let playlist = self.playlist;
+        let titled = self.by_title.get_or_insert_with(|| {
+            let mut titled: HashMap<String, Vec<usize>> = HashMap::new();
+            playlist.iter().enumerate().filter(|(_, s)| !is_provider_id(&s.id)).for_each(|(r, s)| titled.entry(core_title(&s.title)).or_default().push(r));
+            titled
+        });
+        let row = titled.get(&core_title(&i.entry.title))?.iter().copied().find(|&r| !self.taken[r] && fits(&playlist[r], &i.entry))?;
+        i.stands = Stands::of(&playlist[row]);
+        self.taken[row] = true;
+        Some(row as u32)
+    }
 }
 
 /// The songs `found` for places `look` of `kept`, in order, stand for them; those found, to add.

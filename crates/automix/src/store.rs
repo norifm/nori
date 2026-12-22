@@ -123,16 +123,17 @@ fn sung_key(song_id: &str) -> String {
     format!("sung|{song_id}")
 }
 
-/// The `ids` with a current analysis the beat model has not yet looked at, in order. Songs without a current
-/// analysis are left out.
-pub fn neural_missing(c: &Connection, ids: &[String]) -> rusqlite::Result<Vec<String>> {
-    let mut out = Vec::new();
-    for id in ids {
-        if get(c, id)?.is_some_and(|r| r.analysis_version >= ANALYSIS_VERSION && super::beats::needs_model(&r)) {
-            out.push(id.clone());
-        }
-    }
-    Ok(out)
+/// Which of `ids`, in order, have a current analysis the beat model has not yet looked at. Songs without a
+/// current analysis are not among them.
+pub fn neural_missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool>> {
+    let mut st = c.prepare_cached(
+        "SELECT analysis_version, intro_grid_source, outro_grid_source FROM track_analysis WHERE server=sid() AND song_id=?1",
+    )?;
+    let to_read = |r: &rusqlite::Row| {
+        let version: i32 = r.get(0)?;
+        Ok(version >= ANALYSIS_VERSION && super::beats::needs_model(r.get(1).unwrap_or(0), r.get(2).unwrap_or(0)))
+    };
+    ids.iter().map(|id| Ok(st.query_row([id], to_read).optional()?.unwrap_or(false))).collect()
 }
 
 /// Each stored row's analysis version and vocal curve.
@@ -142,21 +143,14 @@ const ROWS_AND_CURVES: &str = "SELECT t.analysis_version, v.curve FROM track_ana
 /// A row this version plans from: measured by this analysis version, with a vocal curve it reads.
 fn current(r: &rusqlite::Row) -> rusqlite::Result<bool> {
     let version: i32 = r.get(0)?;
-    let curve: Option<Vec<u8>> = r.get(1)?;
-    Ok(version >= ANALYSIS_VERSION && curve.as_deref().and_then(VocalCurve::decode).is_some())
+    Ok(version >= ANALYSIS_VERSION && r.get_ref(1)?.as_blob().is_ok_and(VocalCurve::reads))
 }
 
-/// The `ids` with no row, a row from an older analysis version, or no vocal curve this version reads,
-/// in order.
-pub fn missing(c: &Connection, ids: &[String]) -> rusqlite::Result<Vec<String>> {
+/// Which of `ids`, in order, have no row, a row from an older analysis version, or no vocal curve this
+/// version reads.
+pub fn missing(c: &Connection, ids: &[&str]) -> rusqlite::Result<Vec<bool>> {
     let mut st = c.prepare_cached(&format!("{ROWS_AND_CURVES} AND t.song_id=?1"))?;
-    let mut out = Vec::new();
-    for id in ids {
-        if !st.query_row([id], current).optional()?.unwrap_or(false) {
-            out.push(id.clone());
-        }
-    }
-    Ok(out)
+    ids.iter().map(|id| Ok(!st.query_row([id], current).optional()?.unwrap_or(false))).collect()
 }
 
 /// A song measured as it is decoded, fed buffer by buffer.
@@ -226,12 +220,11 @@ mod tests {
     fn an_unreadable_curve_is_measured_again() {
         let c = nori_db::open("", "s").unwrap();
         put(&c, &TrackAnalysis { song_id: "a".into(), analysis_version: ANALYSIS_VERSION, ..Default::default() }).unwrap();
-        let ids = ["a".to_string()];
-        assert_eq!(missing(&c, &ids).unwrap(), ids, "no curve");
+        assert_eq!(missing(&c, &["a"]).unwrap(), [true], "no curve");
         c.execute("INSERT INTO vocal_curve(server, song_id, curve) VALUES('s', 'a', ?1)", [vec![0u8; 16]]).unwrap();
-        assert_eq!(missing(&c, &ids).unwrap(), ids, "a curve of an older format");
+        assert_eq!(missing(&c, &["a"]).unwrap(), [true], "a curve of an older format");
         put_voice(&c, "a", &VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] }).unwrap();
-        assert!(missing(&c, &ids).unwrap().is_empty());
+        assert_eq!(missing(&c, &["a"]).unwrap(), [false]);
     }
 
     #[test]
@@ -244,7 +237,6 @@ mod tests {
                 put_voice(&c, id, &curve).unwrap();
             }
         }
-        let ids: Vec<String> = ["now", "old", "mute"].map(String::from).into();
-        assert_eq!(missing(&c, &ids).unwrap(), ["old", "mute"]);
+        assert_eq!(missing(&c, &["now", "old", "mute", "none"]).unwrap(), [false, true, true, true]);
     }
 }

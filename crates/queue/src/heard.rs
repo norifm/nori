@@ -61,9 +61,10 @@ pub fn shown_row<K: PartialEq>(heard: Option<usize>, queue: &[K], page: &[K], pl
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
-    /// [`shown_row`] over the core's queue.
-    pub fn heard_shown_row(&self, heard: Option<u32>, page: Vec<ItemKey>, playing: Option<ItemKey>) -> Option<u32> {
-        self.playlist(|p| shown_row(heard.map(|h| h as usize), p.ids(), &page, playing.as_ref())).map(|r| r as u32)
+    /// [`shown_row`] over the core's queue; `page` None: the page lists that very queue, whose songs need not
+    /// be sent here to say so.
+    pub fn heard_shown_row(&self, heard: Option<u32>, page: Option<Vec<ItemKey>>, playing: Option<ItemKey>) -> Option<u32> {
+        self.playlist(|p| shown_row(heard.map(|h| h as usize), p.ids(), page.as_deref().unwrap_or(p.ids()), playing.as_ref())).map(|r| r as u32)
     }
 }
 

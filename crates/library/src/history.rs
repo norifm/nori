@@ -93,23 +93,24 @@ pub fn record(c: &mut Connection, song: &Song, started_ms: i64, heard_ms: i64, t
     Ok(true)
 }
 
-fn tally(map: &mut HashMap<String, TopEntry>, key: String, id: &str, name: &str, song: &TopSong) {
+fn tally(map: &mut HashMap<String, TopEntry>, key: String, id: &str, name: &str, cover: impl Fn() -> Option<String>, heard: &Heard) {
     let t = map.entry(key).or_insert_with(|| TopEntry { id: id.to_string(), name: name.to_string(), ..Default::default() });
     // Songs arrive most played first, so the first cover seen is the one of the entry's top song.
     if t.cover_art.is_none() {
-        t.cover_art = song.song.cover_art.clone();
+        t.cover_art = cover();
     }
-    t.plays += song.plays;
-    t.listened_ms += song.listened_ms;
+    t.plays += heard.plays;
+    t.listened_ms += heard.ms;
 }
 
 /// (how many there are, the first `top` of them)
 fn ranked(map: HashMap<String, TopEntry>, top: usize) -> (u32, Vec<TopEntry>) {
     let n = map.len() as u32;
-    let mut l: Vec<TopEntry> = map.into_values().collect();
-    l.sort_by(|a, b| b.plays.cmp(&a.plays).then(b.listened_ms.cmp(&a.listened_ms)).then_with(|| a.name.cmp(&b.name)));
+    let mut l: Vec<(String, TopEntry)> = map.into_iter().collect();
+    // The key last, so equals keep one order from look to look.
+    l.sort_unstable_by(|(ak, a), (bk, b)| b.plays.cmp(&a.plays).then(b.listened_ms.cmp(&a.listened_ms)).then_with(|| a.name.cmp(&b.name)).then_with(|| ak.cmp(bk)));
     l.truncate(top);
-    (n, l)
+    (n, l.into_iter().map(|(_, e)| e).collect())
 }
 
 /// The plays a summary reads, of every source of the profile, between ?1 and ?2: an order, the rows the
@@ -134,88 +135,131 @@ pub fn server_summary(c: &Connection, from_ms: i64, to_ms: i64, tz_offset_ms: i3
     summarize(c, SERVER_PLAYS, params![from_ms, to_ms, tz_offset_ms], top)
 }
 
+/// One song's plays in a period, added up.
+#[derive(Default)]
+struct Heard {
+    plays: u32,
+    skips: u32,
+    ms: i64,
+    /// When it was first played through a skip's length; meaningless without `plays`.
+    first_ms: i64,
+}
+
 fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) -> rusqlite::Result<ListeningStats> {
     let top = top as usize;
     let mut out = ListeningStats { plays_per_hour: vec![0; 24], plays_per_weekday: vec![0; 7], ..Default::default() };
+    let mut left = db::Undecodable::new("listening stats");
 
-    // Per song in SQL, so a year of listening crosses into Rust as one row per distinct song.
-    let mut songs: Vec<TopSong> = Vec::new();
+    // The plays are read once, whatever is charted from them: years of listening are many more of them than songs.
+    let mut by_source: Vec<(String, HashMap<String, Heard>)> = Vec::new();
+    let mut days: Vec<(i64, u32)> = Vec::new();
     {
-        let mut st = c.prepare_cached(&format!(
-            "WITH p AS ({plays}) SELECT s.plays, s.skips, s.ms, {} FROM
-               (SELECT server, song_id, sum(skipped=0) plays, sum(skipped) skips, sum(heard_ms) ms FROM p GROUP BY server, song_id) s
-             LEFT JOIN items i ON i.server=s.server AND i.kind=2 AND i.id=s.song_id ORDER BY s.plays DESC, s.ms DESC, s.song_id",
-            db::items::SONG
-        ))?;
+        let mut st = c.prepare_cached(&format!("WITH p AS ({plays}) SELECT server, song_id, skipped, heard_ms, hour, day, at FROM p"))?;
         let mut rows = st.query(p)?;
-        let mut left = db::Undecodable::new("listening stats");
         while let Some(r) = rows.next()? {
-            let read = || -> rusqlite::Result<(u32, u32, i64, Option<String>)> { Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) };
-            let Some((plays, skips, ms, indexed)) = left.kept(read())? else { continue };
-            out.plays += plays;
-            out.skips += skips;
-            out.listened_ms += ms;
-            if plays == 0 {
+            let text = |i| -> rusqlite::Result<&str> { Ok(r.get_ref(i)?.as_str()?) };
+            let read = || -> rusqlite::Result<(&str, &str, bool, i64, i64, i64, i64)> { Ok((text(0)?, text(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)) };
+            let Some((server, song, skipped, ms, hour, day, at)) = left.kept(read())? else { continue };
+            let source = match by_source.iter().position(|(s, _)| s == server) {
+                Some(i) => i,
+                None => {
+                    by_source.push((server.to_owned(), HashMap::new()));
+                    by_source.len() - 1
+                }
+            };
+            let songs = &mut by_source[source].1;
+            if !songs.contains_key(song) {
+                songs.insert(song.to_owned(), Heard { first_ms: i64::MAX, ..Default::default() });
+            }
+            let heard = songs.get_mut(song).expect("just looked up or added");
+            heard.ms = heard.ms.saturating_add(ms);
+            if skipped {
+                heard.skips += 1;
                 continue;
             }
-            out.distinct_songs += 1;
-            // Not indexed: the index was dropped (server change) after the listen. It still counts, it just has no name.
-            if indexed.is_some() {
-                songs.extend(left.kept(db::items::song(r, 3))?.map(|song| TopSong { song, plays, listened_ms: ms }));
+            heard.plays += 1;
+            heard.first_ms = heard.first_ms.min(at);
+            out.plays_per_hour[hour.clamp(0, 23) as usize] += 1;
+            // A day's plays mostly come one after another.
+            match days.last_mut() {
+                Some((last, n)) if *last == day => *n += 1,
+                _ => days.push((day, 1)),
             }
         }
     }
+
+    days.sort_unstable();
+    let (mut prev, mut run) = (None, 0u32);
+    for (day, n) in days {
+        // Day 0 (1970-01-01) was a Thursday.
+        out.plays_per_weekday[(day + 3).rem_euclid(7) as usize] += n;
+        if prev == Some(day) {
+            continue;
+        }
+        out.active_days += 1;
+        run = if prev.is_some_and(|p: i64| p.wrapping_add(1) == day) { run + 1 } else { 1 };
+        out.longest_streak_days = out.longest_streak_days.max(run);
+        prev = Some(day);
+    }
+
+    let mut songs: Vec<(&str, &str, &Heard)> = Vec::with_capacity(by_source.iter().map(|(_, m)| m.len()).sum());
+    for (server, heard) in &by_source {
+        songs.extend(heard.iter().map(|(id, h)| (server.as_str(), id.as_str(), h)));
+    }
+    songs.iter().for_each(|(_, _, h)| {
+        out.plays += h.plays;
+        out.skips += h.skips;
+        out.listened_ms = out.listened_ms.saturating_add(h.ms);
+    });
+    songs.retain(|(_, _, h)| h.plays > 0);
+    out.distinct_songs = songs.len() as u32;
+    songs.sort_unstable_by(|a, b| b.2.plays.cmp(&a.2.plays).then(b.2.ms.cmp(&a.2.ms)).then(a.1.cmp(b.1)).then(a.0.cmp(b.0)));
+
+    // Every song names an artist, an album and a genre; only the top ones are shown as songs.
     let (mut artists, mut albums, mut genres) = (HashMap::new(), HashMap::new(), HashMap::new());
-    for t in &songs {
-        let s = &t.song;
-        if !s.artist.is_empty() || s.artist_id.is_some() {
-            let id = s.artist_id.as_deref().unwrap_or("");
-            tally(&mut artists, if id.is_empty() { s.artist.to_lowercase() } else { id.to_string() }, id, &s.artist, t);
+    let mut first_ms = i64::MAX;
+    let mut named = c.prepare_cached("SELECT artist, artist_id, album, album_id, genre, cover_art, nullif(server, sid()) FROM items WHERE server=?1 AND kind=2 AND id=?2")?;
+    let mut whole = c.prepare_cached(&format!("SELECT {} FROM items i WHERE server=?1 AND kind=2 AND id=?2", db::items::SONG))?;
+    for (server, id, heard) in songs {
+        let mut rows = named.query([server, id])?;
+        // Not indexed: the index was dropped (server change) after the listen. It still counts, it just has no name.
+        let Some(r) = rows.next()? else { continue };
+        first_ms = first_ms.min(heard.first_ms);
+        let text = |i| -> rusqlite::Result<Option<&str>> { Ok(r.get_ref(i)?.as_str_or_null()?) };
+        let read = || Ok((text(0)?.unwrap_or(""), text(1)?, text(2)?.unwrap_or(""), text(3)?, text(4)?, text(5)?, text(6)?));
+        let Some((artist, artist_id, album, album_id, genre, cover, source)) = left.kept(read())? else { continue };
+        let cover = || cover.map(|id| ItemKey { source: source.map(str::to_owned), id: id.to_owned() }.text().into_owned());
+        if out.top_songs.len() < top {
+            let song = left.kept(whole.query_row([server, id], |r| db::items::song(r, 0)))?;
+            out.top_songs.extend(song.map(|song| TopSong { song, plays: heard.plays, listened_ms: heard.ms }));
         }
-        if !s.album.is_empty() || s.album_id.is_some() {
-            let id = s.album_id.as_deref().unwrap_or("");
-            tally(&mut albums, if id.is_empty() { format!("{}\0{}", s.artist, s.album).to_lowercase() } else { id.to_string() }, id, &s.album, t);
+        if !artist.is_empty() || artist_id.is_some() {
+            let id = artist_id.unwrap_or("");
+            tally(&mut artists, if id.is_empty() { artist.to_lowercase() } else { id.to_string() }, id, artist, cover, heard);
         }
-        if let Some(g) = s.genre.as_deref().filter(|g| !g.is_empty()) {
-            tally(&mut genres, g.to_lowercase(), "", g, t);
+        if !album.is_empty() || album_id.is_some() {
+            let id = album_id.unwrap_or("");
+            tally(&mut albums, if id.is_empty() { format!("{artist}\0{album}").to_lowercase() } else { id.to_string() }, id, album, cover, heard);
+        }
+        if let Some(g) = genre.filter(|g| !g.is_empty()) {
+            tally(&mut genres, g.to_lowercase(), "", g, cover, heard);
         }
     }
     (out.distinct_artists, out.top_artists) = ranked(artists, top);
     (out.distinct_albums, out.top_albums) = ranked(albums, top);
     (_, out.top_genres) = ranked(genres, top);
-    songs.truncate(top);
-    out.top_songs = songs;
 
-    let mut st = c.prepare_cached(&format!("WITH p AS ({plays}) SELECT hour, count(*) FROM p WHERE skipped=0 GROUP BY hour"))?;
-    let mut rows = st.query(p)?;
-    let mut left = db::Undecodable::new("listening stats");
-    while let Some(r) = rows.next()? {
-        let read = || -> rusqlite::Result<(i64, u32)> { Ok((r.get(0)?, r.get(1)?)) };
-        let Some((hour, n)) = left.kept(read())? else { continue };
-        out.plays_per_hour[hour.clamp(0, 23) as usize] += n;
-    }
-
-    let mut st = c.prepare_cached(&format!("WITH p AS ({plays}) SELECT day, count(*) FROM p WHERE skipped=0 GROUP BY day ORDER BY day"))?;
-    let mut rows = st.query(p)?;
-    let (mut prev, mut run) = (i64::MIN, 0u32);
-    while let Some(r) = rows.next()? {
-        let read = || -> rusqlite::Result<(i64, u32)> { Ok((r.get(0)?, r.get(1)?)) };
-        let Some((day, n)) = left.kept(read())? else { continue };
-        // Day 0 (1970-01-01) was a Thursday.
-        out.plays_per_weekday[(day + 3).rem_euclid(7) as usize] += n;
-        out.active_days += 1;
-        run = if day == prev.wrapping_add(1) { run + 1 } else { 1 };
-        out.longest_streak_days = out.longest_streak_days.max(run);
-        prev = day;
-    }
-
+    // The one play it was: the same read of that moment alone.
+    let moment = first_ms.saturating_add(1);
+    let mut at: Vec<&dyn rusqlite::ToSql> = p.to_vec();
+    (at[0], at[1]) = (&first_ms, &moment);
     let first = c
         .prepare_cached(&format!(
             "WITH p AS ({plays}) SELECT p.at, p.heard_ms, p.completed, p.skipped, {} FROM p JOIN items i ON i.server=p.server AND i.kind=2 AND i.id=p.song_id
              WHERE p.skipped=0 ORDER BY p.at, p.row LIMIT 1",
             db::items::SONG
         ))?
-        .query_row(p, |r| Ok(HistoryEntry { song: db::items::song(r, 4)?, started_ms: r.get(0)?, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? }))
+        .query_row(&at[..], |r| Ok(HistoryEntry { song: db::items::song(r, 4)?, started_ms: r.get(0)?, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? }))
         .optional();
     out.first_play = left.kept(first)?.flatten();
     Ok(out)

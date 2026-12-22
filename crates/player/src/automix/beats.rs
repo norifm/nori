@@ -148,9 +148,9 @@ pub fn needs_end(row: &TrackAnalysis, end: MixEnd) -> bool {
     }
 }
 
-/// Whether the model has yet to look at either end of `row`.
-pub fn needs_model(row: &TrackAnalysis) -> bool {
-    needs_end(row, MixEnd::Intro) || needs_end(row, MixEnd::Outro)
+/// Whether the model has yet to look at either end of a row with these grid sources.
+pub fn needs_model(intro: i32, outro: i32) -> bool {
+    intro.min(outro) < GRID_CHECKED
 }
 
 /// The stretch the model reads at `end`, ms: the first or last `WINDOW_MS` of the music, clipped to `have`.
@@ -299,7 +299,7 @@ mod tests {
         let unsure = EndGrid { stability: 0.2, ..sure };
         assert!(!merge(&mut r, MixEnd::Outro, Some(unsure)));
         assert_eq!((r.outro_bpm, r.outro_grid_source, r.outro_beats_per_bar), (101.0, GRID_CHECKED, 0));
-        assert!(!needs_model(&r));
+        assert!(!needs_model(r.intro_grid_source, r.outro_grid_source));
         // Looking again without an answer never demotes a model grid.
         assert!(!merge(&mut r, MixEnd::Intro, None));
         assert_eq!(r.intro_grid_source, GRID_NEURAL);
