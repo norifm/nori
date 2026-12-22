@@ -4,6 +4,7 @@
 use nori_core::ItemKey;
 use std::time::{Duration, Instant};
 
+use nori_core::providers::LibraryWait;
 use nori_core::settings::StoredPrefs;
 use nori_core::{Album, Artist, Song};
 use nori_engine::State;
@@ -12,7 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, Mo
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 
-use crate::app::{App, Button, Cmd, Focus, Hit, Item, ListRef, LoginLine, Overlay, Panel, Shelf, Target, View};
+use crate::app::{App, Button, Cmd, Focus, Hit, Item, ListRef, LoginLine, Overlay, Panel, Shelf, SyncCmd, Target, View};
 use crate::backend::{block_on, Data, Msg, Req};
 use crate::settings_view::{Facts, Line, Row, SettingsView, Switch, GROUPS};
 
@@ -314,10 +315,36 @@ fn the_repair_notice_stands_until_closed() {
     a.repair = Some(Repair { lost: Vec::new(), saved: true });
     a.go(View::Home);
     draw(&mut a, 120, 30);
-    let r = hit_rect(&a, Hit::Button(Button::CloseRepair));
+    let r = hit_rect(&a, Hit::Button(Button::CloseNotice));
     a.cmds.clear();
     click(&mut a, r.x, r.y);
     assert!(a.repair.is_none() && a.cmds == [Cmd::RepairSaid] && a.view == View::Home, "{:?}", a.cmds);
+}
+
+/// Another device having unpaired this computer stands like the repair notice, under it in turn: Esc closes
+/// the repair first, then this, which the runner tells sync.
+#[test]
+fn the_unpaired_notice_stands_after_the_repair_until_closed() {
+    use nori_core::db::repair::Repair;
+    let said = "MacBook unpaired this computer.";
+    let mut a = app();
+    a.go(View::Home);
+    a.repair = Some(Repair { lost: Vec::new(), saved: true });
+    a.unpaired = Some("MacBook".into());
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("repaired it") && !s.contains(said), "the repair first:\n{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.cmds, [Cmd::RepairSaid]);
+    let s = draw(&mut a, 120, 30);
+    dump("unpaired-notice", &s);
+    assert_eq!(notice_words(&s), said, "then this one:\n{s}");
+    a.tick(Instant::now() + crate::app::NOTE_FOR * 2);
+    assert!(draw(&mut a, 120, 30).contains(said), "it does not pass");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.quit && a.unpaired.is_none() && a.cmds == [Cmd::Sync(crate::app::SyncCmd::UnpairedSeen)], "{:?}", a.cmds);
+    assert!(!draw(&mut a, 120, 30).contains(said), "closed");
 }
 
 #[test]
@@ -928,6 +955,9 @@ fn offline_mode_from_devices_and_back_from_home() {
     a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![shelf("Downloaded album")]))));
     let shown = draw(&mut a, 114, 28);
     dump("offline-home", &shown);
+    assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
+    a.library_waits_changed(Some(LibraryWait::Owner));
+    let shown = draw(&mut a, 114, 28);
     assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Setting("offlineMode".into(), "false".into())));
@@ -2419,7 +2449,7 @@ fn device(id: &str, name: &str, kind: nori_core::remote::wire::DeviceKind, playi
     use nori_core::remote::wire::{DeviceState, Entry};
     let state = playing.map(|title| DeviceState { playing: true, index: Some(0), entries: vec![Entry { title: title.into(), artist: "Artist".into(), ..Default::default() }], ..Default::default() });
     let now = state.as_ref().and_then(|s| s.entries.first().cloned());
-    nori_core::remote::RemoteDevice { id: id.into(), name: name.into(), kind, state, now, age_ms: 0, nearby: true, refused: None }
+    nori_core::remote::RemoteDevice { id: id.into(), name: name.into(), kind, state, now, age_ms: 0, nearby: true, refused: None, elsewhere: false }
 }
 
 /// A hosted jam with two listeners and two requests, the first a provider's song.
@@ -2441,6 +2471,14 @@ fn jam() -> nori_core::remote::JamView {
         refused: None,
         along: true,
         listening: nori_core::remote::Listening::Watching,
+        ask_first: false,
+        nearby: false,
+        knocking: Vec::new(),
+        guests: nori_core::remote::JamGuests::Listen,
+        waiting: false,
+        host_gone: false,
+        unplayable: Vec::new(),
+        needs_plugin: None,
     }
 }
 
@@ -2451,16 +2489,28 @@ fn room_settings_replace_the_invite() {
     a.overlay = Some(Overlay::Invite { link: a.devices.jam.as_ref().unwrap().link.clone().unwrap() });
     key(&mut a, KeyCode::Char('s'));
     let screen = draw(&mut a, 100, 30);
+    assert!(!screen.contains("Allow remote songs"), "only on octo-fiesta:\n{screen}");
+    key(&mut a, KeyCode::Char('r'));
+    assert!(a.cmds.is_empty());
+    a.devices.remote_songs_offered = true;
+    let screen = draw(&mut a, 100, 30);
     dump("jam-settings", &screen);
     assert!(screen.contains("Allow remote songs: off"));
     key(&mut a, KeyCode::Char('l'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamAlong(false))));
     key(&mut a, KeyCode::Char('r'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamRemoteSongs(true))));
+    key(&mut a, KeyCode::Char('f'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::JamAskFirst(true))));
+    assert!(screen.contains("Show to people nearby: off"), "{screen}");
+    key(&mut a, KeyCode::Char('n'));
+    assert!(matches!(a.cmds.last(), Some(Cmd::JamNearby(true))));
+    a.devices.jam.as_mut().unwrap().nearby = true;
+    assert!(draw(&mut a, 100, 30).contains("Show to people nearby: on"));
     assert!(screen.contains("Auto-accept song requests: off"));
     key(&mut a, KeyCode::Char('a'));
     assert!(matches!(a.cmds.last(), Some(Cmd::JamAutoAccept(true))));
-    a.devices.jam.as_mut().unwrap().remote_songs_offered = false;
+    a.devices.remote_songs_offered = false;
     let screen = draw(&mut a, 100, 30);
     assert!(!screen.contains("Allow remote songs"));
     assert!(screen.contains("Auto-accept song requests"));
@@ -2469,6 +2519,52 @@ fn room_settings_replace_the_invite() {
     assert!(a.cmds.is_empty());
     key(&mut a, KeyCode::Esc);
     assert!(matches!(a.overlay, Some(Overlay::Invite { .. })));
+}
+
+#[test]
+fn a_hidden_library_cannot_take_keys_for_the_song_it_used_to_show() {
+    let mut a = app();
+    a.go(View::Favorites);
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(vec![song("one", "First", 100)]))));
+    assert!(a.selected().is_some());
+    a.library_waits_changed(Some(LibraryWait::Owner));
+    a.cmds.clear();
+    let shown = draw(&mut a, 96, 25);
+    for code in [KeyCode::Char('m'), KeyCode::Char('f'), KeyCode::Char('x'), KeyCode::Char('R'), KeyCode::Enter] {
+        key(&mut a, code);
+        assert!(a.overlay.is_none() && a.cmds.is_empty(), "the waiting screen cannot act on a hidden song with {code:?}");
+    }
+    assert!(a.selected().is_none());
+    assert!(!shown.contains("First") && !shown.contains("enter open"), "{shown}");
+    key(&mut a, KeyCode::Char('9'));
+    assert_eq!(a.view, View::Settings, "settings stay reachable");
+}
+
+#[test]
+fn devices_panel_keeps_the_chosen_action_when_devices_appear() {
+    use crate::app::DeviceRow;
+    use nori_core::remote::wire::DeviceKind;
+    let mut a = app();
+    a.devices.on = true;
+    key(&mut a, KeyCode::Char('C'));
+    key(&mut a, KeyCode::Down);
+    let highlighted = |a: &App| a.devices.rows()[a.devices.sel.at];
+    assert_eq!(highlighted(&a), DeviceRow::Pair);
+    let phone = |id| device(id, "Phone", DeviceKind::Phone, None);
+    a.update_devices(|d| d.list.push(phone("one")));
+    a.update_devices(|d| d.targets.push(nori_plugins::CastTarget {
+        plugin: "speaker".into(), id: "room".into(), name: "Kitchen".into(), look: Default::default(),
+    }));
+    assert_eq!(highlighted(&a), DeviceRow::Pair, "Enter must still pair, even after discovery");
+
+    key(&mut a, KeyCode::Up);
+    assert_eq!(highlighted(&a), DeviceRow::Device(0));
+    a.update_devices(|d| d.list.insert(0, phone("two")));
+    assert_eq!(highlighted(&a), DeviceRow::Device(1), "names can be the same");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("one".into()))));
+    a.update_devices(|d| d.list.retain(|d| d.id != "one"));
+    assert_eq!(highlighted(&a), DeviceRow::Here, "losing a device never selects another one");
 }
 
 #[test]
@@ -2494,7 +2590,7 @@ fn devices_panel() {
     let under = |name: &str| s.lines().skip_while(|l| !l.contains(name)).nth(1).unwrap_or_default().to_string();
     assert!(row("Desk").contains("computer") && under("Desk").contains("  Wish · Artist"), "what each plays, under it:\n{s}");
     assert!(row("Pixel").contains("phone") && under("Pixel").contains("  Idle"), "{s}");
-    assert!(s.contains("Start a jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
+    assert!(s.contains("Start a Jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
 
     // Enter moves the music there; the keys step device by device.
     key(&mut a, KeyCode::Down);
@@ -2588,7 +2684,7 @@ fn jam_header_and_requests_in_the_queue() {
     let s = draw(&mut a, 160, 30);
     dump("jam-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    assert!(row("Jam · 2 listening").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
+    assert!(row("Jam · 2 joined").contains("invite") && row("gus, Dee (admin)").contains("  gus"), "{s}");
     assert!(row("Wish · asked by Gus").contains("  Wish") && row("Blue · asked by Dee").contains("  Blue"), "{s}");
     assert!(!s.contains("⏎ add · d no"), "the keys only on the request chosen:\n{s}");
     // The note is whole under the provider's song and wraps in a narrower panel.
@@ -2598,7 +2694,7 @@ fn jam_header_and_requests_in_the_queue() {
     let narrow = draw(&mut a, 36, 40);
     assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
     assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
-    assert!(s.contains("End the jam") && s.contains("Jam · 2 listening"), "{s}");
+    assert!(s.contains("End the Jam") && s.contains("Jam · 2 joined"), "{s}");
 
     // Opens on the song playing, below the jam's rows.
     assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
@@ -2624,11 +2720,17 @@ fn jam_header_and_requests_in_the_queue() {
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Invite { link }) if link.starts_with("http://octo:5274/nori/jam#")));
 
-    // The player bar says the jam is on.
+    // The player bar says who waits for an answer, else that the jam is on.
     a.overlay = None;
     key(&mut a, KeyCode::Esc);
     let s = draw(&mut a, 160, 30);
-    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 listening"), "by the song playing:\n{s}");
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · Gus asked for “Wish”"), "by the song playing:\n{s}");
+    a.devices.jam.as_mut().unwrap().pending[0].song.title = "A title far too long for the line it stands on".into();
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · Gus asked for “A title far"), "cut to the room there is:\n{s}");
+    a.devices.jam.as_mut().unwrap().pending.clear();
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 joined"), "by the song playing:\n{s}");
 }
 
 #[test]
@@ -2661,8 +2763,8 @@ fn a_jam_starts_around_the_song_picked() {
     use nori_core::remote::JamError;
     a.handle(Msg::Jam(Err(JamError::Local { reason: "No local network address is available".into() })));
     assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("Check your local network") && !n.0.contains("octo-fiesta")));
-    a.handle(Msg::Jam(Err(JamError::UnsupportedRelay)));
-    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("octo-fiesta")));
+    a.handle(Msg::Jam(Err(JamError::NoSyncServer)));
+    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("sync server")));
 }
 
 /// The screen as a camera sees it on a dark terminal: a cell's upper and lower halves lit where the code
@@ -2727,7 +2829,78 @@ fn guest_jam() -> nori_core::remote::JamView {
         refused: None,
         along: true,
         listening: nori_core::remote::Listening::Watching,
+        ask_first: false,
+        nearby: false,
+        knocking: Vec::new(),
+        guests: nori_core::remote::JamGuests::Listen,
+        waiting: false,
+        host_gone: false,
+        unplayable: Vec::new(),
+        needs_plugin: None,
     }
+}
+
+#[test]
+fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
+    use nori_core::remote::{wire::{JamMember, Role, Unreachable}, JamGuests};
+    let mut a = app();
+    a.devices.on = true;
+    a.devices.jam_start = Some(nori_core::remote::JamStart::Hosting);
+    let mut j = jam();
+    j.ask_first = true;
+    j.knocking = vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }];
+    j.guests = JamGuests::Unreachable { why: Unreachable::SharingOff };
+    a.devices.jam = Some(j);
+    a.queue = Some(queue_of(3, 0));
+    key(&mut a, KeyCode::Char('Q'));
+    let at = |a: &mut App, row| a.queue_sel.at = a.queue_rows().iter().position(|r| *r == row).unwrap();
+    draw(&mut a, 160, 30);
+    at(&mut a, crate::app::QueueRow::Knock(0));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().any(|l| l.contains("Ana wants to join") && l.contains("⏎ let in · d no")), "{s}");
+    assert!(s.contains("turn on sharing in Navidrome"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), true)));
+    key(&mut a, KeyCode::Char('d'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), false)));
+    key(&mut a, KeyCode::Esc);
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Jam · Ana wants to join"), "the player bar says it on every page:\n{s}");
+
+    // A plain guest sees nobody knocking; an admin lets them in too.
+    let mut g = guest();
+    g.devices.jam.as_mut().unwrap().knocking = vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }];
+    g.queue = Some(queue_of(3, 0));
+    assert!(!g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+    g.devices.jam.as_mut().unwrap().members[1].role = Role::Admin;
+    assert!(g.queue_rows().contains(&crate::app::QueueRow::Knock(0)));
+}
+
+#[test]
+fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here() {
+    let mut a = guest();
+    a.queue = Some(queue_of(3, 0));
+    a.devices.jam.as_mut().unwrap().waiting = true;
+    key(&mut a, KeyCode::Char('Q'));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Waiting for the host to let you in"), "{s}");
+    assert!(s.contains("Jam · Waiting for the host") && !s.contains("joined") && !s.contains("No one yet"), "who is in there is not known yet:\n{s}");
+    let j = a.devices.jam.as_mut().unwrap();
+    j.waiting = false;
+    j.host_gone = true;
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("The host is gone") && !s.contains("Waiting for the host"), "{s}");
+    let j = a.devices.jam.as_mut().unwrap();
+    j.host_gone = false;
+    j.needs_plugin = Some("Tunes".into());
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("install Tunes from your plugin"), "{s}");
+    a.devices.jam.as_mut().unwrap().needs_plugin = None;
+    let skipped = a.queue.as_ref().unwrap().songs[1].id.clone();
+    a.devices.jam.as_mut().unwrap().unplayable = vec![skipped];
+    let s = draw(&mut a, 160, 30);
+    assert_eq!(s.matches("· skipped here").count(), 1, "{s}");
+    assert!(s.lines().any(|l| l.contains("Song 1 · skipped here")), "{s}");
 }
 
 /// An app open on a jam guest's profile, in `guest_jam`.
@@ -2747,7 +2920,7 @@ fn joining_a_jam_with_its_invite_link() {
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 120, 30);
     dump("join", &s);
-    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That is not a jam invite"), "{s}");
+    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That’s not a Jam invite"), "{s}");
     assert!(a.cmds.is_empty());
     a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
     a.handle(Msg::Paste(link.into()));
@@ -2758,7 +2931,7 @@ fn joining_a_jam_with_its_invite_link() {
     assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
     a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
+    assert!(s.contains("The host could not find the Jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
 
@@ -2781,6 +2954,28 @@ fn joining_a_jam_with_its_invite_link() {
 }
 
 #[test]
+fn join_a_jam_lists_the_jams_nearby_at_the_top() {
+    let jam = |host: &str, k: &str| nori_core::sync::NearbyJam { service: format!("{host}-jam"), host: host.into(), link: format!("nori://jam?s=https%3A%2F%2Fsync.example&k={k}&h=h") };
+    let mut a = app();
+    key(&mut a, KeyCode::Char('o'));
+    assert!(!draw(&mut a, 120, 30).contains("NEARBY"), "none listed while none is found");
+    a.settings.own.sync.jams = vec![jam("Pixel", "k1"), jam("Desk", "k2")];
+    let s = draw(&mut a, 120, 30);
+    dump("join-nearby", &s);
+    let nearby = s.lines().position(|l| l.contains("NEARBY")).expect("the jams nearby");
+    let how = s.lines().position(|l| l.contains(crate::text::join_how())).unwrap();
+    assert!(nearby < how && s.contains("› Pixel’s Jam") && s.contains("  Desk’s Jam"), "above the link, the first picked:\n{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Down);
+    assert!(draw(&mut a, 120, 30).contains("› Desk’s Jam"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::JoinJam(jam("Desk", "k2").link)], "enter joins the one picked");
+    a.handle(Msg::Joined(Err("gone".into())));
+    chars(&mut a, "x");
+    assert!(!draw(&mut a, 120, 30).contains("› "), "typing a link picks none");
+}
+
+#[test]
 fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
     let mut a = guest();
     a.go(View::Songs);
@@ -2797,7 +2992,7 @@ fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
         assert!(!s.contains(gone), "{gone} is the account's:\n{s}");
     }
     assert!(s.contains("Settings"), "this computer's own, a guest's too:\n{s}");
-    assert!(s.contains("Jam · Desk · 2 listening") && !s.contains('▶'), "the jam, and no controls:\n{s}");
+    assert!(s.contains("Jam · Desk · 2 joined") && !s.contains('▶'), "the jam, and no controls:\n{s}");
 
     // Picking a song plays it, which the session asks the host for; the account's keys do nothing.
     a.cmds.clear();
@@ -2822,12 +3017,18 @@ fn a_guests_controls_go_by_its_role() {
     let mut a = guest();
     a.go(View::Songs);
     a.song = Some(song("h1", "Host song", 200));
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true),
+    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
         asks: true,
-        playing: false, paused_here: true });
+        playing: false, paused_here: true, waiting: false });
     let s = draw(&mut a, 160, 30);
     dump("guest-paused-here", &s);
     assert!(s.contains(" ▶ ") && s.contains(crate::text::jam_paused_here()), "play, and paused here:\n{s}");
+    // Listening along, its music does not come: said for as long as it lasts.
+    let here = a.devices.controls.unwrap();
+    a.devices.controls = Some(JamControls { playing: true, paused_here: false, waiting: true, ..here });
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains(crate::text::waiting_for_server()) && !s.contains(crate::text::jam_paused_here()), "waiting for its music:\n{s}");
+    a.devices.controls = Some(here);
     a.full = true;
     let s = draw(&mut a, 160, 30);
     assert!(!s.contains('⏮') && !s.contains("Shuffle"), "play only:\n{s}");
@@ -2838,8 +3039,8 @@ fn a_guests_controls_go_by_its_role() {
     }
     assert_eq!(a.cmds, [Cmd::Toggle], "its play, not a skip");
 
-    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true),
-        asks: false, playing: true, paused_here: false });
+    a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true), audio: Some(nori_core::remote::JamAudio::Listening),
+        asks: false, playing: true, paused_here: false, waiting: false });
     assert!(draw(&mut a, 160, 30).contains("Jam · Desk"));
     a.full = true;
     let s = draw(&mut a, 160, 30);
@@ -2861,7 +3062,7 @@ fn a_guests_queue_shows_the_jam() {
     let s = draw(&mut a, 160, 30);
     dump("guest-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Jam · Desk · 2 listening", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
+    let order: Vec<usize> = ["Jam · Desk · 2 joined", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the Jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
     assert!(!s.contains("One") && !row("Jam · Desk").contains("invite") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
 
@@ -2883,7 +3084,7 @@ fn a_guests_queue_shows_the_jam() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Listen(true)));
     a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::HostOff;
     let s = draw(&mut a, 160, 30);
-    assert!(s.contains("Listen here") && s.contains("⏎ stop") && s.contains("The host doesn't let guests"), "{s}");
+    assert!(s.contains("Listen here") && s.contains("⏎ stop") && s.contains("The host isn’t letting guests"), "{s}");
     a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::Playing;
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Playing here") && s.contains("⏎ stop") && !s.contains("The host doesn't"), "{s}");
@@ -3901,7 +4102,7 @@ fn a_tall_sheet_scrolls_and_enter_confirms_at_once() {
     use crate::app::PluginCmd;
     let lines: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
     let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
-    a.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: "Allow?".into(), lines, yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
+    a.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: "Allow?".into(), lines, yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
     let s = draw(&mut a, 60, 12);
     assert!(s.contains("line 0 ") && !s.contains("line 11 ") && s.contains("enter allow · esc cancel"), "{s}");
     for _ in 0..24 {
@@ -4523,7 +4724,7 @@ fn an_api_key_stands_in_for_the_user_and_password() {
 /// A provider with nothing to ask is added from the first screen, which stays until that's answered.
 #[test]
 fn nothing_to_ask_adds_at_once() {
-    use nori_core::providers::{ProviderInfo, SignIn};
+    use nori_core::providers::{ProviderInfo, SignIn, SignInCopy};
     use nori_core::settings::ServerKind;
     let dir = nori_testdir::TempDir::new("cli-login-add-now");
     let mut a = app_with_provider(&dir);
@@ -4538,24 +4739,24 @@ fn nothing_to_ask_adds_at_once() {
     // With an account it waits: sign in, or go on as a guest.
     a.login = Default::default();
     let web = vec![SignIn::WebPage { start_url: "https://a.example".into() }];
-    a.provider_opened(&ProviderInfo { kind: kind.clone(), fields: Vec::new(), sign_in: web.clone(), identities: None });
+    a.provider_opened(&ProviderInfo { kind: kind.clone(), fields: Vec::new(), sign_in: web.clone(), identities: None, sign_in_copy: SignInCopy::EachDevice });
     assert!(!a.login.flow.choosing() && a.login.flow.failure().is_none(), "not added yet");
     // A name is nothing to ask there.
     let name = vec![nori_core::providers::FieldSpec { what: nori_core::providers::FormField::Name, advanced: false }];
-    a.provider_opened(&ProviderInfo { kind, fields: name, sign_in: web, identities: None });
+    a.provider_opened(&ProviderInfo { kind, fields: name, sign_in: web, identities: None, sign_in_copy: SignInCopy::EachDevice });
     assert!(a.login_account() && !a.login_lines().iter().any(|l| matches!(l, LoginLine::Field(_))), "nothing to fill on its page, its options folded");
 }
 
 /// On the account page Enter signs in and g goes on as a guest.
 #[test]
 fn the_account_pages_keys_say_how_it_goes_on() {
-    use nori_core::providers::{ProviderInfo, SignIn};
+    use nori_core::providers::{ProviderInfo, SignIn, SignInCopy};
     use nori_core::settings::ServerKind;
     let dir = nori_testdir::TempDir::new("cli-login-account-keys");
     for code in [KeyCode::Enter, KeyCode::Char('g')] {
         let mut a = app_with_provider(&dir);
         let kind = ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() };
-        a.provider_opened(&ProviderInfo { kind: kind.clone(), fields: Vec::new(), sign_in: vec![SignIn::WebPage { start_url: "https://a.example".into() }], identities: None });
+        a.provider_opened(&ProviderInfo { kind: kind.clone(), fields: Vec::new(), sign_in: vec![SignIn::WebPage { start_url: "https://a.example".into() }], identities: None, sign_in_copy: SignInCopy::EachDevice });
         let page = draw(&mut a, 100, 40);
         dump("login-account", &page);
         assert!(page.contains("Continue as guest"), "{page}");
@@ -5026,76 +5227,6 @@ fn a_profiles_scrobbling_accounts_are_switched_removed_and_added() {
 }
 
 #[test]
-fn paired_devices_are_listed_picked_forgotten_and_paired_with_a_reason_when_not() {
-    use nori_core::remote::{wire::DeviceKind, PairError, PairedDevice, PairedReach};
-    let mut a = app();
-    let code = format!("nori://pair#k={}&d=desk&a=10.0.0.2%3A41234&n=Desk", "ab".repeat(32));
-    a.devices.on = true;
-    a.devices.pairing = Some(code.clone());
-    a.devices.paired = vec![
-        PairedDevice { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, reach: PairedReach::Answers, active: false, seen_days: 0 },
-        PairedDevice { id: "pixel".into(), name: "Pixel".into(), kind: DeviceKind::Phone, reach: PairedReach::Away, active: false, seen_days: 3 },
-    ];
-    key(&mut a, KeyCode::Char('C'));
-    let s = draw(&mut a, 120, 30);
-    dump("paired", &s);
-    let row = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
-    assert!(row(crate::text::paired_title()).trim() == crate::text::paired_title(), "{s}");
-    assert!(row("Desk").contains("computer · nearby") && row("Pixel").contains("phone · not nearby · seen 3 days ago"), "{s}");
-    assert!(row(crate::text::pair_device()).contains(crate::text::pair_device()), "{s}");
-
-    // Enter on a paired device that answers picks it, as on a device above; on one that does not, says so.
-    let to = |a: &mut crate::app::App, row| {
-        let at = a.devices.rows().iter().position(|r| *r == row).unwrap();
-        while a.devices.sel.at < at {
-            key(a, KeyCode::Down);
-        }
-    };
-    to(&mut a, crate::app::DeviceRow::Paired(0));
-    a.cmds.clear();
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds, [Cmd::Pick(Some("desk".into()))]);
-    assert!(a.overlay.is_none(), "not asked to forget it");
-    to(&mut a, crate::app::DeviceRow::Paired(1));
-    a.cmds.clear();
-    key(&mut a, KeyCode::Enter);
-    let s = draw(&mut a, 120, 30);
-    assert!(a.cmds.is_empty() && a.overlay.is_none() && s.contains("Can't reach Pixel"), "{:?}\n{s}", a.cmds);
-
-    // d on a paired device asks, then forgets that one.
-    key(&mut a, KeyCode::Char('d'));
-    let s = draw(&mut a, 120, 30);
-    assert!(a.cmds.is_empty() && s.contains("Forget Pixel?"), "{:?}\n{s}", a.cmds);
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Forget("pixel".into())));
-
-    // The last row shows this computer's code and takes the other's.
-    key(&mut a, KeyCode::Char('G'));
-    key(&mut a, KeyCode::Enter);
-    let s = draw(&mut a, 120, 40);
-    dump("pair", &s);
-    assert!(matches!(a.overlay, Some(Overlay::Pair { .. })) && s.contains("▀") && s.contains("Scan this code"), "{s}");
-    chars(&mut a, "hello");
-    key(&mut a, KeyCode::Enter);
-    assert!(draw(&mut a, 120, 40).contains("That is not a pairing link") && a.cmds.len() == 1, "nothing sent");
-    a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
-    a.handle(Msg::Paste(code.clone()));
-    key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Pair(code.clone())));
-    assert!(draw(&mut a, 120, 40).contains(crate::text::pairing()));
-    a.handle(Msg::Paired(Err(crate::text::pair_failed(PairError::Unreachable, Some("Desk")))));
-    let s = draw(&mut a, 120, 40);
-    assert!(s.contains("Can't reach Desk") && !s.contains(crate::text::pairing()), "{s}");
-    key(&mut a, KeyCode::Enter);
-    a.handle(Msg::Paired(Ok("Desk".into())));
-    assert!(a.overlay.is_none() && a.note.as_ref().is_some_and(|n| n.0 == "Paired with Desk"));
-
-    // A code pasted anywhere offers to pair.
-    a.handle(Msg::Paste(code.clone()));
-    assert!(matches!(&a.overlay, Some(Overlay::Pair { text, .. }) if *text == code));
-}
-
-#[test]
 fn monthly_support_stops_and_keeps_going_in_the_app() {
     let mut a = app();
     a.support = crate::support::Support::new("PL");
@@ -5422,8 +5553,8 @@ fn the_online_lookups_are_switched_as_settings_has_them() {
     assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Look), "and so does a click on it");
 }
 
-/// The look: Settings' own season and appearance rows, each change sent as it is made; Start listening
-/// ends the run.
+/// The look: Settings' own season and appearance rows, each change sent as it is made; Continue goes on
+/// to pairing, or Start listening ends the run where the computer is in a group.
 #[test]
 fn the_look_is_taken_as_it_is_picked() {
     use nori_core::settings::ThemeMode;
@@ -5436,12 +5567,13 @@ fn the_look_is_taken_as_it_is_picked() {
         key(&mut a, KeyCode::Char('s'));
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-look-{name}"), &s);
-        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the seasons", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_start(), "‹ Back"] {
+        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the seasons", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_continue(), "‹ Back"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("Skip"), "none on the last:\n{s}");
     }
     let mut a = app();
+    a.sync_shown(crate::pairing::SyncShown { paired: true, ..Default::default() });
     a.setup_start();
     key(&mut a, KeyCode::Char('s'));
     key(&mut a, KeyCode::Char('s'));
@@ -6283,6 +6415,42 @@ fn screens_in_spanish() {
         }
         look(&mut a, &format!("help-{page}"));
     }
+    // Pairing and sync: Your devices, the Pair a device sheet's every stage, and what happened as a notice.
+    {
+        use nori_core::sync::{PairingRefused as P, PairingView as V, Refusal as R, SyncEvent as E, SyncState as S};
+        let words = || vec!["Ana".to_string(), "Lux".into(), "Lumen".into()];
+        let group = || crate::pairing::SyncShown { name: "Mine".into(), devices: vec![seen("Ana", 0, true), seen("Lux", 5, false), seen("Kept", 180, false), seen("bob", 9_000, false)], needed: vec![("Lumen".into(), true)], ..grouped() };
+        let states = [S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting, S::Stopped { refused: R::Version }, S::Stopped { refused: R::Invalid }, S::Refused { refused: R::DailyWall, retry_ms: 0 }];
+        for (i, state) in states.into_iter().enumerate() {
+            let prefs = StoredPrefs { servers: vec![profile("a", "Mine")], active_server_id: "a".into(), ..StoredPrefs::default() };
+            let mut a = syncing_app(prefs, crate::pairing::SyncShown { state, paired: i > 0, ..group() });
+            select_row(&mut a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
+            key(&mut a, KeyCode::Enter);
+            look(&mut a, &format!("your-devices-{i}"));
+        }
+        let confirmation = |profiles, leaves| V::Confirm { confirmation: nori_core::sync::Confirmation { name: "Ana".into(), profiles, leaves, words: words(), asks_keep_copy: true } };
+        let views = [
+            V::Starting, V::Code { link: "nori".into(), short: Some("K7M-2QX-9HD".into()) }, V::Code { link: "nori".into(), short: None },
+            V::Join { name: "Ana".into(), words: words() }, V::Waiting { name: "Ana".into(), side: nori_core::sync::PairSide::Show }, confirmation(1, Some(1)), confirmation(3, Some(2)), confirmation(0, None),
+        ];
+        let refused = [P::NotACode, P::Newer, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::Server { reason: R::Unavailable }, P::SyncOff, P::NoDevice { server: "Lux".into() }, P::WrongCode];
+        for (i, pairing) in views.into_iter().chain(refused.into_iter().map(|reason| V::Refused { reason })).enumerate() {
+            for (side, servers) in [("new", Vec::new()), ("old", vec![profile("a", "Mine")])] {
+                let mut a = pair_open(crate::pairing::SyncShown { pairing: pairing.clone(), ..if side == "old" { group() } else { Default::default() } }, servers);
+                look(&mut a, &format!("pair-{side}-{i}"));
+            }
+        }
+        let (ana, lux, mine) = (|| String::from("Ana"), || String::from("Lux"), || String::from("Mine"));
+        let events = [
+            E::NewDevice { name: ana() }, E::DeviceLeft { name: ana() }, E::Unpaired { name: ana() }, E::UpdateThis, E::UpdateOther { name: ana() }, E::CopyTooLarge,
+            E::Conflict { id: mine(), profile: mine(), kept: ana(), other: lux() }, E::RemovedWhileChanged { id: mine(), profile: mine(), removed: ana(), changed: lux() }, E::CertificateDropped { profile: mine() },
+        ];
+        for e in events {
+            let mut a = app();
+            a.say(crate::text::sync_event(&e), false);
+            look(&mut a, &format!("{e:?}"));
+        }
+    }
     left.sort();
     left.dedup();
     assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
@@ -6300,6 +6468,473 @@ fn an_artists_page_offers_its_instant_mix() {
     let mix = hit_rect(&a, Hit::Button(Button::Page(PageAction::InstantMix)));
     click(&mut a, mix.x, mix.y);
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::ArtistRadio(id, None), false)) if id == "ar-1"), "{:?}", a.cmds);
+}
+
+// ---- pairing and profile sync ----
+
+/// 2026-11-24 13:00 UTC.
+const SYNC_NOW: i64 = 1_795_525_200_000;
+
+fn seen(name: &str, ago_min: i64, online: bool) -> nori_core::sync::Seen {
+    nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: SYNC_NOW - ago_min * 60_000, online }
+}
+
+/// This computer in a group with a phone online and an iPod seen three hours ago.
+fn grouped() -> crate::pairing::SyncShown {
+    crate::pairing::SyncShown {
+        paired: true,
+        state: nori_core::sync::SyncState::Connected,
+        devices: vec![seen("Pixel 8", 0, true), seen("iPod", 180, false)],
+        keeps_copy: true,
+        name: "Desk".into(),
+        now_ms: SYNC_NOW,
+        ..Default::default()
+    }
+}
+
+fn profile(id: &str, name: &str) -> nori_core::settings::SavedServer {
+    nori_core::settings::SavedServer { id: id.into(), name: name.into(), url: format!("https://{id}.example"), user: "ann".into(), ..Default::default() }
+}
+
+/// An app in Settings with `sync` shown and the profiles `servers`, the first in use.
+fn syncing_app(prefs: StoredPrefs, sync: crate::pairing::SyncShown) -> App {
+    let mut a = app();
+    a.prefs_changed(prefs.clone(), prefs);
+    a.settings.set_facts(Facts { rules: nori_core::browse::profile_rules(false), ..Facts::default() });
+    a.go(View::Settings);
+    a.sync_shown(sync);
+    a
+}
+
+fn your_devices(a: &mut App) -> String {
+    select_row(a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
+    key(a, KeyCode::Enter);
+    draw(a, 100, 40)
+}
+
+/// Your devices, in Day and in Night: not paired, one plain line over Pair a device, then the sync server;
+/// after a restore, that pairing wasn't restored. Paired: this computer and the group's others with when
+/// each was seen, Reset pairing asking first, and the kept copy.
+#[test]
+fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
+    use nori_core::settings::ThemeMode;
+    for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
+        let mut a = syncing_app(StoredPrefs { theme: mode, servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, crate::pairing::SyncShown { name: "Desk".into(), ..Default::default() });
+        let s = your_devices(&mut a);
+        dump(&format!("your-devices-alone-{name}"), &s);
+        for words in ["Your devices", "This computer isn’t paired with another.", "Pair a device", "[ Pair ]", "SYNC SERVER", "Use a sync server", "Sync server address", "nori’s own"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+        assert!(!s.contains("Unpair this device") && !s.contains("Keep an encrypted copy"), "nothing of a group:\n{s}");
+        a.sync_shown(grouped());
+        let s = draw(&mut a, 100, 40);
+        dump(&format!("your-devices-{name}"), &s);
+        for words in ["Desk", "This computer · Connected", "Pixel 8", "Online", "iPod", "Seen 3 hours ago", "Unpair this device", "Keep an encrypted copy", "Only your devices can read it"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+    }
+    let mut a = syncing_app(StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, crate::pairing::SyncShown { not_restored: true, ..Default::default() });
+    let s = your_devices(&mut a);
+    assert!(s.contains("Pairing wasn’t restored."), "{s}");
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::pair_a_device()));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "a computer in no group shows its code");
+    assert_eq!(a.cmds, [Cmd::Sync(SyncCmd::Look(true)), Cmd::Sync(SyncCmd::Show)]);
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+    assert!(a.cmds.ends_with(&[Cmd::Sync(SyncCmd::Cancel), Cmd::Sync(SyncCmd::Look(false))]), "closing stops the pairing and the looking");
+
+    a.sync_shown(grouped());
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == "iPod"));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm {title,cmd,..}) if title=="Unpair iPod?" && **cmd==Cmd::Sync(SyncCmd::RemoveDevice("ipod".into()))));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::unpair_this_device()));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::AskReset)), "asked first, with what it does");
+    select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::KeepCopy, .. }));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::KeepCopy(false))));
+    select_row(&mut a, |r| matches!(r, Row::Text { target: Target::SyncServer(_), .. }));
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, "https://sync.example");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Server("https://sync.example".into()))));
+
+    let off = StoredPrefs { sync: false, servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let mut a = syncing_app(off, crate::pairing::SyncShown::default());
+    let s = your_devices(&mut a);
+    assert!(!s.contains("Sync server address"), "no address while sync is off:\n{s}");
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::pair_a_device()));
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none(), "nothing pairs with the sync server off");
+}
+
+/// Settings › Devices leads to Your devices, saying whether this computer is paired.
+#[test]
+fn the_devices_section_opens_your_devices() {
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let line = |sync: crate::pairing::SyncShown| {
+        let mut a = syncing_app(prefs.clone(), sync);
+        let s = draw(&mut a, 170, 260);
+        s.lines().find(|l| l.contains(crate::text::your_devices())).map(str::to_string).unwrap_or_else(|| panic!("listed:\n{s}"))
+    };
+    assert!(line(crate::pairing::SyncShown::default()).contains("Not paired ›"));
+    assert!(line(grouped()).contains("3 devices ›"));
+    assert!(line(crate::pairing::SyncShown { paired: true, ..Default::default() }).contains("1 device ›"), "after Reset pairing, a group of its own");
+}
+
+/// The plugins synced profiles need are listed with one Install for them all; one installed from a file
+/// on the other device says so, and alone has nothing to install.
+#[test]
+fn your_devices_lists_the_plugins_profiles_need_with_one_install() {
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let needing = |needed: Vec<(&str, bool)>, installing: bool| {
+        let mut a = syncing_app(prefs.clone(), crate::pairing::SyncShown { needed: needed.into_iter().map(|(n, f)| (n.to_string(), f)).collect(), installing, ..grouped() });
+        let s = your_devices(&mut a);
+        (a, s)
+    };
+    let (mut a, s) = needing(vec![("YouTube Music", false), ("Mine", true)], false);
+    for words in ["PLUGINS YOUR PROFILES NEED", "YouTube Music", "Mine", "Installed from a file on your other device", "[ Install ]"] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    select_row(&mut a, |r| matches!(r, Row::Button { title, .. } if title == crate::text::install()));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::InstallNeeded)));
+    let (_, s) = needing(vec![("YouTube Music", false)], true);
+    assert!(s.contains(crate::text::installing()) && !s.contains("[ Install ]"), "not twice at once:\n{s}");
+    let (_, s) = needing(vec![("Mine", true)], false);
+    assert!(!s.contains("[ Install ]"), "nothing to fetch:\n{s}");
+}
+
+fn pair_open(sync: crate::pairing::SyncShown, servers: Vec<nori_core::settings::SavedServer>) -> App {
+    let prefs = StoredPrefs { active_server_id: servers.first().map(|s| s.id.clone()).unwrap_or_default(), servers, ..StoredPrefs::default() };
+    let mut a = syncing_app(prefs, sync);
+    a.pair_open();
+    a.cmds.clear();
+    a
+}
+
+fn code_view() -> nori_core::sync::PairingView {
+    let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLmV4YW1wbGU&r=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&l=QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQA&n=RGVzaw&p=a&e=1795525500000";
+    nori_core::sync::PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }
+}
+
+/// The new device's side, in Day and in Night: its code as a QR code a camera reads, how long it works
+/// and its link, copied by a key; a computer with no profiles has only this side. Once the other device
+/// took it, the question to join, with the three words.
+#[test]
+fn the_pair_sheet_shows_this_computers_code() {
+    use nori_core::settings::ThemeMode;
+    let view = code_view();
+    let nori_core::sync::PairingView::Code { link, .. } = view.clone() else { unreachable!() };
+    for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
+        let mut a = pair_open(crate::pairing::SyncShown { pairing: view.clone(), ..Default::default() }, Vec::new());
+        let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
+        a.prefs_changed(p.clone(), p);
+        let mut t = Terminal::new(TestBackend::new(120, 60)).unwrap();
+        t.draw(|f| crate::ui::draw(f, &mut a, None, moment())).unwrap();
+        let buf = t.backend().buffer().clone();
+        let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
+        LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
+        dump(&format!("pair-code-{name}"), &s);
+        for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan or type this code on your", "y copy link"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+        assert!(!s.contains(crate::text::paste_link()), "nothing to give, nothing to take:\n{s}");
+        let (w, h, px) = photographed(&buf, 4);
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| px[y * w + x]);
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1, "one code on the screen");
+        assert_eq!(grids[0].decode().map(|(_, text)| text).ok(), Some(link.clone()));
+    }
+    let mut a = pair_open(crate::pairing::SyncShown { pairing: view.clone(), ..Default::default() }, Vec::new());
+    key(&mut a, KeyCode::Char('y'));
+    assert_eq!(a.cmds, [Cmd::CopyLink(link.clone())]);
+    key(&mut a, KeyCode::Tab);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "no other side without profiles");
+    let join = nori_core::sync::PairingView::Join { name: "MacBook".into(), words: vec!["acorn".into(), "bison".into(), "cedar".into()] };
+    a.sync_shown(crate::pairing::SyncShown { pairing: join, ..Default::default() });
+    let s = draw(&mut a, 100, 40);
+    dump("pair-join", &s);
+    for words in ["Join MacBook’s devices?", "acorn bison cedar", crate::text::check_words()] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::Sync(SyncCmd::Join)]);
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show }, ..Default::default() });
+    assert!(draw(&mut a, 100, 40).contains("Waiting for MacBook to confirm…"));
+    // Its code ran out: New code makes another.
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Refused { reason: nori_core::sync::PairingRefused::Expired }, ..Default::default() });
+    let s = draw(&mut a, 100, 40);
+    assert!(s.contains("This code ran out.") && s.contains("New code"), "{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::Sync(SyncCmd::Show)]);
+    // The new device is in the group: the sheet closes and says so.
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Paired, paired: true, ..Default::default() });
+    assert!(a.overlay.is_none());
+    assert_eq!(a.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::paired()));
+}
+
+/// The device with the profiles' side: the devices waiting nearby, picked with the arrows, and a pasted
+/// link under them; a link refused says why under it, and tab goes to this computer's code.
+#[test]
+fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
+    let nearby = vec![
+        nori_core::sync::NearbyDevice { service: "a".into(), name: "MacBook".into(), kind: nori_core::remote::wire::DeviceKind::Desktop, link: "nori://pair#mac".into() },
+        nori_core::sync::NearbyDevice { service: "b".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#pixel".into() },
+    ];
+    let mut a = pair_open(crate::pairing::SyncShown { nearby, ..grouped() }, vec![profile("a", "Home")]);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })), "a computer in a group takes a code");
+    let s = draw(&mut a, 100, 40);
+    dump("pair-take", &s);
+    for words in ["Show this computer’s code", "Type or paste a code", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Take { link: "nori://pair#pixel".into(), nearby: true })));
+    chars(&mut a, "nori://pair#typed");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Take { link: "nori://pair#typed".into(), nearby: false })), "a link typed goes before the list");
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Refused { reason: nori_core::sync::PairingRefused::Gone }, ..grouped() });
+    let s = draw(&mut a, 100, 40);
+    assert!(s.contains("This code was used, or the other device stopped pairing.") && s.contains("nori://pair#typed"), "the link stays to fix, under its refusal:\n{s}");
+    key(&mut a, KeyCode::Tab);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Show)));
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })));
+}
+
+/// The question on the device with the profiles: who and how many sign-ins, the three words to compare,
+/// the group the new device leaves, and at a first pairing the kept copy, on unless switched off.
+#[test]
+fn the_pair_sheet_asks_before_giving_the_sign_ins() {
+    use nori_core::settings::ThemeMode;
+    let confirm = nori_core::sync::PairingView::Confirm {
+        confirmation: nori_core::sync::Confirmation { name: "Pixel 8".into(), profiles: 2, leaves: Some(1), words: vec!["acorn".into(), "bison".into(), "cedar".into()], asks_keep_copy: true },
+    };
+    for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
+        let mut a = pair_open(crate::pairing::SyncShown { pairing: confirm.clone(), ..Default::default() }, vec![profile("a", "Home")]);
+        let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
+        a.prefs_changed(p.clone(), p);
+        let s = draw(&mut a, 100, 40);
+        dump(&format!("pair-confirm-{name}"), &s);
+        for words in ["Give Pixel 8 your sign-ins for 2 profiles?", "acorn bison cedar", crate::text::check_words(), "Pixel 8 will stop syncing with its 1 other device.", "[✓] Keep an encrypted copy", "enter pair"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+    }
+    let mut a = pair_open(crate::pairing::SyncShown { pairing: confirm, ..Default::default() }, vec![profile("a", "Home")]);
+    key(&mut a, KeyCode::Char(' '));
+    assert!(draw(&mut a, 100, 40).contains("[ ] Keep an encrypted copy"));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Confirm { keep: false })));
+    a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Sent, ..grouped() });
+    assert!(a.overlay.is_none(), "the key went: the group's notice says the new device came");
+}
+
+/// A pairing link pasted anywhere opens the sheet taking it.
+#[test]
+fn a_pairing_link_pasted_anywhere_pairs() {
+    let mut a = syncing_app(StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, grouped());
+    a.go(View::Home);
+    let nori_core::sync::PairingView::Code { link, .. } = code_view() else { unreachable!() };
+    a.handle(Msg::Paste(link.clone()));
+    assert!(matches!(&a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Take { link, nearby: false })));
+}
+
+#[test]
+fn the_library_returns_under_the_devices_panel() {
+    for (view, request) in [(View::Home, Req::Home), (View::Favorites, Req::Favorites)] {
+        let mut a = app();
+        a.devices.on = true;
+        a.library_waits_changed(Some(LibraryWait::Owner));
+        a.go(view);
+        key(&mut a, KeyCode::Char('C'));
+        a.cmds.clear();
+        let loads = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::Load(request.clone())).count();
+        a.library_waits_changed(None);
+        assert_eq!(loads(&a), 0, "no read under the panel");
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 1, "read {view:?} after pairing from Devices");
+        key(&mut a, KeyCode::Char('C'));
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 1, "opening and closing the panel does not repeat the read");
+
+        a.open_album("record".into(), None);
+        a.library_waits_changed(Some(LibraryWait::Owner));
+        a.library_waits_changed(None);
+        assert_eq!(loads(&a), 1, "no read under an album");
+        key(&mut a, KeyCode::Esc);
+        assert_eq!(loads(&a), 2, "read the list when leaving the album");
+    }
+}
+
+#[test]
+fn the_library_opens_when_the_holder_returns() {
+    let mut a = app();
+    a.library_waits_changed(Some(LibraryWait::Owner));
+    a.go(View::All);
+    let s = draw(&mut a, 96, 25);
+    dump("library-wait", &s);
+    assert!(s.contains("These files are on another device. Open this profile there"), "{s}");
+    let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Library { .. }))).count();
+    assert_eq!(loads(&a), 0);
+    a.library_waits_changed(None);
+    a.library_waits_changed(None);
+    assert_eq!(loads(&a), 1);
+    a.library.all = crate::app::Load::Ready(Vec::new());
+    a.library_waits_changed(Some(LibraryWait::Owner));
+    a.library_waits_changed(None);
+    assert_eq!(loads(&a), 2, "the owner could edit a page already shown while away");
+}
+
+#[test]
+fn a_guests_library_opens_when_the_host_lets_them_in() {
+    let mut a = guest();
+    a.library_waits_changed(Some(LibraryWait::Host));
+    a.go(View::Albums);
+    let s = draw(&mut a, 96, 25);
+    dump("library-wait-host", &s);
+    assert!(s.contains("Waiting for the host to let you in") && !s.contains("another device"), "{s}");
+    let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Albums { .. }))).count();
+    assert_eq!(loads(&a), 0);
+    a.library_waits_changed(None);
+    assert_eq!(loads(&a), 1);
+}
+
+#[test]
+fn the_profiles_show_which_local_library_is_on_another_device() {
+    let files = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.into(), kind: nori_core::settings::ServerKind::Local, ..Default::default() };
+    let prefs = StoredPrefs { servers: vec![files("Studio"), files("Rehearsals")], active_server_id: "Studio".into(), ..Default::default() };
+    let mut a = syncing_app(prefs, grouped());
+    let local = draw(&mut a, 114, 32);
+    dump("profiles-both-here", &local);
+    assert_eq!(local.matches("on this computer").count(), 2, "{local}");
+    a.sync_shown(crate::pairing::SyncShown { libraries_elsewhere: vec!["Rehearsals".into()], ..grouped() });
+    let shared = draw(&mut a, 114, 32);
+    dump("profiles-elsewhere", &shared);
+    assert_eq!(shared.matches("on this computer").count(), 1, "{shared}");
+    assert!(shared.contains("On another device"), "{shared}");
+}
+
+/// Two profiles that may be one show both, with Merge and Keep both; Sync this profile sits under each
+/// profile, and turning it off on one that syncs asks whether the other devices keep it; removing one
+/// that syncs says it goes from every device.
+#[test]
+fn the_profiles_offer_merges_and_sync_each_one() {
+    let offer = nori_core::sync::MergeOffer { a: "a".into(), b: "b".into() };
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home"), profile("b", "Away")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let mut a = syncing_app(prefs, crate::pairing::SyncShown { offers: vec![offer.clone()], synced: vec!["a".into()], ..grouped() });
+    let s = draw(&mut a, 170, 260);
+    dump("profiles-sync", &s);
+    for words in ["The same account?", "Home · Away", "[ Merge ]", "[ Keep both ]", "Sync this profile"] {
+        assert!(s.contains(words), "{words}:\n{s}");
+    }
+    select_row(&mut a, |r| matches!(r, Row::Action { action: crate::settings_view::Act::Merge(_), .. }));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Merge(offer.clone()))));
+    select_row(&mut a, |r| matches!(r, Row::Button { action: crate::settings_view::Act::KeepApart(_), .. }));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::KeepApart(offer))));
+
+    select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::SyncProfile { id, .. }, .. } if id == "a"));
+    key(&mut a, KeyCode::Enter);
+    let Some(Overlay::Confirm { title, lines, yes, other, .. }) = &a.overlay else { panic!("asked first") };
+    assert_eq!((title.as_str(), lines[0].as_str(), yes.as_str(), other.as_ref().map(|o| o.0.as_str())), ("Stop syncing Home?", "Your other devices can keep it, or remove it too.", "Remove there", Some("Keep there")));
+    let s = draw(&mut a, 100, 40);
+    assert!(s.contains("enter remove there · k keep there · esc cancel"), "{s}");
+    key(&mut a, KeyCode::Char('k'));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Profile { id: "a".into(), on: false, elsewhere: false })));
+    select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::SyncProfile { id, .. }, .. } if id == "b"));
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none(), "one that doesn't sync asks nothing");
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Profile { id: "b".into(), on: false, elsewhere: false })));
+
+    for (id, note) in [("a", "It’s removed from all your devices, with what nori keeps for it."), ("b", "What nori keeps for it on this computer goes with it.")] {
+        select_row(&mut a, |r| matches!(r, Row::Server { id: i, .. } if i == id));
+        key(&mut a, KeyCode::Char('d'));
+        let Some(Overlay::Confirm { lines, cmd, .. }) = &a.overlay else { panic!("asked first") };
+        assert_eq!((lines[0].as_str(), cmd.as_ref()), (note, &Cmd::RemoveProfile(id.into())));
+        key(&mut a, KeyCode::Esc);
+    }
+}
+
+/// The first run's last page, while this computer is in no group: Pair a device over Start listening, the
+/// sync server's switch and address under Advanced; the look before it goes on with Continue.
+#[test]
+fn the_first_run_ends_offering_to_pair() {
+    use nori_core::settings::ThemeMode;
+    use nori_core::setup::SetupStep;
+    for (mode, name) in [(ThemeMode::Light, "day"), (ThemeMode::Dark, "night")] {
+        let mut a = app();
+        let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
+        a.prefs_changed(p.clone(), p);
+        a.setup_start();
+        key(&mut a, KeyCode::Char('s'));
+        key(&mut a, KeyCode::Char('s'));
+        assert!(draw(&mut a, 90, 30).contains(crate::text::setup_continue()), "the look goes on");
+        let rows = a.setup_rows().iter().map(|s| s.rows.len()).sum::<usize>();
+        for _ in 0..rows {
+            key(&mut a, KeyCode::Down);
+        }
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Pair));
+        let s = draw(&mut a, 90, 30);
+        dump(&format!("setup-pair-{name}"), &s);
+        for words in ["Pair a device", "ADVANCED", "Use a sync server", "Sync server address", "nori’s own", crate::text::setup_start(), "‹ Back"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+    }
+    // The pairing page, past the look.
+    let at_pairing = || {
+        let mut a = app();
+        a.setup_start();
+        key(&mut a, KeyCode::Char('s'));
+        key(&mut a, KeyCode::Char('s'));
+        draw(&mut a, 90, 30);
+        let r = hit_rect(&a, Hit::Button(Button::SetupContinue));
+        click(&mut a, r.x + 1, r.y);
+        assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Pair));
+        a
+    };
+    let mut a = at_pairing();
+    draw(&mut a, 90, 30);
+    let r = hit_rect(&a, Hit::Button(Button::WelcomePair));
+    click(&mut a, r.x + 1, r.y);
+    assert!(a.setup.is_none() && matches!(a.overlay, Some(Overlay::Pair { .. })), "Pair a device ends the run on the sheet");
+    let mut a = at_pairing();
+    let rows = a.setup_rows().iter().map(|s| s.rows.len()).sum::<usize>();
+    for _ in 0..rows + 1 {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    assert!(a.setup.is_none() && a.overlay.is_none(), "Start listening ends it");
+    let mut a = app();
+    a.sync_shown(crate::pairing::SyncShown { paired: true, ..Default::default() });
+    a.setup_start();
+    assert!(!a.setup.as_ref().unwrap().steps.contains(&SetupStep::Pair), "a computer in a group has paired");
+}
+
+/// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.
+#[test]
+fn the_welcome_offers_pairing() {
+    let dir = nori_testdir::TempDir::new("cli-welcome-pair");
+    let mut a = app_with_provider(&dir);
+    let s = draw(&mut a, 90, 30);
+    assert!(s.contains(crate::text::restore()) && s.contains(crate::text::pair_a_device()) && s.contains("r restore · d pair · q quit"), "{s}");
+    key(&mut a, KeyCode::Char('d'));
+    assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "its code, as it has nothing to give");
+    assert!(a.cmds.contains(&Cmd::Sync(SyncCmd::Show)));
+    key(&mut a, KeyCode::Esc);
+    draw(&mut a, 90, 30);
+    let r = hit_rect(&a, Hit::Button(Button::WelcomePair));
+    click(&mut a, r.x + 1, r.y);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { .. })), "and so does a click");
 }
 
 /// An import is reviewed on its page: matched a page at a time, a missing song given a stand-in from its
@@ -6404,22 +7039,63 @@ fn downloads_stop_and_retry_from_the_queue() {
     assert!(a.cmds.is_empty());
 }
 
-/// The share sheet sets how long its link works and whether it lets people download; the link made shows.
+/// The share sheet sets how long its link works, whether it lets people download and whether it opens in
+/// nori, which starts as the sheet was last left; the link made shows.
 #[test]
 fn a_share_link_is_made_as_the_sheet_sets_it() {
     use nori_core::share::{ShareKind, ShareLasts};
     let mut a = app();
-    a.overlay = Some(Overlay::Share(Box::new(crate::app::ShareDraft::new(ShareKind::Album, None, "al1".into(), "Blue".into(), "Joni".into()))));
+    assert!(a.prefs.share_in_nori, "on until the sheet turns it off");
+    let sheet =
+        |in_nori| Some(Overlay::Share(Box::new(crate::app::ShareDraft::new(ShareKind::Album, None, "al1".into(), "Blue".into(), "Joni".into(), in_nori))));
+    a.overlay = sheet(true);
     key(&mut a, KeyCode::Left);
     key(&mut a, KeyCode::Char(' '));
+    assert!(draw(&mut a, 80, 24).contains("[x] Open in nori"));
     key(&mut a, KeyCode::Enter);
     assert!(
-        matches!(a.cmds.last(), Some(Cmd::Share { kind: ShareKind::Album, id, lasts: ShareLasts::Month, downloads: true, .. }) if id == "al1"),
+        matches!(a.cmds.last(), Some(Cmd::Share { kind: ShareKind::Album, id, name, lasts: ShareLasts::Month, downloads: true, in_nori: true, .. }) if id == "al1" && name == "Blue"),
         "{:?}",
         a.cmds.last()
     );
-    a.handle(Msg::Shared(Some("https://music.example/share/x".into())));
-    assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://music.example/share/x"));
+    a.handle(Msg::Shared(Some("https://app.norifm.com/share#t=a&i=al1&n=Blue".into())));
+    assert!(matches!(&a.overlay, Some(Overlay::ShareLink { link }) if link == "https://app.norifm.com/share#t=a&i=al1&n=Blue"));
+    a.overlay = sheet(true);
+    key(&mut a, KeyCode::Char('n'));
+    assert!(draw(&mut a, 80, 24).contains("[ ] Open in nori"));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.last(), Some(Cmd::Share { in_nori: false, downloads: false, .. })), "{:?}", a.cmds.last());
+}
+
+/// A nori link pasted, or typed where links are taken, opens what it names: its album or playlist where
+/// the library has it, else its public link in the browser, else it says the library has none.
+#[test]
+fn a_nori_link_opens_what_it_names() {
+    use nori_core::share::{ShareKind, SharedAt};
+    let link = "https://app.norifm.com/share#t=a&i=al1&n=Blue";
+    let mut a = app();
+    a.handle(Msg::Paste(link.into()));
+    assert!(matches!(a.cmds.last(), Some(Cmd::OpenShared(l)) if l == link), "{:?}", a.cmds.last());
+    a.cmds.clear();
+    a.overlay = Some(Overlay::Join { text: "nori://share?t=p&i=p1&n=Road".into(), at: 0, error: None, busy: false });
+    key(&mut a, KeyCode::Enter);
+    assert!(
+        a.overlay.is_none() && matches!(a.cmds.last(), Some(Cmd::OpenShared(l)) if l == "nori://share?t=p&i=p1&n=Road"),
+        "the field for links takes it too"
+    );
+
+    a.handle(Msg::SharedAt(SharedAt::Here { source: Some("b".into()), kind: ShareKind::Album, id: "al1".into(), name: "Blue".into() }));
+    assert!(matches!(a.page(), Some(crate::app::Page::Album { id, source: Some(s), .. }) if id == "al1" && s == "b"));
+    a.handle(Msg::SharedAt(SharedAt::Here { source: None, kind: ShareKind::Playlist, id: "p1".into(), name: "Road".into() }));
+    assert!(matches!(a.page(), Some(crate::app::Page::Playlist { id, .. }) if id == "p1"));
+
+    a.cmds.clear();
+    a.handle(Msg::SharedAt(SharedAt::Elsewhere { name: "Hejira".into(), public: Some("https://music.example/share/x".into()) }));
+    assert!(matches!(a.cmds.last(), Some(Cmd::OpenLink(u)) if u == "https://music.example/share/x"));
+    assert!(draw(&mut a, 100, 24).contains("“Hejira” isn’t in this library. Opened in the browser."));
+    a.cmds.clear();
+    a.handle(Msg::SharedAt(SharedAt::Elsewhere { name: "Hejira".into(), public: None }));
+    assert!(a.cmds.is_empty() && draw(&mut a, 100, 24).contains("“Hejira” isn’t in this library"));
 }
 
 /// Sync progress wakes the loop only while Settings is shown in sight; leaving Settings or ending

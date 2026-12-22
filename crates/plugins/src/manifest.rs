@@ -46,6 +46,10 @@ pub struct Manifest {
     pub pipes: Vec<PipeGrant>,
     /// A provider's songs' public addresses.
     pub song_link: Option<SongLink>,
+    /// A provider's sign-in on the person's other devices.
+    pub sign_in_copy: SignInCopy,
+    /// How a jam's guest gets a provider's songs.
+    pub guest_streams: GuestStreams,
     /// The USB devices it speaks HID to.
     pub usb: Vec<UsbFilter>,
 }
@@ -144,6 +148,25 @@ fn app_pipe(name: &str) -> bool {
 /// Whether `pipes` let a plugin open the pipe named `name`: an app's pipe one of them takes in.
 pub(crate) fn opens(pipes: &[PipeGrant], name: &str) -> bool {
     app_pipe(name) && pipes.iter().any(|p| p.covers(name))
+}
+
+/// Whether a provider's sign-in may go to the person's other devices, as its manifest says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInCopy {
+    /// Each device signs in itself: what a plugin that says nothing gets.
+    EachDevice,
+    Copied,
+}
+
+/// How a jam's guest gets a provider's songs, as its manifest says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestStreams {
+    /// Only through the host on its network: what a plugin that says nothing gets.
+    SameNetwork,
+    /// The address the host resolved, which works on any device for hours.
+    HostAddress,
+    /// The guest's own lookup by the song's id, signed out.
+    GuestLookup,
 }
 
 /// The page of Get plugins a plugin is listed on, as its manifest says and its repo's index repeats.
@@ -539,7 +562,12 @@ impl Manifest {
         let points = w.points();
         let starts = |all: &[String]| all.iter().map(|s| ReportStart::read(s)).collect::<Option<Vec<_>>>();
         let usb = w.usb.iter().map(|u| Some(UsbFilter { model: crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface }, reads: starts(&u.reads)? })).collect::<Option<Vec<_>>>()?;
-        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), usb };
+        // A kind a newer SDK adds reads as the default, as does a plugin built before them.
+        const SIGN_IN_COPY: [SignInCopy; 2] = [SignInCopy::EachDevice, SignInCopy::Copied];
+        const GUEST_STREAMS: [GuestStreams; 3] = [GuestStreams::SameNetwork, GuestStreams::HostAddress, GuestStreams::GuestLookup];
+        let sign_in_copy = w.travel.and_then(|t| SIGN_IN_COPY.get(t.sign_in_copy as usize).copied()).unwrap_or(SignInCopy::EachDevice);
+        let guest_streams = w.travel.and_then(|t| GUEST_STREAMS.get(t.guest_streams as usize).copied()).unwrap_or(GuestStreams::SameNetwork);
+        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -686,7 +714,8 @@ mod tests {
     }
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's
-    /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link, menu scales and USB filters follow it.
+    /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link, menu scales and the
+    /// travel and USB filters follow it.
     #[test]
     fn the_category_is_a_byte_in_the_indexs_order() {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
@@ -716,20 +745,26 @@ mod tests {
         assert!(read.hears(Hook::LyricLine) && !read.hears(Hook::QueueChanged));
     }
 
+    /// The bits follow the `current` world's exports, whose first are the `plugin` world's, which every
+    /// plugin has; it imports what `plugin` does.
     #[test]
     fn the_points_are_wits_in_its_order() {
         let mut resolve = wit_parser::Resolve::default();
         let (pkg, _) = resolve.push_dir(std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit")).unwrap();
-        let world = resolve.select_world(&[pkg], Some("plugin")).unwrap();
-        let names: Vec<String> = resolve.worlds[world]
-            .exports
-            .values()
-            .filter_map(|i| match i {
-                wit_parser::WorldItem::Interface { id, .. } => resolve.interfaces[*id].name.clone(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(names, POINTS.to_vec());
+        let names = |world: &str, exported: bool| -> Vec<String> {
+            let world = &resolve.worlds[resolve.select_world(&[pkg], Some(world)).unwrap()];
+            let items = if exported { &world.exports } else { &world.imports };
+            items
+                .values()
+                .filter_map(|i| match i {
+                    wit_parser::WorldItem::Interface { id, .. } => resolve.interfaces[*id].name.clone(),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(names("current", true), POINTS.to_vec());
+        assert!(POINTS.starts_with(&names("plugin", true).iter().map(String::as_str).collect::<Vec<_>>()));
+        assert_eq!(names("current", false), names("plugin", false));
     }
 
     #[test]
@@ -766,37 +801,40 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales' count;
-        // the USB filters' count.
-        let (devices, session, pages, category, covers, pipes, link, scales, usb) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2);
-        let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], ..sdk::Manifest::new("fm.nori.new") };
-        for (m, cut, has_devices, has_hooks) in [
+        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales' count; the travel.
+        let (devices, session, pages, category, covers, pipes, link, scales, travel, usb) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2, 2);
+        let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], sign_in_copy: sdk::SignInCopy::Copied, guest_streams: sdk::GuestStreams::HostAddress, ..sdk::Manifest::new("fm.nori.new") };
+        let said = (SignInCopy::Copied, GuestStreams::HostAddress);
+        let unsaid = (SignInCopy::EachDevice, GuestStreams::SameNetwork);
+        for (m, cut, has_devices, has_hooks, travels) in [
             // Released plugins: nothing after the places.
-            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales + usb, false, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales + travel + usb, false, false, unsaid),
             // Built with devices, before the session's fields.
-            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales + usb, true, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales + travel + usb, true, false, unsaid),
             // Built before the rows' pages.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales + usb, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before categories.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales + usb, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before cover sizes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales + usb, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before pipes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales + usb, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before song links.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales + usb, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales + travel + usb, true, true, unsaid),
             // Built before menu scales.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + usb, true, true),
-            // Built before USB filters.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, usb, true, true),
-            (full, 0, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + travel + usb, true, true, unsaid),
+            // Built before the travel.
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, travel + usb, true, true, unsaid),
+            (full, 0, true, true, said),
+            (full, usb, true, true, said),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
             let read = Manifest::decode(&bytes[..sdk::encoded_len(&m, "1.0.0") - cut]).unwrap();
             assert_eq!(read.places, vec![Place::Devices], "{}", m.id);
             assert_eq!(read.reaches_devices(), has_devices, "{}", m.id);
             assert_eq!(read.hears(Hook::SongChanged), has_hooks, "{}", m.id);
-            assert!(read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none() && read.usb.is_empty(), "{}", m.id);
+            assert!(read.usb.is_empty() && read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none(), "{}", m.id);
+            assert_eq!((read.sign_in_copy, read.guest_streams), travels, "{} cut by {cut}", m.id);
         }
     }
 
@@ -809,9 +847,9 @@ mod tests {
         let len = sdk::encoded_len(&m, "1.0.0");
         let read = Manifest::decode(&bytes[..len]).unwrap();
         assert_eq!((read.cover_sizes, read.pipes), (vec![226, 544, 1200], vec![PipeGrant { name: "discord-ipc-".into(), prefix: true }]));
-        // The song link, menu scales and USB filters after the pipes, all empty.
-        let (scales, link, pipes) = (2 + 2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
-        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
+        // The empty USB list, song link, menu scales and the travel after the pipes, the first two empty.
+        let (travel, scales, link, pipes) = (2, 2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
+        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - 2 - travel - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
     }
 
     /// A provider's song is shared at its link with the rest of its id; an id the link doesn't take has none.

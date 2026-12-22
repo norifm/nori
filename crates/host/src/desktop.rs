@@ -7,7 +7,6 @@ use std::sync::{Arc, OnceLock};
 
 use nori_core::settings_store::Settings;
 
-use nori_core::remote::wire::DeviceKind;
 use nori_core::settings::SavedServer;
 use nori_core::transport::{block_on, NetError};
 use nori_http::Http;
@@ -251,13 +250,7 @@ impl Root {
 
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.
     fn forget(&self, id: &str) {
-        let (data, server) = (self.data.clone(), id.to_string());
-        let settings = self.app.settings.clone();
-        crate::spawn("nori-forget", move || {
-            if let Err(e) = crate::forget_profile(&data, &server, &settings) {
-                nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
-            }
-        });
+        crate::forget_profile_later(&self.data, id.to_string(), self.app.settings.clone());
     }
 
     /// The plugins, laid over the settings, and the kinds of profile they and nori open.
@@ -656,8 +649,10 @@ pub struct DesktopOpen<'a> {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
-    /// This client, as the account's other devices list it.
-    pub kind: DeviceKind,
+    /// This client, as my other devices and a jam list it.
+    pub device: nori_core::remote::RemoteMe,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     pub out: Out,
 }
 
@@ -730,8 +725,9 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         covers: o.covers,
         offline: o.offline,
         mpris: o.mpris,
-        device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: o.kind },
+        device: o.device,
         discovery: None,
+        sync: o.sync,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),

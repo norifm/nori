@@ -202,27 +202,63 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
     })
 }
 
-/// A public link to song `index` of list `list` from its server, open for `lasts` ([`share`]), to free;
-/// NULL when it could not be made. Blocks.
+/// The share sheet's link to song `index` of list `list` ([`share`]), to free; NULL when it could not be
+/// made. Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
         };
-        share(song.source, ShareKind::Song, song.id, lasts, downloads)
+        share(song.source, ShareKind::Song, song.id, song.title, lasts, downloads, in_nori)
     })
 }
 
-/// A public link to `kind` `id` of `source`, open for `lasts` (an index into [`ShareLasts::ALL`]),
-/// `downloads` (1) letting whoever opens it download, to free; NULL when it could not be made. Blocks.
-pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, lasts: i32, downloads: i32) -> *mut c_char {
+/// The share sheet's link to `kind` `id` of `source` named `name` (`Client::share`): with `in_nori` (1)
+/// one that opens in nori, else its server's public link, open for `lasts` (an index into
+/// [`ShareLasts::ALL`]), `downloads` (1) letting whoever opens that download; to free, NULL when it could
+/// not be made. Blocks.
+pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, name: String, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     let lasts = usize::try_from(lasts).ok().and_then(|i| ShareLasts::ALL.get(i).copied()).unwrap_or_default();
     let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    match nori_core::transport::block_on(client.share_link(source, kind, id, lasts, downloads != 0)) {
+    let set = nori_core::share::ShareSet { lasts, downloadable: downloads != 0, in_nori: in_nori != 0 };
+    match nori_core::transport::block_on(client.share(source, kind, id, name, set)) {
         Ok(link) => CString::new(link).map_or(std::ptr::null_mut(), CString::into_raw),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// Whether the share sheet makes links that open in nori (1), as it was last left.
+#[no_mangle]
+pub extern "C" fn nori_ios_share_in_nori() -> i32 {
+    nori_core::door::door_or(1, || server().is_none_or(|(client, _)| client.share_in_nori()) as i32)
+}
+
+/// Where nori link `link` leads (`Client::shared_at`; nowhere here with no profile open), as JSON to
+/// free: `{at: "here", page, arg, title}`, the page of that kind to open on `arg`, or
+/// `{at: "elsewhere", name, public}`. NULL for a link that is none. Blocks.
+///
+/// # Safety
+/// `link` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        use nori_core::share::SharedAt;
+        let link = c_text(link);
+        let at = match server() {
+            Some((client, _)) => nori_core::transport::block_on(client.shared_at(link)),
+            None => nori_core::share::shared_elsewhere(&link),
+        };
+        let said = match at {
+            Some(SharedAt::Here { source, kind, id, name }) => {
+                let page = if kind == ShareKind::Playlist { crate::pages::PAGE_PLAYLIST } else { crate::pages::PAGE_ALBUM };
+                json!({ "at": "here", "page": page, "arg": ItemRef::sent(&id, &source, false), "title": name })
+            }
+            Some(SharedAt::Elsewhere { name, public }) => json!({ "at": "elsewhere", "name": name, "public": public }),
+            None => return std::ptr::null_mut(),
+        };
+        CString::new(said.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+    })
 }
 
 /// A negative index selects the whole list.

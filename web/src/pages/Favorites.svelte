@@ -25,12 +25,12 @@
   const none = $derived(!artists.rows.length && !albums.rows.length && !playlists.rows.length && !songs.rows.length);
 </script>
 
-<Page bind:find title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
+<Page libraryPage bind:find title={W.favorites} back={!ui.wide} sketch="Favorites" ready={!!d} error={page.error}>
   {#if d}
     {#if artists.rows.length}<h2 class="section">{W.artists}</h2><Cards artists={artists.rows} row />{/if}
     {#if albums.rows.length}<h2 class="section">{W.albums}</h2><Cards albums={albums.rows} />{/if}
     {#if playlists.rows.length}<h2 class="section">{W.playlists}</h2><Cards playlists={playlists.rows} />{/if}
-    {#if songs.rows.length}<h2 class="section">{W.songs}</h2><SongList songs={songs.rows} />{/if}
+    {#if songs.rows.length}<h2 class="section">{W.songs}</h2><SongList songs={songs.rows} windowed />{/if}
     {#if none && find.trim()}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{:else if none}<p class="empty"><Icon name="seal" />{W.noFavoriteSongs}</p>{/if}
   {/if}
 </Page>

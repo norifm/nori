@@ -67,7 +67,7 @@
   });
 </script>
 
-<Page title={W.listenNow} sketch="Home" ready={!!page.data} error={page.error}>
+<Page libraryPage title={W.listenNow} sketch="Home" ready={!!page.data} error={page.error}>
   {#snippet head()}{#key route.visit}<Continue />{/key}{/snippet}
   {#if folder.waits}
     <div class="group again"><button class="group-row" id="folder-again" onclick={() => void folder.allow()}><Icon name="folder" /><span class="words"><span>{W.folderAgain(folder.name)}</span></span><Icon name="nav-arrow-right" /></button></div>

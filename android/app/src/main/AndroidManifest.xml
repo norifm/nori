@@ -10,6 +10,8 @@
     <application
         android:name=".NoriApp"
         android:label="nori"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:banner="@drawable/tv_banner"
@@ -27,13 +29,24 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- A jam invite or a device's pairing code (nori-remote's links), from a QR code scanned by the camera or
-              a shared link. -->
+              a shared link; a song, album or playlist someone shared (nori-core's share links). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nori" android:host="jam" />
                 <data android:scheme="nori" android:host="pair" />
+                <data android:scheme="nori" android:host="share" />
+            </intent-filter>
+            <!-- Verify the web player's invitations and older links shared through the relay. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.norifm.com" android:path="/jam" />
+                <data android:scheme="https" android:host="sync.norifm.com" android:path="/jam" />
+                <data android:scheme="https" android:host="app.norifm.com" android:path="/share" />
+                <data android:scheme="https" android:host="sync.norifm.com" android:path="/share" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <!-- A car's own screen (Android Automotive) shows the app while it moves only when it says it is made for
