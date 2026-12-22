@@ -90,7 +90,7 @@ try {
   await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
   await page.waitForSelector("#welcome", { timeout: 60000 });
   const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-  const sync = async () => JSON.parse(await ask("sync_state"));
+  const sync = async () => JSON.parse(await ask("sync_state", "{}"));
   const until = (f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 250 }, arg).then(() => true, () => false);
   const shot = async (name) => shots && (await page.screenshot({ path: join(shots, `${name}.png`) }));
   await ask("sync_server", server);

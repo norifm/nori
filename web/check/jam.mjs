@@ -71,18 +71,18 @@ const json = async (page, call, ...args) => JSON.parse(await ask(page, call, ...
 const until = (page, f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 250 }, arg);
 const heard = (page) => page.evaluate(async () => (await window.nori.heard?.())?.seconds ?? 0);
 
-const syncState = (page) => json(page, "sync_state");
+const syncState = (page) => json(page, "sync_state", "{}");
 
 /** Pairs browser `a` into browser `b`'s group of devices: `a`, the new device, shows its code; `b` takes it and confirms; `a` joins. */
 async function pair(a, b) {
   await ask(a, "sync_code");
-  await until(a, async () => !!JSON.parse(await window.ask("sync_state")).code);
+  await until(a, async () => !!JSON.parse(await window.ask("sync_state", "{}")).code);
   await ask(b, "sync_take", (await syncState(a)).code);
-  await until(b, async () => JSON.parse(await window.ask("sync_state")).pairing === "Confirm");
+  await until(b, async () => JSON.parse(await window.ask("sync_state", "{}")).pairing === "Confirm");
   await ask(b, "sync_confirm", true);
-  await until(a, async () => JSON.parse(await window.ask("sync_state")).pairing === "Join");
+  await until(a, async () => JSON.parse(await window.ask("sync_state", "{}")).pairing === "Join");
   await ask(a, "sync_join");
-  await until(b, async () => JSON.parse(await window.ask("sync_state")).paired, null, 60000);
+  await until(b, async () => JSON.parse(await window.ask("sync_state", "{}")).paired, null, 60000);
 }
 
 /** Opens pane `name` in the side sheet from the player bar. */
@@ -333,7 +333,7 @@ if (embedded || !only || only.includes("jam")) {
     expect(!/No one yet|joined/.test(outside.jam), "a guest outside does not know who is in the jam");
     await until(host, async () => JSON.parse(await window.ask("jam")).knocking.length === 1);
     // The host is told wherever it is in the app, and lets the guest in from there.
-    const knock = await host.waitForFunction(() => document.querySelector(".toast button") && document.querySelector(".toast").innerText.trim(), null, { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
+    const knock = await host.waitForFunction(() => document.querySelector(".toast button") && document.querySelector(".toast").innerText.trim(), { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
     expect(/ wants to join\s*Let in$/.test(knock ?? ""), `the host is told who knocks (${knock})`);
     await host.click(".toast button");
     await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
