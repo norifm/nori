@@ -58,7 +58,7 @@ terminal apps. Disable it for iPod and web.
 - Use `nori-output-cpal` for audio and `nori-http` for HTTP.
 - `nori-mpris` integrates with MPRIS on Linux, Now Playing on macOS and system media
   controls on Windows. The desktop feature also provides mDNS, the plugin host and
-  Bluetooth on supported platforms.
+  Bluetooth and USB on supported platforms.
 - `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
 
 ### Data folders and single instances

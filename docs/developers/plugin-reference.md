@@ -45,6 +45,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `cover_sizes` | `&[u32]` | Empty | Precomputed cover sizes available from the image server, in pixels |
 | `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
 | `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
+| `usb` | `&[UsbFilter]` | Empty | USB audio devices the plugin speaks HID to, and the reports it may send them |
 
 Set `Category::Service` for music sources, `Device` for hardware integrations or
 `Playback` for playback and sound controls. Copy the category into the repository index
@@ -75,6 +76,16 @@ Set `song_link` to enable sharing. For example,
 
 `plugin!` embeds the manifest, Cargo package version, API version and declared extension
 points in the `nori:plugin` custom section. nori discovers host interfaces from imports.
+
+In `usb`, name each device by vendor and product ID with the number of its HID interface. List in `reads`
+how every report that only asks starts, in hex from the report ID on:
+
+```rust
+usb: &[UsbFilter { vendor: 0x1209, product: 0x0001, interface: 3, reads: &["07 bb 0b"] }],
+```
+
+`??` stands for any byte. Each start names the report ID and one more byte at least. Installation fails
+for a filter without `reads`, or for two filters of the same device.
 
 ### Menu actions, places and device filters
 
@@ -314,6 +325,7 @@ Check the plugin log for the reason.
 | `media` | A song's stream and cover URLs for another device | Nothing |
 | `cast` | Devices offered in nori's output pickers, and the cast's state | Nothing |
 | `bluetooth` | RFCOMM and GATT links to matching devices | `devices` |
+| `usb-hid` | HID reports to matching USB devices | `usb`, and the user's permission on Android |
 
 The Rust standard library also imports WASI. The native host supplies randomness, clocks
 and an empty environment. Direct WASI access to files, sockets or standard I/O traps.
@@ -330,6 +342,26 @@ See [pipe permissions and platform checks](plugin-host.md#allowing-pipes).
 - Each connect or read waits up to `timeout-ms`, capped at 30 s. A write has 10 s total.
   All instances share an eight-pipe limit. Disabling, removing or updating the plugin
   closes the pipes and interrupts pending I/O.
+
+### Ask a USB device
+
+Call `usb_hid::connected`, open one with `Connection::open` and pair each `send` with a `receive`.
+
+```rust
+let device = usb_hid::connected().into_iter().next().ok_or("not attached")?;
+let dac = Connection::open(&device.id)?;
+dac.send(&report)?;
+let reply = dac.receive(500)?;
+```
+
+- Put the report ID in the first byte, or 0 for a device without report IDs. A reply comes as the device
+  sent it, with its report ID if it has one.
+- Handle `refused` from `open` when the user hasn't allowed the device yet, or another plugin has one open.
+- Open the device again in each call. nori closes it when the call ends.
+- An empty answer from `connected` can also mean the system hides the device. Web rejects packages importing
+  `usb-hid`.
+
+See [what the host enforces](plugin-host.md#usb-hid).
 
 ### Offer filters on Home
 
@@ -434,6 +466,8 @@ The AutoMix tunables replace what the user's AutoMix style sets.
 | A plugin's store | 1 MB |
 | A plugin instance's memory | 256 MB |
 | Requests on their way at once | 16 |
+| USB devices open at once, over every plugin | 1 |
+| USB reports sent, at most one per | 5 ms |
 | Frames in a sound stage's block | 8192 |
 | Songs in one `session.queue` call | 500 |
 | Timers without an active session, at most once per | 15 minutes |

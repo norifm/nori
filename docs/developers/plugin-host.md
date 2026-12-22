@@ -25,8 +25,8 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
-| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth |
-| Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, receivers, the LAN |
+| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
+| Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, USB, receivers, the LAN |
 | Casts in the engine | `crates/engine/src/cast.rs`, `cast/deep.rs` | The cast output card, the deep sink pump |
 | The web host | `web/src/plugins/` | Plugins in a browser, as JavaScript |
 
@@ -407,6 +407,47 @@ after `set-noise`. Render the batteries, noise controls and plugin card from `Pl
 
 Retry unclaimed devices and broken channels over the next 30 seconds and on foregrounding.
 Limit consecutive channel recoveries to three.
+
+## USB HID
+
+A plugin sends HID reports only to the USB models its manifest's `usb` filters name. Each client hands
+the host its platform's USB as a `UsbHid` ([`usb.rs`](../../crates/plugins/src/usb.rs)), with
+`Plugins::use_usb`:
+
+- Android uses `UsbManager` (`PluginUsb.kt`). Android keeps a permission per device. nori shows its
+  prompt after an install and from **Allow USB access** on the plugin's page, never because a plugin asked.
+- Desktop and terminal use hidapi (`crates/host/src/usb.rs`), which needs no prompt.
+
+nori doesn't watch for USB devices. It lists them when a plugin calls `connected` or `open`, and when a
+plugin's page opens on Android. With no plugin declaring a filter, the platform's USB is never asked.
+
+A wrong report can reset or hang a device, and a plugin is someone else's code. This is what the host
+enforces, whatever the plugin does:
+
+| Rule | Where |
+| --- | --- |
+| Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
+| Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
+| Only reports that start as one of the filter's `reads`. The host logs and refuses any other. | `Bus::send` |
+| One device open at a time over every plugin, closed when the call that opened it ends | `Bus::let_go`, from `worker::attempt` |
+| At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
+| Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
+
+The host can't tell what a report does. It trusts the manifest that a report listed under `reads` changes
+nothing, so review those against the device's protocol. A device can also misbehave on a harmless report.
+
+### Let a Linux user open a DAC
+
+Linux gives `/dev/hidraw*` to root. Add a udev rule for the DAC, with the DAC's vendor ID in place of `1209`, then plug it in again.
+
+```sh
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", TAG+="uaccess"' |
+  sudo tee /etc/udev/rules.d/70-nori-dac.rules
+sudo udevadm control --reload
+```
+
+The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. The Flatpak build has no
+access to HID devices. Its only permission for them is `--device=all`, which opens every device.
 
 <a id="safe-mode-and-the-switch-over-every-plugin"></a>
 
