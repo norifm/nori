@@ -29,6 +29,7 @@ runs:
         list=$(echo "$PACKAGES" | sha256sum | cut -c1-16)
         echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
         echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$list" >> "$GITHUB_OUTPUT"
+        echo "packages-of=apt-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
         # An archive's files fit only the image it was made on.
         echo "tree=apt-tree-$ImageOS-$RUNNER_ARCH-$list-$ImageVersion" >> "$GITHUB_OUTPUT"
         echo "index=apt-index-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
@@ -55,7 +56,10 @@ runs:
       with:
         path: ~/apt-debs/*.deb
         key: ${{ steps.key.outputs.prefix }}
-        restore-keys: ${{ steps.key.outputs.prefix }}-
+        # Another list's packages leave less to download.
+        restore-keys: |
+          ${{ steps.key.outputs.prefix }}-
+          ${{ steps.key.outputs.packages-of }}-
     - id: install
       shell: bash
       env:

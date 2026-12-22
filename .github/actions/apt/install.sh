@@ -46,6 +46,18 @@ apt=(sudo apt-get -o Dir::Etc::sourcelist="$dir/ubuntu.sources" -o Dir::Etc::sou
      -o Dir::State::lists="$dir/lists" -o Dir::Cache::Archives="$debs"
      -o Acquire::Retries=2 -o Acquire::http::Timeout=10)
 read -ra requested <<< "$PACKAGES"
+# A mirror that crawls instead of failing never times out in apt. Give each one a minute, then go on from what it
+# sent with the next one first.
+fetch() {
+  for _ in 1 2 3; do
+    "${apt[0]}" timeout 60 "${apt[@]:1}" "$@" && return
+    { tail -n +2 "$dir/mirrors.txt"; head -n 1 "$dir/mirrors.txt"; } |
+      awk '{ print $1 "\tpriority:" NR }' > "$dir/mirrors.next"
+    mv "$dir/mirrors.next" "$dir/mirrors.txt"
+    echo "Trying the next Ubuntu mirror: $(head -n 1 "$dir/mirrors.txt")"
+  done
+  "${apt[@]}" "$@"
+}
 if [[ "${WARM:-}" == true ]]; then
   if "${apt[@]}" --no-download install -y --no-install-recommends "${requested[@]}"; then
     echo "Installed from cached Ubuntu indexes and packages"
@@ -53,8 +65,9 @@ if [[ "${WARM:-}" == true ]]; then
   fi
   echo "Incomplete package cache. Refreshing Ubuntu indexes."
 fi
-"${apt[@]}" -o APT::Update::Error-Mode=any update
+fetch -o APT::Update::Error-Mode=any update
 echo "index=$INDEX-$(cat "$dir"/lists/*_InRelease | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+fetch install -y --download-only --no-install-recommends "${requested[@]}"
 touch "$dir/before"
 "${apt[@]}" install -y --no-install-recommends "${requested[@]}"
 if [[ "${ARCHIVE:-}" == true ]]; then
