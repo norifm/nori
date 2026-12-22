@@ -38,7 +38,6 @@ use nori_remote::wire::Op;
 pub enum Said {
     Engine(Event),
     /// The playing device's own equalizer changed ([`Handle::onboard`]): draw its section again.
-    #[cfg(feature = "desktop")]
     OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What the lyrics view shows changed ([`Handle::lyrics_heard`]).
     Lyrics(LyricsNow),
