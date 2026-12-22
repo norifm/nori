@@ -206,7 +206,8 @@ mod tests {
         let ask = |request, provider| Pending { request, from: "dee".into(), from_name: "Dee".into(), song: nori_remote::wire::Entry { title: format!("Song {request}"), ..Default::default() }, provider };
         let knock = |id: &str| Some(JamCall::Knock { member: id.into(), name: id.to_uppercase() });
         let song = |n: u64, request| Some(JamCall::Song { name: "Dee".into(), title: format!("Song {n}"), request });
-        let steps: [(&str, Vec<JamMember>, Vec<Pending>, Option<JamCall>); 9] = [
+        type Step = (&'static str, Vec<JamMember>, Vec<Pending>, Option<JamCall>);
+        let steps: [Step; 9] = [
             ("the first at the door", vec![who("ana")], vec![], knock("ana")),
             ("still there", vec![who("ana")], vec![], None),
             ("another beside", vec![who("ana"), who("bo")], vec![], knock("bo")),
