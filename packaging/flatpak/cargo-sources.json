@@ -730,6 +730,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/basic-udev/basic-udev-0.1.3.crate",
+    "sha256": "868a8681ed3a19fae3e302c705b1cabf5be53278cc8720a9b82e9805c9ab171d",
+    "dest": "cargo/vendor/basic-udev-0.1.3"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"868a8681ed3a19fae3e302c705b1cabf5be53278cc8720a9b82e9805c9ab171d\", \"files\": {}}",
+    "dest": "cargo/vendor/basic-udev-0.1.3",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/bincode/bincode-2.0.1.crate",
     "sha256": "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740",
     "dest": "cargo/vendor/bincode-2.0.1"
@@ -4032,6 +4045,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/hidapi/hidapi-2.6.7.crate",
+    "sha256": "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6",
+    "dest": "cargo/vendor/hidapi-2.6.7"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6\", \"files\": {}}",
+    "dest": "cargo/vendor/hidapi-2.6.7",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/hkdf/hkdf-0.12.4.crate",
     "sha256": "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7",
     "dest": "cargo/vendor/hkdf-0.12.4"
@@ -5769,6 +5795,19 @@
     "type": "inline",
     "contents": "{\"package\": \"650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086\", \"files\": {}}",
     "dest": "cargo/vendor/new_debug_unreachable-1.0.6",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/nix/nix-0.30.1.crate",
+    "sha256": "74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6",
+    "dest": "cargo/vendor/nix-0.30.1"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6\", \"files\": {}}",
+    "dest": "cargo/vendor/nix-0.30.1",
     "dest-filename": ".cargo-checksum.json"
   },
   {

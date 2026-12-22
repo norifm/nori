@@ -14998,7 +14998,7 @@ pub(crate) mod tests {
             PluginRow { options: vec!["Small".into(), "Large".into()], value: Some(Value::Choice(0)), ..row("room_size", RowKind::Segments, "Room size", Some("room")) },
             PluginRow { value: Some(Value::Switch(true)), ..row("auto_pause", RowKind::Switch, "Pause when taken off", None) },
         ];
-        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
+        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
         nori_plugins::ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: Vec::new(), card }
     }
 

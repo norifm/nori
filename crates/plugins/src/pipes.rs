@@ -165,6 +165,11 @@ impl Reach {
         (!allowed).then(|| error(types::ErrorKind::Refused, format!("{name:?} is not among the pipes allowed the package it runs")))
     }
 
+    /// Whether its plugin stopped since its worker was made: such an instance opens nothing more.
+    pub(crate) fn stopped(&self) -> bool {
+        self.open.held().stopped.get(&self.id).is_some_and(|at| *at > self.made)
+    }
+
     /// Whether the user let the code it runs reach any public host: the record in its folder, read now,
     /// says so of that install.
     pub(crate) fn any_host(&self) -> bool {

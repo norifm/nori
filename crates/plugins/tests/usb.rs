@@ -1,0 +1,155 @@
+//! USB HID over a fake platform, with a real plugin (fixture/src/usb.rs): only the devices and reports
+//! its manifest lists, one device open at a time, closed when its call or its plugin ends.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use nori_plugins::testing::fixture;
+use nori_plugins::{Plugins, UsbDevice, UsbFailure, UsbHid, UsbModel};
+use nori_testdir::{TempDir, STUCK};
+
+use crate::common::Noted;
+
+const ID: &str = "fm.nori.test.usb";
+const MODEL: UsbModel = UsbModel { vendor: 0x1209, product: 1, interface: 3 };
+
+/// A device answering the fixture's protocol, and what the host asked of the platform.
+#[derive(Default)]
+struct Fake {
+    /// Each call, in order.
+    asked: Mutex<Vec<String>>,
+    came: Condvar,
+    sent: Mutex<Vec<Vec<u8>>>,
+    waits: AtomicBool,
+}
+
+impl Fake {
+    fn note(&self, call: String) {
+        self.asked.lock().unwrap().push(call);
+        self.came.notify_all();
+    }
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+}
+
+impl UsbHid for Fake {
+    fn attached(&self, models: Vec<UsbModel>) -> Result<Vec<UsbDevice>, UsbFailure> {
+        assert_eq!(models, [MODEL], "only its own models are looked for");
+        self.note("attached".into());
+        // A platform that lists more than it was asked.
+        let device = |id: &str, model, name: &str| UsbDevice { id: id.into(), model, name: name.into() };
+        Ok(vec![device("keyboard", UsbModel { vendor: 5, product: 6, interface: 0 }, "Keys"), device("dac", MODEL, "Test DAC")])
+    }
+    fn allowed(&self, _: String) -> Result<(), UsbFailure> {
+        if self.waits.load(Ordering::SeqCst) { Err(UsbFailure::Refused) } else { Ok(()) }
+    }
+    fn ask(&self, device: String) -> Result<(), UsbFailure> {
+        self.note(format!("ask {device}"));
+        self.waits.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+    fn open(&self, device: String, model: UsbModel) -> Result<(), UsbFailure> {
+        self.note(format!("open {device} {}", model.interface));
+        Ok(())
+    }
+    fn send(&self, report: Vec<u8>) -> Result<(), UsbFailure> {
+        self.sent.lock().unwrap().push(report);
+        self.came.notify_all();
+        Ok(())
+    }
+    fn receive(&self, _: u32) -> Result<Vec<u8>, UsbFailure> {
+        let last = self.sent.lock().unwrap().last().cloned().ok_or(UsbFailure::Timeout)?;
+        Ok([&last[..], &[42]].concat())
+    }
+    fn let_go(&self) {
+        self.note("close".into());
+    }
+}
+
+struct Rig {
+    _dir: TempDir,
+    plugins: Arc<Plugins>,
+    side: Arc<Noted>,
+    usb: Arc<Fake>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let dir = TempDir::new("plugins-usb");
+        let side = Arc::new(Noted::default());
+        let plugins = Plugins::open(dir.path().to_path_buf(), side.clone());
+        let usb = Arc::new(Fake::default());
+        plugins.use_usb(usb.clone());
+        plugins.install(&fixture("usb")).unwrap();
+        Rig { _dir: dir, plugins, side, usb }
+    }
+
+    /// What action `id` says.
+    fn act(&self, id: &str) -> Vec<String> {
+        self.plugins.act(ID.into(), id.into());
+        nori_tasks::block_on(self.plugins.worker(ID).unwrap().call(|_, _| Ok(())));
+        self.side.notices.lock().unwrap().iter().rfind(|(w, _)| w == id).map(|(_, a)| a.clone()).unwrap_or_default()
+    }
+}
+
+#[test]
+fn only_its_own_devices_and_the_reports_it_lists() {
+    let r = Rig::new();
+    r.plugins.cards("en".into()).iter().for_each(|c| assert!(c.usb && !c.bluetooth));
+    assert!(r.usb.take().is_empty(), "installed and on, it looks for nothing by itself");
+    assert_eq!(r.act("seen"), ["dac 1209:0001 Test DAC"]);
+    assert_eq!(r.act("ask"), ["[7, 1, 2, 42]"]);
+    assert_eq!(r.usb.take(), ["attached", "attached", "attached", "open dac 3", "close"]);
+    assert!(r.act("stranger")[0].contains("NotFound"));
+    let refused = r.act("write");
+    assert_eq!(refused.len(), 4);
+    assert!(refused.iter().all(|w| w.contains("Refused")), "{refused:?}");
+    assert_eq!(*r.usb.sent.lock().unwrap(), [vec![7, 1, 2]], "nothing but the one it may ask went");
+}
+
+#[test]
+fn one_device_at_a_time_and_only_within_its_call() {
+    let r = Rig::new();
+    assert!(r.act("two")[0].contains("open already"));
+    assert_eq!(r.act("keep"), ["true"]);
+    assert_eq!(r.usb.take().last().unwrap(), "close", "closed as the call ended");
+    assert!(r.act("kept")[0].contains("closed"));
+    assert!(r.usb.sent.lock().unwrap().is_empty());
+    assert_eq!(r.act("ask"), ["[7, 1, 2, 42]"], "one it left open is in no one's way");
+    let started = Instant::now();
+    assert_eq!(r.act("flood"), ["10"]);
+    assert!(started.elapsed() >= Duration::from_millis(9 * 5), "reports are spaced out");
+}
+
+#[test]
+fn nothing_opens_before_the_user_allows_it() {
+    let r = Rig::new();
+    r.usb.waits.store(true, Ordering::SeqCst);
+    assert!(r.act("ask")[0].contains("hasn't allowed"));
+    assert!(!r.usb.take().iter().any(|a| a.starts_with("open") || a.starts_with("ask")), "a plugin can't raise the prompt");
+    assert_eq!(r.plugins.usb_waiting(ID.into()), ["Test DAC"]);
+    assert!(r.plugins.ask_usb(ID.into()));
+    assert_eq!(r.usb.take().iter().filter(|a| *a == "ask dac").count(), 1);
+    assert!(r.plugins.usb_waiting(ID.into()).is_empty());
+    assert_eq!(r.act("ask"), ["[7, 1, 2, 42]"]);
+}
+
+/// Turned off in the middle of a call, or removed, its device is closed before the switch returns, and the
+/// call sends nothing more.
+#[test]
+fn a_plugin_turned_off_lets_its_device_go_at_once() {
+    let r = Rig::new();
+    r.plugins.act(ID.into(), "wait".into());
+    let sent = r.usb.sent.lock().unwrap();
+    drop(r.usb.came.wait_timeout_while(sent, STUCK, |s| s.is_empty()).unwrap());
+    r.plugins.turn(ID.into(), false);
+    assert_eq!(r.usb.take().last().unwrap(), "close");
+    let sent = r.usb.sent.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(r.usb.sent.lock().unwrap().len(), sent);
+    assert!(r.plugins.usb_waiting(ID.into()).is_empty() && !r.usb.take().iter().any(|a| a == "attached"), "off, no one looks for its devices");
+    r.plugins.uninstall(ID.into());
+    assert!(r.usb.take().is_empty());
+}

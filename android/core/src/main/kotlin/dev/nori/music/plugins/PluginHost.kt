@@ -63,7 +63,8 @@ private const val ICON_PX = 256
  * The plugin host (crates/plugins), opened once for the process over the app's settings, under [dir]:
  * the kinds of profile every core opens ([kinds]), the cards and offers Settings › Plugins draws, and
  * what the plugins say while they run. Plugins' HTTP goes through [transport], the cores' own, and their
- * Bluetooth through [PluginBluetooth], watched only while an enabled plugin reaches devices. Built off the
+ * Bluetooth through [PluginBluetooth], watched only while an enabled plugin reaches devices, and their USB
+ * through [PluginUsb], which looks only when one asks. Built off the
  * main thread; every call into it is made off it too.
  */
 class PluginHost(
@@ -155,6 +156,7 @@ class PluginHost(
             // The transport is the plugins' own, whichever Kinds over them sets it.
             Kinds.withPlugins(p).setTransport(transport())
             p.useBluetooth(bluetooth, false)
+            p.useUsb(PluginUsb(context.applicationContext))
             opened = true
         }
     }
@@ -321,6 +323,12 @@ class PluginHost(
 
     /** The Bluetooth permission was granted: the devices connected are read again. */
     suspend fun bluetoothGranted() = withContext(Dispatchers.IO) { plugins.useBluetooth(bluetooth, false) }
+
+    /** Whether a device plugin [id] speaks to over USB is attached without Android's permission. */
+    suspend fun usbWaits(id: String): Boolean = withContext(Dispatchers.IO) { plugins.usbWaiting(id).isNotEmpty() }
+
+    /** Android asks for each such device; whether all may be opened now. */
+    suspend fun askUsb(id: String): Boolean = withContext(Dispatchers.IO) { plugins.askUsb(id) }
 
     suspend fun setNoise(device: String, noise: Noise) = withContext(Dispatchers.IO) { plugins.setNoise(device, noise) }
 
