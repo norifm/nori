@@ -60,7 +60,7 @@ impl App {
     /// Opens the menu of the song playing (from the full player), or of what is selected.
     pub fn open_menu(&mut self) {
         let from_player = self.full && matches!(self.panel, Panel::Playing | Panel::Lyrics);
-        let item = if from_player { self.song.clone().map(|s| Item::Song(vec![s], 0)) } else { self.selected() };
+        let item = if from_player { self.song.clone().map(|s| Item::Song([s].into(), 0)) } else { self.selected() };
         self.item_menu(item, from_player);
     }
 
@@ -337,7 +337,7 @@ pub(crate) fn item_id(item: &Item) -> Option<String> {
 
 pub(crate) fn menu_items(item: Item) -> Option<Items> {
     match item {
-        Item::Song(mut songs, at) if at < songs.len() => Some(Items::Songs(vec![songs.swap_remove(at)])),
+        Item::Song(songs, at) => songs.get(at).map(|s| Items::Songs(vec![s.clone()])),
         Item::Album(a) => Some(Items::Albums(vec![a])),
         Item::Artist(a) => Some(Items::Artists(vec![a])),
         Item::Playlist(p) => Some(Items::Playlists(vec![p])),

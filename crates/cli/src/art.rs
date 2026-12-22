@@ -282,15 +282,30 @@ pub fn indexed(r: u8, g: u8, b: u8) -> u8 {
 
 /// Maps the drawn frame to what the terminal shows: 256 colors, or none.
 pub fn finish(buf: &mut ratatui::buffer::Buffer, colors: Colors) {
+    let area = buf.area;
+    finish_in(buf, colors, [area]);
+}
+
+/// [`finish`] for the cells of `areas` alone.
+pub fn finish_in<const N: usize>(buf: &mut ratatui::buffer::Buffer, colors: Colors, areas: [ratatui::layout::Rect; N]) {
     if colors == Colors::True {
         return;
     }
-    let map = |c: Color| match (colors, c) {
-        (Colors::Indexed, Color::Rgb(r, g, b)) => Color::Indexed(indexed(r, g, b)),
-        (Colors::None, _) => Color::Reset,
-        _ => c,
+    // A run of cells has one color: the last mapped is asked again and again.
+    let mut last = (Color::Reset, Color::Reset);
+    let mut map = |c: Color| {
+        if last.0 != c {
+            last = (c, match (colors, c) {
+                (Colors::Indexed, Color::Rgb(r, g, b)) => Color::Indexed(indexed(r, g, b)),
+                (Colors::None, _) => Color::Reset,
+                _ => c,
+            });
+        }
+        last.1
     };
-    for cell in &mut buf.content {
+    let whole = buf.area;
+    for at in areas.into_iter().flat_map(|r| r.intersection(whole).positions()) {
+        let cell = &mut buf[at];
         cell.fg = map(cell.fg);
         cell.bg = map(cell.bg);
     }

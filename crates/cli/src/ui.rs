@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use nori_core::browse::{AlbumSort, SongsView};
 
-use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
+use crate::app::{App, Button, DeviceRow, Entry, Focus, HomeLine, Hit, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
 use crate::art::{Art, Theme};
 use crate::lyrics::Words;
 use crate::keys::{Scope, BINDINGS};
@@ -290,21 +290,21 @@ fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playin
 
 /// An album, artist, playlist or song as one row: its name, then what it is by, and its year or count at
 /// the end.
-fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags) -> Line<'static> {
+fn item_line(item: Entry, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags) -> Line<'static> {
     item_line_led(item, w, t, starred, playing, tags, "")
 }
 
 /// [`item_line`] with `lead` before its maker ("Album · Artist").
-fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags, lead: &str) -> Line<'static> {
+fn item_line_led(item: Entry, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags, lead: &str) -> Line<'static> {
     let (name, by, end) = match item {
-        Item::Album(a) | Item::DownloadedAlbum(a) => (tags.named(&a.name, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
-        Item::Song(songs, at) => (tags.named(&songs[*at].title, &songs[*at].source), songs[*at].artist.clone(), clock(songs[*at].duration as i64 * 1000)),
-        Item::Playlist(p) | Item::DownloadedPlaylist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
-        Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
-        Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
-        Item::Decade(d) => (crate::text::decade(d.start), String::new(), crate::text::count(d.song_count as u64, "song", "songs")),
-        Item::Folder(f) => (tags.named(&crate::text::folder_title(&f.name), &f.source), String::new(), String::from("/")),
-        Item::Artist(a) | Item::DownloadedArtist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
+        Entry::Album(a) => (tags.named(&a.name, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
+        Entry::Song(s) => (tags.named(&s.title, &s.source), s.artist.clone(), clock(s.duration as i64 * 1000)),
+        Entry::Playlist(p) | Entry::DownloadedPlaylist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
+        Entry::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
+        Entry::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
+        Entry::Decade(d) => (crate::text::decade(d.start), String::new(), crate::text::count(d.song_count as u64, "song", "songs")),
+        Entry::Folder(f) => (tags.named(&crate::text::folder_title(&f.name), &f.source), String::new(), String::from("/")),
+        Entry::Artist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
     };
     let by = match (lead.is_empty(), by.is_empty()) {
         (true, _) => by,
@@ -325,7 +325,7 @@ fn item_line_led(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool,
 #[allow(clippy::needless_option_as_deref)]
 pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instant) {
     app.hits.clear();
-    app.shown.clock = false;
+    (app.shown.clock, app.shown.clock_at) = (false, None);
     if app.full || app.view == View::Login || app.setup.is_some() {
         app.shown.reveal = None;
     }
@@ -732,13 +732,12 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         }
         HomeLine::Offer => offer_line(h.offer.shown(), w, t),
         HomeLine::Shelf(at) => {
-            let (title, _) = h.shelf(at).unwrap_or_default();
             let more = if h.count(at) > crate::app::HOME_ENTRIES { crate::text::show_all() } else { "" };
-            spread(vec![Span::styled(title, bold().fg(t.ink))], Span::styled(format!("{more} "), t.dim()), w)
+            spread(vec![Span::styled(h.title(at).to_string(), bold().fg(t.ink))], Span::styled(format!("{more} "), t.dim()), w)
         }
         HomeLine::Entry(at, n) => {
-            let Some(item) = h.shelf(at).and_then(|(_, v)| v.into_iter().nth(n)) else { return Line::from("") };
-            let mut line = item_line(&item, w.saturating_sub(2), t, starred(&item, seals, rules.stars), is_playing(&item, playing.as_ref()), tags);
+            let Some(item) = h.entry(at, n) else { return Line::from("") };
+            let mut line = item_line(item, w.saturating_sub(2), t, starred(item, seals, rules.stars), is_playing(item, playing.as_ref()), tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
@@ -768,19 +767,19 @@ fn offer_line(offer: Option<&nori_core::library::QueueOffer>, w: usize, t: &Them
 }
 
 /// Whether `item` shows its seal: starred, as the core has it.
-fn starred(item: &Item, seals: &Seals, stars: bool) -> bool {
+fn starred(item: Entry, seals: &Seals, stars: bool) -> bool {
     stars
         && match item {
-            Item::Album(a) | Item::DownloadedAlbum(a) => seals.starred(Starrable::Album, &a.key(), a.starred),
-            Item::Artist(a) | Item::DownloadedArtist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
-            Item::Song(songs, at) => seals.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
-            Item::Playlist(p) => p.starred.is_some_and(|listed| seals.starred(Starrable::Playlist, &p.key(), listed)),
-            Item::DownloadedPlaylist(_) | Item::Mix(_) | Item::Genre(_) | Item::Decade(_) | Item::Folder(_) => false,
+            Entry::Album(a) => seals.starred(Starrable::Album, &a.key(), a.starred),
+            Entry::Artist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
+            Entry::Song(s) => seals.starred(Starrable::Song, &s.key(), s.starred),
+            Entry::Playlist(p) => p.starred.is_some_and(|listed| seals.starred(Starrable::Playlist, &p.key(), listed)),
+            Entry::DownloadedPlaylist(_) | Entry::Mix(_) | Entry::Genre(_) | Entry::Decade(_) | Entry::Folder(_) => false,
         }
 }
 
-fn is_playing(item: &Item, playing: Option<&nori_core::ItemKey>) -> bool {
-    matches!(item, Item::Song(songs, at) if playing.is_some_and(|p| nori_core::Keyed::is(&songs[*at], p)))
+fn is_playing(item: Entry, playing: Option<&nori_core::ItemKey>) -> bool {
+    matches!(item, Entry::Song(s) if playing.is_some_and(|p| nori_core::Keyed::is(s, p)))
 }
 
 /// How far a list has loaded: its length once read, or why it was not.
@@ -940,7 +939,7 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
         LibLine::Entry(k) => match view {
             View::All => {
                 let Some(item) = l.all.ready().and_then(|v| v.iter().flat_map(|s| &s.items).nth(k)) else { return Line::from("") };
-                item_line(item, w, t, starred(item, seals, stars), false, tags)
+                item_line(item.entry(), w, t, starred(item.entry(), seals, stars), false, tags)
             }
             View::Songs => {
                 let v = lists.songs.ready().map_or(&[][..], Vec::as_slice);
@@ -949,18 +948,18 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
             View::Albums if l.album_order.sort == AlbumSort::ArtistRows => {
                 // Under its artist: the album and its year.
                 let a = &albums[k];
-                let seal = if starred(&Item::Album(a.clone()), seals, stars) { format!(" {SEAL}") } else { String::new() };
+                let seal = if starred(Entry::Album(a), seals, stars) { format!(" {SEAL}") } else { String::new() };
                 spread(vec![Span::raw("  "), Span::styled(format!("{}{seal}", a.name), Style::default().fg(t.ink))], Span::styled(if a.year > 0 { format!("{} ", a.year) } else { String::new() }, t.dim()), w)
             }
             _ => {
                 let item = match view {
-                    View::Albums => Item::Album(albums[k].clone()),
-                    View::Artists => Item::Artist(lists.artists.ready().map(|v| v[k].clone()).unwrap_or_default()),
-                    View::Genres => Item::Genre(l.genres.ready().map(|v| v[k].clone()).unwrap_or_else(|| nori_core::browse::GenreTile { name: String::new(), song_count: 0, cover_art: None })),
-                    View::Folders => Item::Folder(l.folders.ready().map(|v| v[k].clone()).unwrap_or_default()),
-                    _ => Item::Playlist(l.playlists.ready().map(|v| v[k].clone()).unwrap_or_default()),
+                    View::Albums => Some(Entry::Album(&albums[k])),
+                    View::Artists => lists.artists.ready().map(|v| Entry::Artist(&v[k])),
+                    View::Genres => l.genres.ready().map(|v| Entry::Genre(&v[k])),
+                    View::Folders => l.folders.ready().map(|v| Entry::Folder(&v[k])),
+                    _ => l.playlists.ready().map(|v| Entry::Playlist(&v[k])),
                 };
-                item_line(&item, w, t, starred(&item, seals, stars), false, tags)
+                item.map(|item| item_line(item, w, t, starred(item, seals, stars), false, tags)).unwrap_or_default()
             }
         },
     };
@@ -1237,8 +1236,8 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     }
     let len = rows.len();
     let row = |i: usize, w: usize| {
-        let entry = |item: Item| {
-            let mut line = item_line(&item, w.saturating_sub(2), t, starred(&item, seals, stars), false, tags);
+        let entry = |item: Entry| {
+            let mut line = item_line(item, w.saturating_sub(2), t, starred(item, seals, stars), false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         };
@@ -1249,10 +1248,10 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 spread(vec![Span::styled(crate::text::search_title(*title).to_string(), bold().fg(t.ink))], Span::styled(count, t.dim()), w)
             }
             SearchRow::Song(song) => song_line(song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(*song, p)), true),
-            SearchRow::Album(a) => entry(Item::Album((*a).clone())),
-            SearchRow::Artist(a) => entry(Item::Artist((*a).clone())),
-            SearchRow::Playlist(p) => entry(Item::Playlist((*p).clone())),
-            SearchRow::Genre(g) => entry(Item::Genre((*g).clone())),
+            SearchRow::Album(a) => entry(Entry::Album(a)),
+            SearchRow::Artist(a) => entry(Entry::Artist(a)),
+            SearchRow::Playlist(p) => entry(Entry::Playlist(p)),
+            SearchRow::Genre(g) => entry(Entry::Genre(g)),
             SearchRow::Recent(q) => Line::from(vec![Span::styled("  ↺ ", t.dim()), Span::styled(q.to_string(), Style::default().fg(t.ink))]),
             SearchRow::AllGenres => Line::from(vec![Span::raw("  "), Span::styled(format!("{} →", crate::text::all_genres()), t.dim())]),
             SearchRow::LoadingMore => Line::from(vec![Span::raw("  "), Span::styled(crate::text::loading().to_string(), t.dim())]),
@@ -1502,7 +1501,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 crate::app::ArtistLine::Shelf(k) => spread(vec![Span::styled(crate::text::release_shelf(&d.groups[k]), bold().fg(t.ink))], Span::styled(format!("{} ", d.groups[k].albums.len()), t.dim()), w),
                 crate::app::ArtistLine::Album(k) => {
                     let a = &d.albums[k];
-                    let seal = if starred(&Item::Album(a.clone()), seals, stars) { format!(" {SEAL}") } else { String::new() };
+                    let seal = if starred(Entry::Album(a), seals, stars) { format!(" {SEAL}") } else { String::new() };
                     spread(vec![Span::raw("  "), Span::styled(format!("{}{seal}", a.name), Style::default().fg(t.ink))], Span::styled(if a.year > 0 { format!("{} ", a.year) } else { String::new() }, t.dim()), w)
                 }
                 _ => Line::default(),
@@ -1517,7 +1516,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 crate::app::ArtistLine::Shelf(k) => spread(vec![Span::styled(crate::text::release_shelf(&d.groups[k]), bold().fg(t.ink))], Span::styled(format!("{} ", d.groups[k].albums.len()), t.dim()), w),
                 crate::app::ArtistLine::Album(k) => {
                     let a = &d.albums[k];
-                    let seal = if starred(&Item::Album(a.clone()), seals, stars) { format!(" {SEAL}") } else { String::new() };
+                    let seal = if starred(Entry::Album(a), seals, stars) { format!(" {SEAL}") } else { String::new() };
                     spread(vec![Span::raw("  "), Span::styled(format!("{}{seal}", a.name), Style::default().fg(t.ink))], Span::styled(if a.year > 0 { format!("{} ", a.year) } else { String::new() }, t.dim()), w)
                 }
             });
@@ -1539,7 +1538,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             let n = d.folders.len() + d.songs.len();
             list(f, body, sel, n, ListRef::Page, hits, t, focused, &|i, w| {
                 if i < d.folders.len() {
-                    item_line(&Item::Folder(d.folders[i].clone()), w, t, false, false, tags)
+                    item_line(Entry::Folder(&d.folders[i]), w, t, false, false, tags)
                 } else {
                     let s = &d.songs[i - d.folders.len()];
                     song_line(s, &marks, i - d.folders.len() + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), true)
@@ -1551,7 +1550,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
         }
         Page::Row { items, sel, .. } => {
-            list(f, body, sel, items.len(), ListRef::Page, hits, t, focused, &|i, w| item_line(&items[i], w, t, starred(&items[i], seals, stars), is_playing(&items[i], playing.as_ref()), tags));
+            list(f, body, sel, items.len(), ListRef::Page, hits, t, focused, &|i, w| item_line(items[i].entry(), w, t, starred(items[i].entry(), seals, stars), is_playing(items[i].entry(), playing.as_ref()), tags));
         }
         Page::Import { review: Load::Ready(r), sel, .. } => {
             list(f, body, sel, r.picks.len(), ListRef::Page, hits, t, focused, &|i, w| {
@@ -1643,17 +1642,17 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     list(f, body, downloads_sel, rows.len(), ListRef::Downloads, hits, t, focused, &|i, w| match &rows[i] {
         crate::app::DownloadRow::Header(title) => Line::from(Span::styled(title.clone(), bold().fg(t.ink))),
         crate::app::DownloadRow::Album(a) => {
-            let mut line = item_line(&Item::DownloadedAlbum((*a).clone()), w.saturating_sub(2), t, false, false, tags);
+            let mut line = item_line(Entry::Album(a), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
         crate::app::DownloadRow::Artist(a) => {
-            let mut line = item_line(&Item::DownloadedArtist((*a).clone()), w.saturating_sub(2), t, false, false, tags);
+            let mut line = item_line(Entry::Artist(a), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
         crate::app::DownloadRow::Playlist(p) => {
-            let mut line = item_line(&Item::DownloadedPlaylist((*p).clone()), w.saturating_sub(2), t, false, false, tags);
+            let mut line = item_line(Entry::DownloadedPlaylist(p), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
@@ -1665,7 +1664,7 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
             Line::from(vec![Span::styled(format!("  {title}"), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
         }
         crate::app::DownloadRow::Song(list, i, None) | crate::app::DownloadRow::Queued(list, i) => {
-            let mut line = item_line(&Item::Song(list.to_vec(), *i), w.saturating_sub(2), t, false, false, tags);
+            let mut line = item_line(Entry::Song(&list[*i]), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
@@ -2668,21 +2667,33 @@ fn transport_button(f: &mut Frame, app: &mut App, t: &Theme, b: Button, r: Rect)
 }
 
 /// The elapsed time, the seek bar and the length in `[a, track, b]`; the bar takes the seek clicks.
-fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, [a, track, b]: [Rect; 3]) {
+fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, at: [Rect; 3]) {
+    clock_line(f, app, t, at);
+    (app.shown.clock, app.shown.clock_at) = (true, Some(at));
+    app.seek_rect = at[1];
+    if app.offers(|c| c.seek) {
+        app.hits.push((at[1], Hit::Seek));
+    }
+}
+
+/// The seek line `at` alone over the last frame: all [`draw`] shows differently a second of playback on.
+pub fn draw_clock(f: &mut Frame, app: &mut App, at: [Rect; 3], now: Instant) {
+    app.shown.position_ms = app.now.position(now);
+    clock_line(f, app, &app.look, at);
+    crate::art::finish_in(f.buffer_mut(), app.colors, at);
+}
+
+/// The time played, the bar and the song's length.
+fn clock_line(f: &mut Frame, app: &App, t: &Theme, [a, track, b]: [Rect; 3]) {
     let len = app.song.as_ref().map_or(0, |s| s.duration as i64 * 1000);
     let pos = match app.drag {
         Some(crate::app::Drag::Seek(share)) => (share * len as f32) as i64,
         _ => app.shown.position_ms.clamp(0, len.max(0)),
     };
-    app.shown.clock = true;
     text(f, a, &format!("{:>5}", clock(pos)), t.dim());
     text(f, b, &clock(len), t.dim());
     let mix = app.now.mix_out.and_then(|m| m.on_bar(len));
     track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, mix, t);
-    app.seek_rect = track;
-    if app.offers(|c| c.seek) {
-        app.hits.push((track, Hit::Seek));
-    }
 }
 
 /// A bar of `share` in `r`: heavy in ink up to it, a hairline after, quiet ink over `mark` (start and end,

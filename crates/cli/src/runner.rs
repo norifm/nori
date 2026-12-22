@@ -131,6 +131,9 @@ struct OpenThen {
     welcomed: Option<nori_core::settings::ServerKind>,
 }
 
+/// How long the clock runs over one frame: the whole screen then follows the session again.
+const CLOCK_ALONE: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct Runner {
     o: Options,
     root: Arc<Root>,
@@ -150,6 +153,8 @@ struct Runner {
     tickets: Vec<nori_covers::loader::Ticket>,
     /// Id of the audible song last shown.
     heard: Option<nori_core::ItemKey>,
+    /// The clock written over the last frame, and when that frame was drawn.
+    clock: (crate::term::Clock, Instant),
     /// Rewrite the whole screen, pictures included, at the next draw.
     repaint: bool,
     /// A cover arrived while unfocused: repaint when focus returns.
@@ -247,7 +252,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
-    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     let notices = r.tx.clone();
@@ -418,6 +423,7 @@ impl Runner {
                 self.follow(app);
                 // Run what following asked for (e.g. the new song's cover) now.
                 self.carry_out(app);
+                self.clock.0.undo(terminal).map_err(|e| e.to_string())?;
                 if std::mem::take(&mut self.repaint) {
                     crate::term::debug!("the whole screen written again, pictures included");
                     if let Some(a) = &mut self.art {
@@ -427,7 +433,9 @@ impl Runner {
                 }
                 let art = self.art.as_mut();
                 let now = Instant::now();
-                terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
+                let frame = terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
+                self.clock.0.framed(frame.buffer, app.shown.clock_at);
+                self.clock.1 = now;
                 app.drew(now);
                 nori_host::page_shown(&app.shown());
                 // Request card covers drawing found missing.
@@ -451,7 +459,15 @@ impl Runner {
                     }
                     self.account_changed(app);
                 }
-                Err(RecvTimeoutError::Timeout) => app.tick(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    match app.clock_alone(now) {
+                        Some(at) if now.duration_since(self.clock.1) < CLOCK_ALONE => {
+                            self.clock.0.tick(terminal, |f| crate::ui::draw_clock(f, app, at, now)).map_err(|e| e.to_string())?;
+                        }
+                        _ => app.tick(now),
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
@@ -962,7 +978,7 @@ impl Runner {
         }
         if stale {
             let q = s.queue_shown(self.queue.as_ref());
-            app.queue_now(nori_core::playlist::PlaylistView { songs: q.songs.to_vec(), ..q.view.clone() });
+            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone() });
             app.queue_from = q.rows.from.clone();
             app.queue_next = (q.rows.next_songs, q.rows.next_seconds);
             self.queue = Some(q);
@@ -1806,7 +1822,7 @@ mod tests {
         root.app.settings.put(prefs.clone());
         let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false), crashed: None };
         let (tx, rx) = channel();
-        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

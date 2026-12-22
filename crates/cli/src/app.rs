@@ -4,6 +4,7 @@
 
 use crate::i18n_gen::tr;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
@@ -919,7 +920,7 @@ impl Lists {
             LibLine::Entry(i) => match view {
                 View::Albums => self.albums.ready()?.get(i).cloned().map(Item::Album),
                 View::Artists => self.artists.ready()?.get(i).cloned().map(Item::Artist),
-                _ => self.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
+                _ => self.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.as_slice().into(), i)),
             },
             LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) => None,
         }
@@ -1144,7 +1145,8 @@ pub fn about_links(a: &ArtistAbout) -> Vec<(&'static str, &str)> {
 /// The selected thing that item actions (open, enqueue, star...) apply to.
 #[derive(Debug, Clone)]
 pub enum Item {
-    Song(Vec<Song>, usize),
+    /// The songs of the list it is in, shared by all of the list's entries, and its place among them.
+    Song(Arc<[Song]>, usize),
     Album(Album),
     DownloadedAlbum(Album),
     DownloadedArtist(Artist),
@@ -1155,6 +1157,42 @@ pub enum Item {
     Genre(nori_core::browse::GenreTile),
     Decade(nori_core::browse::Decade),
     Folder(Artist),
+}
+
+impl Item {
+    /// Each song of a list as an entry that plays the list from it.
+    pub fn songs(songs: Vec<Song>) -> impl Iterator<Item = Item> {
+        let songs: Arc<[Song]> = songs.into();
+        (0..songs.len()).map(move |i| Item::Song(songs.clone(), i))
+    }
+
+    pub fn entry(&self) -> Entry<'_> {
+        match self {
+            Item::Song(songs, at) => Entry::Song(&songs[*at]),
+            Item::Album(a) | Item::DownloadedAlbum(a) => Entry::Album(a),
+            Item::Artist(a) | Item::DownloadedArtist(a) => Entry::Artist(a),
+            Item::Playlist(p) => Entry::Playlist(p),
+            Item::DownloadedPlaylist(p) => Entry::DownloadedPlaylist(p),
+            Item::Mix(m) => Entry::Mix(m),
+            Item::Genre(g) => Entry::Genre(g),
+            Item::Decade(d) => Entry::Decade(d),
+            Item::Folder(f) => Entry::Folder(f),
+        }
+    }
+}
+
+/// An entry as its row draws it: borrowed, as every frame draws them all.
+#[derive(Clone, Copy)]
+pub enum Entry<'a> {
+    Song(&'a Song),
+    Album(&'a Album),
+    Artist(&'a Artist),
+    Playlist(&'a Playlist),
+    DownloadedPlaylist(&'a Playlist),
+    Mix(&'a MixTile),
+    Genre(&'a nori_core::browse::GenreTile),
+    Decade(&'a nori_core::browse::Decade),
+    Folder(&'a Artist),
 }
 
 /// A shelf of the All page as this client lists it: the section its heading opens, and its first entries
@@ -1177,7 +1215,7 @@ pub(crate) fn all_shelves(shelves: Vec<nori_core::overview::LibraryShelf>) -> Ve
                 S::Artists { v } => v.into_iter().map(Item::Artist).collect(),
                 S::Songs { mut v } => {
                     v.truncate(HOME_ENTRIES);
-                    (0..v.len()).map(|i| Item::Song(v.clone(), i)).collect()
+                    Item::songs(v).collect()
                 }
                 S::Genres { v } => v.into_iter().map(Item::Genre).collect(),
                 S::Decades { v } => v.into_iter().map(Item::Decade).collect(),
@@ -1264,6 +1302,22 @@ impl Home {
         match at {
             ShelfAt::ForYou => Some((crate::text::for_you().to_string(), self.mixes.iter().cloned().map(Item::Mix).collect())),
             ShelfAt::Row(i) => self.rows().get(i)?.as_ref().map(|s| (s.title.clone(), s.items.clone())),
+        }
+    }
+
+    /// A shelf's title.
+    pub fn title(&self, at: ShelfAt) -> &str {
+        match at {
+            ShelfAt::ForYou => crate::text::for_you(),
+            ShelfAt::Row(i) => self.rows().get(i).and_then(|r| r.as_ref()).map_or("", |s| &s.title),
+        }
+    }
+
+    /// Entry `n` of a shelf.
+    pub fn entry(&self, at: ShelfAt, n: usize) -> Option<Entry<'_>> {
+        match at {
+            ShelfAt::ForYou => self.mixes.get(n).map(Entry::Mix),
+            ShelfAt::Row(i) => self.rows().get(i)?.as_ref()?.items.get(n).map(Item::entry),
         }
     }
 
@@ -2520,6 +2574,8 @@ pub struct Shown {
     pub panel_w: u16,
     /// A seek clock is on screen, so playback needs a redraw each second.
     pub clock: bool,
+    /// Where: the time played, the bar and the length.
+    pub clock_at: Option<[Rect; 3]>,
     /// A page's placeholders stand on screen (a read is on its way), and whether its read has outlasted
     /// the quick-load time, so they are drawn.
     pub sketch: Option<Rect>,
@@ -2536,7 +2592,7 @@ impl Default for Shown {
     fn default() -> Self {
         let stage = nori_core::stage::stage();
         Shown {
-            panel_w: 37, clock: true, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
+            panel_w: 37, clock: true, clock_at: None, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
             sheen: Duration::from_millis(stage.sheen_ms as u64), fade: Duration::from_millis(stage.fade_ms as u64),
         }
     }
@@ -2570,6 +2626,21 @@ impl Seals {
     }
 }
 
+/// The queue as the terminal lists it: the player's own songs, shared rather than copied, and their order and
+/// place (`view`, whose `songs` are left empty).
+#[derive(Debug, Clone)]
+pub struct Queued {
+    pub view: PlaylistView,
+    pub songs: std::sync::Arc<[std::sync::Arc<Song>]>,
+}
+
+impl std::ops::Deref for Queued {
+    type Target = PlaylistView;
+    fn deref(&self) -> &PlaylistView {
+        &self.view
+    }
+}
+
 #[derive(Default)]
 pub struct App {
     /// The queue session over the settings, which the screens read.
@@ -2594,7 +2665,7 @@ pub struct App {
     /// When the placeholders on screen first stood there: they show once the read outlasts the quick-load
     /// time ([`App::drew`]).
     pub sketch_from: Option<Instant>,
-    pub queue: Option<PlaylistView>,
+    pub queue: Option<Queued>,
     /// Where what plays next comes from (`QueueRows::from`).
     pub queue_from: Option<String>,
     /// How many songs play next and how long they take, seconds (`QueueRows::next_songs`).
@@ -4039,19 +4110,28 @@ impl App {
     /// When the loop must next wake on its own: the next second of playback (while a clock is drawn) and a
     /// lyrics change (both only in sight), a pending search, a note expiring, a downloads refresh (in sight). None when idle.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        let clock = (self.in_sight && self.shown.clock && self.now.runs(now)).then(|| {
+            let pos = self.now.position(now).max(0);
+            let left = 1000 - pos % 1000;
+            now + Duration::from_millis((left as f32 / self.now.speed.max(0.1)) as u64 + 5)
+        });
+        clock.into_iter().chain(self.next_change(now)).min()
+    }
+
+    /// Where the clock drawn stands, when a wake at `now` found nothing else to do: it alone moved since
+    /// the last frame. None under an overlay, which may cover it.
+    pub fn clock_alone(&self, now: Instant) -> Option<[Rect; 3]> {
+        let still = self.now.runs(now) && self.overlay.is_none() && self.drag.is_none();
+        let sketching = self.shown.sketch.is_some() || self.shown.reveal.is_some();
+        self.shown.clock_at.filter(|_| still && !sketching && self.next_change(now).is_none_or(|at| at > now))
+    }
+
+    /// When something other than the clock changes on its own.
+    fn next_change(&self, now: Instant) -> Option<Instant> {
         let mut at: Option<Instant> = None;
         let mut sooner = |t: Instant| at = Some(at.map_or(t, |a| a.min(t)));
-        if self.in_sight && self.now.runs(now) {
-            if self.shown.clock {
-                let pos = self.now.position(now).max(0);
-                let left = 1000 - pos % 1000;
-                sooner(now + Duration::from_millis((left as f32 / self.now.speed.max(0.1)) as u64 + 5));
-            }
-            if self.lyrics_shown() {
-                if let Some(t) = self.lyrics_wake {
-                    sooner(t);
-                }
-            }
+        if let Some(t) = self.lyrics_wake.filter(|_| self.in_sight && self.lyrics_shown() && self.now.runs(now)) {
+            sooner(t);
         }
         if let Some(t) = self.search.ask_at {
             sooner(t);
@@ -5613,7 +5693,7 @@ impl App {
             }
             Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
                 // The song playing stays: the rows a remove leaves are the core's (`stage::QueueRows::kept`).
-                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), q.index).kept.contains(&(i as u32))) => {
+                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| q.index == i as i32) => {
                     self.dirty = false
                 }
                 Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
@@ -5693,7 +5773,7 @@ impl App {
     }
 
     /// Takes the queue as it stands; once the server dropped and it went on with the downloads, says so.
-    pub fn queue_now(&mut self, q: PlaylistView) {
+    pub fn queue_now(&mut self, q: Queued) {
         if q.bridging && !self.queue.as_ref().is_some_and(|old| old.bridging) {
             self.say(crate::text::bridging(), false);
         }
@@ -6015,14 +6095,14 @@ impl App {
                 Panel::Queue => self.queue_selected_index()?,
                 Panel::Lyrics | Panel::Devices | Panel::Playing => return None,
             };
-            return q.songs.get(i).cloned().map(|s| Item::Song(vec![s], 0));
+            return q.songs.get(i).map(|s| Item::Song([Song::clone(s)].into(), 0));
         }
         if let Some(p) = self.page() {
             return match p {
                 // The songs as shown, from the row: the menu's edits find its own row through `places`.
                 Page::Playlist { sel, filter, places, detail, .. } => {
                     let own = *filter.songs_in(&detail.ready()?.songs, places).get(sel.at)?;
-                    Some(Item::Song(p.playlist_shown()?, places.iter().position(|&i| i as usize == own)?))
+                    Some(Item::Song(p.playlist_shown()?.into(), places.iter().position(|&i| i as usize == own)?))
                 }
                 // The row of the Library's list it shows, as the Library's.
                 Page::Genre { .. } | Page::Decade { .. } if p.scoped().is_some() => {
@@ -6030,16 +6110,16 @@ impl App {
                     let line = *scoped.lists.lines(view, &scoped.find).get(scoped.lists.sel(view).at)?;
                     scoped.lists.item(view, line)
                 }
-                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.into(), sel.at)),
                 Page::Folder { detail, sel, .. } => detail.ready().and_then(|d| {
                     if sel.at < d.folders.len() {
                         Some(Item::Folder(d.folders[sel.at].clone()))
                     } else {
                         let i = sel.at - d.folders.len();
-                        (i < d.songs.len()).then(|| Item::Song(d.songs.clone(), i))
+                        (i < d.songs.len()).then(|| Item::Song(d.songs.as_slice().into(), i))
                     }
                 }),
-                Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.into(), sel.at)),
                 Page::DownloadedArtist { detail, sel, .. } => match artist_lines(detail.ready()?, None).get(sel.at)? {
                     ArtistLine::Album(i) => detail.ready()?.albums.get(*i).cloned().map(Item::DownloadedAlbum),
                     _ => None,
@@ -6068,14 +6148,14 @@ impl App {
                 LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) | LibLine::Shelf(_) => None,
             },
             View::Favorites => {
-                let kept: Vec<Song> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
+                let kept: Arc<[Song]> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
                 (l.favorites_sel.at < kept.len()).then_some(Item::Song(kept, l.favorites_sel.at))
             }
             View::History => l.history.ready().filter(|h| l.history_sel.at < h.len()).map(|h| Item::Song(h.iter().map(|e| e.song.clone()).collect(), l.history_sel.at)),
             View::Search => match self.search.rows().get(self.search.sel.at)? {
                 row if self.search.dimmed(row) => None,
                 // Search songs play alone: the list is no page's queue and may hold provider songs.
-                SearchRow::Song(s) => Some(Item::Song(vec![(*s).clone()], 0)),
+                SearchRow::Song(s) => Some(Item::Song([(*s).clone()].into(), 0)),
                 SearchRow::Album(a) => Some(Item::Album((*a).clone())),
                 SearchRow::Artist(a) => Some(Item::Artist((*a).clone())),
                 SearchRow::Playlist(p) => Some(Item::Playlist((*p).clone())),
@@ -6088,7 +6168,7 @@ impl App {
                     DownloadRow::Album(a) => Some(Item::DownloadedAlbum((*a).clone())),
                     DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
                     DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
-                    DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song(songs.to_vec(), *i)),
+                    DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song((*songs).into(), *i)),
                     DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
                 }
             }
@@ -6193,7 +6273,7 @@ impl App {
             self.search_result_used();
         }
         match (a, item) {
-            (Action::Open, Item::Song(songs, i)) => self.tap(songs, i),
+            (Action::Open, Item::Song(songs, i)) => self.tap(&songs, i),
             (Action::Open, item @ Item::Album(_)) => self.open_known(item),
             (Action::Open, Item::DownloadedAlbum(a)) => self.open_page(Page::DownloadedAlbum { id: a.id, source: a.source, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, Item::DownloadedArtist(a)) => self.open_page(Page::DownloadedArtist { id: a.id, name: a.name, source: a.source, detail: Load::Loading, sel: Sel::default() }),
@@ -6672,14 +6752,14 @@ impl App {
     }
 
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
-    fn tap(&mut self, songs: Vec<Song>, i: usize) {
+    fn tap(&mut self, songs: &[Song], i: usize) {
         match self.effective.tap_action {
             TapAction::PlayOne => self.cmds.push(Cmd::Play { songs: vec![songs[i].clone()], start: 0, shuffle: false, from: None }),
             TapAction::Queue => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], false)),
             TapAction::PlayNext => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], true)),
             TapAction::PlayList => {
                 let from = self.origin_here();
-                self.cmds.push(Cmd::Play { songs, start: i, shuffle: false, from })
+                self.cmds.push(Cmd::Play { songs: songs.to_vec(), start: i, shuffle: false, from })
             }
         }
     }
@@ -6790,7 +6870,7 @@ impl App {
             Some(Item::Decade(d)) => self.cmds.push(Cmd::PlayFetch(Fetch::Decade(d.start), shuffle)),
             Some(Item::Song(songs, _)) => {
                 let from = self.origin_here();
-                self.cmds.push(Cmd::Play { songs, start: 0, shuffle, from })
+                self.cmds.push(Cmd::Play { songs: songs.to_vec(), start: 0, shuffle, from })
             }
             None => {}
         }
@@ -6969,7 +7049,7 @@ impl App {
 
     /// The queue's songs in play order go into a playlist picked next, where the queue offers it.
     fn keep_queue(&mut self) {
-        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect()).unwrap_or_default();
+        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| Song::clone(s))).collect()).unwrap_or_default();
         if self.queue_offers().contains(&nori_core::menus::QueueAction::AddToPlaylist) {
             self.pick_playlist(songs);
         } else {
@@ -7224,7 +7304,7 @@ impl App {
     /// Starts a jam around a song, album, artist, playlist or mix, which plays (a jam alone with none).
     pub(crate) fn jam_with(&mut self, item: Option<Item>) {
         let play = match item {
-            Some(Item::Song(songs, i)) => Some(Cmd::Play { songs, start: i, shuffle: false, from: self.origin_here() }),
+            Some(Item::Song(songs, i)) => Some(Cmd::Play { songs: songs.to_vec(), start: i, shuffle: false, from: self.origin_here() }),
             Some(Item::Album(a)) => Some(Cmd::PlayFetch(Fetch::Album(a.id, a.source), false)),
             Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), false)),
             Some(Item::DownloadedArtist(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedArtist { id: a.id, name: a.name, source: a.source }, false)),
