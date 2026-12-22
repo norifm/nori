@@ -194,6 +194,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
+    constraints {
+        // Compose asks for 1.1, which ends the app when a back swipe reaches a menu that has just closed (#460):
+        // Android hands the swipe to the menu's back input, already removed.
+        implementation(libs.androidx.navigationevent)
+    }
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.compose.ui)
