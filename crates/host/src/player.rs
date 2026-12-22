@@ -45,6 +45,15 @@ impl Playback {
         }
     }
 
+    /// Whether the music shown plays, so its place moves on: `here` for this device's own, else on the device
+    /// or in the jam, also for a guest who hears none of it ([`Now::playing`] is that one's own listening).
+    pub fn plays(&self, here: bool) -> bool {
+        match self {
+            Playback::Here => here,
+            _ => self.mirrored().is_some_and(|e| e.mirror.playing),
+        }
+    }
+
     /// Whether the system's media controls (MPRIS, Now Playing, the iPod's lock screen) show it, by the
     /// core's [`Destination::shown_to_system`]: another device's playback is [`Destination::Mirroring`].
     pub fn shown_to_system(&self) -> bool {
@@ -411,5 +420,15 @@ mod tests {
         e.mirror.playing = false;
         let now = Now::mirrored(&e, true, false);
         assert_eq!((now.state, now.device.as_deref(), now.jam, now.position_now()), (State::Paused, None, true, now.position_ms));
+        assert!(!Playback::Jam(Some(e)).plays(true), "paused in the jam");
+    }
+
+    /// A guest who joined muted hears nothing here, and still sees the jam's song move.
+    #[test]
+    fn a_muted_guests_song_moves_with_the_jam() {
+        let e = crate::remote::tests::desk();
+        assert!(!Now::mirrored(&e, true, false).playing, "its play button shows its own listening");
+        assert!(Playback::Jam(Some(e.clone())).plays(false) && Playback::There(e).plays(false));
+        assert!(!Playback::Jam(None).plays(true) && !Playback::Here.plays(false) && Playback::Here.plays(true));
     }
 }

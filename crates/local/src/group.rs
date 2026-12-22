@@ -38,6 +38,11 @@ pub fn song_id(row: i64) -> String {
     format!("local-{row}")
 }
 
+/// The row of a local song, independent of the path on the device that owns it.
+pub fn song_row(id: &str) -> Option<i64> {
+    id.strip_prefix("local-")?.parse().ok()
+}
+
 fn album_id(key: &str) -> String {
     format!("local-al-{}", Fnv::hex(key))
 }

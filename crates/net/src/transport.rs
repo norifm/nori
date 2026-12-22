@@ -271,6 +271,10 @@ pub enum NetError {
     LocalScan { reason: String },
     /// The account cannot change an existing playlist.
     PlaylistReadOnly,
+    /// Another edit changed the order of the playlist since the page was read.
+    PlaylistChanged,
+    /// The device sharing a local library did not confirm an edit. It may have applied it.
+    LibraryUnconfirmed,
 }
 
 /// What a failed request to the server means for a change sent with it.
@@ -293,7 +297,7 @@ impl NetError {
             // Not signed in or not allowed (or a generic error) says nothing about the change: it waits
             // until the user signs in again.
             NetError::Api { code: 0 | 40..=44 | 50, .. } => Outcome::Later,
-            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly => Outcome::Refused,
+            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly | NetError::PlaylistChanged | NetError::LibraryUnconfirmed => Outcome::Refused,
             NetError::Transport { .. } => Outcome::Offline,
             NetError::Http { status } if (400..500).contains(status) && !matches!(status, 401 | 403 | 407 | 408 | 429) => Outcome::Refused,
             NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } | NetError::LocalScan { .. } => Outcome::Later,
@@ -314,6 +318,8 @@ impl fmt::Display for NetError {
             NetError::Http { status } => write!(f, "{}", HttpStatus(*status)),
             NetError::Api { reason, .. } => f.write_str(reason),
             NetError::PlaylistReadOnly => f.write_str("playlist write refused"),
+            NetError::PlaylistChanged => f.write_str("playlist order changed"),
+            NetError::LibraryUnconfirmed => f.write_str("paired library change not confirmed"),
             NetError::Parse { reason } => write!(f, "invalid server response: {reason}"),
             NetError::Db { reason } => write!(f, "database: {reason}"),
             NetError::LocalScan { reason } => write!(f, "local music scan: {reason}"),
@@ -357,8 +363,8 @@ pub async fn get(transport: &dyn Transport, url: String, timeout_ms: u32) -> Res
 }
 
 /// [`get`] with `form` POSTed rather than in the URL.
-pub async fn post_form(transport: &dyn Transport, url: String, form: String) -> Result<Vec<u8>, NetError> {
-    subsonic_answer(transport.send(Exchange { url, form: Some(form), ..Default::default() }).await?)
+pub async fn post_form(transport: &dyn Transport, url: String, form: String, timeout_ms: u32) -> Result<Vec<u8>, NetError> {
+    subsonic_answer(transport.send(Exchange { url, form: Some(form), timeout_ms, ..Default::default() }).await?)
 }
 
 fn subsonic_answer(r: TransportResponse) -> Result<Vec<u8>, NetError> {

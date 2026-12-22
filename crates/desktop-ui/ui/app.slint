@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think }
+export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, log-out }
 
 // A profile row on the profiles page: on its own, a group's folder open or shut, or a member under its group.
 export enum Fold { loose, open, shut, member }
@@ -218,19 +218,6 @@ export struct LyricPiece {
 
 // A place the music can play (remote control), as the devices panel lists it: this computer (no id) or one
 // of the account's other devices.
-// A device paired with this computer.
-export struct PairedRow {
-    id: string,
-    name: string,
-    // Whether it answers now, or when it was last nearby.
-    line: string,
-    // As DeviceRow's.
-    kind: int,
-    // It answers: a click picks it.
-    reachable: bool,
-    // The music plays there, or it is followed.
-    active: bool,
-}
 
 export struct DeviceRow {
     id: string,
@@ -901,11 +888,13 @@ export global Theme {
 
 // The jam this computer hosts, or is a guest in (app.rs fills it). The queue panel shows it while it is
 // on; the devices panel and the song menus start it.
+export enum GuestAudio { hidden, muted, listening, paused, host-paused }
+
 export global Jam {
     // Jams are switched on and the server relays them: they can be started.
     in property <bool> on;
     in property <bool> hosting;
-    // This computer is a guest in someone's jam: the app asks the host for songs and plays nothing itself.
+    // This computer is a guest in someone's jam. Local audio starts only on unmute.
     in property <bool> guest;
     // The host's name, for a guest.
     in property <string> host;
@@ -917,19 +906,42 @@ export global Jam {
     in property <image> qr;
     // Who joined, the host left out.
     in property <[JamPerson]> people;
-    // "Jam · 2 listening", for the player and the devices panel; "2 listening" under the jam's title.
+    // "Jam · 2 joined" for the player; "2 joined" under the jam's title.
     in property <string> strip;
     in property <string> listening;
+    // Who waits for this computer to decide ("Ana wants to join"), or empty.
+    in property <string> calling;
     in property <[JamAsk]> asks;
     // The jam's guests may listen along.
     in property <bool> along;
     callback set-along(bool);
-    in property <bool> remote-songs-offered;
     in property <bool> remote-songs;
     callback set-remote-songs(bool);
+    // The profile's server is octo-fiesta: "Allow remote songs" shows.
+    in property <bool> remote-songs-offered;
+    // The hosted jam is shown to people nearby.
+    in property <bool> nearby;
+    callback set-nearby(bool);
+    // Who joins waits until the host or an admin lets them in.
+    in property <bool> ask-first;
+    callback set-ask-first(bool);
+    // Who knocks under Ask me first, for the host and its admins; let in (true) or turned away.
+    in property <[JamPerson]> knocking;
+    callback admit(string, bool);
+    // The line under the jam's header: waiting to be let in, the host gone or paused, guests that can't listen.
+    in property <string> said;
+    // The start sheet is open, and what it sets before the jam starts.
+    in-out property <bool> starting;
+    in-out property <bool> start-ask-first;
+    in-out property <bool> start-along: true;
+    in-out property <bool> start-remote-songs;
+    in-out property <bool> start-nearby;
     in property <bool> auto-accept;
     callback set-auto-accept(bool);
-    // A guest plays the jam here, in step with the host; why it cannot when it asked to.
+    // The host allows listening and this guest can join. Only active listening shows local volume.
+    in property <bool> admin-speaker;
+    in property <GuestAudio> audio;
+    out property <bool> local-button: self.audio != GuestAudio.hidden;
     in property <bool> here;
     // What the player offers a guest by its role (an admin's reach the host, a guest's play and pause its own
     // listening); all of it outside a jam.
@@ -945,6 +957,76 @@ export global Jam {
     callback promote(string, bool);
     callback send-out(string);
     callback leave();
+}
+
+// The Pair a device sheet's fixed words (words.rs).
+export struct PairWords {
+    title: string,
+    show-code: string,
+    paste-link: string,
+    copy-link: string,
+    valid: string,
+    // Under the code to type, when one shows.
+    valid-typed: string,
+    placeholder: string,
+    pair: string,
+    cancel: string,
+    done: string,
+    nearby: string,
+    // Under the words in either device's question.
+    check: string,
+    join: string,
+    keep-title: string,
+    keep-line: string,
+}
+
+// A device nearby waiting to be paired: its name and `Glyphs.device`'s kind.
+export struct WaitingDevice {
+    name: string,
+    kind: int,
+}
+
+// Pair a device (pairing.rs fills it): this computer's code to show (`role` 0), or another device's to
+// take (1), and what pairing came to. `stage`: 0 a line while it waits, 1 the code, 2 taking a code, 3 the
+// confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question, 7 a line while
+// the other device's user has yet to say yes.
+export global PairSheet {
+    in-out property <bool> open;
+    in property <PairWords> words;
+    in property <int> role;
+    in property <int> stage;
+    in property <image> qr;
+    in property <string> link;
+    // The code to type beside the QR code, while the server offers one.
+    in property <string> short;
+    // The three words, in either device's question.
+    in property <string> code-words;
+    in property <string> line;
+    // Why the code taken was refused, under its field.
+    in property <string> error;
+    in property <string> question;
+    in property <string> leaves;
+    in property <bool> asks-keep;
+    in-out property <bool> keep: true;
+    in property <string> again;
+    // Devices nearby waiting to be paired.
+    in property <[WaitingDevice]> nearby;
+    in-out property <string> pasted;
+    callback role-chosen(int);
+    callback copy();
+    callback take(string);
+    callback nearby-picked(int);
+    callback confirm(bool);
+    callback join();
+    callback restart();
+    callback close();
+}
+
+// Settings › Your devices, a page over Settings: its rows are the settings list's (settings.rs).
+export global YourDevices {
+    in-out property <bool> open;
+    in property <string> title;
+    callback back();
 }
 
 // Opens an artist's or an album's page, from wherever its name shows (app.rs answers).
@@ -2476,6 +2558,8 @@ component GoLine inherits Rectangle {
     in property <string> line;
     in property <string> value;
     in property <Glyph> glyph;
+    // A device's row: its kind (`Glyphs.device`), drawn before its name.
+    in property <int> device: -1;
     in property <bool> divider: true;
     callback clicked;
     height: root.line == "" ? 40px : 48px;
@@ -2485,6 +2569,15 @@ component GoLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 10px;
+        if root.device >= 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: Glyphs.device(root.device);
+                colour: Theme.text;
+                width: 18px;
+                height: 18px;
+            }
+        }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
@@ -2869,7 +2962,7 @@ component CollectionMenu inherits PopupWindow {
                 }
                 if root.jams: MenuLine {
                     icon: Icons.community;
-                    text: L10n.t("Start a jam");
+                    text: L10n.t("Start a Jam");
                     key-at: root.at-jam;
                     divider: root.extra.length > 0;
                     clicked => { root.jam(); root.close(); }
@@ -5592,6 +5685,23 @@ component EmptyNote inherits VerticalLayout {
     }
 }
 
+// Instead of a library that can't be read yet: its files are on another device, or a Jam's host has yet to
+// let this guest in.
+component LibraryWaitNote inherits EmptyNote {
+    in property <bool> host;
+    callback devices;
+    icon: root.host ? Icons.community : Icons.computer;
+    title: root.host ? L10n.t("Waiting for the host to let you in") : L10n.t("On another device");
+    line: root.host ? "" : L10n.t("These files are on another device. Open this profile there, and keep sync and remote control on for both devices.");
+    if !root.host: HorizontalLayout {
+        alignment: center;
+        TextButton {
+            text: L10n.t("Your devices");
+            clicked => { root.devices(); }
+        }
+    }
+}
+
 // A single row fits even in the search pill, which has its own short window.
 component EditInput inherits TouchArea {
     forward-focus: field;
@@ -5663,7 +5773,6 @@ component EditInput inherits TouchArea {
         }
     }
 }
-
 
 component Field inherits Rectangle {
     in property <string> placeholder;
@@ -5801,6 +5910,32 @@ component OutputLine inherits Rectangle {
     }
 }
 
+// A regular guest always acts on this computer, even if promoted between drawing and clicking.
+component GuestTransport inherits IconButton {
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    enabled: Jam.audio != GuestAudio.host-paused;
+    accessible-label: !root.enabled ? L10n.t("Paused by host")
+        : Jam.audio == GuestAudio.muted ? L10n.t("Unmute Jam on this device")
+        : Jam.audio == GuestAudio.listening ? L10n.t("Pause on this device") : L10n.t("Rejoin live Jam");
+    glyph: Jam.audio == GuestAudio.muted ? Icons.sound-off
+        : Jam.audio == GuestAudio.listening ? Icons.pause-solid : Icons.play-solid;
+    size: 44px;
+    icon: 26px;
+    clicked => { Jam.listen(Jam.audio != GuestAudio.listening); }
+}
+
+// Admins have a separate speaker because their transport controls the host.
+component JamSpeaker inherits IconButton {
+    in property <float> volume;
+    accessible-role: button;
+    accessible-label: Jam.here ? L10n.t("Mute Jam on this device") : L10n.t("Unmute Jam on this device");
+    glyph: !Jam.here ? Icons.sound-off : root.volume < 0.5 ? Icons.sound-low : Icons.sound-high;
+    size: 34px;
+    wheel-enabled: Jam.here;
+    clicked => { Jam.listen(!Jam.here); }
+}
+
 // The player pill's content: the song on the left; shuffle, previous, play, next and repeat in the middle with the
 // seek bar and both times under them; on the right, together at its end, the noise control and the seal, as
 // Android's mini player has them, then the speaker (the devices; the jam in its place), lyrics, the queue and the
@@ -5839,11 +5974,11 @@ component PlayerControls inherits Rectangle {
     in property <Panel> inspector;
     in property <int> covers-rev;
     in property <bool> devices-on;
-    // The jam this computer hosts, as the strip beside the song says it ("Jam · 2 listening"); empty for none.
+    // The jam this computer hosts, as the strip beside the song says it ("Jam · 2 joined"); empty for none.
     in property <string> jam;
     // "Playing on <device>" while another device plays and this player controls it; empty while it plays here.
     in property <string> playing-on;
-    // A jam guest's player: it shows the jam's song; shuffle, repeat and the volume are the host's.
+    // A guest follows the host's queue and controls only this computer's volume.
     in property <bool> guest;
     // What the player offers: a jam guest's by its role (an admin's skips and seeks reach the host, a
     // guest's play and pause its own listening), all of them for this computer's own.
@@ -5892,19 +6027,19 @@ component PlayerControls inherits Rectangle {
     // button for whichever panel was last), and the volume.
     property <bool> sealed: root.has-song && !root.guest;
     // The closed noise control keeps its gap.
-    property <length> right-base: 2px + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
+    property <length> right-base: 2px + (Jam.admin-speaker ? 36px : 0) + (root.sealed ? 36px : 0) + (root.noise-on && root.sealed ? 36px : 0);
     // Each button with its gap. A hidden one still keeps its gap in the row: the one panel button's beside the three,
     // and theirs beside it.
     property <length> panels-w: 2px + (root.devices-on ? 44px : 0) + 72px;
     property <length> panel-w: 36px + (root.devices-on ? 2px : 0) + 4px;
-    property <length> volume-w: 122px;
+    property <length> volume-w: root.guest ? 86px : 122px;
     // The transport sits in the middle while both sides fit in an equal share; past that the song's side gives
     // the buttons their room.
     property <length> even-side: (root.fill - root.transport-most) / 2;
     property <length> target-fill: root.room - root.insets;
     property <bool> panels-shown: root.target-fill - root.cover-w - root.transport-least >= root.right-base + root.panels-w;
     property <length> right-least: root.right-base + (root.panels-shown ? root.panels-w : root.panel-w);
-    property <bool> volume-shown: !root.guest && (root.target-fill - root.transport-at(root.room)) / 2 >= root.right-least + root.volume-w;
+    property <bool> volume-shown: (!root.guest || Jam.here) && (root.target-fill - root.transport-at(root.room)) / 2 >= root.right-least + root.volume-w;
     property <length> right-need: root.right-base + root.panel-w + (root.panels-w - root.panel-w) * panels.amount + root.volume-w * volume-slot.amount;
     property <bool> even: root.even-side >= root.right-need;
     property <length> right-w: root.even ? root.even-side : root.right-need;
@@ -6022,7 +6157,7 @@ component PlayerControls inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 6px;
-                height: 40px;
+                height: root.can-play || Jam.local-button ? 40px : 0px;
                 if !root.guest: IconButton {
                     y: (parent.height - self.height) / 2;
                     glyph: Icons.shuffle;
@@ -6040,7 +6175,10 @@ component PlayerControls inherits Rectangle {
                     icon: 24px;
                     clicked => { root.previous(); }
                 }
-                if root.can-play: PlayPause {
+                if Jam.local-button: GuestTransport {
+                    y: (parent.height - self.height) / 2;
+                }
+                if root.can-play && !Jam.local-button: PlayPause {
                     y: (parent.height - self.height) / 2;
                     playing: root.playing;
                     waiting: root.buffering;
@@ -6087,6 +6225,7 @@ component PlayerControls inherits Rectangle {
                 Bar {
                     horizontal-stretch: 1;
                     y: (parent.height - self.height) / 2;
+                    interactive: root.can-seek;
                     wheel-enabled: root.can-seek && root.duration-ms > 0;
                     wheel(n) => { root.wheel-seek(n); }
                     init => { root.seek-width = self.width; }
@@ -6206,8 +6345,8 @@ component PlayerControls inherits Rectangle {
             }
             volume-slot := Reveal {
                 shown: root.volume-shown;
-                full: 34px + 2px + 84px;
-                IconButton {
+                full: root.volume-w - 2px;
+                if !root.guest: IconButton {
                     accessible-label: L10n.t("Volume");
                     x: 0;
                     y: (parent.height - self.height) / 2;
@@ -6219,7 +6358,7 @@ component PlayerControls inherits Rectangle {
                     clicked => { root.set-volume(root.volume > 0 ? 0 : 1); }
                 }
                 Bar {
-                    x: 36px;
+                    x: root.guest ? 0px : 36px;
                     y: (parent.height - self.height) / 2;
                     width: 84px;
                     wheel-enabled: true;
@@ -6230,6 +6369,11 @@ component PlayerControls inherits Rectangle {
                     moved(v) => { root.set-volume(v); }
                     done(v) => { root.set-volume(v); }
                 }
+            }
+            if Jam.admin-speaker: JamSpeaker {
+                y: (parent.height - self.height) / 2;
+                volume: root.volume;
+                wheel(n) => { root.wheel-volume(n); }
             }
         }
     }
@@ -6255,6 +6399,31 @@ component SmallButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Tooltip { Hint { label: root.text; } }
+}
+
+// Who can join a jam: anyone with the link, or whoever the host or an admin lets in.
+component JamWhoJoins inherits VerticalLayout {
+    in property <bool> ask-first;
+    callback chose(bool);
+    padding: 8px;
+    spacing: 8px;
+    Text { text: L10n.t("Who can join"); color: Theme.text; font-size: 13px; }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Chip {
+            compact: true;
+            text: L10n.t("Anyone with the link");
+            lit: !root.ask-first;
+            clicked => { root.chose(false); }
+        }
+        Chip {
+            compact: true;
+            text: L10n.t("Ask me first");
+            lit: root.ask-first;
+            clicked => { root.chose(true); }
+        }
+    }
 }
 
 // A row of the devices panel: its glyph in a disc (lit in the accent for what is chosen), a title and a
@@ -6524,7 +6693,48 @@ component Avatar inherits Rectangle {
 }
 
 
-// The jam over the queue, as Music's SharePlay and Spotify's Jam put it: who listens (their avatars and how
+// Someone who knocks at the jam under Ask me first: let in or turned away.
+component KnockRow inherits Rectangle {
+    in property <JamPerson> who;
+    in property <int> place;
+    height: 44px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 2px;
+        spacing: 8px;
+        Avatar {
+            y: (parent.height - self.height) / 2;
+            side: 28px;
+            initial: root.who.initial;
+            place: root.place;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.who.role;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            // A device's long name takes a second line, so what it wants is read too.
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            accessible-label: L10n.t("Decline");
+            clicked => { Jam.admit(root.who.id, false); }
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.check;
+            lit: true;
+            accessible-label: L10n.t("Let in");
+            clicked => { Jam.admit(root.who.id, true); }
+        }
+    }
+}
+
+// The jam over the queue, as Music's SharePlay and Spotify's Jam put it: who joined (their avatars and how
 // many), the invite (a QR code and the link, in a popover), ending it, and the songs asked for, each to
 // accept or refuse.
 component JamHeader inherits VerticalLayout {
@@ -6545,70 +6755,18 @@ component JamHeader inherits VerticalLayout {
         }
         Text {
             horizontal-stretch: 1;
-            text: Jam.guest ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
+            text: Jam.guest && Jam.host != "" ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
             color: Theme.text;
             font-size: 15px;
             font-weight: 700;
             vertical-alignment: center;
             overflow: elide;
         }
-        // A guest plays the jam here or only watches it, where the host has Invite.
-        if Jam.guest: Rectangle {
+        if !Jam.guest: Capsule {
             y: (parent.height - self.height) / 2;
-            height: 26px;
-            width: hl.preferred-width + 34px;
-            border-radius: 13px;
-            background: ha.pressed ? Theme.faint : ha.has-hover ? Theme.chosen : Theme.fill;
-            animate background { duration: Motion.reduced || ha.pressed ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 5px;
-                Icon {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.sound-high-solid;
-                    colour: Jam.here ? Theme.accent : Theme.text;
-                    width: 13px;
-                    height: 13px;
-                }
-                hl := Text {
-                    text: Jam.here ? L10n.t("Playing here") : L10n.t("Listen here");
-                    color: Jam.here ? Theme.accent : Theme.text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            ha := TouchArea {
-                clicked => { Jam.listen(!Jam.here); }
-            }
-        }
-        if !Jam.guest: Rectangle {
-            y: (parent.height - self.height) / 2;
-            height: 26px;
-            width: il.preferred-width + 34px;
-            border-radius: 13px;
-            background: Theme.pill.with-alpha(ia.pressed ? 0.7 : ia.has-hover ? 0.85 : 1);
-            HorizontalLayout {
-                alignment: center;
-                spacing: 5px;
-                Icon {
-                    y: (parent.height - self.height) / 2;
-                    glyph: Icons.plus;
-                    colour: Theme.pill-ink;
-                    width: 11px;
-                    height: 11px;
-                }
-                il := Text {
-                    text: L10n.t("Invite");
-                    color: Theme.pill-ink;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-            ia := TouchArea {
-                clicked => { invite.show(); }
-            }
+            icon: Icons.user-plus;
+            text: L10n.t("Invite");
+            clicked => { invite.show(); }
         }
         if !Jam.guest: IconButton {
             y: (parent.height - self.height) / 2;
@@ -6621,7 +6779,7 @@ component JamHeader inherits VerticalLayout {
             clicked => { people.show(); }
         }
         IconButton {
-            accessible-label: Jam.guest ? L10n.t("Leave the jam") : L10n.t("End the jam");
+            accessible-label: Jam.guest ? L10n.t("Leave the Jam") : L10n.t("End the Jam");
             y: (parent.height - self.height) / 2;
             glyph: Icons.log-out;
             size: 28px;
@@ -6646,10 +6804,23 @@ component JamHeader inherits VerticalLayout {
             wrap: word-wrap;
         }
     }
+    if Jam.said != "": HorizontalLayout {
+        padding-left: 4px;
+        Text {
+            text: Jam.said;
+            color: Theme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    for k[i] in Jam.knocking: KnockRow {
+        who: k;
+        place: i;
+    }
     // Who listens: their avatars overlapping and how many; the people popover on a click.
-    HorizontalLayout {
+    if Jam.listening != "": HorizontalLayout {
         height: 34px;
-        spacing: 8px;
+        spacing: Jam.people.length == 0 ? 0px : 8px;
         padding-left: 4px;
         Rectangle {
             width: Jam.people.length == 0 ? 0 : min(Jam.people.length, 5) * 17px + 7px;
@@ -6681,7 +6852,7 @@ component JamHeader inherits VerticalLayout {
     if Jam.asks.length > 0: HorizontalLayout {
         padding-left: 4px;
         Text {
-            text: Jam.guest ? L10n.t("You asked for") : L10n.t("Asked for");
+            text: Jam.guest ? L10n.t("You asked for") : L10n.t("Requests");
             color: Theme.dim;
             font-size: 12px;
             font-weight: 600;
@@ -6689,76 +6860,86 @@ component JamHeader inherits VerticalLayout {
             vertical-alignment: bottom;
         }
     }
-    for a in Jam.asks: Rectangle {
-        height: a.note != "" ? 62px : 50px;
-        HorizontalLayout {
-            padding-left: 4px;
-            padding-right: 2px;
-            spacing: 8px;
-            Art {
-                y: (parent.height - self.height) / 2;
-                width: 34px;
-                height: 34px;
-                border-radius: 4px;
-                source: root.art(a.art, 0, root.covers-rev);
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                min-width: 0;
-                padding-left: 2px;
-                Text {
-                    text: a.title;
-                    color: Theme.text;
-                    font-size: 13px;
-                    overflow: elide;
+    // A long line of requests scrolls within its own room, and the queue keeps the rest.
+    if Jam.asks.length > 0: asks-flick := Flickable {
+        height: min(asks.preferred-height, 225px);
+        content-width: self.width;
+        content-height: asks.preferred-height;
+        asks := VerticalLayout {
+            for a[i] in Jam.asks: Rectangle {
+                height: a.note != "" ? 62px : 50px;
+                // The row cut at the foot goes soft, as the queue's does.
+                opacity: clamp((asks-flick.height - asks-flick.content-y - self.y) / self.height, 0, 1);
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 2px;
+                    spacing: 8px;
+                    Art {
+                        y: (parent.height - self.height) / 2;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 4px;
+                        source: root.art(a.art, 0, root.covers-rev);
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        padding-left: 2px;
+                        Text {
+                            text: a.title;
+                            color: Theme.text;
+                            font-size: 13px;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: a.line;
+                            color: Theme.dim;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                        if a.note != "": Text {
+                            text: a.note;
+                            color: Theme.faint;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+                    }
+                    if Jam.guest: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 18px;
+                        width: at.preferred-width + 14px;
+                        border-radius: 9px;
+                        background: Theme.fill;
+                        at := Text {
+                            text: L10n.t("Asked");
+                            color: Theme.dim;
+                            font-size: 10px;
+                            font-weight: 600;
+                        }
+                    }
+                    if !Jam.guest: RoundButton {
+                        y: (parent.height - self.height) / 2;
+                        glyph: Icons.xmark;
+                        accessible-label: L10n.t("Decline");
+                        clicked => { Jam.decide(a.request, false); }
+                    }
+                    if !Jam.guest: RoundButton {
+                        y: (parent.height - self.height) / 2;
+                        glyph: Icons.check;
+                        lit: true;
+                        accessible-label: L10n.t("Accept");
+                        clicked => { Jam.decide(a.request, true); }
+                    }
                 }
-                Text {
-                    text: a.line;
-                    color: Theme.dim;
-                    font-size: 11px;
-                    overflow: elide;
-                }
-                if a.note != "": Text {
-                    text: a.note;
-                    color: Theme.faint;
-                    font-size: 10px;
-                    overflow: elide;
+                if i < Jam.asks.length - 1: Rectangle {
+                    x: 48px;
+                    y: parent.height - 1px;
+                    width: parent.width - 62px;
+                    height: 1px;
+                    background: Theme.hairline;
                 }
             }
-            if Jam.guest: Rectangle {
-                y: (parent.height - self.height) / 2;
-                height: 18px;
-                width: at.preferred-width + 14px;
-                border-radius: 9px;
-                background: Theme.fill;
-                at := Text {
-                    text: L10n.t("Asked");
-                    color: Theme.dim;
-                    font-size: 10px;
-                    font-weight: 600;
-                }
-            }
-            if !Jam.guest: RoundButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.xmark;
-                accessible-label: L10n.t("Decline");
-                clicked => { Jam.decide(a.request, false); }
-            }
-            if !Jam.guest: RoundButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.check;
-                lit: true;
-                accessible-label: L10n.t("Accept");
-                clicked => { Jam.decide(a.request, true); }
-            }
-        }
-        Rectangle {
-            x: 48px;
-            y: parent.height - 1px;
-            width: parent.width - 62px;
-            height: 1px;
-            background: Theme.hairline;
         }
     }
 
@@ -6766,9 +6947,12 @@ component JamHeader inherits VerticalLayout {
         x: 0;
         y: 34px;
         width: root.width;
+        // Its own height again once whoever knocked is answered: the code stays where it was.
+        height: code.preferred-height;
         close-policy: close-on-click-outside;
-        Popover {
+        code := Popover {
             VerticalLayout {
+                alignment: start;
                 padding: 18px;
                 spacing: 12px;
                 Text {
@@ -6833,6 +7017,16 @@ component JamHeader inherits VerticalLayout {
                         }
                     }
                 }
+                // Whoever scans it knocks: answered here, under the code still shown. The first three, as the
+                // popover has to fit a short window; the rest move up as these are answered.
+                if Jam.knocking.length > 0: VerticalLayout {
+                    for k[i] in Jam.knocking: KnockRow {
+                        who: k;
+                        place: i;
+                        visible: i < 3;
+                        height: i < 3 ? 44px : 0px;
+                    }
+                }
             }
         }
     }
@@ -6846,10 +7040,13 @@ component JamHeader inherits VerticalLayout {
             VerticalLayout {
                 padding: MenuShape.inset;
                 spacing: 0;
+                if !Jam.guest: JamWhoJoins {
+                    ask-first: Jam.ask-first;
+                    chose(v) => { Jam.set-ask-first(v); }
+                }
                 if !Jam.guest: HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 6px;
-                    padding-bottom: 6px;
+                    padding: 8px;
+                    padding-top: 0px;
                     spacing: 10px;
                     VerticalLayout {
                         alignment: center;
@@ -6860,7 +7057,7 @@ component JamHeader inherits VerticalLayout {
                             font-size: 13px;
                         }
                         Text {
-                            text: L10n.t("They hear the music on their own phones, in step with this computer.");
+                            text: L10n.t("They hear the music on their own phones, in step with this computer");
                             color: Theme.dim;
                             font-size: 11px;
                             wrap: word-wrap;
@@ -6878,7 +7075,7 @@ component JamHeader inherits VerticalLayout {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Text { text: L10n.t("Allow remote songs"); color: Theme.text; font-size: 13px; }
-                        Text { text: L10n.t("Guests can request songs from external providers."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                        Text { text: L10n.t("Guests can request songs from external providers"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.remote-songs; toggled(v) => { Jam.set-remote-songs(v); } }
                 }
@@ -6887,8 +7084,18 @@ component JamHeader inherits VerticalLayout {
                     spacing: 10px;
                     VerticalLayout {
                         horizontal-stretch: 1;
+                        Text { text: L10n.t("Show to people nearby"); color: Theme.text; font-size: 13px; }
+                        Text { text: L10n.t("Anyone on your network can join"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                    }
+                    Toggle { on: Jam.nearby; toggled(v) => { Jam.set-nearby(v); } }
+                }
+                if !Jam.guest: HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
                         Text { text: L10n.t("Auto-accept song requests"); color: Theme.text; font-size: 13px; }
-                        Text { text: L10n.t("New requests go straight to the queue."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                        Text { text: L10n.t("New requests go straight to the queue"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.auto-accept; toggled(v) => { Jam.set-auto-accept(v); } }
                 }
@@ -8557,7 +8764,8 @@ component SettingLine inherits VerticalLayout {
         item: root.item;
         inset: root.item.fold == Fold.member ? 28px : 0;
         movable: root.item.options.length > 0;
-        clickable: !root.item.on;
+        // A profile this computer can't play is grayed and opens nothing.
+        clickable: !root.item.on && root.item.enabled;
         clicked => { root.action("server:" + root.item.name); }
         placed(id, by) => { root.placed(id, by); }
         dropped(id, onto) => { root.dropped(id, onto); }
@@ -8572,7 +8780,7 @@ component SettingLine inherits VerticalLayout {
             horizontal-stretch: 1;
             Wrapped {
                 text: root.item.title;
-                color: Theme.text;
+                color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
                 font-size: 14px;
             }
             if root.item.detail != "": Wrapped {
@@ -8756,10 +8964,10 @@ component SettingLine inherits VerticalLayout {
                     mark: { icon: root.item.icon, letter: root.item.letter, glyph: root.item.glyph, picture: root.item.picture };
                     pickable: false;
                 }
-                // A row adding something: its glyph in ink, as Android's.
-                if root.item.kind == 12 && root.item.glyph != MarkGlyph.none: Icon {
+                // A row adding something, one of the user's devices, or the way out of their group: its glyph in ink, as Android's.
+                if (root.item.kind == 12 || root.item.kind == 3 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
                     y: (parent.height - self.height) / 2;
-                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : Icons.plus;
+                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : root.item.glyph == MarkGlyph.log-out ? Icons.log-out : Icons.plus;
                     colour: Theme.text;
                 }
                 VerticalLayout {
@@ -8789,8 +8997,9 @@ component SettingLine inherits VerticalLayout {
                     enabled: root.item.enabled;
                     toggled(v) => { root.toggled(root.item.name, v); }
                 }
-                // A switch's or a fact's menu (a scrobbling account's Remove, a source's Move and Remove).
-                if (root.item.kind == 1 || root.item.kind == 4) && root.item.options.length > 0: RowMenu {
+                // A switch's, a fact's or a button's menu (a scrobbling account's Remove, a source's Move and Remove,
+                // a merge offer's Keep both).
+                if (root.item.kind == 1 || root.item.kind == 3 || root.item.kind == 4) && root.item.options.length > 0: RowMenu {
                     y: (parent.height - self.height) / 2;
                     options: root.item.options;
                     values: root.item.values;
@@ -9026,23 +9235,19 @@ component SettingLine inherits VerticalLayout {
 
 // Where the music plays (remote control), as Music's AirPlay list and Spotify's devices: this computer
 // first, then the account's other devices with what each plays, the one playing ticked. A click moves the
-// music there; this player then shows and controls it. Under them the devices paired with this one,
-// then the jam.
+// music there; this player then shows and controls it. Under them the jam.
 component DevicesView inherits Rectangle {
     in property <[DeviceRow]> devices;
-    in property <string> pairing-link;
-    in property <[PairedRow]> paired;
+    in property <bool> can-pair;
     // The devices plugins control (Android's card: the headphones, their noise modes, the way on to their
     // settings, which open in a dialog), which head the panel.
     in property <[SettingRow]> controls;
     callback control-chosen(string, int);
     callback control-action(string);
-    callback forget(PairedRow);
     callback pick(string);
     // The jam's row was clicked while it is on: the queue panel shows it.
     callback open-jam();
     callback join-jam();
-    callback show-pairing();
     // Room under the list for a pill over its foot.
     in property <length> foot;
     Flickable {
@@ -9091,43 +9296,16 @@ component DevicesView inherits Rectangle {
                         }
                     }
                 }
-                // The devices paired with this one: a click picks one that answers, as a device above; the ×
-                // forgets it. Then pairing another.
-                if root.pairing-link != "": PanelRule {}
-                if root.pairing-link != "": HorizontalLayout {
-                    padding-left: 6px;
-                    Text {
-                        height: 24px;
-                        text: L10n.t("Paired devices");
-                        color: Theme.dim;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-                for p in root.paired: PanelRow {
-                    icon: Glyphs.device(p.kind);
-                    title: p.name;
-                    line: p.line;
-                    lit: p.active;
-                    enabled: p.reachable;
-                    clicked => { root.pick(p.id); }
-                    IconButton {
-                        accessible-role: button;
-                        accessible-label: L10n.f("Forget %1$s", p.name);
-                        y: (parent.height - self.height) / 2;
-                        glyph: Icons.xmark;
-                        size: 28px;
-                        icon: 15px;
-                        ink: Theme.dim;
-                        clicked => { root.forget(p); }
-                    }
-                }
-                if root.pairing-link != "": PanelRow {
+                PanelRule {}
+                if root.can-pair: PanelRow {
                     icon: Icons.plus;
-                    title: L10n.t("Pair a device…");
-                    line: L10n.t("Show this computer’s code, or enter another’s");
-                    clicked => { root.show-pairing(); }
+                    title: L10n.t("Pair a device");
+                    clicked => { root.control-action("sync-pair"); }
+                }
+                PanelRow {
+                    icon: Icons.settings;
+                    title: L10n.t("Your devices");
+                    clicked => { root.control-action("your-devices"); }
                 }
                 // The jam: starting one, or the one on (its row opens it in the queue panel) and ending it.
                 if Jam.on || Jam.hosting || Jam.note != "": PanelRule {}
@@ -9137,20 +9315,22 @@ component DevicesView inherits Rectangle {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                if Jam.on || Jam.hosting: PanelRow {
+                if Jam.on || Jam.hosting || Jam.note != "": PanelRow {
                     icon: Icons.community;
-                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
-                    line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
+                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a Jam");
+                    line: Jam.hosting ? (Jam.calling != "" ? Jam.calling : Jam.listening) : L10n.t("Others join with a link and ask for songs");
                     lit: Jam.hosting;
+                    // Grayed where no guest could get anything: the note above says why.
+                    enabled: Jam.hosting || Jam.note == "";
                     clicked => {
                         if Jam.hosting {
                             root.open-jam();
                         } else {
-                            Jam.start();
+                            Jam.starting = !Jam.starting;
                         }
                     }
                     if Jam.hosting: IconButton {
-                        accessible-label: L10n.t("End the jam");
+                        accessible-label: L10n.t("End the Jam");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.log-out;
                         size: 30px;
@@ -9159,9 +9339,63 @@ component DevicesView inherits Rectangle {
                         clicked => { Jam.end(); }
                     }
                 }
+                // The start sheet: the jam's settings before it starts, and how guests get the music.
+                if Jam.starting && Jam.on && !Jam.hosting: VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    JamWhoJoins {
+                        ask-first: Jam.start-ask-first;
+                        chose(v) => { Jam.start-ask-first = v; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Let guests listen along"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-along; toggled(v) => { Jam.start-along = v; } }
+                    }
+                    if Jam.remote-songs-offered: HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Allow remote songs"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-remote-songs; toggled(v) => { Jam.start-remote-songs = v; } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        Text { horizontal-stretch: 1; text: L10n.t("Show to people nearby"); color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Toggle { on: Jam.start-nearby; toggled(v) => { Jam.start-nearby = v; } }
+                    }
+                    Text {
+                        text: L10n.t("Guests stream from your server, at original quality, through a link that works while the Jam runs.");
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if Jam.reach != "": Text {
+                        text: Jam.reach;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        SmallButton {
+                            text: L10n.t("Cancel");
+                            clicked => { Jam.starting = false; }
+                        }
+                        Capsule {
+                            text: L10n.t("Start a Jam");
+                            icon: Icons.community;
+                            clicked => { Jam.start(); }
+                        }
+                    }
+                }
                 // Someone else's jam, joined with their invite link.
-                if !Jam.guest: PanelRow {
-                    icon: Icons.plus;
+                if !Jam.guest && !Jam.starting: PanelRow {
+                    icon: Icons.user-plus;
                     title: L10n.t("Join a Jam…");
                     line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
@@ -11607,6 +11841,13 @@ export component AppWindow inherits Window {
     pure callback pick-art([string], int) -> image;
 
     in property <[Shelf]> shelves;
+    // The library can't be read yet; `waits-for-host` while a Jam's host has to let this guest in.
+    in property <bool> library-waits;
+    in property <bool> waits-for-host;
+    out property <bool> waiting-home: root.library-waits && !root.offline-mode;
+    property <bool> waiting-list: root.library-waits && root.list-empty
+        && (root.view == View.all || root.view == View.albums || root.view == View.artists
+            || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
     in property <string> show-all-text;
     in-out property <int> shown-shelf;
     in property <[Pick]> picks;
@@ -11753,7 +11994,8 @@ export component AppWindow inherits Window {
     callback downloads-stop-all();
     callback downloads-retry-all();
     // The share sheet: what it shares, how long its link works (`share-lasts`, `share-last` the one picked,
-    // under `share-caption`) and whether whoever opens it may download; `share-busy` while the server makes it.
+    // under `share-caption`), whether whoever opens it may download and whether it opens in nori;
+    // `share-busy` while the link is made.
     in-out property <bool> share-open;
     in property <string> share-title;
     in property <string> share-line;
@@ -11762,6 +12004,7 @@ export component AppWindow inherits Window {
     in property <[string]> share-lasts;
     in-out property <int> share-last;
     in-out property <bool> share-downloads;
+    in-out property <bool> share-in-nori;
     in property <bool> share-busy;
     callback share-made();
     // A queue line's button: `retry` its failed song, else stop or let it go.
@@ -11964,22 +12207,6 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices;
     // A device row was clicked: the music moves there ("" for this computer).
     callback pick-device(string);
-    in property <string> pairing-link;
-    // The devices paired with this computer.
-    in property <[PairedRow]> paired;
-    // The pairing sheet: this computer's code as a QR and a link to copy, and the other device's code
-    // pasted, with how pairing it goes.
-    in property <image> pairing-qr;
-    in-out property <bool> pairing-open;
-    in-out property <string> pair-link;
-    in-out property <string> pair-error;
-    in property <bool> pair-busy;
-    callback copy-pairing();
-    callback pair(string);
-    // The paired device asked about before it is forgotten.
-    in-out property <PairedRow> forgetting;
-    in-out property <bool> forget-open;
-    callback forget-device(string);
     // "Playing on <device>" while another device plays: the player shows and controls it.
     in property <string> playing-on;
     // The panel shown last, which a narrow player pill's one panel button opens again.
@@ -12221,6 +12448,9 @@ export component AppWindow inherits Window {
     in property <string> ask-note;
     in property <string> ask-name;
     in property <string> ask-button;
+    // A second answer beside the button, sent as `setting-typed(ask-other-name, "")`; none when empty.
+    in property <string> ask-other;
+    in property <string> ask-other-name;
     in property <bool> ask-field;
     in property <bool> ask-secret;
     in property <string> ask-placeholder;
@@ -12333,7 +12563,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.sound-picker-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
@@ -12355,8 +12585,6 @@ export component AppWindow inherits Window {
         root.import-lists = [];
         root.stand-in-open = false;
         root.join-open = false;
-        root.pairing-open = false;
-        root.forget-open = false;
         root.login-proxy-open = false;
         root.login-cert-open = false;
         root.login-folders-open = false;
@@ -12572,6 +12800,12 @@ export component AppWindow inherits Window {
     in property <string> join-error;
     in property <bool> join-busy;
     callback join-jam(string);
+    // The jams shown to people nearby, by their hosts' names, listed while Join a jam is open (looked for
+    // while `join-look` is on); one picked by its place.
+    in property <[string]> join-nearby;
+    callback join-look(bool);
+    callback join-nearby-picked(int);
+    changed join-open => { root.join-look(self.join-open); }
     // A queue row's song taken out or moved (list indexes), and the last one taken out put back.
     callback remove-queued(int);
     callback move-queued(int, int);
@@ -12667,6 +12901,13 @@ export component AppWindow inherits Window {
     in property <int> setup-count;
     in property <int> setup-way: 1;
     in property <bool> setup-look;
+    // The pairing page, last while this computer is in no group: Pair a device, and the sync server's
+    // switch and address under it.
+    in property <bool> setup-pair;
+    in property <[SettingRow]> setup-pair-rows;
+    in property <bool> can-pair;
+    in property <bool> setup-sync-on;
+    callback setup-pair-device();
     // The online lookups' page: nothing to pick, so Continue is always on.
     in property <bool> setup-online;
     in property <string> setup-title;
@@ -12951,7 +13192,8 @@ export component AppWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        // Restoring a backup brings back its profiles, which open the app.
+                        // Restoring a backup, or pairing with a device that has them, brings the profiles,
+                        // which open the app.
                         VerticalLayout {
                             padding-top: 10px;
                             padding-left: 6px;
@@ -12959,6 +13201,7 @@ export component AppWindow inherits Window {
                             spacing: 2px;
                             HorizontalLayout {
                                 alignment: start;
+                                spacing: 8px;
                                 TextButton {
                                     text: root.first-run-words.restore;
                                     opacity: root.welcome-restore-busy ? 0.45 : 1;
@@ -12967,6 +13210,10 @@ export component AppWindow inherits Window {
                                             root.setting-action("restore");
                                         }
                                     }
+                                }
+                                TextButton {
+                                    text: PairSheet.words.title;
+                                    clicked => { root.setting-action("sync-pair"); }
                                 }
                             }
                             if root.welcome-restore-line != "": HorizontalLayout {
@@ -13340,6 +13587,15 @@ export component AppWindow inherits Window {
                                     clicked => { root.setting-toggled("offlineMode", false); }
                                 }
                             }
+                            if root.waiting-home: HorizontalLayout {
+                                padding-top: 40px;
+                                alignment: center;
+                                LibraryWaitNote {
+                                    host: root.waits-for-host;
+                                    width: min(460px, parent.width - 2 * home.gutter);
+                                    devices => { root.setting-action("your-devices"); }
+                                }
+                            }
                             if root.home-filters.length > 0: HorizontalLayout {
                                 padding-left: home.gutter;
                                 padding-right: home.gutter;
@@ -13456,7 +13712,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
+                            if !root.waiting-home && root.home-filter == 0 && (!root.picks-loaded || root.picks.length > 0): picks-shelf := ShelfView {
                                 flow: root.slide-flow;
                                 lag: root.page-lag;
                                 swing: root.slide-swing;
@@ -13497,7 +13753,7 @@ export component AppWindow inherits Window {
                                         home-scroll.reveal(self.y, self.height, Chrome.top-room);
                                     }
                                 }
-                                if !shelf.loaded || shelf.cards.length > 0: section := ShelfView {
+                                if !root.waiting-home && (!shelf.loaded || shelf.cards.length > 0): section := ShelfView {
                                     flow: root.slide-flow;
                                     lag: root.page-lag;
                                     swing: root.slide-swing;
@@ -16191,9 +16447,10 @@ export component AppWindow inherits Window {
                 // level with the column's first header.
                 // Support too: it shows in the column beside the rail, Support raised in it.
                 if root.view == View.settings || root.view == View.support: settings-page := Fade {
+                    // A plugin page and Your devices take the whole column: their own head, no categories.
                     property <bool> source-details;
                     property <bool> finding: root.view == View.settings && root.settings-query != "";
-                    property <bool> whole: !self.finding && root.plugins-tab && root.plugin-top.back;
+                    property <bool> whole: !self.finding && ((root.plugins-tab && root.plugin-top.back) || YourDevices.open);
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
                     property <length> gap: 40px;
@@ -16280,19 +16537,41 @@ export component AppWindow inherits Window {
                         changed query => { self.content-y = 0; }
                         changed page-seen => { self.content-y = 0; }
                         changed category => { self.content-y = 0; }
+                        property <bool> devices-seen: YourDevices.open;
+                        changed devices-seen => { self.content-y = 0; }
                         prefs := VerticalLayout {
                             width: parent.width;
                             padding-top: settings-page.whole ? Chrome.top-room + 16px : 0px;
                             padding-bottom: 100px;
                             padding-left: settings-page.column-x;
                             padding-right: self.width - settings-page.column-x - settings-page.column-w;
+                            if YourDevices.open: HorizontalLayout {
+                                padding-left: 16px;
+                                padding-top: 4px;
+                                spacing: 12px;
+                                IconButton {
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: Icons.nav-arrow-left;
+                                    clicked => { YourDevices.back(); }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: YourDevices.title;
+                                    color: Theme.text;
+                                    font-family: Type.title;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                            }
                             if root.settings-query != "" && root.settings.length == 0: Text {
                                 text: L10n.t("Nothing matches");
                                 color: Theme.dim;
                                 horizontal-alignment: center;
                                 height: 64px;
                             }
-                            if root.plugins-tab && root.settings-query == "": PluginHead {
+                            if root.plugins-tab && !YourDevices.open && root.settings-query == "": PluginHead {
                                 top: root.plugin-top;
                                 action(name) => { root.setting-action(name); }
                                 toggled(name, on) => { root.setting-toggled(name, on); }
@@ -16482,7 +16761,13 @@ export component AppWindow inherits Window {
                 }
 
                 // A list that came back empty, or that the filter left nothing of.
-                if !root.loading && root.failed == "" && root.list-empty: EmptyNote {
+                if root.waiting-list: LibraryWaitNote {
+                    host: root.waits-for-host;
+                    x: (parent.width - self.width) / 2;
+                    width: min(460px, parent.width * 0.8);
+                    devices => { root.setting-action("your-devices"); }
+                }
+                if !root.waiting-list && !root.loading && root.failed == "" && root.list-empty: EmptyNote {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
@@ -16490,7 +16775,7 @@ export component AppWindow inherits Window {
                     title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
                     line: root.find-text != "" ? root.find-note : root.view == View.decades ? L10n.t("No songs with a release year") : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
-                if root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
+                if !root.waiting-list && !(root.waiting-home && root.view == View.home) && root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
                     text: root.failed;
                     color: Theme.dim;
@@ -17028,16 +17313,16 @@ export component AppWindow inherits Window {
                     height: parent.height - sheet.content-y;
                     foot: sheet.foot;
                     devices: root.devices;
-                    pairing-link: root.pairing-link;
-                    paired: root.paired;
                     controls: root.device-controls;
+                    can-pair: root.can-pair;
                     control-chosen(name, i) => { root.setting-chosen(name, i); }
-                    control-action(name) => { root.setting-action(name); }
-                    forget(p) => { root.forgetting = p; root.forget-open = true; }
+                    control-action(name) => {
+                        if name == "your-devices" { root.inspector = Panel.none; }
+                        root.setting-action(name);
+                    }
                     pick(id) => { root.pick-device(id); }
                     open-jam => { root.inspector = Panel.queue; }
                     join-jam => { root.join-open = true; }
-                    show-pairing => { root.pair-error = ""; root.pairing-open = true; }
                     for r in root.device-plugin-rows: SettingLine {
                         item: r;
                         toggled(name, on) => { root.setting-toggled(name, on); }
@@ -17516,6 +17801,14 @@ export component AppWindow inherits Window {
                         colour: Theme.text;
                         clicked => { root.noise-next(); }
                     }
+                    if Jam.admin-speaker: JamSpeaker {
+                        y: (parent.height - self.height) / 2;
+                        size: 40px;
+                        icon: 24px;
+                        base: Theme.plate;
+                        volume: root.volume;
+                        wheel(n) => { root.wheel-volume(n); }
+                    }
                     if !Jam.guest: Seal {
                         y: 0px;
                         liked: root.now-starred;
@@ -17539,6 +17832,7 @@ export component AppWindow inherits Window {
                     property <int> dragged: -1;
                     Bar {
                         width: 100%;
+                        interactive: Jam.can-seek;
                         wheel-enabled: Jam.can-seek && root.duration-ms > 0;
                         wheel(n) => { root.wheel-seek(n); }
                         init => { root.full-seek-width = self.width; }
@@ -17553,10 +17847,10 @@ export component AppWindow inherits Window {
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
-                        moved(v) => { parent.dragged = v * root.duration-ms; }
+                        moved(v) => { if Jam.can-seek { parent.dragged = v * root.duration-ms; } }
                         done(v) => {
                             parent.dragged = -1;
-                            root.seek(v);
+                            if Jam.can-seek { root.seek(v); }
                         }
                     }
                 }
@@ -17587,9 +17881,11 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 16px;
                 }
+                // Keep the cover and speaker in place as local playback controls appear.
                 HorizontalLayout {
-                    alignment: space-between;
-                    IconButton {
+                    height: 76px;
+                    alignment: Jam.can-skip ? space-between : center;
+                    if !Jam.guest: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.shuffle;
                         accessible-label: L10n.t("Shuffle");
@@ -17599,7 +17895,7 @@ export component AppWindow inherits Window {
                         size: 36px;
                         clicked => { root.toggle-shuffle(); }
                     }
-                    IconButton {
+                    if Jam.can-skip: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.rewind-solid;
                         accessible-label: L10n.t("Previous");
@@ -17608,7 +17904,11 @@ export component AppWindow inherits Window {
                         icon: 34px;
                         clicked => { root.previous(); }
                     }
-                    PlayPause {
+                    if Jam.local-button: GuestTransport {
+                        size: 76px;
+                        icon: 52px;
+                    }
+                    if Jam.can-play && !Jam.local-button: PlayPause {
                         y: (parent.height - self.height) / 2;
                         playing: root.playing;
                         waiting: root.buffering;
@@ -17616,7 +17916,7 @@ export component AppWindow inherits Window {
                         icon: 52px;
                         clicked => { root.toggle(); }
                     }
-                    IconButton {
+                    if Jam.can-skip: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.forward-solid;
                         accessible-label: L10n.t("Next song");
@@ -17625,7 +17925,7 @@ export component AppWindow inherits Window {
                         icon: 34px;
                         clicked => { root.next(); }
                     }
-                    IconButton {
+                    if !Jam.guest: IconButton {
                         y: (parent.height - self.height) / 2;
                         glyph: root.repeat == 1 ? Icons.repeat-once : Icons.repeat;
                         accessible-label: L10n.t("Repeat");
@@ -17639,17 +17939,25 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 14px;
                 }
-                if !Jam.guest: HorizontalLayout {
+                if Jam.audio == GuestAudio.host-paused: Text {
+                    height: 24px;
+                    text: L10n.t("Paused by host");
+                    color: Theme.dim;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if Jam.audio != GuestAudio.host-paused: HorizontalLayout {
                     spacing: 10px;
                     height: 24px;
-                    Icon {
+                    if !Jam.guest || Jam.here: Icon {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.sound-low;
                         colour: Theme.dim;
                         width: 20px;
                         height: 20px;
                     }
-                    Bar {
+                    if !Jam.guest || Jam.here: Bar {
                         y: (parent.height - self.height) / 2;
                         horizontal-stretch: 1;
                         thin: 5px;
@@ -17662,7 +17970,7 @@ export component AppWindow inherits Window {
                         moved(v) => { root.set-volume(v); }
                         done(v) => { root.set-volume(v); }
                     }
-                    Icon {
+                    if !Jam.guest || Jam.here: Icon {
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.sound-high;
                         colour: Theme.dim;
@@ -17874,16 +18182,16 @@ export component AppWindow inherits Window {
                 y: 64px;
                 height: root.stacked-player ? full-screen.panel-height : root.height - 64px - 40px;
                 devices: root.devices;
-                pairing-link: root.pairing-link;
-                paired: root.paired;
                 controls: root.device-controls;
+                can-pair: root.can-pair;
                 control-chosen(name, i) => { root.setting-chosen(name, i); }
-                control-action(name) => { root.setting-action(name); }
-                forget(p) => { root.forgetting = p; root.forget-open = true; }
+                control-action(name) => {
+                    if name == "your-devices" { root.full-player = false; }
+                    root.setting-action(name);
+                }
                 pick(id) => { root.pick-device(id); }
                 open-jam => { root.full-panel = Panel.queue; }
                 join-jam => { root.join-open = true; }
-                show-pairing => { root.pair-error = ""; root.pairing-open = true; }
                 for r in root.device-plugin-rows: SettingLine {
                     item: r;
                     toggled(name, on) => { root.setting-toggled(name, on); }
@@ -18013,7 +18321,7 @@ export component AppWindow inherits Window {
                             }
                             Rectangle {
                                 width: 96px;
-                                if !root.setup-look: TextButton {
+                                if !root.setup-look && !root.setup-pair: TextButton {
                                     x: parent.width - self.width;
                                     text: root.first-run-words.skip;
                                     clicked => { root.setup-next(); }
@@ -18136,12 +18444,36 @@ export component AppWindow inherits Window {
                                             chosen(name, i) => { root.setting-chosen(name, i); }
                                         }
                                     }
-                                    // On once an answer is picked; the last page's starts listening.
+                                    // The pairing page's sync server rows, one plate as Settings draws them.
+                                    if root.setup-pair: VerticalLayout {
+                                        spacing: 0;
+                                        for r in root.setup-pair-rows: SettingLine {
+                                            item: r;
+                                            toggled(name, on) => { root.setting-toggled(name, on); }
+                                            chosen(name, i) => { root.setting-chosen(name, i); }
+                                            action(name) => { root.setting-action(name); }
+                                        }
+                                    }
+                                    // On once an answer is picked; the last page's starts listening. On the pairing
+                                    // page it pairs, with the sync server on, and Start under it ends the run.
                                     WidePill {
                                         across: setup.column;
-                                        text: root.setup-look ? root.first-run-words.start : root.first-run-words.next;
-                                        on: root.setup-look || root.setup-online || root.setup-chosen >= 0;
-                                        clicked => { root.setup-next(); }
+                                        text: root.setup-pair ? PairSheet.words.title : root.setup-at == root.setup-count - 1 ? root.first-run-words.start : root.first-run-words.next;
+                                        on: root.setup-pair ? root.setup-sync-on : root.setup-look || root.setup-online || root.setup-chosen >= 0;
+                                        clicked => {
+                                            if root.setup-pair {
+                                                root.setup-pair-device();
+                                            } else {
+                                                root.setup-next();
+                                            }
+                                        }
+                                    }
+                                    if root.setup-pair: HorizontalLayout {
+                                        alignment: center;
+                                        TextButton {
+                                            text: root.first-run-words.start;
+                                            clicked => { root.setup-next(); }
+                                        }
                                     }
                                 }
                             }
@@ -18324,7 +18656,8 @@ export component AppWindow inherits Window {
 
         if root.ask-open: Dialog {
             title: root.ask-title;
-            sheet-width: 420px;
+            // Wide enough for two answers and Cancel on one line.
+            sheet-width: root.ask-other != "" ? 500px : 420px;
             dismissed => { root.ask-open = false; }
             // Scrolls when long: the buttons under it stay in the sheet, and every line can be read first.
             if root.ask-note != "": Flickable {
@@ -18364,6 +18697,14 @@ export component AppWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     text: L10n.t("Cancel");
                     clicked => { root.ask-open = false; }
+                }
+                if root.ask-other != "": SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.ask-other;
+                    clicked => {
+                        root.ask-open = false;
+                        root.setting-typed(root.ask-other-name, "");
+                    }
                 }
                 Capsule {
                     text: root.ask-button;
@@ -18437,6 +18778,23 @@ export component AppWindow inherits Window {
                         title: L10n.t("Allow downloads");
                         on: root.share-downloads;
                         toggled(on) => { root.share-downloads = on; }
+                    }
+                }
+                // The hairline between the group's rows, inset as an InfoLine's.
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.hairline;
+                    }
+                }
+                HorizontalLayout {
+                    padding: 8px;
+                    ToggleLine {
+                        title: L10n.t("Open in nori");
+                        on: root.share-in-nori;
+                        toggled(on) => { root.share-in-nori = on; }
                     }
                 }
             }
@@ -19694,7 +20052,7 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                text: L10n.t("Join a jam");
+                text: L10n.t("Join a Jam");
                 color: Theme.text;
                 font-size: 17px;
                 font-weight: 600;
@@ -19707,12 +20065,24 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
                 horizontal-alignment: center;
             }
+            if root.join-nearby.length > 0: Text {
+                text: L10n.t("Nearby");
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            for name[i] in root.join-nearby: PanelRow {
+                icon: Icons.antenna-signal;
+                title: name;
+                enabled: !root.join-busy;
+                clicked => { root.join-nearby-picked(i); }
+            }
             Field {
                 height: 34px;
                 border-radius: 8px;
                 clip: true;
                 icon: Icons.community;
-                placeholder: "https://…/nori/jam#…";
+                placeholder: "https://…/jam#…";
                 text <=> root.join-link;
                 accepted => { root.join-jam(root.join-link); }
             }
@@ -20156,26 +20526,33 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Pair a device: this computer's code to scan with nori or to copy, and the other device's code
-        // pasted here, in a sheet over the window.
-        if root.pairing-open: Dialog {
-            sheet-width: 400px;
-            dismissed => { root.pairing-open = false; }
-            Text {
-                text: L10n.t("Pair a device");
-                color: Theme.text;
-                font-size: 17px;
-                font-weight: 600;
-                horizontal-alignment: center;
+        // Pair a device, with the sync server: this computer's code to show, or another device's to paste,
+        // then the confirmation and what pairing came to (PairSheet, pairing.rs).
+        if PairSheet.open: Dialog {
+            title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
+            sheet-width: 420px;
+            dismissed => { PairSheet.close(); }
+            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                Chip {
+                    text: PairSheet.words.show-code;
+                    lit: PairSheet.role == 0;
+                    clicked => { PairSheet.role-chosen(0); }
+                }
+                Chip {
+                    text: PairSheet.words.paste-link;
+                    lit: PairSheet.role == 1;
+                    clicked => { PairSheet.role-chosen(1); }
+                }
             }
-            Text {
-                text: L10n.t("Scan this code with nori on your phone, or paste its link on your other device. Paired devices play and control each other on this network.");
-                color: Theme.dim;
-                font-size: 12px;
-                wrap: word-wrap;
-                horizontal-alignment: center;
+            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage == 7: Wrapped {
+                text: PairSheet.line;
+                color: PairSheet.stage == 5 ? Theme.danger : Theme.text;
+                font-size: 13px;
             }
-            HorizontalLayout {
+            // The code: drawn on white, as a QR code reads, its three words, the link and how long it lives.
+            if PairSheet.stage == 1: HorizontalLayout {
                 alignment: center;
                 Rectangle {
                     width: 208px;
@@ -20185,12 +20562,44 @@ export component AppWindow inherits Window {
                     Image {
                         width: 184px;
                         height: 184px;
-                        source: root.pairing-qr;
+                        source: PairSheet.qr;
                         image-rendering: pixelated;
                     }
                 }
             }
-            HorizontalLayout {
+            // The code to type alone is centered, in a face whose characters do not look alike.
+            if PairSheet.stage == 1 && PairSheet.short != "": Text {
+                text: PairSheet.short;
+                color: Theme.text;
+                font-family: "monospace";
+                font-size: 24px;
+                font-weight: 600;
+                letter-spacing: 2px;
+                horizontal-alignment: center;
+            }
+            // The confirmation on the device with the profiles: whom it leaves, under the question.
+            if PairSheet.stage == 3 && PairSheet.leaves != "": Wrapped {
+                text: PairSheet.leaves;
+                color: Theme.dim;
+                font-size: 13px;
+            }
+            if PairSheet.stage == 3 || PairSheet.stage == 6: VerticalLayout {
+                spacing: 4px;
+                // The code alone is centered: the question over it and the line under it keep the edge.
+                Text {
+                    text: PairSheet.code-words;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Wrapped {
+                    text: PairSheet.words.check;
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+            }
+            if PairSheet.stage == 1: HorizontalLayout {
                 spacing: 8px;
                 Rectangle {
                     height: 32px;
@@ -20200,7 +20609,7 @@ export component AppWindow inherits Window {
                     Text {
                         x: 10px;
                         width: parent.width - 20px;
-                        text: root.pairing-link;
+                        text: PairSheet.link;
                         color: Theme.dim;
                         font-size: 11px;
                         vertical-alignment: center;
@@ -20209,79 +20618,103 @@ export component AppWindow inherits Window {
                 }
                 SmallButton {
                     y: (parent.height - self.height) / 2;
-                    text: L10n.t("Copy link");
-                    clicked => { root.copy-pairing(); }
+                    text: PairSheet.words.copy-link;
+                    clicked => { PairSheet.copy(); }
                 }
             }
-            PanelRule {}
-            Text {
-                text: L10n.t("Or paste the other device’s pairing link");
-                color: Theme.text;
+            if PairSheet.stage == 1: Wrapped {
+                text: PairSheet.short != "" ? PairSheet.words.valid-typed : PairSheet.words.valid;
+                color: Theme.dim;
                 font-size: 12px;
-                font-weight: 600;
             }
-            Field {
+            // Another device's code, pasted; under it the devices nearby waiting to be paired.
+            if PairSheet.stage == 2: Field {
                 height: 34px;
                 border-radius: 8px;
                 clip: true;
-                icon: Icons.smartphone-device;
-                placeholder: "nori://pair#…";
-                text <=> root.pair-link;
-                accepted => { root.pair(root.pair-link); }
+                icon: Icons.edit-pencil;
+                placeholder: PairSheet.words.placeholder;
+                text <=> PairSheet.pasted;
+                accepted => { PairSheet.take(PairSheet.pasted); }
             }
-            if root.pair-error != "": Text {
-                text: root.pair-error;
+            if PairSheet.stage == 2 && PairSheet.error != "": Wrapped {
+                text: PairSheet.error;
                 color: Theme.danger;
                 font-size: 12px;
-                wrap: word-wrap;
             }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 8px;
-                SmallButton {
-                    y: (parent.height - self.height) / 2;
-                    text: L10n.t("Done");
-                    clicked => { root.pairing-open = false; }
+            if PairSheet.stage == 2 && PairSheet.nearby.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: PairSheet.words.nearby;
+                    color: Theme.dim;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.7px;
                 }
-                Capsule {
-                    text: root.pair-busy ? L10n.t("Pairing…") : L10n.t("Pair");
-                    icon: Icons.smartphone-device;
-                    clicked => {
-                        if !root.pair-busy {
-                            root.pair(root.pair-link);
+                DialogGroup {
+                    for n[i] in PairSheet.nearby: GoLine {
+                        title: n.name;
+                        device: n.kind;
+                        glyph: Icons.nav-arrow-right;
+                        divider: i + 1 < PairSheet.nearby.length;
+                        clicked => { PairSheet.nearby-picked(i); }
+                    }
+                }
+            }
+            if PairSheet.stage == 3 && PairSheet.asks-keep: DialogGroup {
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Wrapped {
+                            text: PairSheet.words.keep-title;
+                            color: Theme.text;
+                            font-size: 13px;
+                        }
+                        Wrapped {
+                            text: PairSheet.words.keep-line;
+                            color: Theme.dim;
+                            font-size: 12px;
                         }
                     }
+                    Toggle {
+                        y: (parent.height - self.height) / 2;
+                        on: PairSheet.keep;
+                        toggled(v) => { PairSheet.keep = v; }
+                    }
                 }
             }
-        }
-
-        // Forgetting one paired device, asked first.
-        if root.forget-open: Dialog {
-            title: L10n.f("Forget {name}?", root.forgetting.name);
-            dismissed => { root.forget-open = false; }
-            Text {
-                text: L10n.t("It stops controlling this computer, and this computer it. Pair again to undo.");
-                color: Theme.dim;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
+            // Cancel while a pairing is under way, Done once it came to something.
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                SmallButton {
+                if PairSheet.stage == 5 && PairSheet.again != "": SmallButton {
                     y: (parent.height - self.height) / 2;
-                    text: L10n.t("Cancel");
-                    clicked => { root.forget-open = false; }
+                    text: PairSheet.again;
+                    clicked => { PairSheet.restart(); }
                 }
-                Capsule {
-                    text: L10n.t("Forget");
-                    icon: Icons.xmark;
-                    ink: Theme.danger;
-                    label: Theme.ground;
-                    clicked => {
-                        root.forget-open = false;
-                        root.forget-device(root.forgetting.id);
-                    }
+                if PairSheet.stage < 4 || PairSheet.stage > 5: SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: PairSheet.words.cancel;
+                    clicked => { PairSheet.close(); }
+                }
+                if PairSheet.stage == 2: Capsule {
+                    text: PairSheet.words.pair;
+                    clicked => { PairSheet.take(PairSheet.pasted); }
+                }
+                if PairSheet.stage == 3: Capsule {
+                    text: PairSheet.words.pair;
+                    clicked => { PairSheet.confirm(PairSheet.keep); }
+                }
+                if PairSheet.stage == 6: Capsule {
+                    text: PairSheet.words.join;
+                    clicked => { PairSheet.join(); }
+                }
+                if PairSheet.stage == 4 || PairSheet.stage == 5: Capsule {
+                    text: PairSheet.words.done;
+                    clicked => { PairSheet.close(); }
                 }
             }
         }
@@ -20297,7 +20730,8 @@ export component AppWindow inherits Window {
             visible: root.standing-note != "";
             x: (parent.width - self.width) / 2;
             y: Chrome.top-room;
-            width: min(parent.width - 40px, 560px);
+            // As wide as its words, as the passing note is, up to where they wrap.
+            width: min(parent.width - 40px, 560px, standing-line.preferred-width);
             height: standing-line.preferred-height;
             radius: 16px;
             TouchArea {}

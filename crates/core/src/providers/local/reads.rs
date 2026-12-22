@@ -19,17 +19,17 @@ const FOLDER: &str = "dir:";
 /// What separates the folders of a path the scan kept: the platform's own.
 const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
-fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
+pub(super) fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
     let sql = format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Song as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?, "local songs")
 }
 
-fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
+pub(super) fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Album as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
 }
 
-fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
+pub(super) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
 }
@@ -121,14 +121,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         Read::PlaylistList => Page::Playlists { v: playlists(c)? },
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
             let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
-            let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
-            let mut listed = Vec::new();
-            let mut decoded = db::Undecodable::new("local playlist");
-            for key in &found.songs {
-                if let Some(song) = decoded.kept(st.query_row([key], |r| items::song(r, 0)).optional())?.flatten() {
-                    listed.push(song);
-                }
-            }
+            let (listed, _) = list_songs(c, &found, 0, usize::MAX)?;
             let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
             Page::PlaylistPage { v: PlaylistDetail::new(list, listed) }
         }
@@ -168,6 +161,35 @@ fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Resu
     db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
 }
 
+/// Offsets count entries in the saved list. Missing files are skipped, duplicates are kept.
+fn list_songs(c: &Connection, list: &List, offset: usize, limit: usize) -> Result<(Vec<Song>, Option<u32>)> {
+    let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
+    let mut listed = Vec::new();
+    let mut decoded = db::Undecodable::new("local playlist");
+    for (index, key) in list.songs.iter().enumerate().skip(offset) {
+        if let Some(song) = decoded.kept(st.query_row([key], |r| items::song(r, 0)).optional())?.flatten() {
+            if listed.len() == limit { return Ok((listed, Some(index as u32))) }
+            listed.push(song);
+        }
+    }
+    Ok((listed, None))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn playlist_page(c: &Connection, id: String, after: Option<nori_remote::wire::CatalogCursor>, limit: usize)
+    -> Result<Option<(PlaylistDetail, Option<nori_remote::wire::CatalogCursor>)>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
+    // A rename, reorder or removal between pages must not silently splice two versions together.
+    let mut hash = DefaultHasher::new();
+    (&found.name, &found.songs).hash(&mut hash);
+    let revision = hash.finish();
+    if after.is_some_and(|p| p.revision != revision) { return Ok(None) }
+    let (listed, next) = list_songs(c, &found, after.map_or(0, |p| p.offset as usize), limit)?;
+    let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
+    Ok(Some((PlaylistDetail::new(list, listed), next.map(|offset| nori_remote::wire::CatalogCursor { revision, offset }))))
+}
+
 fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
     let mut list = Playlist { id, name: found.name, ..Default::default() };
     let mut count = 0;
@@ -183,20 +205,71 @@ fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<St
 /// Search and the playlist picker need metadata only. Read it once per playlist in
 /// playlist order, including repeated tracks, without constructing every Song.
 pub(crate) fn playlists(c: &Connection) -> Result<Vec<Playlist>> {
-    let found = playlists::all(c)?;
+    Ok(summarize_lists(c, playlists::all(c)?, None)?.0)
+}
+
+/// For a paired reader return an opaque song-art id and a bit per selected song in each
+/// playlist. The picker needs neither all the tracks nor any path on the owner's device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PlaylistIndex {
+    pub lists: Vec<Playlist>,
+    pub held: Vec<Vec<u8>>,
+    pub next: Option<nori_remote::wire::CatalogCursor>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn playlist_index(c: &Connection, selected: &[i64], after: Option<nori_remote::wire::CatalogCursor>, limit: usize) -> Result<Option<PlaylistIndex>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut found = playlists::all(c)?;
+    let start = after.map_or(0, |p| p.offset as usize);
+    let mut next = None;
+    if after.is_some() || found.len() > limit {
+        let mut hash = DefaultHasher::new();
+        found.hash(&mut hash);
+        let revision = hash.finish();
+        if start > found.len() || after.is_some_and(|p| p.revision != revision) { return Ok(None) }
+        let end = start.saturating_add(limit);
+        if end < found.len() { next = Some(nori_remote::wire::CatalogCursor { revision, offset: end as u32 }); }
+        found.truncate(end);
+        found.drain(..start);
+    }
+    let (lists, held) = summarize_lists(c, found, Some(selected))?;
+    Ok(Some(PlaylistIndex { lists, held, next }))
+}
+
+fn summarize_lists(c: &Connection, found: Vec<(String, List)>, selected: Option<&[i64]>) -> Result<(Vec<Playlist>, Vec<Vec<u8>>)> {
     let mut out = Vec::with_capacity(found.len());
+    let mut held = Vec::new();
+    let positions: std::collections::HashMap<_, _> = selected.unwrap_or_default().iter().enumerate().map(|(i, &row)| (row, i)).collect();
     if !found.is_empty() {
         let mut st = c.prepare_cached(
-            "SELECT coalesce(i.duration,0), i.cover_art FROM json_each(?1) p CROSS JOIN items i
+            "SELECT coalesce(i.duration,0), i.cover_art, i.id FROM json_each(?1) p CROSS JOIN items i
              ON i.server=sid() AND i.kind=2 AND i.id=p.value ORDER BY p.key"
         )?;
         for (id, f) in found {
             let ids = serde_json::to_string(&f.songs).expect("song ids are strings");
-            let rows = st.query_map([ids], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut bits = vec![0u8; selected.unwrap_or_default().len().div_ceil(8)];
+            let mut have_cover = false;
+            let rows = st.query_map([ids], |r| {
+                let duration = r.get(0)?;
+                let cover = !have_cover && !matches!(r.get_ref(1)?, rusqlite::types::ValueRef::Null);
+                let art = if selected.is_some() && (cover || !positions.is_empty()) {
+                    let song = r.get_ref(2)?.as_str()?;
+                    if let Some(&i) = nori_local::group::song_row(song).and_then(|row| positions.get(&row)) {
+                        bits[i / 8] |= 1 << (i % 8);
+                    }
+                    cover.then(|| crate::providers::hosted::picture_id(ItemKind::Song, song))
+                } else if cover {
+                    r.get(1)?
+                } else { None };
+                have_cover |= cover;
+                Ok((duration, art))
+            })?;
             out.push(summary(id, f, db::decoded(rows, "local playlist")?.into_iter()));
+            if !bits.is_empty() { held.push(bits); }
         }
     }
-    Ok(out)
+    Ok((out, held))
 }
 
 /// The folder at `path`, its folders separated by `sep`, as a folder list shows it.

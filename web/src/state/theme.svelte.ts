@@ -1,6 +1,7 @@
 // The page's colors: the core's season palette (the `season` and appearance settings, the date and the
 // browser's zone) written into CSS custom properties on :root. Worked out again on load, when the page
 // becomes visible again, when the system's color scheme changes and when a setting changes; never on a timer.
+import { publicApp } from "./hostConfig.svelte";
 import { ask } from "../rpc";
 
 /** What the core hands over (`Nori::theme`): `#rrggbb` colors. */
@@ -84,6 +85,7 @@ export const looks = $state({ rev: 0 });
 /** Wears the colors from last time and keeps them current once the core is up (`refreshTheme`). */
 export function startTheme() {
   document.documentElement.style.setProperty("--recolor", `${RECOLOR_MS}ms`);
+  if (publicApp) document.documentElement.style.colorScheme = "dark";
   remembered();
   document.addEventListener("visibilitychange", () => !document.hidden && void refreshTheme().catch(() => {}));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => void refreshTheme().catch(() => {}));

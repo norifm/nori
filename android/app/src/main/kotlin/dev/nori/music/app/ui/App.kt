@@ -5,7 +5,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusGroup
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
@@ -40,7 +45,6 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
@@ -166,10 +170,10 @@ class Nav(
     }
     fun playlistAt(route: String): dev.nori.music.ffi.PlaylistAt = kept[route] ?: dev.nori.music.ffi.PlaylistAt.Source(null)
 
-    /** Playlist [id], kept where [hint] says (nori's own on this device, else in its source). */
-    fun playlist(id: String, hint: dev.nori.music.ffi.model.Playlist? = null) {
+    /** Playlist [id], kept where [hint] says (nori's own on this device, else in its source); without one, in [source]. */
+    fun playlist(id: String, hint: dev.nori.music.ffi.model.Playlist? = null, source: String? = null) {
         if (hint != null) playlists[id] = hint
-        go("playlist/${Uri.encode(id)}".also { route -> hint?.let { kept[route] = dev.nori.music.ffi.playlistAt(it) } })
+        go("playlist/${Uri.encode(id)}".also { route -> kept[route] = hint?.let { dev.nori.music.ffi.playlistAt(it) } ?: dev.nori.music.ffi.PlaylistAt.Source(source) })
     }
     fun genre(name: String) = go("genre/${Uri.encode(name)}")
     fun decade(year: Int) = go("decade/$year")
@@ -316,7 +320,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
     }
     NoriTheme(prefs, settings::look) {
         dev.nori.music.app.TestLogin(settings)
-        // The room the repair notice takes at the top, which the app's passing messages show under.
+        // A persistent notice needs its own space above the page title and controls.
         val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }
         // A jam guest's profile is the same app over its host's library, started afresh on joining and on leaving.
         val guest = remember(prefs.activeServerId, prefs.server?.apiKey) { prefs.server?.apiKey?.let { dev.nori.music.ffi.remote.isGuestKey(it) } == true }
@@ -327,11 +331,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         // as does one that opens after it did not.
         androidx.compose.animation.Crossfade(
             targetState = Session(prefs.loggedIn, prefs.activeServerId, guest, kind, unopened.takeIf { prefs.loggedIn }),
+            modifier = if (noticeRoom.intValue == 0) Modifier else Modifier.background(MaterialTheme.colorScheme.background)
+                .padding(top = with(LocalDensity.current) { noticeRoom.intValue.toDp() }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
         ) { (loggedIn, _, guest, kind, unopened) ->
         if (!loggedIn) {
-            WelcomePages(settings)
+            WelcomePages(settings, launchRoute)
             return@Crossfade
         }
         unopened?.let {
@@ -432,6 +438,22 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 snackbar.showSnackbar(msg, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Short)
             }
         }
+        // Someone wants into the jam, or asked for a song: said wherever the app is, with the answer beside it.
+        LaunchedEffect(Unit) {
+            remote.called.collectLatest { call ->
+                // It goes once answered elsewhere: on the queue's row, or by another admin.
+                val answered = remote.jam.map { j -> j != null && dev.nori.music.ffi.jamWaits(j, call) }.dropWhile { !it }.filter { !it }.map { null }
+                val asked = flow { emit(snackbar.showSnackbar(say.jamCall(call), actionLabel = say.jamCallAnswer(call), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)) }
+                if (merge(asked, answered).first() == androidx.compose.material3.SnackbarResult.ActionPerformed) remote.answer(call)
+            }
+        }
+        // Sync kept one side of a profile: the snackbar's button takes the other.
+        LaunchedEffect(Unit) {
+            actions.syncOffers.collect { o ->
+                val result = snackbar.showSnackbar(o.words, actionLabel = o.action, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) actions.useOther(o.id)
+            }
+        }
         // Headphones or a DAC connected with nothing chosen for them: the service decided (see DeviceSound);
         // this only says so - "use its AutoEQ curve?", or "using AutoEQ for X" with an undo.
         // Marked as seen only once it has been on screen; unplugging the device takes it away with it.
@@ -488,6 +510,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     dev.nori.music.app.LaunchRoute.ShuffleSongs -> actions.shuffleAll()
                     dev.nori.music.app.LaunchRoute.ShuffleAlbums -> actions.shuffleAlbums()
                     is dev.nori.music.app.LaunchRoute.Page -> nav.go(route.route)
+                    is dev.nori.music.app.LaunchRoute.Shared -> if (route.playlist) nav.playlist(route.id, source = route.source) else nav.album(route.id, source = route.source)
                 }
                 launchRoute.value = null
             }
@@ -523,7 +546,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalEinkScreen provides (prefs.motion == dev.nori.music.ffi.settings.Motion.EINK),
             LocalHiddenBars provides hiddenBars,
         ) {
-            PairingRequest()
             DownloadQuestion(actions)
             ShareSheet(actions)
             RemoveDownloadsQuestion(actions)
@@ -674,6 +696,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                         SettingsGroupScreen(settings, e.arguments!!.getString("id")!!, e.arguments?.getString("key").orEmpty(), actions)
                     }
                     page("equalizer") { EqualizerScreen(settings) }
+                    page("pair-device") { PairDevice() }
                     page("plugins") { PluginsScreen(plugins, settings, LocalNav.current.pluginPages()) }
                     page("plugin-browser") { PluginBrowser(plugins, LocalNav.current.pluginPages()) }
                     page("plugin-repos") { PluginRepos(plugins) }
@@ -762,8 +785,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               // Top: less in the way of the now-playing bar; swipe or the X dismisses.
               SnackbarHost(
                   snackbar,
-                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp)
-                      .offset { androidx.compose.ui.unit.IntOffset(0, noticeRoom.intValue) }.coversPage(),
+                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(pageRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).coversPage(),
               ) { data ->
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
@@ -810,20 +832,26 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
         }
         }
-        RepairNotice(settings, noticeRoom)
+        StandingNotice(settings, noticeRoom)
     }
 }
 
 /**
- * nori's data was found damaged at start and repaired (or is kept in memory for the run): said over
- * whatever shows, the first run's pages too, whole, until the user closes it. No other message takes
- * its place: they show under it, [room] pixels down.
+ * nori's data was found damaged at start and repaired (or is kept in memory for the run), or else another
+ * device unpaired this one. Keep [room] above the page, including during setup, until dismissed.
  */
 @Composable
-private fun RepairNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {
+private fun StandingNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {
     val repair by settings.repair.collectAsStateWithLifecycle()
+    val unpaired by settings.unpaired.collectAsStateWithLifecycle()
     val r = repair
-    if (r == null) {
+    val by = unpaired
+    val notice = when {
+        r != null -> say.repaired(r) to settings::repairShown
+        by != null -> say.syncEvent(dev.nori.music.ffi.sync.SyncEvent.Unpaired(by)) to settings::unpairedShown
+        else -> null
+    }
+    if (notice == null) {
         room.intValue = 0
         return
     }
@@ -833,9 +861,9 @@ private fun RepairNotice(settings: SettingsViewModel, room: androidx.compose.run
         contentAlignment = Alignment.TopCenter,
     ) {
         MessagePill(
-            say.repaired(r), rememberChromeLook(),
-            Modifier.widthIn(max = 560.dp).onGloballyPositioned { room.intValue = it.size.height + gap },
-            maxLines = Int.MAX_VALUE, onDismiss = settings::repairShown,
+            notice.first, rememberChromeLook(),
+            Modifier.widthIn(max = 560.dp).onGloballyPositioned { room.intValue = it.size.height + gap }.testTag("standing-notice"),
+            maxLines = Int.MAX_VALUE, onDismiss = notice.second,
         )
     }
 }

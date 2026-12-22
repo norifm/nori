@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="${debugLabel}" tools:replace="android:label">
         <!-- Debug builds accept test commands over adb; the receiver does not exist in a release build. -->
         <receiver android:name="dev.nori.music.app.TestBridge" android:exported="true">
             <intent-filter><action android:name="dev.nori.music.TEST" /></intent-filter>

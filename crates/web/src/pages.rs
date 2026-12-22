@@ -706,7 +706,7 @@ async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, rev
     let core = client.core();
     let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Favorite);
     let (mut pages, mut failed) = (Vec::new(), None);
-    for read in core.library_overview_reads(sort) {
+    for read in core.library_overview_reads(sort, reversed, seed) {
         let mut last = None;
         if let Err(e) = client.read_each(read, |p| last = Some(p)).await {
             failed = Some(e);
