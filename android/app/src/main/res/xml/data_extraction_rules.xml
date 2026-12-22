@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The database in filesDir includes this device’s pairing and guest keys. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="nori.db" />
+        <exclude domain="file" path="nori.db-wal" />
+        <exclude domain="file" path="nori.db-shm" />
+        <exclude domain="file" path="nori.db-journal" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="nori.db" />
+        <exclude domain="file" path="nori.db-wal" />
+        <exclude domain="file" path="nori.db-shm" />
+        <exclude domain="file" path="nori.db-journal" />
+    </device-transfer>
+</data-extraction-rules>

@@ -48,7 +48,7 @@
   const songs = $derived([...(first.data?.songs ?? []), ...restSongs]);
 </script>
 
-<Page title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error}>
+<Page libraryPage title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error}>
   {#if first.data?.playlists}<Cards playlists={first.data.playlists} />
   {:else if songs.length}<SongList {songs} />
   {:else if albums.length}<Cards {albums} />

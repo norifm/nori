@@ -18,6 +18,7 @@
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
   import { route, href, startOver } from "../state/route.svelte";
+  import { sync } from "../state/sync.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import type { MusicFolderSwitch, Place, Profile, ProfileIcon, ProfilePlace, ProfileRow, Profiles, SettingRow, SettingsSection } from "../state/types";
@@ -39,6 +40,7 @@
 
   const glyphs: Record<string, string> = { Playing: "play", Sound: "control-slider", Look: "palette", Lyrics: "quote-message", Library: "album-list", Devices: "computer", Data: "cloud-download", Servers: "server", Plugins: "view-grid", About: "info-circle" };
   let rev = $state(0);
+  void sync.read();
   let query = $state("");
   const searching = $derived(!!query.trim());
   $effect(() => {
@@ -52,6 +54,7 @@
   const page = reading("settings", () => "settings", async () => {
     void rev;
     void ui.profilesRev;
+    void sync.profiles;
     const index = searching;
     const names = JSON.parse(await ask<string>("settings_pages")) as string[];
     const name = route.arg;
@@ -71,7 +74,7 @@
           if (!rows.length) return [];
           return [W.sections[s.id] ?? "", ...rows.flatMap(({ item }) => {
             if (item.kind === "setting") return [label(item.name)];
-            if (item.kind === "link") return item.to === "home-rows" ? [W.homeRowsPage] : eqWords;
+            if (item.kind === "link") return item.to === "home-rows" ? [W.homeRowsPage] : item.to === "devices" ? [W.yourDevices, W.syncServer, W.syncPair, W.syncKeepCopy] : eqWords;
             if (item.kind === "stored") return [W.storedHere];
             return item.kind === "action" ? [W.clearLyrics] : [];
           })];
@@ -102,7 +105,7 @@
   const profiles = $derived(page.data?.profiles);
   const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   /** Under its name: who signs in; a group's, its members. */
-  const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
+  const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.guest ? W.roles.Guest : p.user);
   // A group's member in use is listed in its group: the page names it all the same.
   const inUse = $derived(profiles?.saved.find((p) => p.on));
   /** The profile whose icon is being picked. */
@@ -133,7 +136,7 @@
   const rows = $derived((profiles?.list ?? []).filter((r) => !r.group || !folded.includes(r.group)));
   const isGroup = (r: ProfileRow) => r.kind === "group";
   /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
-  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? W.noUser(r.kind) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
+  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? (r.elsewhere ? W.libraryElsewhere : W.noUser(r.kind)) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
 
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);
@@ -258,7 +261,9 @@
     if (await ui.opening(() => ask("profile_open", p.id))) opened();
   }
   async function remove(p: Profile) {
-    if (!(await ui.confirm(W.removeProfileTitle(named(p)), W.removeProfileLine, W.remove))) return;
+    // A profile that syncs goes from every paired device.
+    const everywhere = !!sync.view?.paired && sync.view.synced.includes(p.id);
+    if (!(await ui.confirm(W.removeProfileTitle(named(p)), everywhere ? W.removeProfileEverywhere : W.removeProfileLine, W.remove))) return;
     // None left: the next start signs in. A profile opened by the removal (the next one, or the group
     // open without the member removed) is another library.
     let left = "";
@@ -398,7 +403,7 @@
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
         {/if}
-        <button class="opens" disabled={p.on} onclick={() => void open(p)}><span class="words"><span>{p.called || named(p)}</span>{#if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
+        <button class="opens" disabled={p.on || p.unavailable} onclick={() => void open(p)}><span class="words"><span>{p.called || named(p)}</span>{#if p.unavailable}<span class="sub">{W.profileUnavailable}</span>{:else if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
         {#if p.on}<span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>{/if}
         {#if isGroup(p)}
           {@const shut = folded.includes(p.id)}
@@ -430,6 +435,20 @@
       {/each}
     </div>
   {/if}
+  {#each sync.view?.offers ?? [] as o (o.a + o.b)}
+    {@const a = profiles?.saved.find((p) => p.id === o.a)}
+    {@const b = profiles?.saved.find((p) => p.id === o.b)}
+    {#if a && b}
+      <div class="group-label">{W.syncMergeTitle}</div>
+      <div class="group merge-offer">
+        {#each [a, b] as p (p.id)}<div class="group-row profile"><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /><span class="words"><span>{named(p)}</span><span class="sub">{p.user}</span></span></div>{/each}
+        <div class="merge-buttons">
+          <button class="text-action" onclick={() => void sync.act("sync_keep_apart", o.a, o.b)}>{W.syncKeepBoth}</button>
+          <button class="text-action" id="merge" onclick={() => void sync.act("sync_merge", o.a, o.b).then(() => opened())}>{W.syncMerge}</button>
+        </div>
+      </div>
+    {/if}
+  {/each}
   {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
   {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
   {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
@@ -470,7 +489,10 @@
       <button class="pill quiet small" disabled={!r.enabled} onclick={() => void clearLyrics()}>{W.clear}</button>
     </div>
   {:else if r.item.kind === "link"}
-    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}><span class="words">{r.item.to === "home-rows" ? W.homeRowsPage : W.equalizer}</span><Icon name="nav-arrow-right" /></a>
+    {@const devices = r.item.to === "devices"}
+    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}
+      ><span class="words">{r.item.to === "home-rows" ? W.homeRowsPage : devices ? W.yourDevices : W.equalizer}</span>{#if devices && sync.view}<span class="value">{W.yourDevicesCount(sync.view.paired, sync.view.devices.length)}</span>{/if}<Icon name="nav-arrow-right" /></a
+    >
   {:else if r.item.kind === "setting"}
     {@const it = r.item}
     {#if it.type === "Switch"}
@@ -716,6 +738,12 @@
   }
   .off {
     opacity: 0.38;
+  }
+  .merge-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 4px;
+    padding: 4px 8px;
   }
   .note {
     margin: 0;

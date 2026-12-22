@@ -2,7 +2,6 @@
 //! its server says it is, never its address, user or name; and a crash's report, a new issue on GitHub
 //! with its form filled in, offered once after the crash.
 
-use crate::remote::RelaySupport;
 use crate::settings::ServerKind;
 use crate::Core;
 
@@ -42,11 +41,6 @@ impl Core {
                 line.push_str(&format!(", API {}", said.version));
                 if said.open_subsonic {
                     line.push_str(", OpenSubsonic");
-                }
-                match self.remote.lock().upgrade().map(|r| r.relay()) {
-                    Some(RelaySupport::Supported) => line.push_str(", relays remote control (octo-fiesta)"),
-                    Some(RelaySupport::Unsupported) => line.push_str(", no relay"),
-                    Some(RelaySupport::Unknown) | None => {}
                 }
                 line
             }

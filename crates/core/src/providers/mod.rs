@@ -9,6 +9,7 @@ mod plugin;
 #[cfg(feature = "plugins")]
 mod plugged;
 pub(crate) mod hosted;
+pub use hosted::FAVORITES_PAGE;
 mod group;
 pub mod local;
 pub mod flow;
@@ -27,6 +28,8 @@ use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{ProfilePlace, SavedServer, ServerKind, ServerList};
+pub use nori_sync::SignInCopy;
+pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
@@ -220,6 +223,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// The signed-in account's stable identifier, the same on every device; None while signed out, or
+    /// when the source names none.
+    async fn account_id(&self, _client: &Client) -> Option<String> {
+        None
+    }
+
     /// Those the signed-in account may act as ([`ProviderInfo::identities`]), the account's own first.
     async fn identities(&self, _client: &Client) -> NetResult<Vec<Identity>> {
         Ok(Vec::new())
@@ -258,6 +267,8 @@ const STATE_CHECK_EVERY_MS: i64 = 60 * 60 * 1000;
 pub enum Answer {
     /// Its page, kept in memory for the session.
     Page(Box<Page>),
+    /// A complete page the provider can validate on the next visit.
+    Versioned(Box<Page>, u64),
     /// Its answer as it came, kept on disk and parsed again on every read ([`Provider::parse`]), so a
     /// page reads as the current parser makes it.
     Raw(Vec<u8>),
@@ -269,8 +280,15 @@ pub trait ResolveStream: Send + Sync {
     /// The URL to open `address` at; None when `address` is a URL already.
     fn resolve(&self, address: &str) -> Option<NetResult<String>>;
 
-    /// The URL `address` resolved to was refused: the next open resolves it anew.
-    fn refused(&self, address: &str);
+    /// The URL `address` resolved to was refused: the next open resolves it anew. True when another way
+    /// to the song is left to resolve at once (a jam guest's next source), so the refusal is not the
+    /// song's.
+    fn refused(&self, address: &str) -> bool;
+
+    /// A temporary connection failure. Switch only if a different route is ready.
+    fn unavailable(&self, _address: &str) -> bool {
+        false
+    }
 
     /// Live stream `address` as one endless body, read on the reading thread; None when `address` is no
     /// live stream of the provider's.
@@ -314,6 +332,8 @@ pub struct ProviderInfo {
     /// What the signed-in account may act as besides itself ([`Client::identities`]); None when it is
     /// only itself.
     pub identities: Option<IdentityKind>,
+    /// Whether the account's sign-in may go to the group's other devices (profile sync).
+    pub sign_in_copy: SignInCopy,
 }
 
 /// What a signed-in account may act as besides itself.
@@ -706,6 +726,21 @@ impl Kinds {
         *self.files.write() = Some(files);
     }
 
+    /// How a jam's guest gets the songs of plugin `id`'s provider, as its manifest declares;
+    /// [`GuestStreams::SameNetwork`] for a plugin not installed here.
+    pub fn guest_streams(&self, id: &str) -> GuestStreams {
+        #[cfg(feature = "plugins")]
+        if let Some(i) = self.plugins.iter().flat_map(|p| p.installed()).find(|i| i.manifest.id == id) {
+            return match i.manifest.guest_streams {
+                nori_plugins::GuestStreams::SameNetwork => GuestStreams::SameNetwork,
+                nori_plugins::GuestStreams::HostAddress => GuestStreams::HostAddress,
+                nori_plugins::GuestStreams::GuestLookup => GuestStreams::GuestLookup,
+            };
+        }
+        let _ = id;
+        GuestStreams::SameNetwork
+    }
+
     /// The enabled plugins' lyrics services; none without plugins.
     pub(crate) fn lyrics_services(&self) -> Vec<Arc<dyn nori_lyrics::race::PluginLyrics>> {
         #[cfg(feature = "plugins")]
@@ -793,6 +828,47 @@ impl Kinds {
     /// What the app offers over saved `profile`; `guest` when it is a jam guest's.
     pub fn rules_of(&self, profile: SavedServer, guest: bool) -> ProfileRules {
         self.or_subsonic(&profile.kind).rules(&profile, guest)
+    }
+
+    /// Installs `needed` (`nori_sync::Syncing::needed_plugins`), each from the repo it came from on the
+    /// other device, that repo added here first when missing, and only a version signed by the same key
+    /// once one was; the ids installed. One installed from a file there, or in no repo here, is passed
+    /// over.
+    pub async fn install_needed(&self, needed: Vec<nori_sync::NeededPlugin>) -> Vec<String> {
+        #[cfg(feature = "plugins")]
+        if let Some(p) = &self.plugins {
+            let repos: Vec<String> = p.repos().into_iter().map(|r| r.url).collect();
+            for repo in needed.iter().filter_map(|n| n.repo.as_ref()).filter(|r| !repos.contains(r)) {
+                p.add_repo(repo.clone()).await;
+            }
+            let offers = p.offers().await.offers;
+            let mut installed = Vec::new();
+            for n in &needed {
+                let Some(version) = needed_version(&offers, n) else {
+                    crate::alog::info(&format!("sync: plugin {} is in no repo here", n.id));
+                    continue;
+                };
+                match p.install_version(version.clone()).await {
+                    Ok(id) => installed.push(id),
+                    Err(e) => crate::alog::info(&format!("sync: plugin {}: {e}", n.id)),
+                }
+            }
+            return installed;
+        }
+        let _ = needed;
+        Vec::new()
+    }
+
+    /// What this device, a `kind`, brings to profile sync: the profiles it plays, the kinds whose sign-in
+    /// its provider lets go to another device, and the plugins installed here.
+    pub fn sync_here(&self, kind: nori_remote::wire::DeviceKind) -> nori_sync::Here {
+        let copied = self.kinds().iter().filter_map(|k| self.provider(k)).map(|p| p.info()).filter(|i| i.sign_in_copy == SignInCopy::Copied).map(|i| i.kind.id().to_string()).collect();
+        #[cfg(feature = "plugins")]
+        if let Some(p) = &self.plugins {
+            let plugins = p.installed().into_iter().map(|i| nori_sync::NeededPlugin { id: i.manifest.id.clone(), repo: i.repo, key: i.key }).collect();
+            return nori_sync::Here { kind, plays: nori_sync::Plays::ServersAndPlugins, copied, plugins };
+        }
+        nori_sync::Here { kind, plays: nori_sync::Plays::Servers, copied, plugins: Vec::new() }
     }
 
     /// What saved `profile` waits for before it opens here; None for one that opens. A LAN jam's guest
@@ -906,28 +982,28 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
     let profile = kinds.check_profile(transport, draft).await?;
-    let mut prefs = settings.current().unwrap_or_default();
-    let profile = crate::settings::checked_profile_looks(prefs.servers.clone(), profile);
-    if how == crate::settings::SignIn::Added {
-        prefs = profile_activated(prefs, profile.clone());
-    } else {
-        let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let list = crate::settings::servers_signed_in(list, profile.clone(), how);
-        (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    }
-    let kept = prefs.servers.iter().find(|s| s.id == profile.id).cloned().unwrap_or(profile);
-    settings.put(prefs);
-    Ok(kept)
+    let kept = settings.update(|prefs| {
+        let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
+        save_login(prefs, checked.clone(), how);
+        checked
+    });
+    Ok(kept.unwrap_or(profile))
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
 /// ([`crate::settings::servers_activated`]). A jam's guest profile lasts only while it is the one open.
 pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: SavedServer) -> crate::settings::StoredPrefs {
-    prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
-    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = crate::settings::servers_activated(list, profile);
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
+    save_login(&mut prefs, profile, crate::settings::SignIn::Added);
     prefs
+}
+
+fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, how: crate::settings::SignIn) {
+    if how == crate::settings::SignIn::Added {
+        prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
+    }
+    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
+    let list = crate::settings::servers_signed_in(list, profile, how);
+    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
 }
 
 /// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
@@ -1065,11 +1141,13 @@ pub(crate) fn resolved_song(scheme: &str, address: &str) -> Option<(u32, String)
 pub(crate) struct Installed {
     pub(crate) kind: ServerKind,
     pub(crate) provider: Arc<dyn Provider>,
+    /// A jam guest's: its host's provider, not `kind`'s.
+    pub(crate) hosted: bool,
 }
 
 impl Default for Installed {
     fn default() -> Self {
-        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic::default()) }
+        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic::default()), hosted: false }
     }
 }
 
@@ -1094,13 +1172,23 @@ impl Core {
 
     /// Makes `provider` the profile's, for `kind`.
     pub(crate) fn install(&self, kind: ServerKind, provider: Arc<dyn Provider>) {
-        *self.provider.write() = Installed { kind, provider };
+        *self.provider.write() = Installed { kind, provider, hosted: false };
+    }
+
+    pub(crate) fn owns_local_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && !provider.hosted
+    }
+
+    pub(crate) fn paired_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && provider.hosted && !self.rules.read().asks
     }
 
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
-    /// resolved) lasts as long as the profile. A LAN jam host's answering for `kind` is not it.
+    /// resolved) lasts as long as the profile. A jam host's answering for `kind` is not it.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
-        let installed = self.provider.read().kind == kind && self.lan_jam.read().is_none();
+        let installed = self.provider.read().kind == kind && !self.provider.read().hosted;
         if !installed {
             let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
             self.install(kind, p);
@@ -1109,28 +1197,47 @@ impl Core {
     }
 }
 
+/// What a profile's library waits for ([`Core::library_waits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibraryWait {
+    /// The device whose files it reads, which offers them no more.
+    Owner,
+    /// The jam's host, or an admin, to let this guest in.
+    Host,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Points the core at saved `profile` through its kind's provider; a LAN jam's guest profile, of
+    /// Points the core at saved `profile` through its kind's provider; a jam's guest profile, of
     /// whatever kind, through its host ([`hosted::HostedProvider`]). Clears the library when the profile
     /// now names another server, user or kind.
     pub fn configure_profile(&self, profile: SavedServer) -> nori_model::Result<()> {
-        let provider = match nori_remote::lan::guest_secret(&profile.api_key) {
-            Some(secret) => {
-                *self.lan_jam.write() = Some((profile.url.clone(), secret.to_string()));
-                let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
-                *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone() };
-                provider
-            }
-            None => {
-                // Installed while the jam's credential still says whether the host's provider is in.
-                let provider = self.install_kind(profile.kind.clone())?;
-                *self.lan_jam.write() = None;
-                provider
-            }
+        let lan = nori_remote::lan::guest_secret(&profile.api_key).map(str::to_string);
+        let room = nori_remote::is_guest_key(&profile.api_key) && matches!(nori_remote::parse_invite(&profile.url), Some(nori_remote::Invite::Sync { .. }));
+        let files = profile.kind == ServerKind::Local && nori_sync::imported_files(&self.session.settings, &profile.id);
+        let provider = if lan.is_some() || room || files {
+            *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), files, cover_scope: nori_remote::new_id(), likes: Default::default() });
+            *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
+            provider
+        } else {
+            let provider = self.install_kind(profile.kind.clone())?;
+            *self.lan_jam.write() = None;
+            provider
         };
         provider.configure(self, &profile)?;
         self.load_favorites_here()
+    }
+
+    /// What the open profile's library waits for, if anything. Its pages say so and read nothing until then.
+    pub fn library_waits(&self) -> Option<LibraryWait> {
+        let remote = self.remote.lock().upgrade();
+        if self.paired_files() {
+            // The same announcements as a read goes by, without a network probe.
+            return (!remote.is_some_and(|r| r.library_available(&None))).then_some(LibraryWait::Owner);
+        }
+        remote.is_some_and(|r| r.outside()).then_some(LibraryWait::Host)
     }
 
     /// What the profile plays from.
@@ -1384,6 +1491,24 @@ impl Client {
         self.core.provider().account_picture(self).await
     }
 
+    /// The signed-in account's stable identifier, for profile sync to check a sign-in here against
+    /// the account the profile syncs with (`nori_sync::Session::signed_in`); None while signed out,
+    /// or when the source names none.
+    pub async fn account_id(&self) -> Option<String> {
+        self.core.provider().account_id(self).await
+    }
+
+    /// Profile sync's word on a sign-in here, as `name`, to saved profile `profile`: it is accepted only
+    /// for the account the profile syncs with, and another account is signed out again at once, its
+    /// refusal naming the account to sign in to.
+    pub async fn synced_sign_in(&self, sync: Arc<nori_sync::Syncing>, profile: String, name: String) -> nori_sync::SignInCheck {
+        let check = sync.signed_in(profile, self.account_id().await, Some(name));
+        if matches!(check, nori_sync::SignInCheck::OtherAccount { .. }) {
+            self.sign_out();
+        }
+        check
+    }
+
     /// Those the signed-in account may act as, the account's own first, the one it acts as chosen.
     pub async fn identities(&self) -> NetResult<Vec<Identity>> {
         self.core.provider().identities(self).await
@@ -1399,16 +1524,50 @@ impl Client {
     }
 }
 
+/// The version of `needed` to install from `offers`: the newest its repo offers, signed by its key when it
+/// was signed; none for a plugin installed from a file.
+#[cfg(feature = "plugins")]
+fn needed_version<'a>(offers: &'a [nori_plugins::Offer], needed: &nori_sync::NeededPlugin) -> Option<&'a nori_plugins::Version> {
+    let offer = offers.iter().find(|o| o.id == needed.id && Some(&o.repo.url) == needed.repo.as_ref())?;
+    offer.versions.iter().find(|v| needed.key.is_none() || v.key == needed.key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_needed_plugin_installs_from_its_own_repo_signed_as_it_was() {
+        let version = |repo: &str, v: &str, key: Option<&str>| nori_plugins::Version { repo: repo.into(), version: v.into(), released: None, url: String::new(), sha256: String::new(), key: key.map(str::to_string), signature: None };
+        let offer = |repo: &str, versions| nori_plugins::Offer {
+            repo: nori_plugins::Repo { url: repo.into(), official: false, name: None }, id: "yt".into(), name: "YT".into(), about: None, source: None, readme: None, icon: None,
+            points: vec![], category: nori_plugins::Category::Service, versions, installed: None, state: nori_plugins::OfferState::New,
+        };
+        let offers = [
+            offer("https://fork.example", vec![version("https://fork.example", "9.0.0", Some("theirs"))]),
+            offer("https://repo.example", vec![version("https://repo.example", "2.0.0", Some("new key")), version("https://repo.example", "1.0.0", Some("k"))]),
+        ];
+        let needed = |repo: Option<&str>, key: Option<&str>| nori_sync::NeededPlugin { id: "yt".into(), repo: repo.map(str::to_string), key: key.map(str::to_string) };
+        let picked = |n| needed_version(&offers, &n).map(|v| (v.repo.as_str(), v.version.as_str()));
+        assert_eq!(picked(needed(Some("https://repo.example"), Some("k"))), Some(("https://repo.example", "1.0.0")), "its repo, its key: not the fork, not another key");
+        assert_eq!(picked(needed(Some("https://repo.example"), None)), Some(("https://repo.example", "2.0.0")), "unsigned there: the newest");
+        assert_eq!(picked(needed(None, None)), None, "installed from a file");
+        assert_eq!(picked(needed(Some("https://elsewhere.example"), None)), None);
+    }
+
     fn info(fields: Vec<FieldSpec>, sign_in: Vec<SignIn>) -> ProviderInfo {
-        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in, identities: None }
+        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in, identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     fn web() -> SignIn {
         SignIn::WebPage { start_url: "https://a.example".into() }
+    }
+
+    #[test]
+    fn a_device_without_plugins_plays_servers_and_copies_their_sign_ins() {
+        let here = Kinds::builtin().sync_here(Default::default());
+        assert_eq!((here.plays, here.copied, here.plugins), (nori_sync::Plays::Servers, vec!["subsonic".to_string()], vec![]));
     }
 
     #[test]
@@ -1619,7 +1778,7 @@ mod tests {
         for form in [edited, again] {
             assert_eq!(Kinds::builtin().login_profile(list.clone(), form), SavedServer { password: "new".into(), ..now.clone() });
         }
-        let signs_in = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: vec![SignIn::Paste], identities: None };
+        let signs_in = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: vec![SignIn::Paste], identities: None, sign_in_copy: SignInCopy::EachDevice };
         let signed_in = saved("p1", signs_in.kind.clone(), "", "ann");
         let list = ServerList { servers: vec![signed_in], active_server_id: "p1".into() };
         let opened_signed_out = SavedServer { name: "Mine".into(), ..saved("p1", signs_in.kind.clone(), "", "") };
@@ -1629,7 +1788,7 @@ mod tests {
     /// A kind that asks no address (a service's account) takes a profile per login.
     #[test]
     fn a_login_without_an_address_adds_a_profile() {
-        let info = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: Vec::new(), identities: None };
+        let info = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::EachDevice };
         let first = saved("a1", info.kind.clone(), "", "");
         let list = ServerList { servers: vec![first.clone()], active_server_id: "a1".into() };
         let second = saved("a2", info.kind.clone(), "", "");

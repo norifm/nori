@@ -184,7 +184,7 @@
   };
 </script>
 
-<Page back sketch="Playlist" ready={!!pl} error={page.error}>
+<Page libraryPage back sketch="Playlist" ready={!!pl} error={page.error}>
   {#if pl}
     <Hero
       cover={pl.cover}
