@@ -2277,7 +2277,7 @@ pub const SAVE_AS: &str = "save";
 /// The question before saved sound profile `p` is deleted, with the outputs that stop using it.
 fn delete_profile_sheet(p: &nori_core::SoundProfile) -> Overlay {
     let title = crate::text::android_form(tr("Delete “%1$s”?"), &p.name);
-    Overlay::Confirm { scroll: 0, link: None, title, lines: vec![crate::text::profile_loss(&p.outputs)], yes: tr("Delete").into(), cmd: Box::new(Cmd::DeleteSoundProfile(p.name.clone())) }
+    Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![crate::text::profile_loss(&p.outputs)], yes: tr("Delete").into(), cmd: Box::new(Cmd::DeleteSoundProfile(p.name.clone())) }
 }
 
 /// What a picker sets.
@@ -7758,7 +7758,7 @@ impl App {
                 } else {
                     (tr("Reset the parametric equalizer?"), tr("Every band is removed and Auto pre-amp turns on."))
                 };
-                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: tr("Reset").into(), cmd: Box::new(Cmd::Sound(SoundToolCmd::ResetBands)) });
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: tr("Reset").into(), cmd: Box::new(Cmd::Sound(SoundToolCmd::ResetBands)) });
             }
             Some(row) => {
                 if let Some(c) = row.open(&self.prefs) {
@@ -7806,7 +7806,7 @@ impl App {
         } else if let Some(taken) = self.sound_profiles.iter().find(|p| p.name == name) {
             let lines = vec![crate::text::profile_replace(&taken.outputs)];
             let title = crate::text::android_form(tr("Replace “%1$s”?"), &name);
-            self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: tr("Replace").into(), cmd: Box::new(Cmd::SaveSoundProfile(name)) });
+            self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Replace").into(), cmd: Box::new(Cmd::SaveSoundProfile(name)) });
         } else {
             self.cmds.push(Cmd::SaveSoundProfile(name));
         }
