@@ -11,6 +11,9 @@ const PREVIOUS: [usize; 9] = [3, 0, 1, 2, 6, 4, 5, 8, 7];
 // Changing tempo or meter abruptly should cost more than skipping a
 // weak accent. A fresh start never fills in beats across the break.
 const RESTART: f64 = 3.8;
+// What each beat costs in a run at about half or double the usual tempo.
+// Without it a few soft or busy bars change how the song is counted.
+const OTHER_TEMPO: f64 = 0.6;
 
 fn first_in_bar(state: usize) -> bool {
     matches!(state, 0 | 4 | 7)
@@ -69,7 +72,41 @@ fn evidence(p: f32) -> f64 {
     (p / (1. - p)).ln().clamp(-5., 5.)
 }
 
+/// Beat times and which of them start a bar. Count once to learn the usual
+/// tempo, then again so that the whole passage keeps to it where it can.
 fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
+    let first = count(peaks, None)?;
+    let steady = usual_beat(peaks, &first).and_then(|usual| count(peaks, Some(usual)));
+    Some(
+        steady
+            .unwrap_or(first)
+            .into_iter()
+            .map(|(i, bar)| (peaks[i].time, bar))
+            .unzip(),
+    )
+}
+
+/// The beat length, in seconds, that fills the most time. Clear beats weigh more.
+fn usual_beat(peaks: &[Peak], beats: &[(usize, bool)]) -> Option<f64> {
+    let gaps: Vec<(f64, f64)> = beats
+        .windows(2)
+        .map(|w| (&peaks[w[0].0], &peaks[w[1].0]))
+        .map(|(a, b)| (b.time - a.time, f64::from(b.beat)))
+        .filter(|(gap, _)| *gap < crate::automix::LONGEST_BEAT_MS as f64 / 1_000.)
+        .collect();
+    let near = |usual: f64| {
+        gaps.iter()
+            .filter(move |(gap, _)| (gap / usual).log2().abs() < 0.12)
+            .fold((0., 0.), |(time, count), (gap, clear)| (time + gap * clear, count + clear))
+    };
+    let (time, count) = gaps
+        .iter()
+        .map(|&(gap, _)| near(gap))
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(time / count)
+}
+
+fn count(peaks: &[Peak], usual: Option<f64>) -> Option<Vec<(usize, bool)>> {
     let strong = peaks.iter().filter(|p| p.beat >= 0.5).count();
     if strong < 8 {
         return None;
@@ -101,6 +138,7 @@ fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
             if gap > crate::automix::LONGEST_BEAT_MS as f64 / 1_000. {
                 break;
             }
+            let other = usual.is_some_and(|usual| (gap / usual).log2().abs() > 0.55);
             for (slot, &prev) in row.iter_mut().zip(&PREVIOUS) {
                 let prior = paths[j][prev];
                 let drift = if prior.period > 0. {
@@ -108,7 +146,7 @@ fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
                 } else {
                     0.
                 };
-                let score = prior.score - 40. * drift.powi(2);
+                let score = prior.score - 40. * drift.powi(2) - if other { OTHER_TEMPO } else { 0. };
                 if score > slot.score {
                     let period = if prior.period == 0. {
                         gap
@@ -144,20 +182,17 @@ fn path(peaks: &[Peak]) -> Option<(Vec<f64>, Vec<bool>)> {
         }
         paths.push(row);
     }
-    let mut times = Vec::new();
-    let mut bars = Vec::new();
+    let mut beats = Vec::new();
     let mut end = best.previous;
     while let Some((i, k)) = end {
-        times.push(peaks[i].time);
-        bars.push(first_in_bar(k) && peaks[i].bar > 0.055);
+        beats.push((i, first_in_bar(k) && peaks[i].bar > 0.055));
         end = paths[i][k].previous;
     }
-    if times.len() < 8 || times.len() * 3 < strong * 2 || times.len() * 2 > strong * 3 {
+    if beats.len() < 8 || beats.len() * 3 < strong * 2 || beats.len() * 2 > strong * 3 {
         return None;
     }
-    times.reverse();
-    bars.reverse();
-    Some((times, bars))
+    beats.reverse();
+    Some(beats)
 }
 
 fn reinforce(peaks: &mut [Peak], rhythm: &[f64]) {
@@ -305,6 +340,18 @@ mod tests {
         let (times, bars) = path(&peaks).unwrap();
         assert_eq!(times, peaks.iter().map(|p| p.time).collect::<Vec<_>>());
         assert_eq!(bars, peaks.iter().map(|p| p.bar > 0.5).collect::<Vec<_>>());
+    }
+    /// Songs with a half-time feel often have weak attacks between strong
+    /// ones for a few bars. The count should not halve and come back.
+    #[test]
+    fn a_few_softer_bars_keep_the_tempo_of_the_song() {
+        let mut peaks = passage(0.0, 0.4, 4, 60);
+        for k in (25..34).step_by(2) {
+            peaks[k].beat = 0.2;
+        }
+        let (times, bars) = path(&peaks).unwrap();
+        assert_eq!(times, (0..60).map(|i| i as f64 * 0.4).collect::<Vec<_>>());
+        assert_eq!(bars, (0..60).map(|i| i % 4 == 0).collect::<Vec<_>>());
     }
     #[test]
     fn local_maxima_include_both_edges_but_only_one_per_plateau() {
