@@ -78,7 +78,7 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 For a fresh build where compile time matters more than runtime, try
@@ -584,10 +584,12 @@ programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
-removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. A few
-times a day it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
-has built, and the wrapper keeps the last two and anything from the past day. Busy profiles wait for a later
-cleanup. Removing the worktree removes its data with it.
+removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Once
+an hour it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
+has built, and the wrapper keeps the newest, what those were built with, and anything from the past four hours.
+sccache has the libraries if an older one is needed again. Worktrees that have not built for four hours get
+the same cleanup from builds elsewhere. Busy profiles wait for a later cleanup. Removing the worktree removes
+its data with it.
 
 The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
 no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core

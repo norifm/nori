@@ -18,7 +18,8 @@ ARCHES = {"arm64": "aarch64", "aarch64": "aarch64", "ARM64": "aarch64", "x86_64"
 
 
 # Links the desktop and terminal apps in a fifth of the time fat LTO takes, on every core. Playing takes the
-# same CPU, and the downloads grow by up to 10%. The phone apps keep the profile's fat LTO.
+# same CPU. The apps are larger, since only fat LTO merges equal functions of different crates. The phone apps
+# keep the profile's fat LTO.
 os.environ.setdefault("CARGO_PROFILE_DIST_LTO", "thin")
 
 
