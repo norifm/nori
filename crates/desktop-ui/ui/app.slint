@@ -3212,6 +3212,8 @@ component Chip inherits Rectangle {
     callback mark(length, length, length, bool);
     in property <bool> compact;
     in property <bool> section;
+    // Off where the whole label always shows, as a hint would repeat and cover it.
+    in property <bool> hinted: true;
     // Its width where nothing else sets it.
     out property <length> natural: cl.preferred-width + (root.section ? 16px : root.compact ? 14px : 28px);
     out property <length> line-width: min(self.width, cl.preferred-width);
@@ -3265,7 +3267,7 @@ component Chip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.text; } }
+    if root.hinted: Tooltip { Hint { label: root.text; } }
 }
 
 component SectionTab inherits Chip {
@@ -9022,6 +9024,7 @@ component SettingLine inherits VerticalLayout {
                         chip := Chip {
                             width: parent.width;
                             text: o;
+                            hinted: false;
                             shared-line: root.item.kind == 23;
                             origin-x: parent.x;
                             origin-y: parent.y;
