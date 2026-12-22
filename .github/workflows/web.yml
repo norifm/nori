@@ -21,7 +21,9 @@ on:
         default: false
 concurrency:
   group: ${{ inputs.player_only && 'web-player' || 'web-image' }}
-  cancel-in-progress: true
+  # A release runs to its end and only the newest merge waits behind it. Cancelled by each merge, the site
+  # and the image stayed old for as long as merges kept coming.
+  cancel-in-progress: ${{ inputs.player_only == true }}
 permissions:
   contents: read
   packages: write
