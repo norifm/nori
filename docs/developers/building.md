@@ -195,7 +195,7 @@ following Gradle task.
 
 ### F-Droid build
 
-F-Droid uses the release application ID (`dev.nori.music`). Its `src/fdroid` sources
+F-Droid's app has its own ID, `com.norifm.nori`, on our domain. Its `src/fdroid` sources
 replace `src/stripe` and adjust the manifest. Support payments open in a browser.
 The app omits update checks and the permission to install APKs.
 
@@ -203,15 +203,16 @@ The app omits update checks and the permission to install APKs.
 ./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a
 ```
 
-F-Droid signs each APK with a different key from the GitHub release. Android blocks
-updates between the two channels. For each single-ABI build, Gradle computes
-`versionCode` as the release code times ten plus 1 for `armeabi-v7a`, 2 for `arm64-v8a`
-or 3 for `x86_64`.
+F-Droid signs each APK with a different key from the GitHub release, so neither could update
+the other. With separate IDs they install side by side, each with its own data. For each
+single-ABI build, Gradle computes `versionCode` as the release code times ten plus 1 for
+`armeabi-v7a`, 2 for `arm64-v8a` or 3 for `x86_64`.
 
-`packaging/fdroid/dev.nori.music.yml` is the recipe kept in F-Droid's
-[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/dev.nori.music.yml`. F-Droid's bot adds
-each new release tag to it there. Change it here first, then send the change to fdroiddata. Check it with
-`fdroid lint` and `fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
+`packaging/fdroid/com.norifm.nori.yml` is the recipe kept in F-Droid's
+[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/com.norifm.nori.yml`. For the first
+submission, `python3 tools/fdroid.py --recipe v1.4.0` prints it for that release. After that, F-Droid's bot adds each new release tag to it
+there. Change it here first, then send the change to fdroiddata. Check it with `fdroid lint` and
+`fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
 
 The store listing is `fastlane/metadata/android/en-US/`: the title, both descriptions, the icon and the
 screenshots, written by hand. `tools/fdroid.py` makes its `changelogs/<versionCode>.txt` from
@@ -804,15 +805,19 @@ tools/release.sh --publish --from build/workflow-release --live  # publish witho
 
 The publisher checks every checksum, and requires every selected platform before it tags.
 
-### Flathub Flatpak
+### Flatpak from source
 
 Linux desktop metadata lives in `packaging/linux/` (`com.norifm.nori.desktop`, `com.norifm.nori.metainfo.xml`,
-and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The Flathub
-offline source-build manifest lives in `packaging/flatpak/`:
+and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The offline
+source-build manifest lives in `packaging/flatpak/`. It serves our releases and CI. The Flathub submission
+needs its own manifest, written by a person: Flathub
+[forbids AI-assisted ones](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
 
 - `packaging/flatpak/com.norifm.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
-  `org.gnome.Platform//51` (`org.gnome.Sdk//51` + `org.freedesktop.Sdk.Extension.rust-stable`) with
-  `skia-binaries` tarballs for `x86_64` and `aarch64` supplied through `SKIA_BINARIES_URL`, the public
+  `org.gnome.Platform//51` (`org.gnome.Sdk//51` with the `rust-stable` and `llvm22` extensions). Skia is
+  compiled too: `SKIA_SOURCE_DIR` points `skia-bindings` at the source, where it would otherwise download a
+  build. After a `skia-bindings` update, take the tag from `[package.metadata]` in its `Cargo.toml` and the
+  two libraries' commits from that tag's `DEPS`; `--lint` stops on the wrong milestone. The public
   `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` variables for the Support page, and `--system-talk-name=org.bluez`
   for Bluetooth headphone plugins.
 - `packaging/flatpak/cargo-sources.json`: generated from `Cargo.lock` for offline Cargo builds.
@@ -836,15 +841,14 @@ in `nori-flatpak-source-<version>.zip`. The archive includes `cargo-sources.json
 from that same revision. Verify it against `SHA256SUMS` and extract it for a pinned source build.
 To install the application directly, use the `.flatpak` file for your architecture.
 
-To build and verify locally with `flatpak-builder`:
+To build this checkout, rather than the tag the manifest names, and check the result:
 
 ```sh
-flatpak-builder --force-clean --user --install-deps-from=flathub --repo=build/flatpak-repo build/flatpak-dir packaging/flatpak/com.norifm.nori.yml
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo build/flatpak-repo
+tools/flatpak-source-build.sh ~/nori-flatpak   # keep the folder and the next build reuses its downloads
 ```
 
-For Flathub domain verification of `com.norifm.nori`, publish the Flathub verification token on
-`norifm.com` via DNS TXT (`_flathub.norifm.com`) or `https://norifm.com/.well-known/org.flathub.VerifiedApps.txt`.
+The **Flatpak source build** workflow runs the same script weekly and on pull requests that change the
+packaging.
 
 ### Nix flake
 

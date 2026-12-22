@@ -1,0 +1,43 @@
+# Builds packaging/flatpak from source, offline, as flatpak-builder does for anyone using the manifest.
+# The release's .flatpak packages binaries built elsewhere, so nothing else would notice a broken manifest.
+name: Flatpak source build
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 3 * * 1'
+  pull_request:
+    paths:
+      - .github/workflows/flatpak.yml
+      - packaging/flatpak/com.norifm.nori.yml
+      - packaging/linux/**
+      - tools/flatpak.py
+      - vendor/i-slint-renderer-skia/**
+permissions:
+  contents: read
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    # Skia and nori are both compiled here, on four cores.
+    timeout-minutes: 150
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # tools/flatpak.py reads Cargo.lock with tomllib (Python 3.11+); 22.04's own is 3.10.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/apt
+        with:
+          packages: flatpak desktop-file-utils
+      - name: Install Flatpak's builder
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+      - name: Lint
+        run: python3 tools/flatpak.py --lint
+      - name: Build
+        run: dbus-run-session -- tools/flatpak-source-build.sh "$RUNNER_TEMP/flatpak"

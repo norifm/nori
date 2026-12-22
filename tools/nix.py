@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain and validate nori's Nix flake source pins (packaging/nix/sources.json).
 
-  tools/nix.py --check    verify packaging/nix/sources.json matches Cargo.lock and Flatpak metadata
+  tools/nix.py --check    verify packaging/nix/sources.json matches Cargo.lock
   tools/nix.py --update   refresh Cargo git NAR hashes and Skia binary hashes from Cargo.lock
 """
 from __future__ import annotations
@@ -29,7 +29,6 @@ LOCKFILE = ROOT / "Cargo.lock"
 SOURCES = ROOT / "packaging/nix/sources.json"
 COMMON_NIX = ROOT / "packaging/nix/common.nix"
 DESKTOP_NIX = ROOT / "packaging/nix/desktop.nix"
-FLATPAK_MANIFEST = ROOT / "packaging/flatpak" / f"{APP_ID}.yml"
 
 SKIA_TARGETS = {
     "x86_64-linux": ("x86_64-unknown-linux-gnu", "ganesh-gl-jpegd-jpege-pdf-vulkan"),
@@ -128,22 +127,7 @@ def lock_skia_version(lockfile: Path) -> str:
     raise ValueError("skia-bindings not found in Cargo.lock")
 
 
-def flatpak_skia_pins(manifest: Path) -> dict[str, tuple[str, str, str]]:
-    """Reads Linux skia-binaries (version, key, sha256_hex) per Nix system from the Flatpak manifest."""
-    text = manifest.read_text(encoding="utf-8")
-    pattern = re.compile(
-        r"only-arches:\s*\n\s*-\s*(x86_64|aarch64)\s*\n"
-        r"\s*url:\s*https://github\.com/rust-skia/skia-binaries/releases/download/([^/\s]+)/skia-binaries-([^\s]+)\.tar\.gz\s*\n"
-        r"\s*sha256:\s*([0-9a-f]{64})",
-        re.MULTILINE,
-    )
-    pins: dict[str, tuple[str, str, str]] = {}
-    for arch, version, key, digest in pattern.findall(text):
-        pins[f"{arch}-linux"] = (version, key, digest)
-    return pins
-
-
-def check_sources(lockfile: Path, sources_path: Path, flatpak_manifest: Path | None = None) -> list[str]:
+def check_sources(lockfile: Path, sources_path: Path) -> list[str]:
     """Returns a list of mismatch descriptions; empty means everything is in sync."""
     errors: list[str] = []
     data = json.loads(sources_path.read_text(encoding="utf-8"))
@@ -188,18 +172,6 @@ def check_sources(lockfile: Path, sources_path: Path, flatpak_manifest: Path | N
             sri_to_hex(entry.get("hash", ""))
         except ValueError as err:
             errors.append(f"skia.binaries.{system}: {err}")
-
-    # 3. Linux Skia pins stay in sync with packaging/flatpak/com.norifm.nori.yml.
-    if flatpak_manifest is not None and flatpak_manifest.exists():
-        for system, (fp_ver, fp_key, fp_hex) in sorted(flatpak_skia_pins(flatpak_manifest).items()):
-            if skia.get("version") != fp_ver:
-                errors.append(f"skia.version ({skia.get('version')}) differs from Flatpak manifest ({fp_ver})")
-            entry = binaries.get(system, {})
-            if entry.get("key") != fp_key:
-                errors.append(f"skia.binaries.{system}.key ({entry.get('key')}) differs from Flatpak manifest ({fp_key})")
-            want_sri = hex_to_sri(fp_hex)
-            if entry.get("hash") != want_sri:
-                errors.append(f"skia.binaries.{system}.hash ({entry.get('hash')}) differs from Flatpak manifest ({want_sri})")
 
     return errors
 
@@ -293,7 +265,7 @@ def main() -> int:
         update_sources(LOCKFILE, SOURCES)
         print(f"updated {SOURCES.relative_to(ROOT)}")
     if args.check:
-        errors = check_sources(LOCKFILE, SOURCES, FLATPAK_MANIFEST) + check_nix_files(ROOT)
+        errors = check_sources(LOCKFILE, SOURCES) + check_nix_files(ROOT)
         if errors:
             for err in errors:
                 print(f"error: {err}", file=sys.stderr)

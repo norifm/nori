@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""F-Droid's release notes, made from CHANGELOG.md.
+"""F-Droid's release notes, made from CHANGELOG.md, and the recipe to submit there.
 
     python3 tools/fdroid.py --sync-changelogs    # write fastlane/.../changelogs/<versionCode>.txt
     python3 tools/fdroid.py --check-changelogs   # fail when they differ from CHANGELOG.md
+    python3 tools/fdroid.py --recipe v1.4.0       # print the recipe that builds that release
 
 F-Droid builds one APK per ABI, each with its own versionCode (android/app/build.gradle.kts), and shows
 the notes named after an APK's versionCode, so each release gets one file per ABI.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from pathlib import Path
 
 import flatpak
@@ -19,6 +21,7 @@ import flatpak
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 CHANGELOGS = ROOT / "fastlane/metadata/android/en-US/changelogs"
+RECIPE = ROOT / "packaging/fdroid/com.norifm.nori.yml"
 # The ABIs' places in the versionCode, as android/app/build.gradle.kts adds them.
 ABI_PLACES = (1, 2, 3)
 # F-Droid keeps the last few versions; older notes would only be dead files.
@@ -70,10 +73,28 @@ def sync(changelog: Path, directory: Path, *, check: bool = False) -> bool:
     return True
 
 
+def recipe(text: str, version: str, commit: str) -> str:
+    """The recipe `text` building release `version` at `commit`, without this repository's comments."""
+    code = version_code(version)
+    text = "".join(line for line in text.splitlines(keepends=True) if not line.startswith("#"))
+    for pattern, value, count in (
+        (r"(?<=versionName: )\S+", version, len(ABI_PLACES)),
+        (r"(?<=versionCode: )\d+(?=\d\n)", str(code), len(ABI_PLACES)),
+        (r"(?<=commit: )\S+", commit, len(ABI_PLACES)),
+        (r"(?<=CurrentVersion: )\S+", version, 1),
+        (r"(?<=CurrentVersionCode: )\d+(?=\d\n)", str(code), 1),
+    ):
+        text, n = re.subn(pattern, value, text)
+        if n != count:
+            raise RuntimeError(f"{RECIPE}: {pattern} matches {n} times, not {count}")
+    return text
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sync-changelogs", action="store_true")
     parser.add_argument("--check-changelogs", action="store_true")
+    parser.add_argument("--recipe", metavar="TAG")
     args = parser.parse_args()
     if args.sync_changelogs:
         sync(CHANGELOG, CHANGELOGS)
@@ -82,6 +103,9 @@ def main() -> None:
         if not sync(CHANGELOG, CHANGELOGS, check=True):
             raise SystemExit(f"{CHANGELOGS} is out of date; run: python3 tools/fdroid.py --sync-changelogs")
         print(f"{CHANGELOGS} matches {CHANGELOG}")
+    elif args.recipe:
+        commit = subprocess.check_output(["git", "rev-parse", f"{args.recipe}^{{commit}}"], cwd=ROOT, text=True).strip()
+        print(recipe(RECIPE.read_text(encoding="utf-8"), args.recipe.removeprefix("v"), commit), end="")
     else:
         parser.error("nothing to do")
 

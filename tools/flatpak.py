@@ -7,6 +7,7 @@
   tools/flatpak.py --check-metainfo         fail if metainfo.xml <releases> differs from CHANGELOG.md
   tools/flatpak.py --release-tag v1.2.2    set the source and screenshot tags before merging
   tools/flatpak.py --stamp v1.2.2 <commit>  point the manifest and screenshot URLs at a release tag
+  tools/flatpak.py --local-manifest OUT     write a manifest that builds this checkout instead of the release tag
   tools/flatpak.py --vendor-git GIT VENDOR LOCK  link git workspace crates into cargo/vendor during offline builds
   tools/flatpak.py --lint                   validate the desktop file, metainfo, sources, and Flatpak manifest
 """
@@ -272,6 +273,30 @@ def release_manifest(text: str, tag: str, commit: str | None) -> str:
     return text
 
 
+def local_manifest(text: str, checkout: Path, sources: Path) -> str:
+    """The manifest with nori's own source taken from `checkout`, so a change is built before it is tagged."""
+    text, n = re.subn(
+        r"( +)- type: git\n +url: https://github\.com/norifm/nori\.git\n +tag: [^\n]+\n(?: +commit: [0-9a-f]+\n)?",
+        rf"\g<1>- type: dir\n\g<1>  path: {checkout}\n\g<1>  skip: [.git, target, build, .flatpak-builder]\n",
+        text,
+    )
+    if n != 1:
+        raise RuntimeError("could not locate the nori git source in the manifest")
+    return text.replace("- cargo-sources.json\n", f"- {sources}\n")
+
+
+def check_skia_tag(text: str, lockfile: Path) -> None:
+    """The manifest's Skia source must be the milestone the locked skia-bindings is written for."""
+    packages = tomllib.loads(lockfile.read_text(encoding="utf-8"))["package"]
+    version = next(p["version"] for p in packages if p["name"] == "skia-bindings")
+    tag = re.search(r"url: https://github\.com/rust-skia/skia\.git\n +tag: (m(\d+)\.\d+)\n", text)
+    if tag is None:
+        raise ValueError("no Skia source in the Flatpak manifest")
+    if tag[2] != version.split(".")[1]:
+        raise ValueError(f"the Flatpak manifest has Skia {tag[1]}, but Cargo.lock has skia-bindings {version}: "
+                         "use the tag and DEPS commits its Cargo.toml names")
+
+
 def release_archive(directory: Path, tag: str, commit: str, output: Path) -> None:
     manifest = directory / f"{APP_ID}.yml"
     pinned = release_manifest(manifest.read_text(encoding="utf-8"), tag, commit)
@@ -333,6 +358,7 @@ def lint(*, offline: bool = False) -> None:
         raise SystemExit("metainfo <releases> is out of date; run: python3 tools/flatpak.py --sync-metainfo")
     if not CARGO_SOURCES.exists() or CARGO_SOURCES.read_text(encoding="utf-8") != render_cargo_sources(LOCKFILE):
         raise SystemExit("cargo-sources.json is out of date; run: python3 tools/flatpak.py --generate-sources")
+    check_skia_tag(MANIFEST.read_text(encoding="utf-8"), LOCKFILE)
     if offline:
         run_appstream_offline(f"packaging/linux/{APP_ID}.metainfo.xml")
     else:
@@ -348,6 +374,7 @@ def main() -> None:
     parser.add_argument("--check-metainfo", action="store_true")
     parser.add_argument("--release-tag", metavar="TAG")
     parser.add_argument("--release-archive", nargs=3, metavar=("TAG", "COMMIT", "ZIP"))
+    parser.add_argument("--local-manifest", type=Path, metavar="OUT")
     parser.add_argument("--stamp", nargs=2, metavar=("TAG", "COMMIT"))
     parser.add_argument("--vendor-git", nargs=3, metavar=("GIT_DIR", "VENDOR_DIR", "LOCKFILE"))
     parser.add_argument("--lint", action="store_true")
@@ -388,6 +415,10 @@ def main() -> None:
     if args.stamp:
         stamp_release(MANIFEST, METAINFO, args.stamp[0], args.stamp[1])
         print(f"Stamped {args.stamp[0]} ({args.stamp[1][:10]})")
+        acted = True
+    if args.local_manifest:
+        text = local_manifest(MANIFEST.read_text(encoding="utf-8"), ROOT, CARGO_SOURCES)
+        args.local_manifest.write_text(text, encoding="utf-8")
         acted = True
     if args.vendor_git:
         git_dir, vendor_dir, lock = (Path(p) for p in args.vendor_git)

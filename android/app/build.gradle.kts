@@ -113,9 +113,9 @@ android {
             isDebuggable = false
             matchingFallbacks += "release"
         }
-        // F-Droid's: the release, its id and all, with nothing non-free in it (no Stripe: Support pays on its
-        // web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to install). F-Droid
-        // builds it from a tag and signs it with its own key. Plugin updates wait for the user there.
+        // F-Droid's: the release under an id of its own (below), with nothing non-free in it (no Stripe: Support
+        // pays on its web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to
+        // install). F-Droid builds it from a tag and signs it with its own key. Plugin updates wait for the user.
         create("fdroid") {
             initWith(getByName("release"))
             buildConfigField("boolean", "STORE", "true")
@@ -176,6 +176,9 @@ androidComponents {
     val abiPlace = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         .indexOf((project.findProperty("rustTargets") as String?)?.takeUnless { "," in it }) + 1
     onVariants(selector().withBuildType("fdroid")) { variant ->
+        // On our own domain, as Flathub's. F-Droid's key could not update the GitHub release anyway, so the two
+        // install side by side instead of one blocking the other.
+        variant.applicationId.set("com.norifm.nori")
         val code = android.defaultConfig.versionCode!! * 10 + abiPlace
         variant.outputs.forEach { it.versionCode.set(code) }
     }

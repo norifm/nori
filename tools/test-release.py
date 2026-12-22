@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -523,6 +524,21 @@ class FlatpakPackaging(unittest.TestCase):
             self.assertIn(f"tag: v2.0.0\n    commit: {commit}", manifest.read_text())
             self.assertIn("/v2.0.0/docs/screenshots/desktop-now-playing.png", metainfo.read_text())
 
+    def test_flatpak_skia_source_follows_cargo_lock(self):
+        manifest = self.flatpak["MANIFEST"].read_text()
+        self.flatpak["check_skia_tag"](manifest, ROOT / "Cargo.lock")
+        with self.assertRaisesRegex(ValueError, "m1.2"):
+            self.flatpak["check_skia_tag"](re.sub(r"tag: m\d+\.\d+", "tag: m1.2", manifest), ROOT / "Cargo.lock")
+
+    def test_local_manifest_builds_the_checkout(self):
+        for pin in (None, "a" * 40):
+            manifest = self.flatpak["release_manifest"](self.flatpak["MANIFEST"].read_text(), "v2.0.0", pin)
+            local = self.flatpak["local_manifest"](manifest, Path("/checkout"), Path("/checkout/sources.json"))
+            self.assertNotIn("norifm/nori.git", local)
+            self.assertNotIn("v2.0.0", local)
+            self.assertIn("path: /checkout\n", local)
+            self.assertIn("- /checkout/sources.json\n", local)
+
     def test_app_id_and_generated_files_stay_in_sync(self):
         app_id = self.flatpak["APP_ID"]
         self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
@@ -557,6 +573,16 @@ class FdroidNotes(unittest.TestCase):
             self.assertIn("number 4\n", text)
             self.assertNotIn("number 7", text)
             self.assertNotIn("#", text)
+
+    def test_recipe_builds_the_named_release(self):
+        text = self.fdroid["recipe"](self.fdroid["RECIPE"].read_text(), "2.1.3", "a" * 40)
+        self.assertEqual(re.findall(r"versionName: (\S+)\n +versionCode: (\S+)\n +commit: (\S+)", text),
+                         [("2.1.3", f"2010399{place}", "a" * 40) for place in (1, 2, 3)])
+        self.assertTrue(text.endswith("CurrentVersion: 2.1.3\nCurrentVersionCode: 20103993\n"))
+        self.assertFalse(text.startswith("#"))
+        app = self.fdroid["RECIPE"].stem
+        self.assertIn(f'variant.applicationId.set("{app}")', (ROOT / "android/app/build.gradle.kts").read_text())
+        self.assertEqual((ROOT / "android/app/src/fdroid/res/xml/shortcuts.xml").read_text().count(f'"{app}"'), 3)
 
     def test_repo_notes_match_the_changelog(self):
         self.assertTrue(self.fdroid["sync"](ROOT / "CHANGELOG.md", self.fdroid["CHANGELOGS"], check=True))
@@ -616,7 +642,6 @@ class NixPackaging(unittest.TestCase):
         errors = self.nix["check_sources"](
             ROOT / "Cargo.lock",
             ROOT / "packaging/nix/sources.json",
-            ROOT / "packaging/flatpak/com.norifm.nori.yml",
         ) + self.nix["check_nix_files"](ROOT)
         self.assertEqual(errors, [])
 
