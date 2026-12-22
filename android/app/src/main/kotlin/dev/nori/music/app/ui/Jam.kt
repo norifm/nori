@@ -371,7 +371,7 @@ internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
             }, Modifier.weight(1f), prominent = true)
             PillButton(words(R.string.jam_share), Iconoir.ShareIos, {
                 val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, link)
-                context.startActivity(android.content.Intent.createChooser(send, null))
+                context.openScreen(android.content.Intent.createChooser(send, null))
             }, Modifier.weight(1f))
         }
     }

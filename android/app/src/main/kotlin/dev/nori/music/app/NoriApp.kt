@@ -2,6 +2,7 @@ package dev.nori.music.app
 
 import android.app.Application
 import dev.nori.music.Nori
+import dev.nori.music.logged
 
 class NoriApp : Application() {
     override fun onCreate() {
@@ -21,7 +22,14 @@ class NoriApp : Application() {
         // Then the AutoEQ list, if the core says it is due (one request on Wi-Fi, once a month at most), and
         // whether there is a newer release (once a day at most, unless switched off).
         // The app's log is kept on the disk for a report of a problem (Settings > About), from here on.
-        Thread { dev.nori.music.Report.start(this); nori.warmUp(); forgetCoil(); if (!BuildConfig.STORE) nori.updates.checkIfDue(); kotlinx.coroutines.runBlocking { nori.keepAutoEqList() } }.start()
+        // Each step on its own: one that throws is logged, instead of ending the app at every start.
+        Thread {
+            logged("report log") { dev.nori.music.Report.start(this) }
+            logged("warm up") { nori.warmUp() }
+            logged("old covers") { forgetCoil() }
+            logged("update check") { if (!BuildConfig.STORE) nori.updates.checkIfDue() }
+            logged("autoeq list") { kotlinx.coroutines.runBlocking { nori.keepAutoEqList() } }
+        }.start()
     }
 
     /** A new locale changes the words, read again from the resources (fractions follow it by themselves: "12,4 MB"). */

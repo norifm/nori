@@ -112,11 +112,14 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "nori-sync-calls") }
     private val calls = worker.asCoroutineDispatcher()
 
+    /** [act] there; what it throws (a damaged database, a panic in the core) is logged, and the app goes on. */
+    private fun work(act: () -> Unit) = worker.execute { dev.nori.music.logged("sync", act) }
+
     /** [ask] of the core's sync, on the thread its calls leave the main thread on. */
     suspend fun <T> call(ask: (Syncing) -> T): T = withContext(calls) { ask(syncing) }
 
     /** [act] on the core's sync there, whatever becomes of the caller (a screen left). */
-    fun post(act: (Syncing) -> Unit) = worker.execute { act(syncing) }
+    fun post(act: (Syncing) -> Unit) = work { act(syncing) }
 
     private val _changes = MutableStateFlow(0L)
 
@@ -151,28 +154,28 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     private var riding = false
 
     /** Starts sync if this phone is paired with sync on, off the main thread. */
-    fun start() = worker.execute { syncing; heard() }
+    fun start() = work { syncing; heard() }
 
     /** A pairing screen opened or closed: while open it lists the devices nearby waiting to be paired. */
-    fun look(on: Boolean) = worker.execute { syncing.pairLook(on); heard() }
+    fun look(on: Boolean) = work { syncing.pairLook(on); heard() }
 
     /** Join a Jam opened or closed: while open it lists the jams shown to people nearby. */
-    fun lookForJams(on: Boolean) = worker.execute { syncing.jamLook(on); heard() }
+    fun lookForJams(on: Boolean) = work { syncing.jamLook(on); heard() }
 
     /** The app came on screen or left it. */
-    fun shown(on: Boolean) = worker.execute { syncing.foreground(on) }
+    fun shown(on: Boolean) = work { syncing.foreground(on) }
 
     /** The network came up or changed: a lost connection is tried at once, one that looks open is checked. */
-    fun networkBack() = worker.execute { syncing.networkBack() }
+    fun networkBack() = work { syncing.networkBack() }
 
     /** Music started or stopped. */
-    fun playing(on: Boolean) = worker.execute { syncing.playing(on) }
+    fun playing(on: Boolean) = work { syncing.playing(on) }
 
     /** The sync or sync server setting changed. */
-    fun settingsChanged() = worker.execute { syncing.settingsChanged() }
+    fun settingsChanged() = work { syncing.settingsChanged() }
 
     /** The playback service's engine came, or went (null). */
-    fun engine(e: EnginePlayer?) = worker.execute {
+    fun engine(e: EnginePlayer?) = work {
         synchronized(this) {
             engine = e
             riding = false

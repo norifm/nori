@@ -1036,6 +1036,9 @@ fun <I> androidx.activity.result.ActivityResultLauncher<I>.launchPicker(input: I
     }
 }
 
+/** Opens the screen [intent] asks for; a device with none for it (some TVs have no share sheet) logs it, and nothing opens. */
+internal fun android.content.Context.openScreen(intent: android.content.Intent): Boolean = dev.nori.music.logged("no screen for it") { startActivity(intent) } != null
+
 /** A mouse's secondary button opens the same menu as holding the item. */
 internal fun Modifier.secondaryClick(menu: (() -> Unit)?): Modifier = if (menu == null) this else pointerInput(menu) {
     awaitPointerEventScope {

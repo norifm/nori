@@ -628,7 +628,7 @@ private fun PlaylistPage(
                 val save = androidx.activity.compose.rememberLauncherForActivityResult(
                     androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
                 ) { uri -> if (uri != null) actions.exportPlaylist(uri, detail.playlist, detail.songs) }
-                GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launch("playlist.m3u8") }
+                GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launchPicker("playlist.m3u8") }
             }
             PageActionGlyphs(
                 PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
