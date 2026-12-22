@@ -28,6 +28,7 @@ use nori_core::transfers;
 use crate::hls;
 use nori_core::Core;
 use parking_lot::{Condvar, Mutex};
+use symphonia::core::io::MediaSource;
 
 use crate::ahead::{AheadSong, Takers};
 use crate::arriving::{Heard, Listening, Steps};
@@ -1145,12 +1146,11 @@ impl Measurer {
                     waiting += 1;
                     continue;
                 }
-                let Some(pieces) = self.shelf.whole(id).and_then(|w| Some((crate::pieces::Pieces::open(&w.files).ok()?, w.hint))) else {
+                let Some((song, hint)) = self.on_device(&client, id) else {
                     waiting += 1;
                     continue;
                 };
-                let (pieces, hint) = pieces;
-                let bytes = pieces.len();
+                let bytes = song.byte_len().unwrap_or(0);
                 let asked_to_listen = near.contains(id);
                 if !self.plan.lock().worth(id, bytes, asked_to_listen) {
                     continue;
@@ -1167,7 +1167,7 @@ impl Measurer {
                 self.decoded.fetch_add(1, Ordering::Relaxed);
                 let cpu = crate::arriving::thread_cpu_ms();
                 let job = Job { classical, model: listen.then_some(&model) };
-                let Some(stored) = self.measure(core, id, pieces, hint.as_deref(), job) else { continue };
+                let Some(stored) = self.measure(core, id, song, hint.as_deref(), job) else { continue };
                 if let (Some(a), Some(b)) = (cpu, crate::arriving::thread_cpu_ms()) {
                     nori_core::alog::info(&format!("measuring {id} ahead from the disk took {} ms of CPU", b.saturating_sub(a)));
                 }
@@ -1187,12 +1187,22 @@ impl Measurer {
         }
     }
 
+    /// Song `id` to read, with its container hint, once all of it is on this device: its own file, as
+    /// playback opens it, or what the shelf holds.
+    fn on_device(&self, client: &Client, id: &ItemKey) -> Option<(Box<dyn MediaSource>, Option<String>)> {
+        if let Some(file) = client.file_of(id) {
+            return Some((file.open().ok()?, Some(file.extension())));
+        }
+        let whole = self.shelf.whole(id)?;
+        Some((Box::new(crate::pieces::Pieces::open(&whole.files).ok()?), whole.hint))
+    }
+
     /// Decodes `id` for the analyser and/or the beat model and stores the results. Returns whether
     /// anything was stored, or None if abandoned (no longer asked for).
-    fn measure(&self, core: &Core, id: &ItemKey, pieces: crate::pieces::Pieces, hint: Option<&str>, job: Job<'_, '_>) -> Option<bool> {
+    fn measure(&self, core: &Core, id: &ItemKey, song: Box<dyn MediaSource>, hint: Option<&str>, job: Job<'_, '_>) -> Option<bool> {
         let expected_ms = core.session.song(id).map_or(0, |s| s.duration as i64 * 1000);
         let mut asked = self.asked.load(Ordering::Acquire);
-        let Decoded { stream, ends } = decode(id, "measuring ahead", pieces, hint, expected_ms, job.classical, job.model.is_some(), || {
+        let Decoded { stream, ends } = decode(id, "measuring ahead", song, hint, expected_ms, job.classical, job.model.is_some(), || {
             let now = self.asked.load(Ordering::Acquire);
             if now != asked {
                 if !self.plan.lock().asks(id) {
@@ -1232,15 +1242,15 @@ pub(crate) struct Decoded {
     pub ends: Option<Ends>,
 }
 
-/// Decodes `id` whole from `pieces` for the analyser (`classical`) and the beat model (`ends`) while
+/// Decodes `id` whole from `song` for the analyser (`classical`) and the beat model (`ends`) while
 /// `go_on` (asked per buffer); None when abandoned. `what` names the work in the log.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn decode(id: &ItemKey, what: &str, pieces: crate::pieces::Pieces, hint: Option<&str>, expected_ms: i64, classical: bool, ends: bool, mut go_on: impl FnMut() -> bool) -> Option<Decoded> {
+pub(crate) fn decode(id: &ItemKey, what: &str, song: Box<dyn MediaSource>, hint: Option<&str>, expected_ms: i64, classical: bool, ends: bool, mut go_on: impl FnMut() -> bool) -> Option<Decoded> {
     let mut left = false;
     let mut stream = None;
     let mut kept = None;
     let mut heard = false;
-    let whole = crate::demux::decode_whole(Box::new(pieces), hint, |rate, channels, samples| {
+    let whole = crate::demux::decode_whole(song, hint, |rate, channels, samples| {
         if !go_on() {
             left = true;
             return false;

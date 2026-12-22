@@ -1017,6 +1017,39 @@ fn a_local_song_plays_from_its_file() {
     assert!(net.0.lock().is_empty(), "nothing asked of the network: {:?}", net.0.lock());
 }
 
+/// A local profile's songs are whole on the device from the start, though neither a download nor the
+/// stream cache holds them: AutoMix measures them ahead from their files.
+#[test]
+fn local_songs_are_measured_ahead_from_their_files() {
+    let dir = nori_testdir::TempDir::new("local-measure");
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for name in ["one.wav", "two.wav"] {
+        std::fs::write(music.join(name), beat_wav()).unwrap();
+    }
+    let (core, client) = common::own_core(&dir, |_| {});
+    let kinds = nori_core::providers::Kinds::builtin();
+    kinds.set_files(Arc::new(nori_core::local::Disk::folders()));
+    core.use_kinds(kinds);
+    let profile = nori_core::settings::SavedServer { id: "test".into(), kind: nori_core::settings::ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
+    core.configure_profile(profile).unwrap();
+    nori_core::transport::block_on(client.sync_library()).unwrap();
+    let songs = core.songs_page("title".into(), false, false, 0, 0, 0).unwrap().songs;
+    assert_eq!(songs.len(), 2);
+    let ids: Vec<ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
+    core.session.register(songs);
+    let analyses = Analyses::new(move || Some(client.clone()));
+    let measurer = Measurer::new(analyses, Store::open(dir.join("cache"), 64 << 20).unwrap());
+    measurer.ask(ids.clone());
+    measurer.wait();
+    for id in &ids {
+        assert!(core.analysis_get(id.clone()).unwrap().is_some(), "{id} is measured from its file");
+    }
+    measurer.arrived();
+    measurer.wait();
+    assert_eq!(measurer.decoded(), 2, "each once");
+}
+
 /// A downloaded song transcoded by the server records the saved file's actual format, bitrate,
 /// sample rate, bit depth and size; an older unprobed download is probed on demand, and the engine
 /// reports the actual playing file quality too.
