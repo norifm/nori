@@ -2,7 +2,7 @@
 //! the inbox ([`session::Tx`]). The only repeating timer is the seek bar's, and only while playing.
 
 use nori_host::desktop::{Opened, Opening, Root};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -35,6 +35,7 @@ use nori_core::home::HomePlace;
 use nori_host::pages::{HomePart, PageAsk, PageGot, ShelfItems};
 use nori_host::player::{Playback, QueueShown};
 use crate::settings::{Act, SourceMark, Target};
+use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
 use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
@@ -55,10 +56,6 @@ const PENDING_KEPT: usize = 1000;
 const GONE: Duration = Duration::from_millis(1500);
 /// How long a row leaving the queue takes to fold away (app.slint's QueueView).
 const QUEUE_FOLD_MS: u64 = 180;
-/// More queue rows than this coming or going at once (a clear, a long list enqueued, another queue) replace
-/// the list in one change rather than opening and folding one by one: the list takes each row added or
-/// removed as a change of its own, and adding 20,000 songs or clearing them held the window for seconds.
-const QUEUE_MANY: usize = 50;
 
 /// Where a page or tab was left, for Back and Forward to return to: its scroll ([`crate::Scroll`]) and the
 /// row or card of its list chosen with the keys ([`crate::KeyPick`]), with the section it is in on a page of
@@ -540,7 +537,7 @@ struct FolderExplorer {
     holds: HashMap<FolderKey, bool>,
     /// Folders a read ahead could not read: they keep their arrow, and are not read ahead again.
     unreadable: HashSet<FolderKey>,
-    songs: Vec<Song>,
+    songs: Rc<Vec<Song>>,
 }
 
 impl FolderExplorer {
@@ -994,6 +991,9 @@ struct Fade {
 const FADE: Duration = Duration::from_millis(340);
 /// How long the backdrop takes to cross-fade to another song's wash.
 const WASH_FADE: Duration = Duration::from_millis(800);
+/// How long the app rests before it gives back the memory it freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const TIDY_AFTER: Duration = Duration::from_secs(5);
 
 impl Fade {
     fn start(&mut self, from: crate::look::Look) {
@@ -1092,7 +1092,7 @@ pub struct App {
     song: Option<Song>,
     queue: Option<QueueShown>,
     /// Songs behind the clickable lists: the page's, the Songs view's, the search's.
-    page_songs: Vec<Song>,
+    page_songs: Rc<Vec<Song>>,
     /// The artist page's Show all pressed: every song listed, not the first few.
     page_songs_all: bool,
     page_fetch: Option<Fetch>,
@@ -1106,9 +1106,9 @@ pub struct App {
     offer: Offered,
     /// Home's mixes, whose cards take their first cover's colors once known.
     mixes: Vec<nori_core::mixes::board::MixTile>,
-    songs: Vec<Song>,
+    songs: Rc<Vec<Song>>,
     /// The search's songs listed: beside the top result, or every one with Songs picked.
-    search_songs: Vec<Song>,
+    search_songs: Rc<Vec<Song>>,
     /// The search's answer shown, as the core laid it out, and its kind chips after All.
     search_found: nori_core::SearchResult,
     search_layout: nori_core::search::SearchLayout,
@@ -1292,9 +1292,11 @@ pub struct App {
     pieces: [Rc<VecModel<LyricPiece>>; 2],
     backing_pieces: [Rc<VecModel<LyricPiece>>; 2],
     /// Queue rows, edited in place; leaving rows fold first, then the list settles to `queue_next`.
-    queue_rows: Rc<VecModel<SongRow>>,
-    queue_next: Option<Vec<SongRow>>,
+    queue_rows: Rc<SongRows>,
+    queue_next: Option<Rows>,
     queue_timer: Timer,
+    /// Until the page's rows that moved or came in with its newer answer have arrived ([`SongRows::arrived`]).
+    page_rows_timer: Timer,
     /// What was last taken out of the queue, while its undo is offered.
     taken: Option<Taken>,
     undo_timer: Timer,
@@ -1305,6 +1307,9 @@ pub struct App {
     work: Timer,
     /// Follows the library's sync, each second while it runs.
     library_timer: Timer,
+    /// Runs out once no page was opened for a while ([`App::tidy_memory`]).
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    tidy: Timer,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -1942,7 +1947,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             heard: None,
             song: None,
             queue: None,
-            page_songs: Vec::new(),
+            page_songs: Rc::default(),
             page_songs_all: false,
             page_fetch: None,
             page: None,
@@ -1950,8 +1955,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             folders: FolderExplorer::default(),
             offer: Offered::default(),
             mixes: Vec::new(),
-            songs: Vec::new(),
-            search_songs: Vec::new(),
+            songs: Rc::default(),
+            search_songs: Rc::default(),
             search_found: Default::default(),
             search_layout: Default::default(),
             search_kinds: Vec::new(),
@@ -2057,15 +2062,18 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             lyrics_side_w: 0.0,
             pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
             backing_pieces: [Rc::new(VecModel::default()), Rc::new(VecModel::default())],
-            queue_rows: Rc::new(VecModel::default()),
+            queue_rows: Rc::default(),
             queue_next: None,
             queue_timer: Timer::default(),
+            page_rows_timer: Timer::default(),
             taken: None,
             undo_timer: Timer::default(),
             note: Timer::default(),
             note_asks: Default::default(),
             work: Timer::default(),
             library_timer: Timer::default(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            tidy: Timer::default(),
             search: Timer::default(),
             jam_link: String::new(),
             nearby_jams: Vec::new(),
@@ -2148,6 +2156,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let me = a.me.clone();
         a.compositor.on_shown(move |shown| me.with(|a| {
             a.hidden = !shown;
+            a.tidy_memory();
             if let Some(s) = &a.session {
                 s.in_sight(shown);
             }
@@ -2164,6 +2173,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         }
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
+        a.tidy_memory();
         shortcuts(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
@@ -2467,6 +2477,33 @@ fn matching_choices(options: ModelRc<SharedString>, query: SharedString) -> Mode
     ModelRc::new(VecModel::from(indices.into_iter().map(|i| i as i32).collect::<Vec<_>>()))
 }
 
+/// How often the playing glyph moves, as Android's (`BARS_STEP_MS`): at the display's rate, up to 144 times a
+/// second, it kept the window redrawing for as long as the song's row was in view.
+const BARS_STEP: Duration = Duration::from_millis(34);
+
+/// Steps the playing glyph's clock ([`BARS_STEP`]) while a glyph on screen reads it: a step nothing read is the
+/// last, until something does again.
+fn playing_clock(ui: &AppWindow) {
+    let (timer, read) = (Rc::new(Timer::default()), Rc::new(Cell::new(false)));
+    let main = ui.as_weak();
+    ui.global::<crate::Playing>().on_now(move || {
+        let Some(ui) = main.upgrade() else { return 0.0 };
+        read.set(true);
+        if !timer.running() {
+            let (main, read, clock) = (main.clone(), read.clone(), Rc::downgrade(&timer));
+            timer.start(TimerMode::Repeated, BARS_STEP, move || match main.upgrade() {
+                Some(ui) if read.replace(false) => {
+                    let playing = ui.global::<crate::Playing>();
+                    // Started again each hour, before the steps are lost in a float's precision.
+                    playing.set_clock((playing.get_clock() + BARS_STEP.as_secs_f32()) % 3600.0);
+                }
+                _ => clock.upgrade().iter().for_each(|t| t.stop()),
+            });
+        }
+        ui.global::<crate::Playing>().get_clock()
+    });
+}
+
 fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_messages_arrived, h, |a| a.drain_inbox());
     on!(ui.on_go, h, |a, v| a.go(v));
@@ -2546,6 +2583,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(icons.on_choose_picture, h, |a, id| a.choose_picture(id.into()));
     on!(icons.on_remove_picture, h, |a, id| a.profile_icon_set(&id, nori_core::settings::ProfileIcon::Letter));
     let drops = h.clone();
+    playing_clock(ui);
     ui.global::<crate::ProfileDrops>().on_takes(move |held, onto| {
         let mut takes = false;
         drops.with(|a| takes = a.profile_takes(&held, &onto));
@@ -3196,7 +3234,7 @@ impl App {
     /// Adds the whole page to the queue.
     fn enqueue_page(&self) {
         if !self.page_songs.is_empty() {
-            self.on_session(|s| s.enqueue(self.page_songs.clone(), false));
+            self.on_session(|s| s.enqueue(self.page_songs.to_vec(), false));
         }
     }
 
@@ -3806,7 +3844,7 @@ impl App {
         }
         // These views draw one list: the last view's goes.
         if matches!(view, View::Songs | View::Favorites | View::History | View::Downloads) {
-            self.songs.clear();
+            self.songs = Rc::default();
             self.show_songs();
         }
         self.read_view(view, true);
@@ -4074,8 +4112,17 @@ impl App {
         self.show_page(ask, Spot::default());
     }
 
+    /// Once the app has rested a while, memory it freed goes back to the system: glibc keeps it for as long as
+    /// anything above it is in use, and a start or a long page left 50 MB unused. Elsewhere the system's
+    /// allocator sees to it.
+    fn tidy_memory(&self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.tidy.start(TimerMode::SingleShot, TIDY_AFTER, || nori_host::spawn("nori-tidy", nori_engine::arriving::give_memory_back));
+    }
+
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
+        self.tidy_memory();
         // The Folders tree's arrows are read only while it shows.
         if let Some(s) = &self.session {
             s.read_ahead(Vec::new());
@@ -4113,7 +4160,7 @@ impl App {
             self.narrowed();
         }
         let ui = self.ui();
-        self.page_songs.clear();
+        self.page_songs = Rc::default();
         self.page_songs_all = false;
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
@@ -4504,7 +4551,7 @@ impl App {
                 if ui.get_view() != View::Favorites {
                     return;
                 }
-                self.songs = v.songs;
+                self.songs = Rc::new(v.songs);
                 ui.set_more_songs(false);
                 self.show_songs();
             }
@@ -4516,10 +4563,8 @@ impl App {
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
                     return;
                 }
-                self.songs.truncate(offset as usize);
-                self.songs.extend(v);
                 ui.set_more_songs(self.song_pages.more());
-                self.show_songs();
+                self.add_songs(offset as usize, v.into_iter());
             }
             Data::Page(PageGot::LibraryFacets(facets)) => {
                 let Req::Page(PageAsk::LibraryFacets { albums } | PageAsk::ScopeFacets { albums, .. }) = req else { return };
@@ -4614,7 +4659,7 @@ impl App {
                 ui.set_page_covers(ModelRc::new(VecModel::from(m.covers.iter().map(SharedString::from).collect::<Vec<_>>())));
                 ui.set_page_can_save(self.session.as_ref().is_some_and(|s| s.rules().playlists) && !m.songs.is_empty());
                 self.set_page_art(m.covers.first().cloned());
-                self.page_songs = m.songs;
+                self.page_songs = Rc::new(m.songs);
                 self.page = Some(PageShown::Mix(Some((m.id.clone(), words::mix_name(m.name).to_string()))));
                 self.page_actions(PageKind::Mix { refreshable: m.refreshable });
                 self.show_page_songs();
@@ -4642,7 +4687,7 @@ impl App {
                 let still_root = self.folders.trail.first().is_some_and(|r| self.folders.roots.iter().any(|f| f.id == r.1 && f.source == r.0));
                 if !still_root {
                     self.folders.trail.clear();
-                    self.folders.songs.clear();
+                    self.folders.songs = Rc::default();
                     if let Some(first) = self.folders.roots.first().cloned() {
                         self.choose_folder(first.id, first.source, None);
                     } else {
@@ -4661,11 +4706,10 @@ impl App {
                     return;
                 }
                 if after.is_none() {
-                    self.songs.clear();
+                    self.songs = Rc::default();
                 }
-                self.songs.extend(page.entries.into_iter().map(|e| e.song));
                 ui.set_more_songs(self.history_pages.more());
-                self.show_songs();
+                self.add_songs(self.songs.len(), page.entries.into_iter().map(|e| e.song));
             }
             Data::Page(PageGot::Stats { page, server }) if shown && ui.get_view() == View::Stats => {
                 self.stats_server = server.or(self.stats_server);
@@ -4773,7 +4817,7 @@ impl App {
                 // The file lists the playlist in its own order, whatever order the page shows.
                 let own: Vec<Song> = match self.page_order() {
                     Some(o) => in_own_order(self.page_songs.iter().cloned(), &o.places),
-                    None => self.page_songs.clone(),
+                    None => self.page_songs.to_vec(),
                 };
                 let Some(text) = self.page_playlist().and_then(|p| nori_core::m3u::export(p, &own)) else {
                     return self.say(words::failed(), true);
@@ -4926,7 +4970,7 @@ impl App {
         let title = title.clone();
         let (client, tx) = (s.client.clone(), self.tx.clone());
         let handle = nori_host::session::Handle::clone(s);
-        let songs = self.page_songs.clone();
+        let songs = self.page_songs.to_vec();
         nori_host::spawn("nori-mix-save", move || {
             use nori_core::cache_policy::{Page, Read};
             let existing = match nori_core::transport::block_on(client.read_now(Read::PlaylistList)) {
@@ -4958,7 +5002,7 @@ impl App {
         let places = if self.page_songs.is_empty() { Vec::new() } else { nori_core::pages::newer_places(ids(&self.page_songs), ids(&songs)) };
         let ui = self.ui();
         ui.set_playlist_revision(ui.get_playlist_revision().wrapping_add(1));
-        self.page_songs = songs;
+        self.page_songs = Rc::new(songs);
         places
     }
 
@@ -4978,7 +5022,7 @@ impl App {
         let covers = summary.as_ref().map(|s| s.covers.clone()).unwrap_or_default();
         ui.set_page_covers(ModelRc::new(VecModel::from(covers.iter().map(SharedString::from).collect::<Vec<_>>())));
         self.set_page_art(covers.first().cloned().or_else(|| songs.iter().find_map(|s| s.cover_art.clone())));
-        self.page_songs = songs;
+        self.page_songs = Rc::new(songs);
         self.page_actions(PageKind::Playlist { imported: false });
         if self.scope.as_ref().is_some_and(|s| s.reading && s.page == page) {
             return self.scope_answered(summary);
@@ -5084,7 +5128,7 @@ impl App {
         }
         self.want.clear();
         if to == View::Songs {
-            self.songs.clear();
+            self.songs = Rc::default();
             self.show_songs();
         }
         ui.set_artist_chosen("".into());
@@ -5134,9 +5178,18 @@ impl App {
         let ui = self.ui();
         let all = self.page_songs_all || ui.get_page_kind() != PageLayout::Artist;
         let n = nori_core::browse::songs_shown(self.page_songs.len() as u32, all) as usize;
-        let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist);
-        let rows = if self.find.is_empty() { slid(rows, places) } else { rows };
-        show_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+        let mut rows = self.rows_with(&self.page_songs, n, ui.get_page_kind() != PageLayout::Artist, true);
+        if self.find.is_empty() && !places.is_empty() {
+            slid(&mut rows.marks, places);
+            let motion = ui.global::<Motion>();
+            let main = ui.as_weak();
+            self.page_rows_timer.start(TimerMode::SingleShot, Duration::from_millis(motion.get_move().max(motion.get_fade_in()).max(0) as u64), move || {
+                if let Some(m) = main.upgrade().as_ref().map(|ui| ui.get_page_songs()).as_ref().and_then(|m| m.as_any().downcast_ref::<SongRows>()) {
+                    m.arrived();
+                }
+            });
+        }
+        show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
         ui.set_page_reorderable(self.can_reorder_playlist());
         ui.set_page_songs_more(n < self.page_songs.len());
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
@@ -5146,48 +5199,74 @@ impl App {
     /// the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
-        let rows = self.rows(&self.search_songs, false);
-        match ui.get_search_songs().as_any().downcast_ref::<VecModel<SongRow>>() {
-            Some(m) => put_rows(m, rows),
-            None => ui.set_search_songs(ModelRc::new(VecModel::from(rows))),
+        let rows = self.rows(&self.search_songs);
+        match ui.get_search_songs().as_any().downcast_ref::<SongRows>() {
+            Some(m) => m.put(rows),
+            None => ui.set_search_songs(SongRows::new(rows).into()),
         }
+    }
+
+    /// A page more of the songs listed, from `at` on: only its rows are made, and no song listed is copied.
+    fn add_songs(&mut self, at: usize, more: impl Iterator<Item = Song>) {
+        let ui = self.ui();
+        let shown = ui.get_songs();
+        let Some(rows) = shown.as_any().downcast_ref::<SongRows>().filter(|r| at > 0 && at == self.songs.len() && r.lists(&self.songs)) else {
+            let songs = Rc::make_mut(&mut self.songs);
+            songs.truncate(at);
+            songs.extend(more);
+            return self.show_songs();
+        };
+        rows.grow(&mut self.songs, |songs| songs.extend(more));
+        rows.more(self.rows_from(&self.songs, at, self.songs.len(), false, true));
     }
 
     /// The Songs tab's or Favorites' songs.
     fn show_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_songs(), self.rows(&self.songs, false), |m| ui.set_songs(m));
+        show_songs_in(ui.get_songs(), self.rows(&self.songs), |m| ui.set_songs(m));
     }
 
     /// The chosen folder's songs in the Folders explorer right pane.
     fn show_folder_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_folder_songs(), self.rows_with(&self.folders.songs, true, false), |m| ui.set_folder_songs(m));
+        let songs = &self.folders.songs;
+        show_songs_in(ui.get_folder_songs(), self.rows_with(songs, songs.len(), true, false), |m| ui.set_folder_songs(m));
     }
 
-    /// `page`: the songs are a page's, whose head says when every one is downloaded.
-    fn rows(&self, songs: &[Song], page: bool) -> Vec<SongRow> {
-        self.rows_with(songs, page, true)
+    fn rows(&self, songs: &Rc<Vec<Song>>) -> Rows {
+        self.rows_with(songs, songs.len(), false, true)
     }
 
-    fn rows_with(&self, songs: &[Song], page: bool, filter: bool) -> Vec<SongRow> {
+    /// The first `n` of `songs` as rows, those the find field keeps with `filter`. `page`: they are a page's,
+    /// whose head says when every one is downloaded.
+    fn rows_with(&self, songs: &Rc<Vec<Song>>, n: usize, page: bool, filter: bool) -> Rows {
+        self.rows_from(songs, 0, n, page, filter)
+    }
+
+    /// [`App::rows_with`] without those before `from`.
+    fn rows_from(&self, songs: &Rc<Vec<Song>>, from: usize, n: usize, page: bool, filter: bool) -> Rows {
         use nori_core::menus::DownloadGlyph;
         let heard = self.heard.as_ref();
         let find = nori_core::pages::Find::new(&self.find);
-        let ids: Vec<nori_core::ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
+        let shown = &songs[from..n.min(songs.len())];
+        let ids: Vec<nori_core::ItemKey> = shown.iter().map(nori_core::Keyed::key).collect();
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
-        let row = |(i, s): (usize, &Song)| SongRow {
-            by: if self.asked.contains(&s.id) { words::asked().into() } else { SharedString::default() },
+        let asked: Option<SharedString> = (!self.asked.is_empty()).then(|| words::asked().into());
+        let mark = |(i, s): (usize, &Song)| Mark {
+            index: (from + i) as u32,
+            playing: heard.is_some_and(|h| nori_core::Keyed::is(s, h)),
+            by: asked.clone().filter(|_| self.asked.contains(&s.id)).unwrap_or_default(),
             mark: match marks.get(i) {
                 Some(DownloadGlyph::Done) => 2,
                 Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
                 _ => 0,
             },
             sealed: stars && self.starred(s),
-            ..row(s, i, heard.is_some_and(|h| nori_core::Keyed::is(s, h)))
+            ..Default::default()
         };
-        songs.iter().enumerate().filter(|(_, s)| !filter || find.keeps_song(s)).map(row).collect()
+        let marks = shown.iter().enumerate().filter(|(_, s)| !filter || find.keeps_song(s)).map(mark).collect();
+        Rows { songs: Songs::Listed(songs.clone()), marks }
     }
 
     /// Why a playlist does not take some songs, in words.
@@ -5886,7 +5965,7 @@ impl App {
             ui.set_folder_crumbs(ModelRc::default());
             ui.set_folder_caption("".into());
             ui.set_folder_children(ModelRc::default());
-            self.folders.songs.clear();
+            self.folders.songs = Rc::default();
             ui.set_folder_songs(ModelRc::default());
             return;
         };
@@ -5896,12 +5975,12 @@ impl App {
             ui.set_folder_reading(false);
             ui.set_folder_caption(words::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()).into());
             self.show_folder_children();
-            self.folders.songs = d.songs;
+            self.folders.songs = Rc::new(d.songs);
             self.show_folder_songs();
         } else {
             ui.set_folder_caption("".into());
             ui.set_folder_children(ModelRc::default());
-            self.folders.songs.clear();
+            self.folders.songs = Rc::default();
             ui.set_folder_songs(ModelRc::default());
         }
     }
@@ -6041,7 +6120,7 @@ impl App {
         if let Some(t) = &self.top {
             t.set_search_busy(ui.get_search_busy());
         }
-        self.search_songs = page.songs;
+        self.search_songs = Rc::new(page.songs);
         self.search_found = page.found;
         self.search_layout = page.layout;
         self.search_kinds = page.kinds;
@@ -6103,11 +6182,11 @@ impl App {
         ui.set_downloaded_albums(cards(stored.albums.iter().map(album_card)));
         ui.set_downloaded_artists(cards(stored.artists.iter().map(artist_card)));
         ui.set_downloaded_playlists(cards(stored.playlists.iter().map(playlist_card)));
-        self.songs = match self.downloads_kind {
+        self.songs = Rc::new(match self.downloads_kind {
             Some(DownloadKind::Songs) => stored.all_songs.clone(),
             None => stored.songs.clone(),
             _ => Vec::new(),
-        };
+        });
         ui.set_more_songs(false);
         self.show_songs();
     }
@@ -6266,7 +6345,7 @@ impl App {
         match list {
             0 => self.page_songs.get(i),
             1 => self.songs.get(i),
-            3 => self.queue.as_ref().and_then(|q| q.songs.get(i)),
+            3 => self.queue.as_ref().and_then(|q| q.songs.get(i)).map(|s| &**s),
             4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)),
             5 => self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)).and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)),
             6 => self.folders.songs.get(i),
@@ -6281,7 +6360,11 @@ impl App {
         let songs: &[Song] = match list {
             0 => &self.page_songs,
             1 => &self.songs,
-            3 => self.queue.as_ref().map_or(&[], |q| &q.songs[..]),
+            3 => {
+                let songs = self.queue.as_ref().map_or(&[][..], |q| &q.songs[..]);
+                let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
+                return Some((at, Song::clone(&songs[at])));
+            }
             4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
             6 => &self.folders.songs,
             _ => &self.search_songs,
@@ -6400,11 +6483,11 @@ impl App {
             return self.play_found(one);
         }
         let (songs, origin) = match list {
-            0 => (self.page_songs.clone(), self.page_fetch.as_ref().map(Fetch::origin)),
-            1 => (self.songs.clone(), (self.ui().get_view() == View::Downloads).then(|| nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, ""))),
-            3 => (self.queue.as_ref().map(|q| q.songs.to_vec()).unwrap_or_default(), None),
-            6 => (self.folders.songs.clone(), self.folders.selected().map(|(_, id)| nori_core::PageOrigin::new(nori_core::OriginKind::Folder, id.clone()))),
-            _ => (self.search_songs.clone(), None),
+            0 => (self.page_songs.to_vec(), self.page_fetch.as_ref().map(Fetch::origin)),
+            1 => (self.songs.to_vec(), (self.ui().get_view() == View::Downloads).then(|| nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, ""))),
+            3 => (self.queue.as_ref().map(|q| q.songs.iter().map(|s| Song::clone(s)).collect()).unwrap_or_default(), None),
+            6 => (self.folders.songs.to_vec(), self.folders.selected().map(|(_, id)| nori_core::PageOrigin::new(nori_core::OriginKind::Folder, id.clone()))),
+            _ => (self.search_songs.to_vec(), None),
         };
         match how {
             -1 if list == 3 => self.on_session(|s| s.jump(i)),
@@ -6651,7 +6734,7 @@ impl App {
 
     /// The queue's songs in play order go into a playlist picked next.
     fn keep_queue(&mut self) {
-        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect()).unwrap_or_default();
+        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| Song::clone(s))).collect()).unwrap_or_default();
         if !songs.is_empty() {
             self.pick_playlist(PlaylistInput::Songs(songs));
         }
@@ -7039,7 +7122,7 @@ impl App {
         // The dropped row stays where it was let go: the page takes the new order now, before the
         // server answers, and its reread then finds every row already in place. A failed write reads
         // the page again (`Msg::PlaylistUnchanged`).
-        let mut moved = self.page_songs.clone();
+        let mut moved = self.page_songs.to_vec();
         let song = moved.remove(from as usize);
         moved.insert(to as usize, song);
         self.newer_songs(moved);
@@ -7274,12 +7357,12 @@ impl App {
         let ui = self.ui();
         let at = self.position_now();
         position_shown(&ui, self.player.as_ref(), at as i32);
-        let width = match self.player.as_ref().filter(|_| !ui.get_full_player()) {
-            Some(p) => p.get_seek_width() * p.window().scale_factor(),
-            None => ui.get_full_seek_width() * ui.window().scale_factor(),
+        let (width, scale) = match self.player.as_ref().filter(|_| !ui.get_full_player()) {
+            Some(p) => (p.get_seek_width(), p.window().scale_factor()),
+            None => (ui.get_full_seek_width(), ui.window().scale_factor()),
         };
-        let step = nori_look::motion::step_px(ui.global::<Motion>().get_reduced());
-        let wait = nori_look::motion::wait_ms(at, ui.get_duration_ms() as i64, width, self.pace, step, 0.0);
+        let step = nori_look::motion::step_px(ui.global::<Motion>().get_reduced(), scale);
+        let wait = nori_look::motion::wait_ms(at, ui.get_duration_ms() as i64, width * scale, self.pace, step);
         let me = self.me.clone();
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait as u64), move || me.with(|a| a.seek_step()));
     }
@@ -9427,25 +9510,20 @@ impl App {
     }
 
     /// Shows `rows` in the queue: leaving rows fold away first, then the list settles.
-    fn queue_shown(&mut self, rows: Vec<SongRow>) {
+    fn queue_shown(&mut self, rows: Rows) {
         if let Some(next) = self.queue_next.take() {
             self.queue_settle(next);
         }
         self.queue_timer.stop();
-        let m = &self.queue_rows;
-        let keep: HashSet<i32> = rows.iter().map(|r| r.index).collect();
-        let gone: Vec<usize> = (0..m.row_count()).filter(|&i| m.row_data(i).is_some_and(|r| !keep.contains(&r.index))).collect();
+        let keep: HashSet<u32> = rows.marks.iter().map(|r| r.index).collect();
+        let shown = self.queue_rows.row_count();
+        let gone: Vec<usize> = self.queue_rows.marks().iter().enumerate().filter(|(_, r)| !keep.contains(&r.index)).map(|(i, _)| i).collect();
         // Many going at once go without folding: marking each as leaving is a change of its own.
-        if gone.is_empty() || gone.len() == m.row_count() || gone.len() > QUEUE_MANY {
+        if gone.is_empty() || gone.len() == shown || gone.len() > song_rows::MANY {
             self.queue_settle(rows);
             return;
         }
-        for i in gone {
-            if let Some(mut r) = m.row_data(i) {
-                r.leaving = true;
-                m.set_row_data(i, r);
-            }
-        }
+        self.queue_rows.leave(&gone);
         self.queue_next = Some(rows);
         let me = self.me.clone();
         self.queue_timer.start(TimerMode::SingleShot, Duration::from_millis(QUEUE_FOLD_MS), move || {
@@ -9459,9 +9537,10 @@ impl App {
 
     /// Settles the queue shown on `rows`, and tells the list where the song playing is now: it makes only
     /// the rows in sight, so it cannot look for it.
-    fn queue_settle(&self, rows: Vec<SongRow>) {
-        settle(&self.queue_rows, rows);
-        let playing = self.queue_rows.iter().position(|r| r.playing);
+    fn queue_settle(&self, rows: Rows) {
+        self.tidy_memory();
+        self.queue_rows.settle(rows);
+        let playing = self.queue_rows.marks().iter().position(|r| r.playing);
         self.ui().set_queue_playing(playing.map_or(-1, |i| i as i32));
     }
 
@@ -9471,15 +9550,10 @@ impl App {
         let song = self.queue.as_ref().and_then(|q| q.songs.get(index).cloned());
         let Some(song) = song else { return };
         // It starts folding away at the click, not once the queue is read again.
-        let m = &self.queue_rows;
-        if let Some(at) = (0..m.row_count()).find(|&i| m.row_data(i).is_some_and(|r| r.index == index as i32)) {
-            if let Some(mut r) = m.row_data(at) {
-                r.leaving = true;
-                m.set_row_data(at, r);
-            }
-        }
+        let at = self.queue_rows.marks().iter().position(|r| r.index as usize == index);
+        self.queue_rows.leave(at.as_slice());
         self.on_session(|s| s.remove(index));
-        self.offer_undo(words::removed(&song.title), Taken::Song(nori_core::Keyed::key(&song)));
+        self.offer_undo(words::removed(&song.title), Taken::Song(nori_core::Keyed::key(&*song)));
     }
 
     /// Takes the songs after the one playing out of the queue shown (here, or on the device playing), and
@@ -11140,20 +11214,21 @@ impl App {
         self.advancing();
         if let Some(q) = queue {
             let previous = (ui.get_shuffle() != q.view.shuffle && !ui.global::<Motion>().get_reduced())
-                .then(|| self.queue_rows.iter().enumerate().map(|(i, r)| (r.index, i as i32)).collect::<HashMap<_, _>>());
+                .then(|| self.queue_rows.marks().iter().enumerate().map(|(i, r)| (r.index, i as i32)).collect::<HashMap<_, _>>());
             ui.set_shuffle(q.view.shuffle);
             ui.set_repeat(q.view.repeat as i32);
             // Every song in play order, as Android's queue: those played (dimmed, above), the one playing, the rest.
             let now = q.rows.now;
-            let rows = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
+            let marks = q.rows.order.iter().enumerate().filter_map(|(at, &i)| {
                 let s = q.songs.get(i as usize)?;
                 let at = at as i32;
                 // Bound travel to nearby rows even on a shuffle of thousands of entries.
-                let shift = previous.as_ref().and_then(|old| old.get(&(i as i32))).map_or(0, |old| (old - at).clamp(-3, 3));
+                let shift = previous.as_ref().and_then(|old| old.get(&i)).map_or(0, |old| (old - at).clamp(-3, 3));
                 // A jam guest's song it can't get is skipped here.
-                let by = q.by.get(&s.id).cloned().or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().to_string()));
-                Some(SongRow { shift, by: by.unwrap_or_default().into(), played: at < now, ..row(s, i as usize, at == now) })
+                let by = q.by.get(&s.id).map(SharedString::from).or_else(|| self.unplayable.contains(&s.id).then(|| words::skipped_here().into())).unwrap_or_default();
+                Some(Mark { index: i, playing: at == now, played: at < now, shift, by, ..Default::default() })
             }).collect();
+            let rows = Rows { songs: Songs::Queued(q.songs.clone()), marks };
             self.queue_shown(rows);
             let offers = nori_core::menus::queue_actions(q.rows.order.len() as u32, q.upcoming().count() as u32, self.session.as_ref().is_some_and(|s| s.rules().playlists), ui.global::<crate::Jam>().get_guest());
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
@@ -11241,7 +11316,7 @@ fn moved(old: Option<&Shelf>, fresh: Vec<Card>) -> Vec<Card> {
 
 /// `rows` as a page's newer answer: each song listed before (`places`, by song) slides from where it stood,
 /// each new one fades in.
-fn slid(mut rows: Vec<SongRow>, places: &[Option<u32>]) -> Vec<SongRow> {
+fn slid(rows: &mut [Mark], places: &[Option<u32>]) {
     for (at, row) in rows.iter_mut().enumerate() {
         match places.get(row.index as usize) {
             Some(Some(from)) => row.shift = *from as i32 - at as i32,
@@ -11249,7 +11324,6 @@ fn slid(mut rows: Vec<SongRow>, places: &[Option<u32>]) -> Vec<SongRow> {
             None => {}
         }
     }
-    rows
 }
 
 /// Puts `fresh` in `model` row by row, so the shelves already drawn stay and their cards can move.
@@ -11668,7 +11742,7 @@ fn song_card(s: &Song) -> Card {
     Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, ..Default::default() }
 }
 
-fn row(s: &Song, index: usize, playing: bool) -> SongRow {
+pub(crate) fn row(s: &Song, index: usize, playing: bool) -> SongRow {
     SongRow {
         title: words::title(&s.title).into(),
         artist: s.artist.as_str().into(),
@@ -11751,61 +11825,6 @@ fn splice<T: Clone + PartialEq + 'static>(m: &VecModel<T>, rows: Vec<T>) {
     }
 }
 
-/// Updates `m` to `rows` in place: removes rows not in `rows`, inserts new ones marked fresh (they
-/// animate open), keeps the rest. A reorder, or more than [`QUEUE_MANY`] rows added or removed, replaces
-/// the whole list.
-fn settle(m: &VecModel<SongRow>, mut rows: Vec<SongRow>) {
-    let keep: HashSet<i32> = rows.iter().map(|r| r.index).collect();
-    let shown: HashMap<i32, bool> = m.iter().map(|r| (r.index, r.fresh)).collect();
-    let changed = shown.keys().filter(|i| !keep.contains(i)).count() + rows.iter().filter(|r| !shown.contains_key(&r.index)).count();
-    if changed > QUEUE_MANY {
-        for r in &mut rows {
-            r.fresh = shown.get(&r.index).copied().unwrap_or(false);
-        }
-        m.set_vec(rows);
-        return;
-    }
-    for i in (0..m.row_count()).rev() {
-        if m.row_data(i).is_some_and(|r| !keep.contains(&r.index)) {
-            m.remove(i);
-        }
-    }
-    let had: HashSet<i32> = m.iter().map(|r| r.index).collect();
-    if had.is_empty() {
-        m.set_vec(rows);
-        return;
-    }
-    let order: Vec<i32> = rows.iter().map(|r| r.index).filter(|i| had.contains(i)).collect();
-    if order != m.iter().map(|r| r.index).collect::<Vec<_>>() {
-        // Keep visible delegates alive for a shuffle. A model reset recreates them at their
-        // destination, and animating at creation would replay the shuffle as the list scrolls.
-        if rows.len() == m.row_count() && rows.iter().any(|r| r.shift != 0) {
-            for (at, row) in rows.into_iter().enumerate() {
-                if m.row_data(at).as_ref() != Some(&row) {
-                    m.set_row_data(at, row);
-                }
-            }
-            return;
-        }
-        m.set_vec(rows);
-        return;
-    }
-    for (j, mut r) in rows.into_iter().enumerate() {
-        match m.row_data(j) {
-            Some(old) if old.index == r.index => {
-                r.fresh = old.fresh;
-                if old != r {
-                    m.set_row_data(j, r);
-                }
-            }
-            _ => {
-                r.fresh = true;
-                m.insert(j, r);
-            }
-        }
-    }
-}
-
 /// Whether a devices panel shows: the full player's, or the side sheet's beside the pages.
 fn devices_open(ui: &AppWindow) -> bool {
     if ui.get_full_player() { ui.get_full_panel() == Panel::Devices } else { ui.get_inspector() == Panel::Devices }
@@ -11817,6 +11836,14 @@ fn devices_set(ui: &AppWindow, rows: Vec<crate::DeviceRow>) {
 
 /// Shows `rows` in a list whose model is `shown`: in place where it is a [`VecModel`], so the rows drawn
 /// stay (and a menu open on one stays open), else as a new model through `set`.
+/// Shows `rows` in the song list `shown`, the rows that look the same kept as they are.
+fn show_songs_in(shown: ModelRc<SongRow>, rows: Rows, set: impl FnOnce(ModelRc<SongRow>)) {
+    match shown.as_any().downcast_ref::<SongRows>() {
+        Some(m) => m.renew(rows),
+        None => set(SongRows::new(rows).into()),
+    }
+}
+
 fn show_in<T: Clone + PartialEq + 'static>(shown: ModelRc<T>, rows: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
     match shown.as_any().downcast_ref::<VecModel<T>>() {
         Some(m) => renew(m, rows),
@@ -14189,8 +14216,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn playing_bars_move_between_seek_steps() {
+    fn playing_bars_step_only_while_on_screen() {
         let ui = testing_window();
+        playing_clock(&ui);
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
         let queue = (0..32).map(|i| SongRow { title: format!("Track {i}").into(), index: i, playing: i == 0, ..Default::default() });
@@ -14199,29 +14227,47 @@ pub(crate) mod tests {
         settled(&ui);
         settled(&ui);
         let frame = || {
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(17));
+            i_slint_backend_testing::mock_elapsed_time(BARS_STEP);
             slint::platform::update_timers_and_animations();
             ui.window().take_snapshot().unwrap()
         };
+        // The row after the playing one, whose label says more than its title.
+        let top = middle(&ui, "Track 1");
+        assert!(top.is_some());
         let playing = ui.global::<crate::Playing>();
         playing.set_advancing(true);
         let mut last = frame();
         for _ in 0..6 {
             let next = frame();
-            assert!(next.as_slice() != last.as_slice(), "the bars move on each refresh");
+            assert!(next.as_slice() != last.as_slice(), "the bars move on each step");
             last = next;
         }
         playing.set_advancing(false);
         let paused = frame();
+        let clock = playing.get_clock();
         assert!(frame().as_slice() == paused.as_slice() && !ui.window().has_active_animations());
+        frame();
+        assert_eq!(playing.get_clock(), clock, "nothing steps while the song holds");
         playing.set_advancing(true);
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(1100.0, 360.0), delta_x: 0.0, delta_y: -500.0,
         });
         settled(&ui);
         settled(&ui);
-        assert!(middle(&ui, "Track 0").is_none_or(|(_, y)| y < 0.0), "the playing row scrolled away");
-        assert!(!ui.window().has_active_animations(), "a playing row outside the viewport needs no frames");
+        assert!(middle(&ui, "Track 1").is_none_or(|(_, y)| y < 0.0), "the playing row scrolled away");
+        let clock = playing.get_clock();
+        frame();
+        frame();
+        assert!(playing.get_clock() == clock && !ui.window().has_active_animations(), "a playing row outside the viewport needs no frames");
+        // One jump: the rows above, taller than those in sight, are not made yet.
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1100.0, 360.0), delta_x: 0.0, delta_y: 30_000.0,
+        });
+        settled(&ui);
+        settled(&ui);
+        assert_eq!(middle(&ui, "Track 1"), top, "scrolled back to the very top");
+        let back = frame();
+        assert!(frame().as_slice() != back.as_slice(), "back in view the bars move again");
     }
 
     #[test]
@@ -15107,7 +15153,7 @@ pub(crate) mod tests {
     }
 
     /// The window on the testing backend at 1280 × 820, and how it settles, presses and finds an element's middle.
-    fn testing_window() -> AppWindow {
+    pub(crate) fn testing_window() -> AppWindow {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -15650,8 +15696,9 @@ pub(crate) mod tests {
         ui.set_has_song(true);
         ui.set_picks_loaded(true);
         ui.set_inspector(Panel::Queue);
-        let row = |i: i32| SongRow { title: format!("Song {i}").into(), index: i, playing: i == 0, ..Default::default() };
-        let queue = Rc::new(VecModel::from(vec![row(0)]));
+        let songs = Rc::new((0..20_000).map(|i| Song { title: format!("Song {i}"), ..Default::default() }).collect::<Vec<_>>());
+        let rows = |n: u32| Rows { songs: Songs::Listed(songs.clone()), marks: (0..n).map(|index| Mark { index, playing: index == 0, ..Default::default() }).collect() };
+        let queue = SongRows::new(rows(1));
         ui.set_queue(ModelRc::from(queue.clone()));
         ui.show().unwrap();
         let frame = || {
@@ -15660,18 +15707,18 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         frame();
-        let settled = |rows: Vec<SongRow>| {
+        let settled = |rows: Rows| {
             let t = std::time::Instant::now();
-            settle(&queue, rows);
+            queue.settle(rows);
             frame();
             t.elapsed()
         };
-        let added = settled((0..20_000).map(row).collect());
+        let added = settled(rows(20_000));
         assert_eq!(queue.row_count(), 20_000);
-        let cleared = settled(vec![row(0)]);
+        let cleared = settled(rows(1));
         assert_eq!(queue.row_count(), 1);
         assert!(added < Duration::from_millis(400) && cleared < Duration::from_millis(400), "20,000 songs added in {added:?}, cleared in {cleared:?}");
-        settled((0..3).map(row).collect());
+        settled(rows(3));
         assert!((1..3).all(|i| queue.row_data(i).unwrap().fresh), "a few songs added open one by one");
     }
 
@@ -15946,8 +15993,13 @@ pub(crate) mod tests {
         ui.set_has_song(true);
         ui.set_inspector(Panel::Queue);
         ui.set_shuffle(shuffle);
-        let row = |i: i32, n: i32| SongRow { title: format!("Song {n}").into(), index: i, playing: i == 0, ..Default::default() };
-        let queue = Rc::new(VecModel::from((0..6).map(|i| row(i, i)).collect::<Vec<_>>()));
+        // The rows of the songs in `order`: a shuffled queue's keep their list indexes, a list's take their new ones.
+        let rows = move |order: Vec<u32>| {
+            let songs = (0..6).map(|i| if shuffle { i } else { order[i as usize] }).map(|n| Song { title: format!("Song {n}"), ..Default::default() }).collect();
+            let marks = order.iter().enumerate().map(|(at, &n)| if shuffle { n } else { at as u32 }).map(|index| Mark { index, playing: index == 0, ..Default::default() }).collect();
+            Rows { songs: Songs::Listed(Rc::new(songs)), marks }
+        };
+        let queue = SongRows::new(rows((0..6).collect()));
         ui.set_queue(ModelRc::from(queue.clone()));
         ui.set_queue_playing(0);
         ui.set_queue_clearable(true);
@@ -15956,10 +16008,10 @@ pub(crate) mod tests {
         // As the app does: the session moves the song and the rows are read again, in their new order.
         ui.on_move_queued(move |from, to| {
             seen.borrow_mut().push((from, to));
-            let mut order: Vec<i32> = (0..6).collect();
+            let mut order: Vec<u32> = (0..6).collect();
             let n = order.remove(from as usize);
             order.insert(to as usize, n);
-            super::settle(&model, order.into_iter().enumerate().map(|(i, n)| row(if shuffle { n } else { i as i32 }, n)).collect());
+            model.settle(rows(order));
         });
         ui.show().unwrap();
         let advance = |ms: u64| {
@@ -17179,6 +17231,13 @@ pub(crate) mod tests {
         let mut tracks: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&bar, "Bar").collect();
         tracks.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
         assert_eq!(tracks.len(), 2);
+        // The steps playback takes: a pixel, and a little more where they fall on the second's label.
+        for px in [1.0, 1.5] {
+            bar.set_position_ms(bar.get_position_ms() + (px * 200_000.0 / tracks[0].size().width) as i32);
+            slint::platform::update_timers_and_animations();
+            bar.window().take_snapshot().unwrap();
+            assert!(!bar.window().has_active_animations(), "a step of {px} px glides");
+        }
         for (track, seek) in tracks.iter().zip([true, false]) {
             // Read only the track's center line. The volume icon can change on the first frame.
             let p = track.absolute_position();
@@ -18365,11 +18424,13 @@ pub(crate) mod tests {
     /// A section's newer answer slides the tiles and songs it kept from their old places, across columns too.
     #[test]
     fn a_pages_newer_answer_slides_its_songs_and_fades_in_new_ones() {
-        let row = |index: i32| SongRow { index, ..Default::default() };
+        let row = |index: u32| Mark { index, ..Default::default() };
         // "b" moved up, "c" came: places by song in the newer answer.
-        let rows = slid((0..3).map(row).collect(), &nori_core::pages::newer_places(vec!["a".into(), "b".into()], vec!["b".into(), "a".into(), "c".into()]));
+        let mut rows: Vec<Mark> = (0..3).map(row).collect();
+        slid(&mut rows, &nori_core::pages::newer_places(vec!["a".into(), "b".into()], vec!["b".into(), "a".into(), "c".into()]));
         assert_eq!(rows.iter().map(|r| (r.shift, r.new)).collect::<Vec<_>>(), [(1, false), (-1, false), (0, true)]);
-        let first = slid((0..2).map(row).collect(), &[]);
+        let mut first: Vec<Mark> = (0..2).map(row).collect();
+        slid(&mut first, &[]);
         assert!(first.iter().all(|r| r.shift == 0 && !r.new), "a first answer moves nothing");
     }
 

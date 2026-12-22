@@ -26,8 +26,10 @@ use wasm_bindgen::prelude::*;
 use crate::fetch::Fetch;
 use crate::{error, error_value, net_error, net_failure, Nori};
 
-/// How far ahead of the ear the worklet is kept fed, ms.
-const AHEAD_MS: u64 = 500;
+/// How far ahead of the ear the worklet is kept fed, ms. It asks for more twice in that time, so a worker
+/// held up for half a second is not heard, and a change is heard at once: what the worklet holds is dropped
+/// and made again.
+const AHEAD_MS: u64 = 1000;
 
 /// What the worklet is told to do, in order ([`Nori::orders`]).
 enum Order {
@@ -97,6 +99,8 @@ impl AudioOutput for Output {
     fn resume(&mut self) {
         let mut card = self.0.lock();
         card.playing = true;
+        // What was played before the pause was reported as it stopped: it goes on from now.
+        card.reported_ms = js_sys::Date::now();
         card.orders.push(Order::Resume);
     }
 
@@ -176,28 +180,48 @@ struct DisplayedQueue {
     shown: QueueShown,
     /// The first page request sent these rows. Overlapping reads can receive the same rows.
     since: Option<u32>,
+    /// The rows sent before these, and the first request that got them: a page still on those is sent only
+    /// what changed.
+    sent: Option<(u32, QueueShown)>,
 }
 
 impl DisplayedQueue {
-    fn read(h: &Session, before: Option<&Self>) -> Self {
-        // A mirror's list revision belongs to another device.
-        let shown = h.queue_shown(before.map(|q| &q.shown).filter(|q| !q.mirrored));
-        let since = before
-            .filter(|q| {
-                let old = &q.shown;
-                let same_songs = Arc::ptr_eq(&old.songs, &shown.songs) || (old.mirrored && shown.mirrored && old.songs == shown.songs);
-                same_songs && old.rows.order == shown.rows.order && old.by == shown.by
-            })
-            .and_then(|q| q.since);
-        Self { shown, since }
+    fn read(h: &Session, before: Option<Self>) -> Self {
+        let shown = h.queue_shown(before.as_ref().map(|q| &q.shown));
+        let Some(before) = before else { return Self { shown, since: None, sent: None } };
+        let old = &before.shown;
+        let same_songs = Arc::ptr_eq(&old.songs, &shown.songs) || (old.mirrored && shown.mirrored && old.songs == shown.songs);
+        if same_songs && old.rows.order == shown.rows.order && old.by == shown.by {
+            return Self { shown, ..before };
+        }
+        Self { shown, since: None, sent: before.now_sent() }
     }
 
-    fn rows(&self, core: &nori_core::Core) -> Value {
+    /// The rows a page may hold once these change.
+    fn now_sent(self) -> Option<(u32, QueueShown)> {
+        self.since.map(|at| (at, self.shown)).or(self.sent)
+    }
+
+    /// The rows for a page that got its own from request `held`: all of them, or from those it holds how many
+    /// it keeps at the start and at the end, the rows between and each row's list index:
+    /// `{ start, end, rows, order }`.
+    fn rows_for(&self, core: &nori_core::Core, held: Option<u32>) -> Value {
+        let all = self.shown.rows.order.len();
+        let (start, end) = match &self.sent {
+            Some((at, sent)) if held.is_some_and(|held| held >= *at) => self.shown.rows_shared(sent),
+            _ => (0, 0),
+        };
+        let rows = self.rows(core, start..all - end);
+        if start + end == 0 {
+            return rows;
+        }
+        json!({ "start": start, "end": end, "rows": rows, "order": self.shown.rows.order })
+    }
+
+    fn rows(&self, core: &nori_core::Core, places: std::ops::Range<usize>) -> Value {
         let shown = &self.shown;
         Value::Array(
-            shown
-                .rows
-                .order
+            shown.rows.order[places]
                 .iter()
                 .map(|&i| {
                     let mut v = match shown.songs.get(i as usize).filter(|s| !s.id.is_empty()) {
@@ -383,12 +407,11 @@ impl Nori {
             // A jam can end without changing the host's queue.
             if matches!(s, Said::Remote) {
                 if let Some(o) = self.live.open.borrow().as_ref() {
-                    if let Some(q) = o.queue.borrow_mut().as_mut().filter(|q| !q.shown.mirrored) {
-                        let by = o.host.remote().map(|r| r.jam_added()).unwrap_or_default();
-                        if q.shown.by != by {
-                            q.shown.by = by;
-                            q.since = None;
-                        }
+                    let mut queue = o.queue.borrow_mut();
+                    let by = o.host.remote().map(|r| r.jam_added()).unwrap_or_default();
+                    if let Some(q) = queue.take_if(|q| !q.shown.mirrored && q.shown.by != by) {
+                        let shown = QueueShown { by, ..q.shown.clone() };
+                        *queue = Some(DisplayedQueue { shown, since: None, sent: q.now_sent() });
                     }
                 }
             }
@@ -569,7 +592,7 @@ impl Nori {
         self.with(|h| {
             let shown = h.queue_shown(None);
             let at = match key {
-                Some(key) => nori_core::menus::held_at(&shown.songs, index, |s| nori_core::Keyed::key(s).text() == key),
+                Some(key) => nori_core::menus::held_at(&shown.songs, index, |s| nori_core::Keyed::key(&**s).text() == key),
                 None => Some(index),
             };
             if let Some(at) = at {
@@ -702,14 +725,15 @@ impl Nori {
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
-    /// The page numbers its requests in order. `queue` is null when `held` received those same rows.
+    /// The page numbers its requests in order. `queue` is null when `held` received those same rows, and
+    /// only what changed when it received the ones before (`DisplayedQueue::rows_for`).
     pub fn now(&self, request: Option<u32>, held: Option<u32>) -> String {
         self.live.open.borrow().as_ref().map(|o| {
             let h = &o.host;
             let n = h.now();
             let mut queue = o.queue.borrow_mut();
             let before = queue.take_if(|q| request.is_none() || h.queue_stale(Some(&q.shown)));
-            let queue = queue.get_or_insert_with(move || DisplayedQueue::read(h, before.as_ref()));
+            let queue = queue.get_or_insert_with(move || DisplayedQueue::read(h, before));
             let shown = &queue.shown;
             let core = h.core.as_ref();
             let here = !shown.mirrored;
@@ -746,7 +770,7 @@ impl Nori {
                 (Some(held), Some(since)) if held >= since => Value::Null,
                 _ => {
                     queue.since = queue.since.or(request);
-                    queue.rows(core)
+                    queue.rows_for(core, held)
                 }
             };
             report.to_string()

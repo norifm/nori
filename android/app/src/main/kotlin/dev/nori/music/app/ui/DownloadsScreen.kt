@@ -7,11 +7,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -214,10 +210,8 @@ fun DownloadRing(progress: StateFlow<Float>?, size: Dp, stroke: Dp, track: Color
         } else if (still) {
             Canvas(Modifier.size(size)) { ring(track, stroke); arc(fill, stroke, -90f, 70f) }
         } else {
-            val turn by rememberInfiniteTransition(label = "ring turn").animateFloat(
-                0f, 360f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "ring turn",
-            )
-            Canvas(Modifier.size(size).graphicsLayer { rotationZ = turn }) { ring(track, stroke); arc(fill, stroke, -90f, 70f) }
+            val turn = rememberLoop(1600)
+            Canvas(Modifier.size(size)) { ring(track, stroke); arc(fill, stroke, -90f + 360f * turn.value, 70f) }
         }
     }
 }

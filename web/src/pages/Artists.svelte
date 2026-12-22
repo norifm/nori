@@ -20,6 +20,7 @@
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { Near } from "../ui/near.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -50,6 +51,7 @@
   let picked = $state<string | null>(null);
   /** The artist on the right: the one picked while it is listed, else the first listed. */
   const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
+  const near = new Near(() => shown.length, "li[data-piece]", () => (chosen ? [shown.indexOf(chosen)] : []));
   type Group = { kind: string; albums: number[] };
   let detail = $state.raw<{ of: string; albums: Album[]; groups: Group[] } | null>(null);
   $effect(() => {
@@ -84,14 +86,17 @@
     <div class="panes">
       <!-- The keys (shortcuts.svelte.ts): Enter on an artist shows it beside and leads them to its albums; on
            the one shown, it opens its page, as a double click. -->
-      <ul class="names" role="listbox" aria-label={W.artists} data-key-pane="side" data-key-open-chosen>
-        {#each shown as a, ki (keyAt(shown, ki, (a) => itemKey(a.id, a)))}
-          <li>
+      <ul class="names" use:near.watch role="listbox" aria-label={W.artists} data-key-pane="side" data-key-open-chosen>
+        {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(shown, p.at, (a) => itemKey(a.id, a)))}
+          {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+          {@const a = shown[p.at]}
+          <li data-piece={p.at}>
             <button class="name" class:chosen={a === chosen} role="option" aria-selected={a === chosen} onclick={() => (picked = itemKey(a.id, a))} ondblclick={() => goItem("artist", a.id, a)} onkeydown={(e) => e.key === "Enter" && a === chosen && (e.preventDefault(), goItem("artist", a.id, a))} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
               <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
               <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
             </button>
           </li>
+          {/if}
         {/each}
       </ul>
       <section class="chosen-pane" data-key-pane="beside">
@@ -114,14 +119,17 @@
       </section>
     </div>
   {:else}
-    <ul class="rows">
-      {#each shown as a, ki (keyAt(shown, ki, (a) => itemKey(a.id, a)))}
-        <li>
+    <ul class="rows" use:near.watch>
+      {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(shown, p.at, (a) => itemKey(a.id, a)))}
+        {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+        {@const a = shown[p.at]}
+        <li data-piece={p.at}>
           <a class="row" href={itemHref("artist", a.id, a)}>
             <span class="art big"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
             <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
           </a>
         </li>
+        {/if}
       {/each}
     </ul>
   {/if}

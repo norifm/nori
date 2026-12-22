@@ -253,6 +253,7 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
                UNION ALL SELECT substr(key, 13) FROM cache WHERE server=sid() AND key GLOB 'page:lyrics/*'
                UNION ALL SELECT json_extract(s.value, '$.id') FROM kv, json_each(kv.value, '$.songs') s
                  WHERE kv.key='queue' AND json_valid(kv.value) AND coalesce(json_extract(s.value, '$.source'), kv.server)=sid()
+               UNION ALL SELECT json_extract(q.song, '$.id') FROM queue_songs q WHERE json_valid(q.song) AND coalesce(json_extract(q.song, '$.source'), q.server)=sid()
                UNION ALL SELECT json_extract(m.song, '$.id') FROM mixed_playlist_songs m WHERE json_valid(m.song) AND coalesce(json_extract(m.song, '$.source'), m.server)=sid()
              ) WHERE id GLOB 'local-[0-9]*'",
             [],

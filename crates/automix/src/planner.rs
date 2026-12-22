@@ -318,7 +318,7 @@ impl Planner {
             return None;
         }
         let db = self.db.rows(&song_id.source)?;
-        let wanted = missing(&db.lock(), std::slice::from_ref(&song_id.id)).is_ok_and(|m| !m.is_empty());
+        let wanted = missing(&db.lock(), &[&song_id.id]).is_ok_and(|m| m == [true]);
         wanted.then_some(duration)
     }
 

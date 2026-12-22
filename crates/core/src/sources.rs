@@ -2307,9 +2307,13 @@ pub(crate) mod tests {
         let saved = home.core.load_queue().unwrap();
         assert_eq!(titles(&saved.songs), listed);
         assert_eq!(saved.songs.iter().map(crate::Keyed::key).collect::<Vec<_>>(), [own.key(), theirs.key()]);
-        let stored = crate::db::kv_get(&home.core.db.lock(), "queue").unwrap().unwrap();
-        let json: serde_json::Value = serde_json::from_str(&stored).unwrap();
-        assert!(json["songs"][0].get("source").is_none() && json["songs"][1]["source"] == "acct2", "a song of the profile's own is stored as before: {stored}");
+        let stored: Vec<Option<String>> = {
+            let c = home.core.db.lock();
+            let mut st = c.prepare("SELECT json_extract(song, '$.source') FROM queue_songs WHERE server=sid() ORDER BY id").unwrap();
+            let rows = st.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(stored, [None, Some("acct2".to_string())], "a song of the profile's own names no source");
         drop(second);
     }
 

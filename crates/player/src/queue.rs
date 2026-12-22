@@ -51,13 +51,21 @@ pub(crate) fn shuffle_in(order: &mut Vec<usize>, cur: Option<usize>, n: usize, c
     let from = cur.and_then(|c| order.iter().position(|&o| o == c)).map_or(0, |p| p + 1);
     let from = from + order[from..].iter().take_while(|&&i| hand(i).by_user()).count();
     let waiting = order[from..].iter().take_while(|&&i| hand(i) != Hand::Auto).count();
-    let mut s = seed | 1;
-    for (joined, i) in (n..n + count).enumerate() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        order.insert(from + (s % (waiting + joined + 1) as u64) as usize, i);
-    }
+    let mut joined: Vec<usize> = (n..n + count).collect();
+    shuffle(&mut joined, seed);
+    // Each place goes to a joined song as often as they are among the songs left to place.
+    let mut s = (seed ^ 0x9e37_79b9_7f4a_7c15) | 1;
+    let (mut waiting, mut joined) = (order[from..from + waiting].iter().copied(), joined.into_iter());
+    let mixed: Vec<usize> = (0..waiting.len() + count)
+        .filter_map(|_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let next = (s % (waiting.len() + joined.len()) as u64) as usize;
+            if next < waiting.len() { waiting.next() } else { joined.next() }
+        })
+        .collect();
+    order.splice(from..from + mixed.len() - count, mixed);
 }
 
 /// `order` holds each index below `n` exactly once.

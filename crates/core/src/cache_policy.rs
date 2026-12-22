@@ -644,7 +644,7 @@ impl Client {
     pub(crate) fn marked_favourites(&self, starred: Starred) -> Starred {
         let marks = self.core.stars.lock().clone();
         let starred = marks.overlay(starred);
-        let missing = marks.starred_ids(Starrable::Song).into_iter().filter(|id| !starred.songs.iter().any(|s| &s.id == *id));
+        let missing = marks.starred_beyond(Starrable::Song, starred.songs.iter().map(|s| &s.id)).into_iter();
         let mut songs: Vec<Song> =
             missing.filter_map(|id| self.stored_song_of(id).or_else(|| self.core.indexed_song(id))).map(|s| Song { starred: true, ..s }).collect();
         // Starred::new counts the library songs anew, as the overlay did.
@@ -664,7 +664,7 @@ impl Client {
 
     /// The playlists `marks` saved that `playlists` lacks and whose record is known, in front of them.
     fn with_marked_playlists(&self, marks: &crate::stars::Marks, playlists: Vec<Playlist>) -> Vec<Playlist> {
-        let missing = marks.starred_ids(Starrable::Playlist).into_iter().filter(|id| !playlists.iter().any(|p| &p.id == *id));
+        let missing = marks.starred_beyond(Starrable::Playlist, playlists.iter().map(|p| &p.id)).into_iter();
         let mut found: Vec<Playlist> = missing.filter_map(|id| self.known_playlist(id)).map(|p| Playlist { starred: Some(true), ..p }).collect();
         found.extend(playlists);
         found
@@ -692,7 +692,7 @@ impl Client {
 
     /// The albums `marks` starred that `albums` lacks and whose record is known, in front of them.
     fn with_marked_albums(&self, marks: &crate::stars::Marks, albums: Vec<Album>) -> Vec<Album> {
-        let missing = marks.starred_ids(Starrable::Album).into_iter().filter(|id| !albums.iter().any(|a| &a.id == *id));
+        let missing = marks.starred_beyond(Starrable::Album, albums.iter().map(|a| &a.id)).into_iter();
         let mut found: Vec<Album> = missing
             .filter_map(|id| self.known_album(id))
             .map(|a| Album { starred: true, ..a })
@@ -703,7 +703,7 @@ impl Client {
 
     /// The artists `marks` starred that `artists` lacks and whose record is known, in front of them.
     fn with_marked_artists(&self, marks: &crate::stars::Marks, artists: Vec<Artist>) -> Vec<Artist> {
-        let missing = marks.starred_ids(Starrable::Artist).into_iter().filter(|id| !artists.iter().any(|a| &a.id == *id));
+        let missing = marks.starred_beyond(Starrable::Artist, artists.iter().map(|a| &a.id)).into_iter();
         let mut found: Vec<Artist> = missing
             .filter_map(|id| self.known_artist(id))
             .map(|a| Artist { starred: true, ..a })
@@ -809,13 +809,14 @@ impl Client {
         let mut failed = None;
         for list in &lists {
             let read = Read::PlaylistById { id: list.id.clone() };
-            let stored = self.read_stored(read.clone())?;
             let changed = list.changed_ms;
             let unchanged = changed.is_some() && then.get(&list.id) == Some(&changed);
-            if stored.page.is_some() && unchanged {
+            // Asked first: a sync finds nearly every playlist as it was, and reads none of their songs then.
+            if unchanged && self.is_kept(&read)? {
                 now.insert(list.id.clone(), changed);
                 continue;
             }
+            let stored = self.read_stored(read.clone())?;
             match self.read_fetch(read, stored.digest, None).await {
                 Ok(_) => {
                     now.insert(list.id.clone(), changed);
@@ -825,7 +826,8 @@ impl Client {
                 }
             }
         }
-        for id in then.keys().filter(|id| !lists.iter().any(|l| &l.id == *id)) {
+        let listed: std::collections::HashSet<&String> = lists.iter().map(|l| &l.id).collect();
+        for id in then.keys().filter(|id| !listed.contains(id)) {
             if let Some((key, _)) = self.kept_key(&Read::PlaylistById { id: id.clone() }) {
                 self.core.cache_drop(&key)?;
                 self.core.kept.lock().remove(&key);
@@ -903,6 +905,17 @@ impl Client {
     /// [`Client::read_stored`] with a custom freshness window (for kept reads only).
     pub(crate) fn read_stored_within(&self, read: Read, fresh_ms: i64) -> NetResult<Stored> {
         self.stored(read, Some(fresh_ms))
+    }
+
+    /// Whether a page is kept for `read`, in memory or on disk; its songs are not read.
+    fn is_kept(&self, read: &Read) -> NetResult<bool> {
+        let Some((k, _)) = self.kept_key(read) else { return Ok(false) };
+        if self.core.kept.lock().contains_key(&k) {
+            return Ok(true);
+        }
+        let c = self.core.db.lock();
+        let mut st = c.prepare_cached("SELECT 1 FROM cache WHERE server=sid() AND key=?1")?;
+        Ok(st.exists([&k])?)
     }
 
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own

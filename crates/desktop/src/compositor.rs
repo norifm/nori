@@ -1719,6 +1719,7 @@ impl ApplicationHandler<Wake> for Contained<'_> {
     }
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        nori_host::desktop::watch::woke();
         contained(|| self.0.new_events(el, cause));
     }
 
@@ -1736,6 +1737,7 @@ impl ApplicationHandler<Wake> for Contained<'_> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         contained(|| self.0.about_to_wait(el));
+        nori_host::desktop::watch::waits();
     }
 }
 

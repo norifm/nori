@@ -143,7 +143,7 @@ impl Core {
     /// A page of indexed songs at `offset`, sorted by `sort` and narrowed by `starred_only` and `filter`.
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
-        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() {
+        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
             let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
             return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
         }
@@ -737,6 +737,23 @@ fn filtered_by_item(sql: &mut String, args: &mut Vec<rusqlite::types::Value>, st
     }
 }
 
+/// Gives `c` the SQL function `found_in(words, field, ...)`: whether a list's Find for `words` keeps a row
+/// of these fields ([`nori_library::pages::Find`]).
+pub(crate) fn add_find(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use nori_library::pages::Find;
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function("found_in", -1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        // The words are folded once for a whole list.
+        let find = ctx.get_or_create_aux(0, |words| words.as_str().map(Find::new))?;
+        for field in 1..ctx.len() {
+            if find.keeps(&[ctx.get_raw(field).as_str_or_null()?.unwrap_or_default()]) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let recent = sort == "played";
@@ -757,6 +774,10 @@ fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bo
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(" AND i.grouping = {p} COLLATE NOCASE"));
+    }
+    if f.finds() {
+        let p = push(&mut args, Value::Text(f.find.clone()));
+        sql.push_str(&format!(" AND found_in({p}, i.title, i.artist, i.album)"));
     }
     if let Some(mood) = &f.mood {
         let p = push(&mut args, Value::Text(mood.clone()));
@@ -1000,12 +1021,69 @@ impl Core {
 /// When each item was last heard, keyed by its source (`None` the profile's own) and id; epoch ms.
 pub(crate) type Played = std::collections::HashMap<(Option<String>, String), i64>;
 
+/// What many rows have in a few of their texts, one value for each different set of them. The texts are put
+/// together in one buffer, so a set seen before allocates nothing.
+pub(crate) struct Tally<V> {
+    places: std::collections::HashMap<String, usize>,
+    values: Vec<V>,
+    key: String,
+}
+
+impl<V> Default for Tally<V> {
+    fn default() -> Self {
+        Tally { places: Default::default(), values: Vec::new(), key: String::new() }
+    }
+}
+
+impl<V> Tally<V> {
+    fn write_key(key: &mut String, texts: &[Option<&str>]) {
+        key.clear();
+        for text in texts {
+            // A text missing is not an empty one.
+            key.push_str(if text.is_some() { "\u{1d}=" } else { "\u{1d}" });
+            key.push_str(text.unwrap_or_default());
+        }
+    }
+
+    /// The value of `texts`, `new` the first time.
+    pub(crate) fn of(&mut self, texts: &[Option<&str>], new: impl FnOnce() -> V) -> &mut V {
+        Self::write_key(&mut self.key, texts);
+        let at = match self.places.get(&self.key) {
+            Some(&at) => at,
+            None => {
+                self.values.push(new());
+                self.places.insert(self.key.clone(), self.values.len() - 1);
+                self.values.len() - 1
+            }
+        };
+        &mut self.values[at]
+    }
+
+    pub(crate) fn get(&self, texts: &[Option<&str>]) -> Option<&V> {
+        let mut key = String::new();
+        Self::write_key(&mut key, texts);
+        self.places.get(&key).map(|&at| &self.values[at])
+    }
+
+    pub(crate) fn into_values(self) -> Vec<V> {
+        self.values
+    }
+}
+
+/// How many of the songs played last [`Recent`] knows.
+pub(crate) const LATEST_SONGS: usize = 64;
+
 /// One snapshot per profile. Album-only reads can skip decoding all the artist credits.
 pub(crate) struct Recent {
     revision: (u64, i64),
     selection: String,
     pub(crate) albums: Played,
     pub(crate) artists: ArtistsPlayed,
+    /// The last listen and the plays of the songs with one album, year, genre and genres (what
+    /// [`crate::overview`] puts genres and decades together from), of those listened to.
+    pub(crate) alike: Tally<(i64, u64)>,
+    /// The songs played last, each its time and row: the latest first, then the later row. At most [`LATEST_SONGS`].
+    pub(crate) latest: Vec<(i64, i64)>,
     with_artists: bool,
 }
 
@@ -1042,6 +1120,12 @@ const LISTENED: &str = concat!(
 );
 const LISTENED_AT: &str = "max(coalesce(st.last_played_ms, 0), coalesce((SELECT max(sp.at_ms) FROM server_plays sp WHERE sp.server=h.server AND sp.song_id=h.song_id), 0), CASE WHEN i.played IS NULL THEN 0 ELSE iso_ms(i.played) END)";
 
+/// Leaves the [`LATEST_SONGS`] latest of `songs`, in order.
+fn keep_latest(songs: &mut Vec<(i64, i64)>) {
+    songs.sort_unstable_by(|a, b| b.cmp(a));
+    songs.truncate(LATEST_SONGS);
+}
+
 impl Core {
     /// Reuse history across library tabs and changes of sort order. The connection's own
     /// writes and other profiles' commits both invalidate it. The selected members can
@@ -1055,6 +1139,7 @@ impl Core {
         }
         let mut albums = Played::new();
         let mut artists = ArtistsPlayed::default();
+        let (mut alike, mut latest) = (Tally::default(), Vec::new());
         if !with_artists {
             let sql = format!(
                 "SELECT nullif(i.server, sid()), i.album_id, max({LISTENED_AT})
@@ -1069,37 +1154,68 @@ impl Core {
                 }
             }
         } else {
-            // Derive both dates from each listened song while its credits are in hand.
+            // Derive all of it from each listened song while its row is in hand. Songs share their credits, so
+            // those are told apart once for all songs that have them.
             let sql = format!(
                 "SELECT nullif(i.server, sid()), i.artist_id, i.artist, i.artists, {LISTENED_AT},
-                        max(coalesce(i.play_count, 0), coalesce(st.plays, 0)), i.album_id
+                        max(coalesce(i.play_count, 0), coalesce(st.plays, 0)), i.album_id, CAST(coalesce(i.year, 0) AS TEXT), i.genre, i.genres, i.rowid
                  FROM {LISTENED} WHERE {selection}"
             );
+            struct Credits {
+                source: Option<String>,
+                artist_id: Option<String>,
+                artist: Option<String>,
+                packed: Option<String>,
+                last: i64,
+                plays: u64,
+            }
+            struct AlbumLast {
+                source: Option<String>,
+                id: String,
+                last: i64,
+            }
+            let (mut credits, mut played) = (Tally::<Credits>::default(), Tally::<AlbumLast>::default());
             let mut st = c.prepare_cached(&sql)?;
             let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?.max(0) as u64,
-                    r.get::<_, Option<String>>(6)?,
-                ))
+                let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
+                let (source, artist_id, artist, packed) = (text(0)?, text(1)?, text(2)?, text(3)?);
+                let (last, plays) = (r.get::<_, i64>(4)?, r.get::<_, i64>(5)?.max(0) as u64);
+                let (album, year, genre, genres, row) = (text(6)?, text(7)?, text(8)?, text(9)?, r.get::<_, i64>(10)?);
+                if let Some(id) = album.filter(|id| last > 0 && !id.is_empty()) {
+                    let at = played.of(&[source, Some(id)], || AlbumLast { source: source.map(String::from), id: id.into(), last });
+                    at.last = at.last.max(last);
+                }
+                if last == 0 && plays == 0 {
+                    return Ok(());
+                }
+                let of = credits.of(&[source, artist_id, artist, packed], || Credits {
+                    source: source.map(String::from),
+                    artist_id: artist_id.map(String::from),
+                    artist: artist.map(String::from),
+                    packed: packed.map(String::from),
+                    last: 0,
+                    plays: 0,
+                });
+                (of.last, of.plays) = (of.last.max(last), of.plays.saturating_add(plays));
+                let of = alike.of(&[album, year, genre, genres], || (0i64, 0u64));
+                *of = (of.0.max(last), of.1.saturating_add(plays));
+                if last > 0 {
+                    if latest.len() == 2 * LATEST_SONGS {
+                        keep_latest(&mut latest);
+                    }
+                    latest.push((last, row));
+                }
+                Ok(())
             })?;
+            db::decoded(rows, "artist plays")?;
+            keep_latest(&mut latest);
+            albums = played.into_values().into_iter().map(|a| ((a.source, a.id), a.last)).collect();
             let add = |map: &mut std::collections::HashMap<(Option<String>, String), (i64, u64)>, source: &Option<String>, key: String, ts: i64, plays: u64| {
                 let e = map.entry((source.clone(), key)).or_default();
                 e.0 = e.0.max(ts);
                 e.1 = e.1.saturating_add(plays);
             };
-            for (source, artist_id, artist, packed, ts, plays, album_id) in db::decoded(rows, "artist plays")? {
-                if let Some(id) = album_id.filter(|s| ts > 0 && !s.is_empty()) {
-                    let latest = albums.entry((source.clone(), id)).or_default();
-                    *latest = (*latest).max(ts);
-                }
-                if ts == 0 && plays == 0 {
-                    continue;
-                }
+            for Credits { source, artist_id, artist, packed, last: ts, plays } in credits.into_values() {
                 let mut ids: Vec<String> = Vec::new();
                 let mut names: Vec<String> = Vec::new();
                 if let Some(id) = artist_id.filter(|s| !s.is_empty()) {
@@ -1130,7 +1246,7 @@ impl Core {
                 }
             }
         }
-        let history = Arc::new(Recent { revision, selection, albums, artists, with_artists });
+        let history = Arc::new(Recent { revision, selection, albums, artists, alike, latest, with_artists });
         *self.recent.lock() = Some(history.clone());
         Ok(history)
     }
@@ -1180,6 +1296,32 @@ pub(crate) mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!((all, seen.len()), (n, n), "each song once");
+    }
+
+    /// Find looks through every song, not the pages read: in its title, artist and album, whatever the case
+    /// and accents, a page at a time in the list's order, and within the Filter and the favorites.
+    #[test]
+    fn find_looks_through_the_whole_list() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut songs: Vec<Song> = (0..SONG_PAGE + 50).map(|k| song(&format!("s{k:03}"), &format!("Harbour {k:03}"), "Ann", "Blue", if k < 3 { "Jazz" } else { "Rock" }, 1990)).collect();
+        songs.push(song("t", "Zeit für Émile", "Ben", "Red", "Rock", 1990));
+        songs.push(song("a", "Alone", "Zoë", "Red", "Rock", 1990));
+        songs.push(song("b", "Bound", "Cid", "Émigré", "Rock", 1990));
+        songs[1].starred = true;
+        db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
+        let ids = |find: &str, starred: bool, filter: LibraryFilter, offset: u32| {
+            let p = core.songs_filtered("TITLE".into(), false, starred, LibraryFilter { find: find.into(), ..filter }, offset).unwrap();
+            (p.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), p.exhausted)
+        };
+        assert_eq!(ids("emi", false, Default::default(), 0), (vec!["b".to_string(), "t".into()], true), "in the title and the album");
+        assert_eq!(ids("zoe", false, Default::default(), 0).0, ["a"], "in the artist");
+        let (first, more) = (ids("harb", false, Default::default(), 0), ids("harb", false, Default::default(), SONG_PAGE));
+        assert_eq!((first.0.len() as u32, first.1, more.0.len(), more.1), (SONG_PAGE, false, 50, true));
+        assert_eq!(more.0[0], "s200", "the next page goes on in the list's order");
+        assert_eq!(ids("harb", false, LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, 0).0.len(), 3);
+        assert_eq!(ids("harb", true, Default::default(), 0).0, ["s001"]);
+        assert_eq!(ids("  ", false, Default::default(), 0).0.len() as u32, SONG_PAGE, "blank words keep every song");
+        assert!(ids("%", false, Default::default(), 0).0.is_empty(), "words are taken as they are");
     }
 
     #[test]

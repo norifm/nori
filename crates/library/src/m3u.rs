@@ -264,7 +264,7 @@ fn words_of(text: &str) -> String {
 }
 
 /// [`bare_title`] in lowercase words: what two names of one song share.
-fn core_title(title: &str) -> String {
+pub(crate) fn core_title(title: &str) -> String {
     words_of(&bare_title(title))
 }
 

@@ -477,8 +477,12 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** The core queue's revision the page's queue was read at; -1 when it was not read from the core. */
     private var viewRev = -1L
 
-    /** The core list's revision the page's songs were read at (0: none held), so they are not sent again. */
+    /** The songs last read from the core and its list's revision then (0: none), so they are not sent again. */
+    private var heldSongs = emptyList<Song>()
     private var heldList = 0uL
+
+    /** Whether [heldSongs] are the core's queue as it is now. */
+    private fun holdsCoreQueue() = viewRev >= 0 && PlaylistJni.rev(nori.sessionHandle) == viewRev
 
     /** The last radio title worked out, and what it was worked out from: asked again only when those change. */
     private var radioAnnounced: String? = null
@@ -497,10 +501,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // player's own list instead (playlist_view_of). A timeline change is not always a queue change (a
         // song's source opening is one too), so the core's revision is asked first and a queue the page
         // already holds is not copied over again; nor are its songs when only the order changed.
-        val same = look && viewRev >= 0 && PlaylistJni.rev(nori.sessionHandle) == viewRev && old.queue.size == p.mediaItemCount
+        val same = look && holdsCoreQueue() && old.queue === heldSongs && old.queue.size == p.mediaItemCount
         val view = if (look && !same) nori.session.playlistViewFor(heldList, p.mediaItemCount.toUInt()) ?: playerView(p) else null
-        if (view != null) { viewRev = view.rev.toLong(); heldList = view.listRev }
-        val queue = view?.songs?.takeIf { it.size == view.len.toInt() } ?: old.queue
+        if (view != null) { viewRev = view.rev.toLong(); heldSongs = view.songsOver(heldSongs); heldList = view.listRev }
+        val queue = if (view != null) heldSongs else old.queue
         val order = view?.order?.map { it.toInt() } ?: old.order
         val queued = view?.queued?.mapTo(HashSet()) { it.toInt() } ?: old.queued
         // The song on the page is the one being heard. Into a transition the player has moved on to
@@ -509,7 +513,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // the player is still on the old one. Which row of the page's list that is, the core decides
         // (crates/queue/src/heard.rs shown_row).
         val heardIndex = (p as? MediaController)?.takeIf(::heard)?.let {
-            nori.session.heardShownRow(this.heardIndex.takeIf { it >= 0 }?.toUInt(), queue.map { it.key }, item?.key)?.toInt()
+            val page = if (queue === heldSongs && holdsCoreQueue()) null else queue.map { it.key }
+            nori.session.heardShownRow(this.heardIndex.takeIf { it >= 0 }?.toUInt(), page, item?.key)?.toInt()
         }
         _mixing.value = p.isPlaying && PlaybackService.rustPlayer?.mixing == true
         _state.value = old.copy(
@@ -551,6 +556,20 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             radioShown = dev.nori.music.ffi.radioTitle(announced, station)
         }
         return radioShown
+    }
+
+    /**
+     * The whole list of this view: the songs it brings, between those [held] already (`PlaylistView.held_start`).
+     * The same list when nothing in it changed, so nothing drawing it looks again.
+     */
+    private fun dev.nori.music.ffi.queue.PlaylistView.songsOver(held: List<Song>): List<Song> {
+        val (start, end) = heldStart.toInt() to heldEnd.toInt()
+        if (songs.isEmpty() && start + end == held.size) return held
+        return ArrayList<Song>(start + songs.size + end).apply {
+            addAll(held.subList(0, start))
+            addAll(songs)
+            addAll(held.subList(held.size - end, held.size))
+        }
     }
 
     /** The player's own list as the core reads it while it trails the core's (playlist_view_of). */

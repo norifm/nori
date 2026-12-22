@@ -72,13 +72,17 @@ function keepNow() {
   if (!main) return;
   const focused = document.activeElement;
   const item = focused instanceof HTMLElement && main.contains(focused) ? [...main.querySelectorAll(ITEM)].indexOf(focused) : -1;
-  // The number of earlier rows in the DOM varies as a long list scrolls.
-  const song = item >= 0 ? focused?.closest<HTMLElement>(".songs[data-windowed] > li")?.dataset.at : undefined;
   try {
-    history.replaceState({ ...history.state, scroll: main.scrollTop, item, song: song === undefined ? undefined : Number(song) }, "");
+    history.replaceState({ ...history.state, scroll: main.scrollTop, item, place: item >= 0 ? placeInLong(focused!) : undefined }, "");
   } catch {
     // A browser's cap on how often an entry changes: the next keeps it.
   }
+}
+/** The place in its list of the row `el` is in, where that list draws only its rows near sight (near.svelte.ts):
+ * such a row is not told by its place among what is drawn. */
+function placeInLong(el: Element): string | undefined {
+  const row = el.closest<HTMLElement>("[data-piece]");
+  return row?.parentElement?.querySelector(":scope > .gap") ? row.dataset.piece : undefined;
 }
 const keepSoon = () => (keeping ??= setTimeout(keepNow, 300));
 const keepPressed = () => keeping !== undefined && keepNow();
@@ -87,18 +91,17 @@ addEventListener("focusin", keepSoon);
 addEventListener("pointerdown", keepPressed, { capture: true });
 addEventListener("keydown", keepPressed, { capture: true });
 
-/** Scrolls the page back to `scroll` and gives item `item` the focus again, once the page has drawn that far;
- * three seconds at most. */
-function restore(scroll: number, item: number, song?: number) {
+/** Scrolls the page back to `scroll` and gives item `item`, or the one at `place` in a long list, the focus
+ * again, once the page has drawn that far; three seconds at most. */
+function restore(scroll: number, item: number, place?: string) {
   let tries = 0;
   const again = () => {
     const main = document.getElementById("main");
     if (!main) return;
     main.scrollTop = scroll;
     const reached = Math.abs(main.scrollTop - scroll) < 2;
-    const el = Number.isSafeInteger(song)
-      ? main.querySelector<HTMLElement>(`.songs li[data-at="${song}"] > .play`)
-      : item >= 0 ? main.querySelectorAll<HTMLElement>(ITEM)[item] : undefined;
+    const all = item >= 0 ? [...main.querySelectorAll<HTMLElement>(ITEM)] : [];
+    const el = place === undefined ? all[item] : all.find((x) => placeInLong(x) === place);
     if (reached && (item < 0 || el)) return el?.focus({ preventScroll: true });
     if (tries++ < 60) setTimeout(again, 50);
   };
@@ -110,8 +113,8 @@ addEventListener("hashchange", () => {
   clearTimeout(keeping);
   keeping = undefined;
   route.read();
-  const kept = history.state as { scroll?: number; item?: number; song?: number } | null;
-  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.song);
+  const kept = history.state as { scroll?: number; item?: number; place?: string } | null;
+  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.place);
   scrollTo(0, 0);
   document.getElementById("main")?.scrollTo(0, 0);
 });

@@ -16,6 +16,8 @@ mod keyed;
 mod keys;
 #[cfg(unix)]
 mod local_api;
+#[cfg(test)]
+mod long_lists;
 mod look;
 mod onboard;
 mod lyrics;
@@ -29,6 +31,7 @@ mod pairing;
 mod session;
 mod settings;
 mod setup;
+mod song_rows;
 mod support;
 mod sung;
 mod words;

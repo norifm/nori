@@ -48,7 +48,6 @@ import dev.nori.music.ffi.library.DownloadAct
 import dev.nori.music.ffi.library.PageAction
 import dev.nori.music.ffi.library.PageKind
 import dev.nori.music.ffi.model.Artist
-import dev.nori.music.ffi.library.PlaylistDetail
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.Song
@@ -172,12 +171,19 @@ private fun downloadAction(act: DownloadAct, songs: List<Song>, missing: List<So
 /**
  * The places in [songs] a filter keeps, by the fields nori-core's `song_index` finds songs by; null
  * with no filter, for all of them. The index takes the list's text once, and only when a filter is first
- * typed; each keystroke then sends the filter.
+ * typed; each keystroke then sends the filter. Both are off the UI thread, for a playlist of thousands, and
+ * the rows of the letter before stay until they are found. Songs that change under a filter are looked
+ * through at once instead: the whole list would show for a frame.
  */
 @Composable
 private fun rememberMatching(songs: List<Song>, q: String): List<UInt>? {
     val index = remember(songs) { lazy { dev.nori.music.ffi.library.songIndex(songs) } }
-    return remember(index, q) { if (q.isBlank()) null else index.value.view(q).rows }
+    var found by remember(songs) { mutableStateOf(if (q.isBlank()) null else q to index.value.view(q).rows) }
+    LaunchedEffect(index, q) {
+        if (q.isBlank()) found = null
+        else if (found?.first != q) found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { q to index.value.view(q).rows }
+    }
+    return if (q.isBlank()) null else found?.second
 }
 
 /**
@@ -254,7 +260,10 @@ internal fun rememberOrigin(kind: OriginKind, id: String, source: String? = null
 
 /** Each of [songs]' key in the page's newer answers (the core's `row_keys`). */
 @Composable
-private fun rememberRowKeys(songs: List<Song>): List<String> = remember(songs) { dev.nori.music.ffi.library.rowKeys(songs.map { it.id }) }
+private fun rememberRowKeys(songs: List<Song>): List<String> = remember(songs) { rowKeysOf(songs) }
+
+/** A key for each of [songs]' rows, none twice. */
+fun rowKeysOf(songs: List<Song>): List<String> = uniqueKeys(dev.nori.music.ffi.library.rowKeys(songs.map { it.id })).map(Any::toString)
 
 /** Under a playlist still filling in: the rest of its songs are on their way. */
 @Composable
@@ -542,21 +551,21 @@ fun PlaylistScreen(
     LaunchedEffect(id, at) { vm.open(id, at) }
     val load by vm.ui.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf("") }
-    val detail = (load as? Load.Ready)?.data
+    val shown = (load as? Load.Ready)?.data
     val hint = LocalNav.current.playlistHint(id)
     if (hint == null) {
-        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLIST) }) { d -> PlaylistPage(id, d.playlist, d, null, actions, vm, filter, { filter = it }) }
+        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLIST) }) { s -> PlaylistPage(id, s.detail.playlist, s, null, actions, vm, filter, { filter = it }) }
         return
     }
-    PlaylistPage(id, detail?.playlist ?: hint, detail, (load as? Load.Failed)?.message, actions, vm, filter, { filter = it })
+    PlaylistPage(id, shown?.detail?.playlist ?: hint, shown, (load as? Load.Failed)?.message, actions, vm, filter, { filter = it })
 }
 
-/** A playlist's page: [detail] null while the songs are on the wire, [failed] when they did not come. */
+/** A playlist's page: [shown] null while the songs are on the wire, [failed] when they did not come. */
 @Composable
 private fun PlaylistPage(
     id: String,
     playlist: dev.nori.music.ffi.model.Playlist,
-    detail: PlaylistDetail?,
+    shown: dev.nori.music.app.vm.PlaylistShown?,
     failed: String?,
     actions: ActionsViewModel,
     vm: PlaylistViewModel,
@@ -565,6 +574,7 @@ private fun PlaylistPage(
 ) {
     val settings: SettingsViewModel = viewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
+    val detail = shown?.detail
     val list = rememberSongListState(actions)
     val arrival = rememberArrival(detail != null)
     val head = remember(detail, playlist, say) {
@@ -573,23 +583,17 @@ private fun PlaylistPage(
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
         if (count > 0) say.listCaption(count, seconds) else ""
     }
-    // Shown and played in the order picked; edits still name the row the playlist holds (`places`).
-    val order by remember(playlist.id, playlist.source, playlist.mixed) { vm.order(playlist) }.collectAsStateWithLifecycle()
+    // Shown and played in the order picked; edits still name the row the playlist holds (`place`).
     val own = detail?.songs.orEmpty()
-    val ordered = remember(own, order) { dev.nori.music.ffi.library.playlistSongsOrdered(own, order) }
-    val inOrder = remember(own, ordered) { ordered.places.map { own[it.toInt()] } }
-    val ownOrder = remember(order) { dev.nori.music.ffi.library.playlistSongOrderOwn(order) }
-    val shown = rememberMatching(inOrder, filter)
+    val inOrder = shown?.songs.orEmpty()
+    val matching = rememberMatching(inOrder, filter)
     val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val movable = detail != null && !detail.filling && ownOrder && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
+    val movable = shown != null && !shown.detail.filling && shown.own && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
     val reorder = if (movable) remember(playlist, own, scroll) {
         PlaylistDrag(scroll, own.size) { from, to -> actions.movePlaylistSong(playlist, own, from, to) }
     } else null
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(own, list.downloaded)
-    // Each row keeps its key in every order, so a new order moves the rows to their places.
-    val ownKeys = rememberRowKeys(own)
-    val keys = remember(ownKeys, ordered) { ordered.places.map { ownKeys[it.toInt()] } }
     val sealed = rememberSealed(inOrder, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
@@ -637,17 +641,17 @@ private fun PlaylistPage(
         },
     ) {
         when {
-            detail != null -> {
+            shown != null -> {
                 item(key = "filter", contentType = "filter") {
-                    Box(Modifier.arriving(arrival)) { PlaylistBar(ordered.sorts, order, detail.songs.size, filter, onFilter, vm::pickOrder) }
+                    Box(Modifier.arriving(arrival)) { PlaylistBar(shown.sorts, shown.order, own.size, filter, onFilter, vm::pickOrder) }
                 }
                 // A row each: a playlist of a thousand songs composes the dozen on screen, not all of them.
                 songRows(
                     sealed, actions, list,
-                    cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, ordered.places[at].toInt()) }, keys = keys, reorder = reorder,
+                    cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = matching, arrival = arrival, from = from,
+                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, own, shown.place(at)) }, keys = shown.keys, reorder = reorder,
                 )
-                if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
+                if (shown.detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
             failed != null -> item(key = "fail") { LoadFailed(failed) }
             else -> sketchItem(dev.nori.music.ffi.library.Reading.PLAYLIST)

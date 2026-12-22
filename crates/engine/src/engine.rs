@@ -1152,7 +1152,7 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     record: OffloadRecord,
     told: Told,
     /// The queue's entries as last seen, to find the parked place and the offloaded songs again.
-    seqs: Vec<u64>,
+    seqs: Arc<Vec<u64>>,
     /// Chain settings waiting for [`CHAIN_EVERY_MS`] since the last change at `chain_at`.
     chain_wanted: Option<ChainSettings>,
     chain_at: i64,
@@ -1182,7 +1182,7 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
 impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E, C> {
     #[allow(clippy::too_many_arguments)]
     fn new(p: Player<Sources<L>, RingTrack, A, Q>, off: Option<Offload>, rx: Receiver<Command>, events: E, (status, pressed): (Arc<Mutex<Status>>, Arc<AtomicU32>), config: Config, clock: C, prepared: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let seqs = p.queue.read(|q| q.seqs().to_vec());
+        let seqs = p.queue.read(|q| q.seqs().clone());
         let (idle_release_ms, watch) = (config.idle_release_ms, config.watch);
         let mut w = Worker {
             p,
@@ -2404,7 +2404,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// restarting where the ear is when a song it already wrote no longer follows.
     fn follow_queue(&mut self) {
         self.told.edited = self.taken;
-        let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().to_vec()));
+        let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().clone()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             *i = crate::offload::follow(&old, &self.seqs, *i);
         }

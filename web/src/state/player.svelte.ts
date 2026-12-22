@@ -16,7 +16,10 @@ import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
 export type Anchor = { ms: number; at: number; pace: number; until: number; length: number };
 
-/** The settings the player's own controls change. */
+/** Silence this long puts the sound card to sleep: awake, it wakes for every block, playing or not. */
+const REST_AFTER_MS = 20_000;
+/** A card that has not woken this long after it was asked to is the browser's to hold. */
+const WAKE_MS = 1500;
 
 class Player {
   now = $state.raw<Now | null>(null);
@@ -59,6 +62,9 @@ class Player {
 
   /** The sound card, from the first Play: its context, and its worklet once added (when `made` settles). */
   private sound?: { ctx: AudioContext; made: Promise<void>; node?: AudioWorkletNode };
+  /** The page put the sound card to sleep itself, or is waking it: the browser does not hold it. */
+  private resting = false;
+  private restAt?: ReturnType<typeof setTimeout>;
   /** Told when there is a sound card: plugins' sound stages go in it. */
   onCard: () => void = () => {};
   private reads = new PlaybackReads();
@@ -94,7 +100,8 @@ class Player {
         this.sound = { ctx, made };
       }
       const { ctx, made } = this.sound;
-      await Promise.all([made, resume && ctx.state !== "running" ? ctx.resume() : undefined]);
+      await Promise.all([made, resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
+      this.restLater();
       return true;
     } catch (e) {
       this.audioFailed(e);
@@ -132,7 +139,36 @@ class Player {
 
   /** The browser holds the sound card while the session plays here. */
   private heldNow() {
-    this.held = this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
+    this.held = !this.resting && this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
+  }
+
+  /** Something plays here, or may at any moment (a jam). */
+  private get sounding() {
+    const n = this.now;
+    return !!n && !n.device && (n.state === "Playing" || !!n.jam);
+  }
+
+  /** The sound card sleeps once nothing has played here for a while. */
+  private restLater() {
+    clearTimeout(this.restAt);
+    if (!this.sound || this.sounding) return;
+    this.restAt = setTimeout(() => {
+      const ctx = this.sound?.ctx;
+      if (this.sounding || ctx?.state !== "running") return;
+      this.resting = true;
+      void ctx.suspend().catch(() => (this.resting = false));
+    }, REST_AFTER_MS);
+  }
+
+  /** Wakes a sound card the page put to sleep, for music started without a click here (another device, a jam). */
+  private wake() {
+    const ctx = this.sound?.ctx;
+    if (!this.resting || !ctx) return;
+    const awake = () => {
+      this.resting = false;
+      this.heldNow();
+    };
+    void Promise.race([ctx.resume(), new Promise((done) => setTimeout(done, WAKE_MS))]).then(awake, awake);
   }
 
   /** A click anywhere lets a held sound card play. */
@@ -248,6 +284,8 @@ class Player {
     this.key = key;
     const [before, shown] = [this.now?.id, this.now?.system];
     this.now = n;
+    if (this.sounding) this.wake();
+    this.restLater();
     this.heldNow();
     if (n?.id !== before || n?.system !== shown) this.songChanged();
     // Music handed over from another device plays here: the sound card is made for it.

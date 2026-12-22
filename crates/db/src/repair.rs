@@ -60,7 +60,7 @@ impl UserData {
             Self::MixExclusions => &["mix_excluded"],
             Self::Unsent => &["pending", "scrobbles_waiting"],
             Self::Downloads => &["downloads", "kept_playlists", "kept_songs", "kept_brought"],
-            Self::Queue => &["kv"],
+            Self::Queue => &["kv", "queue_songs"],
         }
     }
 }
@@ -87,7 +87,7 @@ const ASIDE_KEY: &str = "repair.aside";
 const REFILLS: [&str; 9] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
-const READ_AT_OPEN: [&str; 6] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "downloads"];
+const READ_AT_OPEN: [&str; 7] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "queue_songs", "downloads"];
 
 /// Whether `table`, among the `named` tables of its file, is read back. The index is, in a file from
 /// before `local_sealed` (1.2.1), for the local profiles' seals it alone keeps there ([`write`]).

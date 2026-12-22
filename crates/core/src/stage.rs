@@ -258,9 +258,15 @@ impl Core {
             let here = p.len() == len as usize;
             let mut r = rows(here.then(|| p.play_order().map(|i| i as u32).collect()), len, shown, p.current().filter(|_| here));
             r.reorderable = here;
-            self.session.store(|s| r.from_songs(|i| p.ids().get(i as usize).and_then(|id| s.songs.get(id)).map(|(song, _)| song)))
+            self.session.store(|s| r.from_songs(|i| p.ids().get(i as usize).and_then(|id| s.song(id)).map(|song| &**song)))
         })
     }
+}
+
+/// [`Core::queue_rows`] of the queue read as `view` with its `songs`, which need not be looked up again.
+pub fn rows_of_view(view: &crate::playlist::PlaylistView, songs: &[std::sync::Arc<Song>], shown: i32) -> QueueRows {
+    let current = usize::try_from(view.index).ok();
+    rows(Some(view.order.clone()), view.len, shown, current).from_songs(|i| songs.get(i as usize).map(|s| &**s))
 }
 
 /// Rows for a mirrored queue of `songs`, listed in play order already (`remote::Mirror::rows`), with row

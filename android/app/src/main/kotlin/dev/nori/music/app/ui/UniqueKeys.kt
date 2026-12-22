@@ -28,13 +28,19 @@ fun uniqueKeys(keys: List<Any>): List<Any> {
 
 private inline fun keysOf(count: Int, key: (Int) -> Any): List<Any> = uniqueKeys(List(count) { key(it) })
 
-/** The list's own `items(count, ...)` (a member, which an extension can't stand in for), keys made unique. */
+/**
+ * The list's own `items(count, ...)` (a member, which an extension can't stand in for), keys made unique.
+ * [apart]: no two of the keys can be the same however the items repeat (they carry a place or a count), so
+ * only the rows near the screen are asked for theirs. Otherwise all are, every time the list's content runs.
+ */
 fun LazyListScope.keyedItems(
     count: Int,
     key: ((index: Int) -> Any)? = null,
+    apart: Boolean = false,
     contentType: (index: Int) -> Any? = { null },
     itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
 ) {
+    if (apart) return items(count, key, contentType, itemContent)
     val keys = key?.let { keysOf(count, it) }
     items(count, keys?.let { k -> { i: Int -> k[i] } }, contentType, itemContent)
 }
@@ -56,14 +62,14 @@ fun <T> LazyListScope.items(
     key: ((item: T) -> Any)? = null,
     contentType: (item: T) -> Any? = { null },
     itemContent: @Composable LazyItemScope.(item: T) -> Unit,
-) = keyedItems(items.size, key?.let { k -> { i: Int -> k(items[i]) } }, { contentType(items[it]) }) { itemContent(items[it]) }
+) = keyedItems(items.size, key?.let { k -> { i: Int -> k(items[i]) } }, contentType = { contentType(items[it]) }) { itemContent(items[it]) }
 
 fun <T> LazyListScope.itemsIndexed(
     items: List<T>,
     key: ((index: Int, item: T) -> Any)? = null,
     contentType: (index: Int, item: T) -> Any? = { _, _ -> null },
     itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
-) = keyedItems(items.size, key?.let { k -> { i: Int -> k(i, items[i]) } }, { contentType(it, items[it]) }) { itemContent(it, items[it]) }
+) = keyedItems(items.size, key?.let { k -> { i: Int -> k(i, items[i]) } }, contentType = { contentType(it, items[it]) }) { itemContent(it, items[it]) }
 
 fun <T> LazyGridScope.items(
     items: List<T>,

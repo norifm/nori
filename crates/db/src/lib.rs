@@ -46,6 +46,7 @@ pub(crate) const SCHEMA: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3', content='', contentless_delete=1);
 CREATE TABLE IF NOT EXISTS cache(server TEXT NOT NULL, key TEXT NOT NULL, body BLOB NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(server TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS queue_songs(server TEXT NOT NULL, id INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, endpoint TEXT NOT NULL, params TEXT NOT NULL, queued_ms INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS autoeq(rowid INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, form TEXT NOT NULL, target TEXT NOT NULL, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS autoeq_missing(path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -172,8 +173,8 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 27] = [
-    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
+const SERVER_TABLES: [&str; 28] = [
+    "items", "cache", "kv", "queue_songs", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
     "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists", "copy_matches", "copy_rows",
 ];
 
@@ -218,7 +219,8 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS downloads_legacy ON downloads(id) WHERE coalesce(named, 0)=0;
          CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
-         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;",
+         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;
+         CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;",
     )?;
     let new_search = !has_table(&c, "fts")?;
     c.execute_batch(SCHEMA)?;
@@ -852,7 +854,8 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'mix_draws', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'queue_place', 'mix_draws', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;
     songs_changed(&tx, None)?;
@@ -875,6 +878,12 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
             *cover = ItemKey { source: Some(from.into()), id: std::mem::take(cover) }.text().into_owned();
         }
     };
+    let sourced_text = |song: String| {
+        serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
+            sourced(&mut v);
+            v.to_string()
+        })
+    };
     let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
     if let Some(queue) = queue {
         let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
@@ -885,6 +894,15 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     }
     tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
     tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place')", [from])?;
+    let queued: Vec<(i64, String)> = {
+        let mut st = tx.prepare("SELECT id, song FROM queue_songs WHERE server=?1")?;
+        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        decoded(rows, "the queue's songs")?
+    };
+    tx.execute("DELETE FROM queue_songs WHERE server IN (?1, ?2)", [from, group])?;
+    for (id, song) in queued {
+        tx.execute("INSERT INTO queue_songs(server, id, song) VALUES(?1, ?2, ?3)", params![group, id, sourced_text(song)])?;
+    }
     tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'server', ?2)", params![group, format!("group:{group}")])?;
     tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     let songs: Vec<(String, i64, String)> = {
@@ -894,11 +912,7 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     };
     tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
     for (playlist, at, song) in songs {
-        let song = serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
-            sourced(&mut v);
-            v.to_string()
-        });
-        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, song])?;
+        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced_text(song)])?;
     }
     tx.execute("UPDATE OR REPLACE smart_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     tx.execute("UPDATE scrobbles_waiting SET server=?2 WHERE server=?1", params![from, group])?;

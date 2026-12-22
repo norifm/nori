@@ -2,6 +2,7 @@
 //! song data (planner window, ReplayGain, the queue view, the saved queue) reads it here.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use nori_model::{ItemKey, Keyed, Song};
 use nori_player::gain::{song_gain, stereo_loudness_of_mid, GainMode as PlayerGainMode, GainPrefs, GainTags as PlayerGainTags, SongLoudness};
@@ -11,11 +12,29 @@ use crate::Session;
 
 /// How long a song outside the queue is kept after it was last registered.
 const KEEP_MS: i64 = 60_000;
+/// The least time between two looks for songs to let go: each reads the whole queue.
+const PRUNE_MS: i64 = 5_000;
 
-/// Songs by key, each with when it was registered.
+/// Songs by key, each with when it was registered. A song is one shared record: whoever shows or saves the
+/// queue holds these, not copies.
 #[derive(Default)]
 pub struct Store {
-    pub songs: HashMap<ItemKey, (Song, i64)>,
+    pub songs: HashMap<ItemKey, (Arc<Song>, i64)>,
+    pruned: i64,
+}
+
+impl Store {
+    /// The song of `id`, if it is held.
+    pub fn song(&self, id: &ItemKey) -> Option<&Arc<Song>> {
+        self.songs.get(id).map(|(song, _)| song)
+    }
+
+    /// Changes the record of `id`, if it is held; those already holding it keep the one they have.
+    pub fn change(&mut self, id: &ItemKey, change: impl FnOnce(&mut Song)) {
+        if let Some((song, _)) = self.songs.get_mut(id) {
+            change(Arc::make_mut(song));
+        }
+    }
 }
 
 pub use nori_model::{analysable, is_radio};
@@ -38,7 +57,7 @@ pub fn window_song_of(song: Option<&Song>, id: &ItemKey) -> WindowSong {
 }
 
 fn window_song(s: &Store, id: &ItemKey) -> WindowSong {
-    window_song_of(s.songs.get(id).map(|(song, _)| song), id)
+    window_song_of(s.song(id).map(|s| &**s), id)
 }
 
 /// AutoMix's measured mid-signal loudness of `id`, if analysed: in its source's rows of `db`.
@@ -61,29 +80,44 @@ impl Session {
 
     /// The cover art id of queued song `id`, if known.
     pub fn cover_art(&self, id: &ItemKey) -> Option<String> {
-        self.store(|s| s.songs.get(id).and_then(|(song, _)| song.cover_art.clone()))
+        self.store(|s| s.song(id).and_then(|song| song.cover_art.clone()))
     }
 
     /// A registered song.
     pub fn song(&self, id: &ItemKey) -> Option<Song> {
-        self.store(|s| s.songs.get(id).map(|(song, _)| song.clone()))
+        self.store(|s| s.song(id).map(|song| Song::clone(song)))
     }
 
-    fn songs_at(&self, ids: Vec<ItemKey>, now: i64) -> Vec<Song> {
+    /// The songs for `ids` in order (unknown ones as id only), shared. Songs neither among them, in the queue
+    /// nor put back by an undo are let go [`KEEP_MS`] after they were registered.
+    pub fn shared(&self, ids: &[ItemKey]) -> Vec<Arc<Song>> {
+        self.shared_at(ids, (self.clock)())
+    }
+
+    fn shared_at(&self, ids: &[ItemKey], now: i64) -> Vec<Arc<Song>> {
+        // Songs come and go with the queue, so a store no longer than it holds nothing to let go.
+        let len = self.playlist(|p| p.len());
+        if self.store(|s| s.songs.len() > len && now - s.pruned >= PRUNE_MS) {
+            self.prune(ids, now);
+        }
+        self.store(|s| ids.iter().map(|id| s.song(id).cloned().unwrap_or_else(|| Arc::new(Song::only_key(id.clone())))).collect())
+    }
+
+    fn prune(&self, asked: &[ItemKey], now: i64) {
         // The queue's ids are looked at in place (the playlist's lock, then the store's, as elsewhere).
         let undo = self.undoable_at(now).map(|u| u.ids).unwrap_or_default();
         self.playlist(|p| {
-            let kept: std::collections::HashSet<&ItemKey> = ids.iter().chain(p.ids()).chain(&undo).collect();
+            let kept: std::collections::HashSet<&ItemKey> = asked.iter().chain(p.ids()).chain(&undo).collect();
             self.store(|s| {
+                s.pruned = now;
                 s.songs.retain(|id, (_, at)| kept.contains(id) || now - *at < KEEP_MS);
-                ids.iter().map(|id| s.songs.get(id).map_or_else(|| Song::only_key(id.clone()), |(song, _)| song.clone())).collect()
             })
-        })
+        });
     }
 
     /// Each id with its length in ms (0 if unknown).
     pub(crate) fn durations(&self, ids: &[ItemKey]) -> Vec<(ItemKey, i64)> {
-        self.store(|s| ids.iter().map(|id| (id.clone(), s.songs.get(id).map_or(0, |(song, _)| song.duration as i64 * 1000))).collect())
+        self.store(|s| ids.iter().map(|id| (id.clone(), s.song(id).map_or(0, |song| song.duration as i64 * 1000))).collect())
     }
 
     /// Hands the planner its window: the previous, current and next songs in play order, and their queue
@@ -105,7 +139,7 @@ impl Session {
             let w = |p: &Option<ItemKey>| p.as_ref().map(|i| window_song(s, i));
             let (b, c, a) = (w(&before), window_song(s, &current), w(&after));
             let run = in_album_order(b.as_ref(), &c, a.as_ref(), shuffling);
-            let known = s.songs.get(&current).map(|(song, _)| song);
+            let known = s.song(&current);
             let rg = known.and_then(|song| song.replay_gain.as_ref());
             let tags = rg.map(|g| PlayerGainTags {
                 track_gain: g.track_gain,
@@ -131,27 +165,27 @@ impl Session {
 
     /// Song `id`'s measured integrated loudness (BS.1770, LUFS), once AutoMix measured it.
     pub fn loudness(&self, id: &ItemKey) -> Option<f32> {
-        let channels = self.store(|s| s.songs.get(id).map_or(2, |(song, _)| song.channel_count));
+        let channels = self.store(|s| s.song(id).map_or(2, |song| song.channel_count));
         measured_lufs(&self.db, id).filter(|l| *l > -70.0).map(|mid| stereo_loudness_of_mid(mid, channels))
     }
 
     /// Whether registered song `id` is marked explicit; false if unknown.
     pub fn explicit(&self, id: &ItemKey) -> bool {
-        self.store(|s| s.songs.get(id).is_some_and(|(song, _)| song.explicit_status == nori_model::ExplicitStatus::Explicit))
+        self.store(|s| s.song(id).is_some_and(|song| song.explicit_status == nori_model::ExplicitStatus::Explicit))
     }
 
     /// The distinct albums of `ids`, as their sources tell them apart.
     pub fn albums(&self, ids: Vec<ItemKey>) -> Vec<ItemKey> {
         self.store(|s| {
             let mut seen = std::collections::HashSet::new();
-            ids.iter().filter_map(|id| Some(ItemKey { source: id.source.clone(), id: s.songs.get(id)?.0.album_id.clone()? })).filter(|a| seen.insert(a.clone())).collect()
+            ids.iter().filter_map(|id| Some(ItemKey { source: id.source.clone(), id: s.song(id)?.album_id.clone()? })).filter(|a| seen.insert(a.clone())).collect()
         })
     }
 
     /// The ids that may be prefetched: no radio, no provider songs (fetching one makes the server
     /// download it).
     pub fn fetchable(&self, ids: Vec<ItemKey>) -> Vec<ItemKey> {
-        self.store(|s| ids.into_iter().filter(|id| !is_radio(&id.id) && !nori_model::is_provider_id(&id.id) && !s.songs.get(id).is_some_and(|(song, _)| song.is_provider())).collect())
+        self.store(|s| ids.into_iter().filter(|id| !is_radio(&id.id) && !nori_model::is_provider_id(&id.id) && !s.song(id).is_some_and(|song| song.is_provider())).collect())
     }
 }
 
@@ -163,21 +197,20 @@ impl Session {
         let now = (self.clock)();
         self.store(|s| {
             for song in songs {
-                s.songs.insert(song.key(), (song, now));
+                s.songs.insert(song.key(), (Arc::new(song), now));
             }
         });
     }
 
-    /// The songs for `ids` in order (unknown ones as id only). Prunes the store to `ids`, the queue, the
-    /// song an undo would put back, and songs registered within [`KEEP_MS`].
+    /// [`Session::shared`], copied.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "queue_songs"))]
     pub fn songs(&self, ids: Vec<ItemKey>) -> Vec<Song> {
-        self.songs_at(ids, (self.clock)())
+        self.shared(&ids).into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     /// Whether registered song `id` is starred, as the server said when it was queued; false if unknown.
     pub fn queue_starred(&self, id: ItemKey) -> bool {
-        self.store(|s| s.songs.get(&id).is_some_and(|(song, _)| song.starred))
+        self.store(|s| s.song(&id).is_some_and(|song| song.starred))
     }
 }
 
@@ -200,12 +233,12 @@ mod tests {
         let later = nori_db::now_ms() + 2 * KEEP_MS;
         s.remove_at(3, 4, later - 1_000);
         // Asking for one song keeps the rest of the queue.
-        assert_eq!(s.songs_at(vec![ItemKey::own("keep1")], later)[0].duration, 200);
+        assert_eq!(s.shared_at(&[ItemKey::own("keep1")], later)[0].duration, 200);
         for id in ["keep2", "keep3", "taken"] {
             assert_eq!(s.song(&ItemKey::own(id)).map(|s| s.duration), Some(200), "{id}");
         }
         assert!(s.song(&ItemKey::own("gone")).is_none());
-        s.songs_at(vec![ItemKey::own("keep1")], later + crate::undo::UNDO_MS);
+        s.shared_at(&[ItemKey::own("keep1")], later + crate::undo::UNDO_MS);
         assert!(s.song(&ItemKey::own("taken")).is_none(), "once its undo is over");
     }
 

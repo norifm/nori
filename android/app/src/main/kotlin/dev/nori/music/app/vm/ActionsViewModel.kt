@@ -53,6 +53,29 @@ import dev.nori.music.settings.server
 /** Removing a song from its original playlist position, even on a sorted page. */
 class RowEdits(val remove: () -> Unit)
 
+/** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]) at star version [stars]. */
+class Sealed(val asked: List<Song>, val songs: List<Song>, val stars: Int) {
+    /** Every seal was as its record says. */
+    val alike get() = songs === asked
+
+    /** How many songs [newer] starts with that this was asked for. */
+    fun shared(newer: List<Song>): Int {
+        var same = 0
+        while (same < asked.size && same < newer.size && asked[same] === newer[same]) same++
+        return same
+    }
+
+    /** [newer] with the seals answered here: what a list that changed shows until its own are answered. */
+    fun over(newer: List<Song>): List<Song> {
+        if (newer === asked) return songs
+        val same = shared(newer)
+        // Rows added at the end only: they show their records.
+        if (same == asked.size && alike) return newer
+        val seals = if (same == asked.size) emptyMap() else songs.associate { it.key to it.starred }
+        return newer.mapIndexed { i, s -> if (i < same) songs[i] else seals[s.key]?.takeIf { it != s.starred }?.let { s.copy(starred = it) } ?: s }
+    }
+}
+
 /** Everything that can be done to a song, album or playlist from any screen. One instance per activity. */
 class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /**
@@ -85,13 +108,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /**
      * [songs] with each seal as the core has it ([dev.nori.music.data.Library.seals]), one call for the whole
      * list off the UI thread, asked again whenever a star moves. A list shows this, not the records it was
-     * read with; [songs] itself where they agree.
+     * read with; [songs] itself where they agree. [before]: the list's last answer. While no star moved since,
+     * the songs it answered for at the start of [songs] are not asked again, so a list read in pages asks for
+     * each page once.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun sealed(songs: List<Song>): Flow<List<Song>> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(songs) else nori.library.starsVersion.mapLatest {
-        val seals = nori.library.seals(StarKind.SONG, songs.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
-        if (songs.indices.all { songs[it].starred == seals[it] }) songs
-        else songs.mapIndexed { i, s -> if (s.starred == seals[i]) s else s.copy(starred = seals[i]) }
+    fun sealed(songs: List<Song>, before: Sealed?): Flow<Sealed> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(Sealed(songs, songs, -1)) else nori.library.starsVersion.mapLatest { stars ->
+        val known = if (before?.stars == stars) before.shared(songs) else 0
+        val rest = songs.subList(known, songs.size)
+        val seals = if (rest.isEmpty()) emptyList() else nori.library.seals(StarKind.SONG, rest.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
+        val alike = (known == 0 || before?.alike == true) && rest.indices.all { rest[it].starred == seals[it] }
+        Sealed(songs, if (alike) songs else songs.mapIndexed { i, s ->
+            if (i < known) before!!.songs[i]
+            else seals[i - known].let { if (s.starred == it) s else s.copy(starred = it) }
+        }, stars)
     }.flowOn(Dispatchers.IO)
 
     /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */

@@ -249,9 +249,15 @@ fn album(id: &str, name: &str) -> Album {
     Album { id: id.into(), name: name.into(), artist: "Someone".into(), year: 2001, ..Default::default() }
 }
 
-fn queue_of(n: usize, index: i32) -> nori_core::playlist::PlaylistView {
-    let songs: Vec<Song> = (0..n).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 100)).collect();
-    nori_core::playlist::PlaylistView { songs, len: n as u32, list_rev: 1, order: (0..n as u32).collect(), queued: vec![3], index, shuffle: false, repeat: 0, bridging: false, rev: 1 }
+fn queue_of(n: usize, index: i32) -> crate::app::Queued {
+    queued((0..n).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 100)).collect(), vec![3], index)
+}
+
+/// `songs` as the queue at `index`, those at `by_hand` put in it by hand.
+fn queued(songs: Vec<Song>, by_hand: Vec<u32>, index: i32) -> crate::app::Queued {
+    let len = songs.len() as u32;
+    let view = nori_core::playlist::PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len, list_rev: 1, order: (0..len).collect(), queued: by_hand, index, shuffle: false, repeat: 0, bridging: false, rev: 1 };
+    crate::app::Queued { view, songs: songs.into_iter().map(std::sync::Arc::new).collect() }
 }
 
 fn playlists(a: &mut App, names: &[&str]) {
@@ -894,7 +900,7 @@ fn a_feed_shelf_shows_songs_and_playlists_too() {
     a.go(View::Home);
     let songs = vec![song("s1", "Quick One", 200), song("s2", "Quick Two", 180)];
     let list = nori_core::Playlist { id: "p1".into(), name: "Mixed Bag".into(), ..Default::default() };
-    let cards = vec![Item::Song(songs.clone(), 0), Item::Song(songs.clone(), 1), Item::Playlist(list)];
+    let cards = Item::songs(songs.clone()).chain([Item::Playlist(list)]).collect();
     a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { row: None, title: "Quick picks".into(), items: cards })]))));
     let s = draw(&mut a, 160, 40);
     assert!(s.contains("Quick Two") && s.contains("Mixed Bag"), "{s}");
@@ -1315,7 +1321,7 @@ fn queue_panel_editing() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Jump(1)));
     key(&mut a, KeyCode::Char('s'));
     assert_eq!(a.cmds.last(), Some(&Cmd::Shuffle(true)));
-    let q = a.queue.as_mut().unwrap();
+    let q = &mut a.queue.as_mut().unwrap().view;
     q.shuffle = true;
     q.order = vec![1, 4, 0, 3, 2];
     key(&mut a, KeyCode::Char('J'));
@@ -1955,7 +1961,7 @@ fn a_sorted_playlist_plays_as_shown_and_removes_its_own_row() {
     let s = draw(&mut a, 120, 30);
     dump("terminal-after", &s);
     assert!(s.contains("Sort by  Title ↑") && s.find("Apple") < s.find("Banana") && s.find("Banana") < s.find("Cherry"), "{s}");
-    assert!(matches!(a.selected(), Some(Item::Song(v, 2)) if v == [songs[1].clone(), songs[2].clone(), songs[0].clone()]), "Cherry, third as shown");
+    assert!(matches!(a.selected(), Some(Item::Song(v, 2)) if *v == [songs[1].clone(), songs[2].clone(), songs[0].clone()]), "Cherry, third as shown");
     // Banana: shown second, third in the playlist.
     key(&mut a, KeyCode::Up);
     key(&mut a, KeyCode::Char('m'));
@@ -2482,6 +2488,51 @@ fn clock_wakes_only_where_drawn() {
     assert!(a.next_wake(later).is_some(), "the bar's clock ticks each second");
     draw_at(&mut a, 60, 10, None, later);
     assert_eq!(a.next_wake(later), None, "a resize back drops the tick");
+}
+
+/// A second of playback writes the clock alone, on the bar and in the full player, and shows what a whole
+/// frame would; the next frame lands on a screen the clock left as the last frame drew it.
+#[test]
+fn the_clock_alone_shows_what_a_whole_frame_would() {
+    use crate::art::Colors;
+    let start = moment();
+    for (full, colors) in [(false, Colors::True), (false, Colors::Indexed), (true, Colors::True), (true, Colors::None)] {
+        let mut a = app();
+        a.now = crate::app::Now { state: State::Playing, position_ms: 58_000, at: start, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 100, ..Default::default() });
+        (a.colors, a.reduced_motion, a.home.offline) = (colors, true, true);
+        if full {
+            a.set_panel(Panel::Queue);
+        }
+        let mut clock = crate::term::Clock::default();
+        let mut t = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        let frame = |t: &mut Terminal<TestBackend>, clock: &mut crate::term::Clock, a: &mut App, now| {
+            clock.undo(t).unwrap();
+            let done = t.draw(|f| crate::ui::draw(f, a, None, now)).unwrap();
+            clock.framed(done.buffer, a.shown.clock_at);
+        };
+        frame(&mut t, &mut clock, &mut a, start);
+        for second in 1..=5 {
+            // A little into the second: on its very start either may still say the one before.
+            let now = start + Duration::from_millis(second * 1000 + 20);
+            let at = a.clock_alone(now).expect("the clock alone moved");
+            clock.tick(&mut t, |f| crate::ui::draw_clock(f, &mut a, at, now)).unwrap();
+            let ticked = t.backend().buffer().clone();
+            draw_at(&mut a, 110, 40, None, now);
+            LAST.with(|l| assert_eq!(l.borrow().as_ref(), Some(&ticked), "{second} s on, full {full}, {colors:?}"));
+        }
+        // Back to an earlier place: every cell the clock wrote is what the next frame starts from.
+        frame(&mut t, &mut clock, &mut a, start);
+        let back = t.backend().buffer().clone();
+        draw_at(&mut a, 110, 40, None, start);
+        LAST.with(|l| assert_eq!(l.borrow().as_ref(), Some(&back)));
+        // What else is due, or may cover it, takes a whole frame.
+        let now = start + Duration::from_secs(1);
+        a.say("Noted", false);
+        assert!(a.clock_alone(now).is_some() && a.clock_alone(now + crate::app::NOTE_FOR * 2).is_none(), "a note gone");
+        a.overlay = Some(crate::app::Overlay::Help { scroll: 0 });
+        assert!(a.clock_alone(now).is_none(), "under an overlay");
+    }
 }
 
 #[test]
@@ -3261,7 +3312,7 @@ fn the_main_screens() {
         let mut a = app_over(StoredPrefs { theme, season: nori_core::settings::ThemeSeason::Autumn, ..StoredPrefs::default() });
         in_use(&mut a, "music.example");
         a.heard(Some(tracks[1].clone()));
-        a.queue = Some(nori_core::playlist::PlaylistView { songs: tracks.clone(), len: 5, list_rev: 1, order: (0..5).collect(), queued: vec![], index: 1, shuffle: false, repeat: 0, bridging: false, rev: 1 });
+        a.queue = Some(queued(tracks.clone(), vec![], 1));
         a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
         for (name, s) in screens(&mut a, w, h, mode) {
             let want = match name {
@@ -4805,6 +4856,60 @@ fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
     a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "New"), false))));
     assert_eq!(titles(&a)[a.library.lists.songs_sel.at], "New 150");
     assert_eq!(titles(&a).len(), 200);
+}
+
+/// Find in Songs looks through the songs not read yet: the session is asked for what it holds, what is
+/// listed narrowing with each letter until the answer comes; cleared, or Songs left, it lists all again.
+/// In Albums, which the server lists, the pages are read on while Find keeps too few to fill the list.
+#[test]
+fn find_reaches_the_pages_not_read() {
+    use nori_core::browse::LibraryFilter;
+    let mut a = app();
+    a.go(View::Songs);
+    let asked = |find: &str, offset| match songs_req() {
+        Req::Songs { sort, starred, filter, .. } => Req::Songs { sort, starred, filter: LibraryFilter { find: find.into(), ..filter }, offset },
+        _ => unreachable!(),
+    };
+    let rows = |v: std::ops::Range<u32>, name: &str| v.map(|i| song(&i.to_string(), &format!("{name} {i}"), 100)).collect::<Vec<_>>();
+    a.handle(Msg::Data(asked("", 0), Ok(Data::Songs(rows(0..200, "Night"), false))));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "ri");
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(asked("ri", 0))));
+    a.handle(Msg::Data(asked("r", 0), Ok(Data::Songs(rows(900..901, "Rare"), true))));
+    assert!(!draw(&mut a, 120, 36).contains("Rare 900"), "the answer to an earlier letter");
+    a.handle(Msg::Data(asked("ri", 0), Ok(Data::Songs(rows(5000..5002, "River"), true))));
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("River 5001") && !s.contains("Night"), "{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.cmds, [Cmd::Load(asked("", 0))], "cleared");
+    a.handle(Msg::Data(asked("", 0), Ok(Data::Songs(rows(0..200, "Night"), false))));
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "x");
+    a.go(View::Albums);
+    a.cmds.retain(|c| matches!(c, Cmd::Load(Req::Albums { .. })));
+    a.go(View::Songs);
+    assert!(a.cmds.contains(&Cmd::Load(asked("", 0))), "left with words in Find: {:?}", a.cmds);
+
+    a.go(View::Albums);
+    let page = |from: u32, name: &str| (from..from + 500).map(|i| Album { id: i.to_string(), name: format!("{name} {i}"), ..Default::default() }).collect::<Vec<_>>();
+    let at = |a: &mut App, offset: u32, name: &str| {
+        let req = a.cmds.iter().find_map(|c| match c {
+            Cmd::Load(r @ Req::Albums { offset: o, .. }) if *o == offset => Some(r.clone()),
+            _ => None,
+        });
+        let req = req.unwrap_or_else(|| panic!("albums from {offset}: {:?}", a.cmds));
+        a.cmds.clear();
+        a.handle(Msg::Data(req, Ok(Data::Albums(page(offset, name)))));
+    };
+    at(&mut a, 0, "Night");
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "ri");
+    at(&mut a, 500, "Night");
+    at(&mut a, 1000, "River");
+    assert!(draw(&mut a, 120, 36).contains("River 1000"));
+    assert!(a.cmds.is_empty(), "enough to fill the list: {:?}", a.cmds);
 }
 
 /// An API key takes the place of the user and password: their lines go while one is typed.
@@ -6352,7 +6457,11 @@ fn the_player_says_when_it_waits_or_plays_downloads() {
     a.song = Some(song("1", "One", 200));
     a.now.state = State::Playing;
     a.now.at = moment();
-    let queue = |bridging| nori_core::playlist::PlaylistView { bridging, ..queue_of(4, 0) };
+    let queue = |bridging| {
+        let mut q = queue_of(4, 0);
+        q.view.bridging = bridging;
+        q
+    };
     a.queue_now(queue(false));
     assert!(a.note.is_none(), "nothing to say while the server answers");
     a.queue_now(queue(true));

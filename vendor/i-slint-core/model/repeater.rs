@@ -436,6 +436,20 @@ fn update_visible_instances(
         // Recomputing the position from `anchor_y` rounds, which can move a row edge across the
         // viewport edge, so that each pass would add or remove that row.
         (state.offset, state.previous_offset_y)
+    } else if content_y_value >= 0 as Coord
+        && content_y_value - state.previous_content_y > element_height
+        && scroll_to_row.is_none()
+    {
+        // nori: taken to the top in one step longer than a row. The rows above have no measured
+        // height yet, so placing them upward from where they were guessed to end would leave the
+        // first one off the top edge by what the guess was wrong.
+        let above = state.offset;
+        ops.splice(0, 0, above);
+        state.offset = 0;
+        for i in 0..above {
+            changed |= ops.ensure_updated(i, i);
+        }
+        (0, content_y_value)
     } else {
         // Scrolled up: will instantiate items before offset in the loop below.
         (state.offset, first_item_y + content_y_value)

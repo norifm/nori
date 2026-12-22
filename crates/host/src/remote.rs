@@ -213,6 +213,8 @@ impl Elsewhere {
         let m = &self.mirror;
         PlaylistView {
             songs: m.rows.iter().map(|r| r.song.clone()).collect(),
+            held_start: 0,
+            held_end: 0,
             len: m.rows.len() as u32,
             list_rev: m.rev,
             order: (0..m.rows.len() as u32).collect(),
@@ -586,6 +588,46 @@ pub(crate) mod tests {
         fn network(&self) -> nori_core::transport::Network {
             nori_core::transport::Network::Unmetered
         }
+    }
+
+    /// mDNS on Linux wakes only for packets that name what this device announces or looks for, at any place
+    /// in them and in any case; one too long to look through whole passes.
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[test]
+    fn mdns_sleeps_through_other_devices_packets() {
+        /// A packet: a DNS header, `pad` bytes, then `name` as it is sent.
+        fn packet(pad: usize, name: &str) -> Vec<u8> {
+            let labels = name.split('.').flat_map(|l| std::iter::once(l.len() as u8).chain(l.bytes()));
+            [0; 12].into_iter().chain(std::iter::repeat_n(0xAA, pad)).chain(labels).chain([0, 0, 12, 0, 1]).collect()
+        }
+        let to = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        to.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        from.connect(to.local_addr().unwrap()).unwrap();
+        let passing = |packets: &[Vec<u8>]| {
+            for p in packets.iter().chain([&packet(0, "_nori._tcp.local")]) {
+                from.send(p).unwrap();
+            }
+            let mut got = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = to.recv(&mut buf).unwrap();
+                if buf[..n] == packet(0, "_nori._tcp.local") {
+                    return got;
+                }
+                got.push(buf[..n].to_vec());
+            }
+        };
+        let others = [packet(0, "_googlecast._tcp.local"), packet(300, "_airplay._tcp.local"), packet(0, "nora._http._tcp.local"), vec![0; 3], Vec::new()];
+        // At every place the filter's steps can meet a name.
+        let anywhere = (1..12).flat_map(|pad| [packet(pad, "_nori._tcp.local"), packet(pad, "Den-PC.local")]);
+        let ours: Vec<_> = [packet(0, "den._NORI._tcp.local"), packet(517, "_nori._tcp.local"), packet(3000, "_airplay._tcp.local")].into_iter().chain(anywhere).collect();
+        let all: Vec<Vec<u8>> = others.iter().chain(&ours).cloned().collect();
+        mdns_sd::only_mentioning(&to, &["_nori._tcp.local.", "den-pc.local."]).unwrap();
+        assert_eq!(passing(&all), ours);
+        // A name too short to tell by: every packet passes.
+        mdns_sd::only_mentioning(&to, &["_nori._tcp.local.", "tv.local."]).unwrap();
+        assert_eq!(passing(&all), all);
     }
 
     /// The media controls get the cover's file in the cache, named without the signed address's

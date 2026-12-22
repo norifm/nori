@@ -1731,12 +1731,9 @@ fun LoadingDots(modifier: Modifier = Modifier, dot: androidx.compose.ui.unit.Dp 
         kotlinx.coroutines.delay(stage.quickLoadMs)
         appear.animateTo(1f, AppMotion.fadeIn())
     }
-    val phase = if (plain) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "dots").animateFloat(
-        0f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1300, easing = androidx.compose.animation.core.LinearEasing)),
-        label = "dots",
-    )
+    val phase = if (plain) null else rememberLoop(1300)
     androidx.compose.foundation.Canvas(modifier.size(dot * 4.4f, dot).graphicsLayer { alpha = appear.value }) {
+        if (appear.value == 0f) return@Canvas
         val r = size.height / 2f
         val gap = (size.width - size.height * 3f) / 2f
         val ink = if (color.isSpecified) color else look.color(dev.nori.music.look.CoverLook.ON)
@@ -1774,14 +1771,7 @@ fun Modifier.loadingSheen(active: Boolean, leaving: Boolean = false): Modifier =
         }
     }
     val plain = AppMotion.reduce
-    val sweep = if (plain) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen").animateFloat(
-        0f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(stage.sheenMs, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            initialStartOffset = androidx.compose.animation.core.StartOffset(0),
-        ),
-        label = "sheen",
-    )
+    val sweep = if (plain) null else rememberLoop(stage.sheenMs, androidx.compose.animation.core.FastOutSlowInEasing)
     val look = LocalLook.current
     drawWithCache {
         // One band, made once per size and colour and slid across by translation, not a new gradient on

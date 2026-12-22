@@ -5527,19 +5527,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/mdns-sd/mdns-sd-0.21.7.crate",
-    "sha256": "e6743ed743ff2bada2b8651ef298d3f98addb0b74844f19cdd57137d8bd0219e",
-    "dest": "cargo/vendor/mdns-sd-0.21.7"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"e6743ed743ff2bada2b8651ef298d3f98addb0b74844f19cdd57137d8bd0219e\", \"files\": {}}",
-    "dest": "cargo/vendor/mdns-sd-0.21.7",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/memchr/memchr-2.8.4.crate",
     "sha256": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
     "dest": "cargo/vendor/memchr-2.8.4"
@@ -6549,19 +6536,6 @@
     "type": "inline",
     "contents": "{\"package\": \"04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d\", \"files\": {}}",
     "dest": "cargo/vendor/option-ext-0.2.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/opus-rs/opus-rs-0.1.42.crate",
-    "sha256": "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9",
-    "dest": "cargo/vendor/opus-rs-0.1.42"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9\", \"files\": {}}",
-    "dest": "cargo/vendor/opus-rs-0.1.42",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -9193,19 +9167,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/symphonia-format-isomp4/symphonia-format-isomp4-0.6.1.crate",
-    "sha256": "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3",
-    "dest": "cargo/vendor/symphonia-format-isomp4-0.6.1"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3\", \"files\": {}}",
-    "dest": "cargo/vendor/symphonia-format-isomp4-0.6.1",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/symphonia-format-mkv/symphonia-format-mkv-0.6.1.crate",
     "sha256": "d015c5c0558864665894b3f4cbd95e10abb01b9c868e751c72670f326a56360e",
     "dest": "cargo/vendor/symphonia-format-mkv-0.6.1"
@@ -9214,19 +9175,6 @@
     "type": "inline",
     "contents": "{\"package\": \"d015c5c0558864665894b3f4cbd95e10abb01b9c868e751c72670f326a56360e\", \"files\": {}}",
     "dest": "cargo/vendor/symphonia-format-mkv-0.6.1",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/symphonia-format-ogg/symphonia-format-ogg-0.6.1.crate",
-    "sha256": "0b5495e7f7e3c7035328d82b6d6e377eef289bb0c4105bdeb557fc93a833f994",
-    "dest": "cargo/vendor/symphonia-format-ogg-0.6.1"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"0b5495e7f7e3c7035328d82b6d6e377eef289bb0c4105bdeb557fc93a833f994\", \"files\": {}}",
-    "dest": "cargo/vendor/symphonia-format-ogg-0.6.1",
     "dest-filename": ".cargo-checksum.json"
   },
   {

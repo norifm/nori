@@ -47,6 +47,8 @@ const facts = () => page.evaluate(async () => ({ ...JSON.parse(JSON.stringify(wi
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
 const now = async () => JSON.parse(await ask("now"));
 const read = async (q) => JSON.parse(await ask("read", JSON.stringify(q)));
+/** The offline index fills after a sign-in: its artists come last. */
+const indexed = () => page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
 const report = {};
 const failures = [];
 const expect = (ok, what) => ok || failures.push(what);
@@ -304,7 +306,7 @@ if (!only || only.includes("wash")) {
 
 if (!only || only.includes("lists")) {
   // The Songs page's bar: an order picked lists the songs in it, picked again turns it around, kept by the
-  // core; Favorites lists the starred alone. Genres come from the core in name order, each with songs. A
+  // core; Favorites lists the starred alone. Genres come from the core in the page's order, each with songs. A
   // long playlist offers its filter, which narrows its rows. History reads.
   const titles = () => page.$$eval(".songs li .title", (t) => t.map((x) => x.textContent));
   const artists = () => page.$$eval(".songs li .artist", (t) => t.map((x) => x.textContent));
@@ -319,6 +321,8 @@ if (!only || only.includes("lists")) {
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
+  // A page opened before the index filled shows what was there.
+  await indexed();
   // The Library shortcut restores the last section, which earlier phases may have changed.
   await hash("#/all", "all");
   const libraryOrders = await pickOrder("Played", "all");
@@ -327,12 +331,21 @@ if (!only || only.includes("lists")) {
   // Each shelf the core sends shows its items in its order, under its section's title.
   const shelfNames = (section) =>
     page.$$eval(`section[data-section=${section}] :is(.card .title, .song-shelf .title, .genre .name, .chip)`, (t) => t.map((x) => x.textContent));
-  const showsByName = async (reversed) => {
+  const byName = async (reversed) => {
     const shelves = await read({ kind: "library", sort: "name", reversed });
     const arrow = await page.$(`.bar [aria-label="Sort by Name"] use[href="#i-arrow-${reversed ? "down" : "up"}"]`);
     const drawn = await Promise.all(shelves.map((s) => shelfNames(s.section)));
     const named = shelves.map((s) => (s.kind === "decades" ? null : s.items.map((x) => x.title ?? x.name)));
     return arrow && shelves.length > 0 && shelves.every((s, i) => drawn[i].length === s.items.length && (!named[i] || named[i].every((n, k) => n === drawn[i][k])));
+  };
+  // Cards of the order before fade out among the new ones: the shelves are looked at until they are gone.
+  const showsByName = async (reversed) => {
+    const until = Date.now() + 5000;
+    while (!(await byName(reversed))) {
+      if (Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return true;
   };
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
@@ -370,7 +383,11 @@ if (!only || only.includes("lists")) {
   const favorites = await page.$$eval(".songs li", (l) => l.map((x) => ({ title: x.querySelector(".title")?.textContent, starred: !!x.querySelector(".starred") })));
   await page.click(".bar .active-filter");
   await hash("#/genres", "genres");
-  const genres = await page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
+  const genreLines = () => page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
+  const genres = await genreLines();
+  const genreOrders = await pickOrder("Name", "genres");
+  const genresByName = await genreLines();
+  await pickOrder("Songs", "genres");
   const lists = (await read({ kind: "playlists" })).playlists;
   const long = lists.reduce((a, b) => (b.songCount > (a?.songCount ?? 0) ? b : a), undefined);
   await hash(`#/playlist/${long.id}`, "playlist");
@@ -387,7 +404,9 @@ if (!only || only.includes("lists")) {
   expect(sorted(byArtist, 1) && kept.name === "ARTIST" && !kept.reversed, "the songs by artist, kept");
   expect(sorted(reversed, -1) && turned.reversed && turned.way === "down", "Artist again turns the order around");
   expect(favorites.some((f) => f.title === "Pale Song") && favorites.every((f) => f.starred), "Favorites lists the starred songs alone, Pale Song among them (tools/dev-server.sh stars it)");
-  expect(genres.length > 0 && genres.every((g) => g.count > 0) && sorted(genres.map((g) => g.name), 1), "the genres with songs, by name");
+  expect(genreOrders.join() === "Songs,Name", "Genres offers Songs and Name");
+  expect(genres.length > 1 && genres.every((g, i) => g.count > 0 && (i === 0 || genres[i - 1].count >= g.count)), "the genres with songs, the most songs first");
+  expect(genresByName.length === genres.length && sorted(genresByName.map((g) => g.name), 1), "the genres by name");
   expect(all > 12 && narrowed.length > 0 && narrowed.every((t) => t.includes("Second Wind")), "a long playlist's filter narrows it");
   expect(!(await facts()).pageError, "History reads");
 }
@@ -418,8 +437,7 @@ if (!only || only.includes("grouped")) {
     await page.waitForFunction(() => !document.querySelector("dialog.menu"), { timeout: 5000 }).catch(() => {});
     return rows;
   };
-  // The offline index fills after a sign-in: its artists come last.
-  await page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
+  await indexed();
   await ask("songs_view", SUMMARY, "albums");
   await hash("#/genre/Test", "genre");
   await page.waitForSelector(".views .chip", { timeout: 10000 });
@@ -1249,15 +1267,13 @@ if (!only || only.includes("eq")) {
   const viewport = page.viewport();
   await page.setViewport({ width: 390, height: 844 });
   await page.waitForSelector(".plate .layouts .chip");
-  const edges = await page.$eval(".plate .chips-line", (modes) => {
-    const start = (chip) => {
+  const edges = await page.evaluate(() =>
+    [".eq-modes", ".layouts"].map((line) => {
       const range = document.createRange();
-      range.selectNodeContents(chip);
+      range.selectNodeContents(document.querySelector(`.plate ${line} .chip`));
       return range.getBoundingClientRect().left;
-    };
-    const bands = modes.querySelector(".layouts");
-    return [start(modes.querySelector(".chip")), start(bands.querySelector(".chip"))];
-  });
+    }),
+  );
   expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
   await page.setViewport(viewport);
   const openProfiles = async () => {

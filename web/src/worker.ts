@@ -13,7 +13,7 @@ const scope = self as unknown as Worker;
 /** The Web Lock a worker holds over the databases' files for its life. */
 const FILES = "nori-files";
 /** Interleaved frames pulled per message to the worklet. */
-const CHUNK = 4096;
+const CHUNK = 8192;
 
 let nori: Record<string, (...a: unknown[]) => unknown> | undefined;
 let worklet: MessagePort | undefined;

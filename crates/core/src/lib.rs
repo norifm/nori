@@ -61,6 +61,17 @@ pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
 pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
 
+/// The finished downloads, or the others, of the profile. `done` is written out since the index of the
+/// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
+/// download of the profile otherwise.
+fn downloads_where(done: bool) -> &'static str {
+    if done {
+        concat!("server ", db::in_profile!(), " AND done=1")
+    } else {
+        concat!("+server ", db::in_profile!(), " AND done=0")
+    }
+}
+
 /// Whether page `key` is a library list still settling ([`Core::settle_list`]).
 fn settling(c: &rusqlite::Connection, key: &str) -> bool {
     MEMBERSHIP_PAGES.iter().filter(|p| key.starts_with(*p)).any(|p| {
@@ -252,30 +263,6 @@ pub struct Core {
     lyrics_here: race::ShownHere,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct StoredQueue {
-    songs: Vec<Song>,
-    index: u32,
-    position: u64,
-    /// Parsed separately so an unknown origin kind loses only the origin.
-    origin: serde_json::Value,
-    order: Option<Vec<u32>>,
-    repeat: u8,
-    queued: Vec<u32>,
-    auto: Vec<u32>,
-    /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
-    /// apps over one database never pair one's place with the other's songs.
-    stamp: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct StoredPlace {
-    index: u32,
-    position: u64,
-    stamp: Option<String>,
-}
-
 impl Core {
     /// An answer said what the server is; one naming no server says nothing of it.
     pub(crate) fn heard_from_server(&self, said: ServerInfo) {
@@ -288,35 +275,6 @@ impl Core {
     /// `timeOffset` asks.
     pub fn starts_transcodes(&self) -> bool {
         self.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
-    }
-
-    /// The queue as saved; nothing saved, or a save that no longer parses, is an empty one.
-    fn stored_queue(c: &Connection) -> Result<StoredQueue> {
-        Ok(db::kv_get(c, "queue")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
-    }
-
-    /// The queue's songs, origin and place, in one transaction; returns their new stamp.
-    fn write_queue(&self, queue: PlayQueue) -> Result<String> {
-        let stamp = nori_remote::new_id();
-        let json = serde_json::json!({ "songs": queue.songs, "index": queue.index, "position": queue.position_ms, "origin": queue.origin, "order": queue.order, "repeat": queue.repeat, "queued": queue.queued, "auto": queue.auto, "stamp": stamp });
-        let c = self.db.lock();
-        let tx = c.unchecked_transaction()?;
-        db::kv_put(&tx, "queue", &json.to_string())?;
-        db::kv_put(&tx, "queue_place", &Self::place_json(queue.index, queue.position_ms, &stamp))?;
-        tx.commit()?;
-        Ok(stamp)
-    }
-
-    /// The current song's index and position in the stored queue, when its songs are still the ones
-    /// written with `stamp`; false when another app has written its own since.
-    pub(crate) fn save_place(&self, index: u32, position_ms: u64, stamp: &str) -> Result<bool> {
-        let c = self.db.lock();
-        let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
-        Ok(st.execute(params![Self::place_json(index, position_ms, stamp), stamp])? > 0)
-    }
-
-    fn place_json(index: u32, position_ms: u64, stamp: &str) -> String {
-        serde_json::json!({ "index": index, "position": position_ms, "stamp": stamp }).to_string()
     }
 
     /// The downloads table in memory and the progress of their work.
@@ -352,9 +310,7 @@ impl Core {
         }
         self.session.store(|s| {
             for (key, on) in changed {
-                if let Some((song, _)) = s.songs.get_mut(&key) {
-                    song.starred = on;
-                }
+                s.change(&key, |song| song.starred = on);
             }
         });
         self.session.records_changed();
@@ -386,12 +342,7 @@ impl Core {
         let c = self.db.lock();
         let _ = c.execute("UPDATE items SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
         let _ = c.execute("UPDATE downloads SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
-        self.session.store(|s| {
-            let key = ItemKey::own(id);
-            if let Some((song, _)) = s.songs.get_mut(&key) {
-                song.user_rating = rating;
-            }
-        });
+        self.session.store(|s| s.change(&ItemKey::own(id), |song| song.user_rating = rating));
     }
 }
 
@@ -500,28 +451,45 @@ impl Core {
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {
         let mut saved = self.saved_queue.lock();
         *saved = None;
-        self.write_queue(queue).map(drop)
+        let songs: Vec<Arc<Song>> = queue.songs.into_iter().map(Arc::new).collect();
+        let list = queue::QueueList {
+            index: queue.index,
+            position: queue.position_ms,
+            origin: queue.origin.as_ref(),
+            order: queue.order,
+            repeat: queue.repeat,
+            queued: queue.queued,
+            auto: queue.auto,
+            ..Default::default()
+        };
+        self.write_queue(list, &songs, None).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
     pub fn queue_saved(&self) -> Result<bool> {
-        Ok(!Self::stored_queue(&self.db.lock())?.songs.is_empty())
+        /// The songs passed over, not read.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Songs {
+            songs: Vec<serde::de::IgnoredAny>,
+            rows: Vec<serde::de::IgnoredAny>,
+        }
+        let stored = db::kv_get(&self.db.lock(), "queue")?;
+        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty() || !q.rows.is_empty()))
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
-        let (mut q, place) = {
-            let c = self.db.lock();
-            (Self::stored_queue(&c)?, db::kv_get(&c, "queue_place")?.and_then(|j| serde_json::from_str::<StoredPlace>(&j).ok()))
-        };
-        if let Some(p) = place.filter(|p| p.stamp == q.stamp) {
-            (q.index, q.position) = (p.index, p.position);
-        }
+        let q = self.read_queue()?;
+        let (stored, len) = (q.stored(), q.songs.len());
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
         let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
-        // A group's member removed since: its songs can no longer play.
-        let q = queue_without(saved, |s| s.source.as_deref().is_some_and(|id| !self.still_has(id)));
+        // A song whose row did not read has no id. A group's member removed since: its songs can no longer play.
+        let q = queue_without(saved, |s| s.id.is_empty() || s.source.as_deref().is_some_and(|id| !self.still_has(id)));
         self.session.register(q.songs.clone());
+        if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
+            self.queue_loaded(stamp, rows, &q.songs);
+        }
         Ok(q)
     }
 
@@ -535,16 +503,17 @@ impl Core {
     /// The ids of [`Self::downloads`], same order.
     pub fn download_ids(&self, done: bool) -> Result<Vec<ItemKey>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"))?;
-        let rows = st.query_map([done], |r| db::key_of(r, 0))?;
+        let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id FROM downloads WHERE {} ORDER BY ts DESC", downloads_where(done)))?;
+        let rows = st.query_map([], |r| db::key_of(r, 0))?;
         Ok(rows.filter_map(|id| id.ok()).collect())
     }
 
+    /// The finished downloads, or the others, newest first.
     pub fn downloads(&self, done: bool) -> Result<Vec<Song>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"), db::items::SONG))?;
+        let mut st = c.prepare_cached(&format!("SELECT {} FROM downloads i WHERE {} ORDER BY ts DESC", db::items::SONG, downloads_where(done)))?;
         // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
-        let songs = db::decoded(st.query_map([done], |r| db::items::song(r, 0))?, "downloads")?;
+        let songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "downloads")?;
         Ok(songs)
     }
 
@@ -865,6 +834,7 @@ impl Core {
 /// Profile `server`'s connection to the database at `path`, and its mix board.
 fn open_profile(path: &str, server: &str) -> rusqlite::Result<(Connection, mixes::board::Board)> {
     let c = db::open(path, server)?;
+    browse::add_find(&c)?;
     let board = db::kv_get(&c, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
     Ok((c, board))
 }
@@ -877,6 +847,8 @@ impl Core {
     }
 }
 
+#[cfg(test)]
+mod scale;
 #[cfg(test)]
 mod song_page_tests;
 #[cfg(test)]

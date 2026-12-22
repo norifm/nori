@@ -14,8 +14,14 @@
   import Icon from "./Icon.svelte";
   import Shelf from "./Shelf.svelte";
   import { come, go, settle } from "./motion";
+  import { Near } from "./near.svelte";
 
   let { albums = [], artists = [], playlists = [], mosaics = [], row = false, libraryOnly = false, sub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; mosaics?: string[][]; row?: boolean; libraryOnly?: boolean; sub?: (a: Album) => string; children?: Snippet } = $props();
+  const near = new Near(() => (row ? 0 : albums.length), ".cell");
+  /** A long grid's cards come and go as it scrolls: they stand where they are at once. */
+  const settled: typeof settle = (node, places) => (near.long ? { duration: 0 } : settle(node, places));
+  const came: typeof come = (node) => (near.long ? { duration: 0 } : come(node));
+  const went: typeof go = (node) => (near.long ? { duration: 0 } : go(node));
 </script>
 
 {#if children}
@@ -25,7 +31,7 @@
 {:else if row}
   <Shelf count={albums.length + artists.length + playlists.length}>{@render cells()}</Shelf>
 {:else}
-  <div class="grid">{@render cells()}</div>
+  <div class="grid" use:near.watch>{@render cells()}</div>
 {/if}
 
 {#snippet cells()}
@@ -33,8 +39,9 @@
     <!-- How many albums: two artists of one name are told apart. -->
     <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
-  {#each albums as a, ki (keyAt(albums, ki, (a) => itemKey(a.id, a)))}
-    <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
+  {#each row ? albums.map((_, at) => ({ at, gap: 0, nth: 0 })) : near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(albums, p.at, (a) => itemKey(a.id, a)))}
+    {@const a = albums[p.at]}
+    <div class={p.gap ? "gap" : "cell"} style:height={p.gap ? near.tall(p) : undefined} data-piece={p.at} inert={!!p.gap || (libraryOnly && !!a.isExternal)} animate:settled in:came out:went>{#if !p.gap}<Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} />{/if}</div>
   {/each}
   {#each playlists as p, ki (keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
@@ -48,6 +55,9 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+  }
+  .gap {
+    grid-column: 1 / -1;
   }
   /* The desktop's grid: as many columns as fit at 150 px at least, grown to fill the row. */
   .grid {

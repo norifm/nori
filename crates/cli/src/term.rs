@@ -7,11 +7,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
-use ratatui::Terminal;
+use ratatui::layout::{Position, Rect};
+use ratatui::{Frame, Terminal};
 
 /// Frames are buffered so each reaches the terminal in one write; ratatui flushes after every draw.
 pub type Term = Terminal<CrosstermBackend<BufWriter<io::Stdout>>>;
@@ -166,10 +168,53 @@ pub fn enter(mouse: bool) -> io::Result<Term> {
     Ok(t)
 }
 
+/// The clock written over the last frame each second. ratatui draws and compares the whole screen for any
+/// change; this writes the clock's cells alone, and puts the frame's own back before the next one, which
+/// ratatui compares with what it drew itself.
+#[derive(Default)]
+pub struct Clock {
+    /// The clock's cells as the last frame drew them, and as the terminal shows them since.
+    cells: Vec<(Position, Cell, Cell)>,
+}
+
+impl Clock {
+    /// Remembers the cells of `at` in the frame just drawn.
+    pub fn framed(&mut self, frame: &Buffer, at: Option<[Rect; 3]>) {
+        self.cells.clear();
+        let cells = at.into_iter().flatten().flat_map(|r| r.intersection(frame.area).positions());
+        self.cells.extend(cells.map(|p| (p, frame[p].clone(), frame[p].clone())));
+    }
+
+    /// Writes what `draw` changes of the clock.
+    pub fn tick<B: Backend>(&mut self, t: &mut Terminal<B>, draw: impl FnOnce(&mut Frame)) -> Result<(), B::Error> {
+        for (p, own, _) in &self.cells {
+            t.current_buffer_mut()[*p] = own.clone();
+        }
+        draw(&mut t.get_frame());
+        let mut changed = Vec::new();
+        for (p, _, shown) in &mut self.cells {
+            // The buffer the next frame is drawn into starts out blank.
+            let new = std::mem::take(&mut t.current_buffer_mut()[*p]);
+            if new != *shown {
+                *shown = new;
+                changed.push((p.x, p.y, &*shown));
+            }
+        }
+        t.backend_mut().draw(changed.into_iter())?;
+        t.backend_mut().flush()
+    }
+
+    /// Puts the last frame's own cells back, to be written along with the next.
+    pub fn undo<B: Backend>(&mut self, t: &mut Terminal<B>) -> Result<(), B::Error> {
+        t.backend_mut().draw(self.cells.iter().filter(|(_, own, shown)| own != shown).map(|(p, own, _)| (p.x, p.y, own)))?;
+        self.cells.clear();
+        Ok(())
+    }
+}
+
 /// Makes the next draw write every cell. Not `Terminal::clear`: it queries the cursor position, and the
 /// input thread would eat the reply as a key. A blank frame, then an erase, so the next diff is complete.
 pub fn repaint(t: &mut Term) -> io::Result<()> {
-    use ratatui::backend::Backend;
     t.draw(|_| {})?;
     t.backend_mut().clear_region(ratatui::backend::ClearType::All)?;
     Ok(())

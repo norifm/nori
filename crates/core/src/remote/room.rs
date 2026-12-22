@@ -771,7 +771,7 @@ impl Remote {
                     .take(SHARED_AHEAD + 1)
                     .map(|i| {
                         let id = &p.ids()[i];
-                        (p.seqs()[i], s.songs.get(id).map_or_else(|| Song::only_key(id.clone()), |(song, _)| song.clone()))
+                        (p.seqs()[i], s.songs.get(id).map_or_else(|| Song::only_key(id.clone()), |(song, _)| Song::clone(song)))
                     })
                     .collect()
             })

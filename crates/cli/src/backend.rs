@@ -515,7 +515,7 @@ impl Session {
                     send(match r {
                         Ok(PageGot::Albums(v)) => Ok(Data::Row(v.iter().cloned().map(Item::Album).collect(), last(v.len()))),
                         Ok(PageGot::Playlists(v)) => Ok(Data::Row(v.into_iter().map(Item::Playlist).collect(), true)),
-                        Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row((0..songs.len()).map(|n| Item::Song(songs.clone(), n)).collect(), exhausted)),
+                        Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row(Item::songs(songs).collect(), exhausted)),
                         Ok(_) | Err(PageFailed::Nothing) => Ok(Data::Row(Vec::new(), true)),
                         Err(e) => Err(page_failed(&e)),
                     })
@@ -540,12 +540,12 @@ impl Session {
                             let items = match items {
                                 ShelfItems::Albums { v } => v.into_iter().map(Item::Album).collect(),
                                 ShelfItems::Playlists { v } => v.into_iter().map(Item::Playlist).collect(),
-                                ShelfItems::Songs { v } => (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect::<Vec<_>>(),
+                                ShelfItems::Songs { v } => Item::songs(v).collect::<Vec<_>>(),
                             };
                             crate::app::Shelf { row: Some(row), title: crate::text::home_row(row).to_string(), items }
                         }),
                         HomePlace::Feed { at } => home.feed.get(at as usize).map(|f| {
-                            let songs = (0..f.songs.len()).map(|n| Item::Song(f.songs.clone(), n));
+                            let songs = Item::songs(f.songs.clone());
                             let rest = f.albums.iter().cloned().map(Item::Album).chain(f.playlists.iter().cloned().map(Item::Playlist)).chain(f.artists.iter().cloned().map(Item::Artist));
                             crate::app::Shelf { row: None, title: f.title.clone(), items: songs.chain(rest).collect() }
                         }),
@@ -581,7 +581,7 @@ impl Session {
             }
             Req::DownloadsSize => {
                 let core = self.core.clone();
-                nori_host::spawn("nori-read", move || send(core.downloads(true).map(|v| Data::DownloadsSize(v.iter().map(|s| s.size as i64).sum())).map_err(|e| e.to_string())));
+                nori_host::spawn("nori-read", move || send(core.downloaded_bytes().map(Data::DownloadsSize).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
             Req::Sync => send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),

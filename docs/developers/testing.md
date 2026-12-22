@@ -708,8 +708,9 @@ To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-
 ## Test the web client
 
 Run `node --experimental-strip-types --test web/check/*.test.mjs` with Node 22.13 or later.
-These tests check how the page reuses queue rows and what the worklet plays with sample
-measurements on and off. Automated browsers enable the measurements when the sound card opens.
+These tests check how the page reuses queue rows, which rows of a long list it draws, how one
+is dragged, and what the worklet plays with sample measurements on and off. Automated browsers
+enable the measurements when the sound card opens.
 The optimizer test uses Python 3 and `wasm-opt` to rebuild a small module after a source
 edit or a damaged output.
 

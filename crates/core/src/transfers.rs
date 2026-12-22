@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::automix::Lacking;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::{Core, ItemKey, Keyed};
@@ -62,6 +63,13 @@ impl Core {
     pub fn download_progress(&self, waiting: bool, now: i64) -> Option<Progress> {
         let listed = self.download_counts().pending as i32;
         self.downloads.with(|t| t.progress(listed, waiting, now))
+    }
+
+    /// The bytes this profile's finished downloads take, as listed.
+    pub fn downloaded_bytes(&self) -> crate::Result<i64> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(concat!("SELECT coalesce(sum(size), 0) FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=1"))?;
+        Ok(st.query_row([], |r| r.get(0))?)
     }
 
     /// Every song of this profile's index, in index order.
@@ -241,8 +249,7 @@ impl Core {
 
     /// Downloaded songs lacking a current analysis or, with AutoMix on, the beat model's read, newest first.
     pub fn download_unanalysed(&self) -> crate::Result<Vec<ItemKey>> {
-        let (ids, analyses, beats) = self.download_lacking()?;
-        Ok(ids.into_iter().filter(|id| analyses.contains(id) || beats.contains(id)).collect())
+        Ok(self.download_lacking()?.into_iter().map(|l| l.id).collect())
     }
 
     /// Whether the beat model reads downloads once saved: with AutoMix on, in a build that has it.
@@ -540,13 +547,14 @@ impl Core {
         self.session.settings.in_effect(|p| p.download.bit_rate)
     }
 
-    /// The analysable downloads, newest first; those lacking a current analysis; and, with AutoMix on, those
-    /// with one that the beat model has not read. Each is looked up in its source's rows.
-    pub(crate) fn download_lacking(&self) -> crate::Result<(Vec<ItemKey>, HashSet<ItemKey>, HashSet<ItemKey>)> {
-        let ids: Vec<ItemKey> = self.download_ids(true)?.into_iter().filter(|id| crate::queue::analysable(&id.id)).collect();
-        let analyses = self.analysis_missing(ids.clone())?.into_iter().collect();
-        let beats = if self.download_beats() { self.analysis_neural_missing(ids.clone())?.into_iter().collect() } else { HashSet::new() };
-        Ok((ids, analyses, beats))
+    /// The analysable downloads lacking a current analysis or, with AutoMix on, the beat model's read of one,
+    /// newest first. Each is looked up in its source's rows.
+    pub(crate) fn download_lacking(&self) -> crate::Result<Vec<Lacking>> {
+        let ids = self.download_ids(true)?;
+        let analyses = self.analyses_missing(&ids)?;
+        let beats = if self.download_beats() { self.beats_missing(&ids)? } else { vec![false; ids.len()] };
+        let each = ids.into_iter().zip(analyses).zip(beats);
+        Ok(each.map(|((id, analysis), beats)| Lacking { id, analysis, beats }).filter(|l| l.analysis || l.beats).collect())
     }
 
     /// The server's original indexed song metadata for `id` (from `items`, not `downloads`), if present.
@@ -627,11 +635,11 @@ impl Core {
         let ids: Vec<ItemKey> = {
             let c = self.db.lock();
             let ids: Vec<ItemKey> = {
-                let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=0"))?;
+                let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE +server ", crate::db::in_profile!(), " AND done=0"))?;
                 let rows = st.query_map([], |r| crate::db::key_of(r, 0))?;
                 rows.filter_map(|r| r.ok()).collect()
             };
-            c.execute(concat!("DELETE FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=0"), [])?;
+            c.execute(concat!("DELETE FROM downloads WHERE +server ", crate::db::in_profile!(), " AND done=0"), [])?;
             let mut held = self.downloads.held();
             ids.iter().for_each(|id| held.removed(id));
             ids

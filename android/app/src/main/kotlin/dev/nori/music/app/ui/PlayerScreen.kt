@@ -2797,7 +2797,8 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     LaunchedEffect(watched, held.value) { if (held.value != null && vm.pendingSeek.value == null) held.value = null }
 
     val reduced = AppMotion.reduce
-    val pace = remember(reduced) { dev.nori.music.look.SeekPace(reduced) }
+    val dp = androidx.compose.ui.platform.LocalDensity.current.density
+    val pace = remember(reduced, dp) { dev.nori.music.look.SeekPace(reduced, dp) }
     androidx.compose.runtime.DisposableEffect(pace) { onDispose { pace.close() } }
     // What the pace says, as the draw phase reads it: written only when it changes.
     val bar = remember { mutableFloatStateOf(0f) }
@@ -2867,7 +2868,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     }
     // Paused, the loop settles the bar and stops - nothing ticks over a paused song - so anything that
     // can move a paused player restarts it: play, a skip, a seek. While the music plays it keeps going,
-    // a step every frame through a glide and one a quarter pixel or a second otherwise. A seek starts it again
+    // a step every frame through a glide and one a half dp or a second otherwise. A seek starts it again
     // twice, as it is asked and as it lands, mid-glide: a loop stepped a moment ago steps on from that
     // step in its first frame (waiting a frame for a time to count from held the bar still for it).
     // An e-ink screen shows the song in whole blocks and whole minutes (`CoverLook.einkSeek`), set on
@@ -3200,10 +3201,10 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
     // played sit above it, dimmed under "History", and are only seen by scrolling up; "Playing next"
     // heads what comes after it, drawn as the foot of the song playing's own row. An entry is a place in
-    // [order], or the History caption.
+    // [order], or the History caption above the songs played.
     val now = rows.now
-    val entries = remember(order, now) { queueEntries(order.size, now) }
-    val nowEntry = if (now >= 0) entries.indexOf(now) else 0
+    val captions = if (now > 0) 1 else 0
+    val nowEntry = if (now >= 0) now + captions else 0
     val list = rememberLazyListState(initialFirstVisibleItemIndex = nowEntry.coerceAtLeast(0))
     // Opened at the song playing, so resting on it until a scroll says otherwise.
     val pinned = remember { booleanArrayOf(true) }
@@ -3420,11 +3421,13 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = QUEUE_FADE_IN),
     ) {
         keyedItems(
-            entries.size,
-            key = { e -> when (val at = entries[e]) { QUEUE_HISTORY -> "history"; else -> keys[order[at]] } },
-            contentType = { e -> if (entries[e] < 0) "caption" else "song" },
+            order.size + captions,
+            key = { e -> if (e < captions) "history" else keys[order[e - captions]] },
+            // Each is a song's id and which copy of it: `queueKeys`.
+            apart = true,
+            contentType = { e -> if (e < captions) "caption" else "song" },
         ) { e ->
-            val at = entries[e]
+            val at = e - captions
             if (at < 0) {
                 Caption(
                     say.history,
@@ -3695,18 +3698,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
 private sealed interface Removal {
     data class One(val song: Song) : Removal
     data class Cleared(val count: Int) : Removal
-}
-
-/** The caption above the songs played, among the queue's [queueEntries]. */
-private const val QUEUE_HISTORY = -1
-
-/**
- * The queue panel's entries for [size] rows with the song playing at row [now] (-1 none): the rows played
- * under "History", then the song playing and the rest. Each is a row, or that caption.
- */
-private fun queueEntries(size: Int, now: Int): List<Int> = buildList(size + 1) {
-    if (now > 0) add(QUEUE_HISTORY)
-    for (at in 0 until size) add(at)
 }
 
 /** How much a song already played shows through. */
