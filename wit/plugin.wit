@@ -644,6 +644,87 @@ interface notification {
     buttons: func(now: playing, nori: list<button>) -> option<list<button>>;
 }
 
+/// A device's own equalizer: the one stored in a DAC or headphones, heard whatever plays through it. The
+/// plugin knows the device: which of the manifest's `equalizers` it is, what it can hold, and how its curve
+/// is read and stored. nori does the rest: the choice where the equalizer runs, fitting a curve, asking the
+/// user to confirm, the order of a save and the checks between its steps, and leaving its own equalizer out.
+/// `device` is always an id of `equalizers`. A plugin over `usb-hid` can write only within `write` and
+/// `store`, and only the reports its filter lists for them.
+interface onboard-eq {
+    use types.{error};
+
+    enum band-kind {
+        peaking,
+        low-shelf,
+        high-shelf,
+        low-pass,
+        high-pass,
+        band-pass,
+        all-pass,
+        notch,
+        /// Shelves whose width is a slope, not a Q.
+        low-shelf-slope,
+        high-shelf-slope,
+    }
+
+    record band {
+        kind: band-kind,
+        freq-hz: f32,
+        gain-db: f32,
+        q: f32,
+    }
+
+    /// For both channels.
+    record curve {
+        bands: list<band>,
+        preamp-db: f32,
+    }
+
+    record span {
+        min: f32,
+        max: f32,
+    }
+
+    /// What the device can hold. nori refuses a curve outside of it, and says which limit it broke.
+    record limits {
+        bands: u8,
+        kinds: list<band-kind>,
+        freq-hz: span,
+        gain-db: span,
+        q: span,
+        /// A shelf's, where the device keeps it on a scale of its own.
+        shelf-q: span,
+        preamp-db: span,
+    }
+
+    record saving {
+        limits: limits,
+        /// How long the device is busy after `store`. nori waits at most 10 s.
+        settle-ms: u32,
+        /// The device leaves the bus as it stores, and comes back by itself within 15 s.
+        restarts: bool,
+    }
+
+    record state {
+        curve: curve,
+        /// The preset or bank it plays, as its maker calls it ("USER1").
+        slot: option<string>,
+        /// None while it may only be read: a model whose writes are unproven, or a factory preset.
+        saving: option<saving>,
+    }
+
+    /// The curve the device plays now. An error, never a guess, when a reply is missing or doesn't fit.
+    read: func(device: string) -> result<state, error>;
+    /// `curve` with each value as `read` would answer it once saved, and as many bands as the device holds;
+    /// none when it can't hold it. Sends nothing.
+    rounded: func(device: string, curve: curve) -> option<curve>;
+    /// Has the device play `curve`, which `rounded` gave, storing nothing. An error unless it acknowledged
+    /// every value. nori then reads it back.
+    write: func(device: string, curve: curve) -> result<_, error>;
+    /// Has the device store `curve`, which it plays now. An error unless it said so. Never sent twice.
+    store: func(device: string, curve: curve) -> result<_, error>;
+}
+
 /// The account a provider's profile is signed in to. Added after the first plugins of this API
 /// were built: a plugin built before lacks it.
 interface account {
@@ -694,6 +775,11 @@ world plugin {
     export notification;
 }
 
+/// Added under API 10.
+world equalizer {
+    export onboard-eq;
+}
+
 /// What a plugin built with this SDK is: every host interface it may import and every extension
 /// point it may export, in the order of their bits in its manifest: `plugin`'s, then those added since.
 /// The SDK answers each export it doesn't implement with nori's own answer.
@@ -736,4 +822,5 @@ world current {
     export scrobbler;
     export notification;
     export account;
+    export onboard-eq;
 }

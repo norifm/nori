@@ -299,6 +299,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
         combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
+            .combine(nori.onboard.view) { facts, v -> facts.copy(eqOn = v.name.takeIf { v.onDevice }) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
                 factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
@@ -1095,6 +1096,19 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private val devices = nori.deviceSound
     val profiles: StateFlow<List<SoundProfile>> = devices.profiles
     val currentOutput: StateFlow<String> = nori.outputs.current
+
+    internal val onboard = nori.onboard
+
+    /** Whether the playing device's equalizer is heard, alone or with nori's; null while it isn't read. */
+    internal val onboardStatus = combine(onboard.view, prefs.map { it.eqEnabled to it.soundBypass }.distinctUntilChanged(), dac.map { it.bitPerfect }.distinctUntilChanged()) { v, (on, bypass), bitPerfect ->
+        (v.read as? dev.nori.music.ffi.devices.OnboardRead.Ready)?.let { dev.nori.music.ffi.devices.onboardEqStatus(it.active, on, bitPerfect, bypass) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Takes the curve the device was [read] with into nori's equalizer, switched off: the device plays on. */
+    internal fun copyOnboard(read: dev.nori.music.ffi.devices.OnboardRead.Ready) {
+        if (!read.canCopy || onboard.view.value.read != read) return
+        update { it.copy(eqEnabled = false, eqMode = dev.nori.music.ffi.settings.EqMode.PARAMETRIC, eqBands = read.curve.bands, eqPreampDb = read.curve.preampDb) }
+    }
 
     init { refreshProfiles() }
     private fun refreshProfiles() = viewModelScope.launch { logged("sound profiles") { devices.refresh() } }

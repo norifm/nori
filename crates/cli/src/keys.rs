@@ -106,6 +106,8 @@ pub enum Action {
     Wider,
     BandKind,
     BandSide,
+    /// The picker of the playing device's own equalizer (crate::onboard).
+    OnboardEq,
     // Previous or next settings group
     GroupBack,
     GroupOn,
@@ -250,6 +252,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Eq, "{ }", Action::Wider, "Make the band wider or narrower (parametric)", [(Char('{'), N), (Char('{'), S)]),
     b!(Eq, "", Action::Narrower, "", [(Char('}'), N), (Char('}'), S)]),
     b!(Eq, "t", Action::BandKind, "The band's next kind: peak, shelf, pass… (parametric)", [(Char('t'), N)]),
+    b!(Eq, "U", Action::OnboardEq, "Where the EQ runs, and saving it to the playing device", [(Char('U'), S)]),
     b!(Eq, "c", Action::BandSide, "The band on both sides, the left or the right (parametric)", [(Char('c'), N)]),
     b!(Values, "e", Action::Key, "Add or change a lyrics service's key, or rename a profile or a repo", [(Char('e'), N)]),
     b!(Values, "K / J", Action::MoveUp, "Move a profile or a plugin up or down the order", [(Char('K'), S), (Char('K'), N)]),

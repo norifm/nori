@@ -1704,6 +1704,7 @@ fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         None => tr("Off · switch it on to hear the bands"),
     };
     let body = heading(f, area, View::Equalizer.name(), head, t);
+    let body = onboard(f, body, app, t);
     let rows = crate::settings_view::eq_rows(&p);
     app.eq_sel.at = app.eq_sel.at.min(rows.len().saturating_sub(1));
     let chosen = app.eq_sel.at;
@@ -1921,6 +1922,21 @@ fn eq_row_line(row: &EqRow, p: &nori_core::settings::StoredPrefs, w: usize, t: &
     let mut line = spread(left, Span::raw(""), w.saturating_sub(rw));
     line.spans.extend(right);
     line
+}
+
+/// The lines on the playing device's own equalizer (crate::onboard::lines) under the Equalizer's title, as
+/// many as leave the editor its room; the area left.
+fn onboard(f: &mut Frame, area: Rect, app: &App, t: &Theme) -> Rect {
+    let lines = crate::onboard::lines(app.onboard.as_ref(), &app.prefs);
+    let n = (lines.len() as u16).min(area.height.saturating_sub(9));
+    if n == 0 {
+        return area;
+    }
+    for (i, line) in lines.iter().take(n as usize).enumerate() {
+        let style = if i == 0 { Style::default().fg(t.ink) } else { t.dim() };
+        text(f, Rect { y: area.y + i as u16, height: 1, ..area }, &fit(&format!(" {line}"), area.width as usize), style);
+    }
+    Rect { y: area.y + n + 1, height: area.height - n - 1, ..area }
 }
 
 /// The Support page: the stamp book, a seal per payment in the accent of its season, then what to give,

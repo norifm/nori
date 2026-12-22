@@ -37,6 +37,7 @@ Implement only the methods you need. The SDK supplies defaults for the rest.
 | `deciders` | Custom shuffle order, autofill, track gain or palette selection | None |
 | `slots` | Menu actions, lines in a song's info, the player's artwork, a line under the player's output | `moving-covers`, `showcase` |
 | `device-control` | Battery, noise control and settings for Bluetooth headphones | `sony`, `soundcore` |
+| `onboard-eq` | The equalizer a DAC or headphones store themselves, in nori's Equalizer | `usb-dac` |
 | `lyrics` | An additional lyrics source | None |
 | `scrobbler` | An additional service that receives listening history | None |
 | `notification` | The buttons on Android's media notification and lock screen | None |

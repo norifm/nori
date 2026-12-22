@@ -548,7 +548,7 @@ class Say(private val r: Resources) {
             "lyrics" -> R.string.plugins_kind_lyrics
             "automix" -> R.string.plugins_kind_automix
             "scrobbler" -> R.string.plugins_kind_scrobbler
-            "device-control" -> R.string.plugins_kind_devices
+            "device-control", "onboard-eq" -> R.string.plugins_kind_devices
             "slots" -> R.string.plugins_kind_slots
             "deciders" -> R.string.plugins_kind_deciders
             "preparation" -> R.string.plugins_kind_preparation
@@ -569,6 +569,7 @@ class Say(private val r: Resources) {
         r.getString(R.string.plugins_may_pipes).takeIf { c.pipes.isNotEmpty() },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
         r.getString(R.string.plugins_may_usb).takeIf { c.usb },
+        r.getString(R.string.plugins_may_usb_save).takeIf { c.usbWrites },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
         r.getString(R.string.plugins_may_sound).takeIf { "sound-stage" in c.points },
         c.overrides.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_change, it.joinToString(", ")) },

@@ -64,4 +64,4 @@ impl Lifecycle for Usb {
     }
 }
 
-pub const MANIFEST: Manifest = Manifest { usb: &[UsbFilter { vendor: 0x1209, product: 0x0001, interface: 3, reads: &["07 01"] }], ..Manifest::new("fm.nori.test.usb") };
+pub const MANIFEST: Manifest = Manifest { usb: &[UsbFilter::new(0x1209, 1, 3, &["07 01"])], ..Manifest::new("fm.nori.test.usb") };

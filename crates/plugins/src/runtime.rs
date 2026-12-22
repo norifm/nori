@@ -25,6 +25,16 @@ wasmtime::component::bindgen!({
     },
 });
 
+/// The extension point added under API 10 (`wit/`'s `equalizer` world), found only in a plugin naming it.
+pub mod equalizer {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/equalizer",
+        path: "../../wit",
+        with: { "nori:plugin/types": crate::runtime::nori::plugin::types },
+    });
+    pub use exports::nori::plugin::onboard_eq as wit;
+}
+
 pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
@@ -42,6 +52,10 @@ impl Exports {
     pub(crate) fn instantiate(store: &mut Store<Host>, component: &Component, linker: &Linker<Host>) -> wasmtime::Result<Exports> {
         let instance = linker.instantiate(&mut *store, component)?;
         let plugin = Plugin::new(&mut *store, &instance)?;
+        if store.data().manifest.extends("onboard-eq") {
+            let equalizer = equalizer::Equalizer::new(&mut *store, &instance)?;
+            store.data_mut().equalizer = Some(Arc::new(equalizer));
+        }
         let extends = store.data().manifest.extends("account");
         let id = extends.then(|| instance.get_export_index(&mut *store, None, ACCOUNT)).flatten().and_then(|account| instance.get_export_index(&mut *store, Some(&account), "id"));
         let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
@@ -261,6 +275,8 @@ pub struct Host {
     pub(crate) lan: Arc<crate::lan::Lan>,
     /// What its pipes may reach, and those it holds open among the plugins'.
     pub(crate) pipes: crate::pipes::Reach,
+    /// Its `onboard-eq` export, for a plugin naming it.
+    pub(crate) equalizer: Option<Arc<equalizer::Equalizer>>,
     /// Its folder.
     pub(crate) dir: std::path::PathBuf,
     pub(crate) cache: crate::cache::Cache,
@@ -324,6 +340,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         radio,
         usb,
         lan,
+        equalizer: None,
         dir: dir.to_path_buf(),
         plugins,
     };

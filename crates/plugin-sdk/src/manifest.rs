@@ -229,6 +229,44 @@ pub struct UsbFilter {
     /// How each report that only asks starts, from its report ID on, in hex: `"07 bb 0b"`. `??` stands for
     /// any byte. Each names two bytes or more.
     pub reads: &'static [&'static str],
+    /// How each report that changes what the device plays starts. nori sends one only within
+    /// `onboard-eq.write`, in a save the user confirmed. Empty: the plugin only reads.
+    pub writes: &'static [&'static str],
+    /// How the report that has the device store what it plays starts. nori sends one per save, within
+    /// `onboard-eq.store`, once the device was read back as it should be.
+    pub stores: &'static [&'static str],
+}
+
+impl UsbFilter {
+    /// A device to read alone.
+    pub const fn new(vendor: u16, product: u16, interface: u8, reads: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { vendor, product, interface, reads, writes: &[], stores: &[] }
+    }
+
+    /// One nori may also save to.
+    pub const fn saved(self, writes: &'static [&'static str], stores: &'static [&'static str]) -> UsbFilter {
+        UsbFilter { writes, stores, ..self }
+    }
+}
+
+/// How an output with an equalizer of its own is connected.
+#[derive(Clone, Copy)]
+pub enum EqualizerPort {
+    Usb,
+    Bluetooth,
+}
+
+/// A device whose own equalizer the plugin speaks for (`onboard-eq`). nori knows it by its output's name,
+/// before anything of the plugin runs.
+#[derive(Clone, Copy)]
+pub struct Equalizer {
+    /// The plugin's own key for it, handed to each `onboard-eq` call.
+    pub id: &'static str,
+    /// As nori shows it.
+    pub name: &'static str,
+    pub port: EqualizerPort,
+    /// The names its output may have in the system, `*` for any run of characters, ignoring case.
+    pub outputs: &'static [&'static str],
 }
 
 /// A song's public address: one whose id starts with `ids` is shared as `url`, its `{id}` the rest of the
@@ -304,11 +342,13 @@ pub struct Manifest {
     pub guest_streams: GuestStreams,
     /// The USB devices it speaks HID to (`usb-hid`).
     pub usb: &'static [UsbFilter],
+    /// The devices whose own equalizer it speaks for (`onboard-eq`).
+    pub equalizers: &'static [Equalizer],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], equalizers: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
     }
 }
 
@@ -549,6 +589,20 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
     while k < m.usb.len() {
         let u = &m.usb[k];
         o = o.u16(u.vendor as usize).u16(u.product as usize).byte(u.interface).strs(u.reads);
+        k += 1;
+    }
+    // Each USB filter's writes and stores, in its order.
+    o = o.u16(m.usb.len());
+    k = 0;
+    while k < m.usb.len() {
+        o = o.strs(m.usb[k].writes).strs(m.usb[k].stores);
+        k += 1;
+    }
+    o = o.u16(m.equalizers.len());
+    k = 0;
+    while k < m.equalizers.len() {
+        let e = &m.equalizers[k];
+        o = o.str(e.id).str(e.name).byte(e.port as u8).strs(e.outputs);
         k += 1;
     }
     o

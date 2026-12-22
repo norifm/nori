@@ -23,7 +23,7 @@ path = "tests/host.rs"
 # The test plugin, built for other crates' tests (testing.rs).
 testing = []
 # The uniffi exports the Android app's Kotlin bindings are generated from (view.rs).
-ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
+ffi = ["dep:uniffi", "nori-devices/ffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
@@ -36,6 +36,8 @@ nori-net = { path = "../net" }
 nori-plugin-index = { path = "../plugin-index" }
 nori-player = { path = "../player" }
 nori-settings = { path = "../settings" }
+# The equalizers devices have of their own, which plugins speak for (onboard_eq.rs).
+nori-devices = { path = "../devices" }
 # The AutoMix seams plugins fill (mixing.rs).
 nori-automix = { path = "../automix" }
 # A plugin's lyrics service runs in nori's race.

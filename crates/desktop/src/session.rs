@@ -169,6 +169,8 @@ pub enum Msg {
     Working,
     /// The profile in use keeps another picture of its account.
     Pictured,
+    /// The playing device's own equalizer changed (crate::onboard).
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What plugins override of the settings changed.
     Overridden,
     /// The profile's rules came after it opened.
@@ -617,6 +619,7 @@ fn worded(s: Said) -> Msg {
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
         Said::Overridden => Msg::Overridden,
+        Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
         Said::Syncing => Msg::Syncing,

@@ -1145,6 +1145,7 @@
     <string name="plugins_may_bluetooth">Conectar con dispositivos Bluetooth</string>
     <string name="plugins_allow_bluetooth">Permitir Bluetooth</string>
     <string name="plugins_may_usb">Conectar con dispositivos de audio USB</string>
+    <string name="plugins_may_usb_save">Guardar un ecualizador en ellos cuando lo confirmas</string>
     <string name="plugins_allow_usb">Permitir acceso USB</string>
     <string name="device_noise_off">Normal</string>
     <string name="device_noise_canceling">ANC</string>

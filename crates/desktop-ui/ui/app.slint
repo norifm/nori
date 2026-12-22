@@ -9808,11 +9808,14 @@ component ToggleLine inherits HorizontalLayout {
 
 // A group of the equalizer's on a plate, as settings' groups are.
 component EqPlate inherits Rectangle {
+    // Takes no room, though it stays laid out: the page scrolls to a section as it opens.
+    in property <bool> folded;
+    visible: !root.folded;
     background: Theme.panel;
     border-radius: 18px;
     border-width: 1px;
     border-color: Theme.hairline;
-    height: plate.preferred-height;
+    height: root.folded ? 0px : plate.preferred-height;
     plate := VerticalLayout {
         padding: 16px;
         spacing: 12px;
@@ -9821,6 +9824,176 @@ component EqPlate inherits Rectangle {
 }
 
 export enum EqPanel { bands, headphones, profiles, output }
+
+export struct OnboardBand {
+    kind: string,
+    detail: string,
+    gain: string,
+}
+
+// The playing device's own equalizer, in words (crates/desktop/src/onboard.rs).
+export global OnboardEq {
+    // A plugin speaks for the device playing.
+    in property <bool> shown;
+    in property <bool> choice;
+    in property <bool> on-device;
+    in property <string> on-device-label;
+    // How a save went, a refusal, or both equalizers heard; empty for none.
+    in property <string> status;
+    // Reading or failed, in place of what the device holds.
+    in property <string> state;
+    // What the state offers: Retry or Allow; empty for nothing.
+    in property <string> offer;
+    in property <string> summary;
+    in property <string> preamp;
+    in property <string> slot;
+    in property <[OnboardBand]> bands;
+    // Fit, then Save, which asks first, or Load.
+    in property <bool> can-fit;
+    in property <bool> previewing;
+    in property <string> fit-label;
+    in property <string> preview-line;
+    in property <string> save-label;
+    in property <string> load-label;
+    in property <string> confirm-text;
+    callback choose(bool);
+    callback offered();
+    callback fit();
+    callback load();
+    callback save();
+}
+
+component OnboardButton inherits TextButton {
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-action-default => { self.clicked(); }
+}
+
+// A line of the device's plate: what it is, a quiet line under it, a value and an action at its end.
+component OnboardLine inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> value;
+    in property <string> action;
+    callback clicked;
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Theme.dim;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.value != "": Text {
+        text: root.value;
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    if root.action != "": VerticalLayout {
+        alignment: center;
+        OnboardButton {
+            text: root.action;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// Where the equalizer runs, what the playing device holds, and saving nori's curve to it.
+component OnboardPlate inherits EqPlate {
+    property <bool> expanded: OnboardEq.on-device;
+    property <bool> confirming;
+    property <bool> previewing: OnboardEq.previewing;
+    changed previewing => { root.confirming = false; }
+    if OnboardEq.choice: HorizontalLayout {
+        alignment: start;
+        places := UnderlineGroup {
+            width: places-row.preferred-width;
+            height: places-row.preferred-height;
+            places-row := HorizontalLayout {
+                spacing: 6px;
+                for place[i] in [L10n.t("In nori"), OnboardEq.on-device-label]: SectionTab {
+                    shared-line: true;
+                    text: place;
+                    lit: OnboardEq.on-device == (i == 1);
+                    mark(l, t, w, a) => { places.mark(l, t, w, a); }
+                    clicked => { OnboardEq.choose(i == 1); }
+                }
+            }
+        }
+    }
+    if OnboardEq.status != "": OnboardLine { detail: OnboardEq.status; }
+    if OnboardEq.state != "": OnboardLine {
+        title: OnboardEq.state;
+        action: OnboardEq.offer;
+        clicked => { OnboardEq.offered(); }
+    }
+    if OnboardEq.can-fit && !OnboardEq.previewing: OnboardLine {
+        title: OnboardEq.fit-label;
+        detail: L10n.t("Preview what it can play. It keeps its current EQ until you save.");
+        action: L10n.t("Preview");
+        clicked => { OnboardEq.fit(); }
+    }
+    if OnboardEq.previewing && !root.confirming: HorizontalLayout {
+        spacing: 6px;
+        OnboardLine {
+            horizontal-stretch: 1;
+            detail: OnboardEq.preview-line;
+        }
+        OnboardButton {
+            text: OnboardEq.load-label;
+            ink: Theme.dim;
+            clicked => { OnboardEq.load(); }
+        }
+        OnboardButton {
+            text: OnboardEq.save-label;
+            clicked => { root.confirming = true; }
+        }
+    }
+    // Saving is never one click.
+    if OnboardEq.previewing && root.confirming: VerticalLayout {
+        spacing: 8px;
+        OnboardLine { title: OnboardEq.confirm-text; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            OnboardButton {
+                text: L10n.t("Cancel");
+                ink: Theme.dim;
+                clicked => { root.confirming = false; }
+            }
+            OnboardButton {
+                text: L10n.t("Save");
+                clicked => {
+                    root.confirming = false;
+                    OnboardEq.save();
+                }
+            }
+        }
+    }
+    if OnboardEq.preamp != "": OnboardLine {
+        title: OnboardEq.summary;
+        detail: OnboardEq.slot;
+        value: OnboardEq.preamp;
+        action: root.expanded ? L10n.t("Hide bands") : L10n.t("Show bands");
+        clicked => { root.expanded = !root.expanded; }
+    }
+    for band in (root.expanded ? OnboardEq.bands : []): OnboardLine {
+        title: band.kind;
+        detail: band.detail;
+        value: band.gain;
+    }
+}
 
 component EqualizerPage inherits Flickable {
     content-width: self.width;
@@ -9845,6 +10018,8 @@ component EqualizerPage inherits Flickable {
     in property <float> ceiling;
     in property <string> ceiling-label;
     in property <string> bypass;
+    // The playing device has the equalizer: nori's editor and its cards make room.
+    in property <bool> on-device;
     in property <[float]> ranges;
     callback set(string, string);
     callback level(string, float, bool);
@@ -9903,7 +10078,8 @@ component EqualizerPage inherits Flickable {
                 clicked => { root.open-picker(EqPanel.profiles); }
             }
         }
-        if root.bypass != "": Rectangle {
+        if OnboardEq.shown: OnboardPlate { }
+        if root.bypass != "" && !root.on-device: Rectangle {
             border-radius: 10px;
             background: Theme.danger.with-alpha(0.2);
             height: bt.preferred-height + 20px;
@@ -9916,6 +10092,7 @@ component EqualizerPage inherits Flickable {
             }
         }
         EqPlate {
+            folded: root.on-device;
             HorizontalLayout {
                 spacing: 6px;
                 eq-modes := UnderlineGroup {
@@ -10139,7 +10316,7 @@ component EqualizerPage inherits Flickable {
             }
         }
         // Both editors use the same band navigator and the same units as the curve.
-        if root.on: EqPlate {
+        if !root.on-device && root.on: EqPlate {
             // No band chosen: what the curve does, in the height a graphic band's controls take (the navigator
             // and its LevelRow), so choosing one leaves Output where it is.
             if !root.picked: HorizontalLayout {
@@ -10307,20 +10484,28 @@ component EqualizerPage inherits Flickable {
         // AutoEQ's measured curves, as Android's headphone presets: search the list, pick one, and it is the curve.
         output-title := Caption { text: L10n.t("Output"); }
         EqPlate {
-            ToggleLine {
-                title: L10n.t("Auto pre-amp");
-                value: root.preamp-label;
-                on: root.auto-preamp;
-                toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
+            // nori's own pre-amp, which goes with its editor.
+            Rectangle {
+                visible: !root.on-device;
+                height: root.on-device ? 0px : own-preamp.preferred-height;
+                own-preamp := VerticalLayout {
+                    spacing: 12px;
+                    ToggleLine {
+                        title: L10n.t("Auto pre-amp");
+                        value: root.preamp-label;
+                        on: root.auto-preamp;
+                        toggled(v) => { root.tool(v ? "auto-preamp" : "manual-preamp", 0); }
+                    }
+                    if !root.auto-preamp: LevelRow {
+                        value: root.preamp;
+                        lo: root.ranges.length > 3 ? root.ranges[2] : -20;
+                        hi: root.ranges.length > 3 ? root.ranges[3] : 6;
+                        enabled: root.on;
+                        moved(v, last) => { root.level("eqPreamp", v, last); }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                }
             }
-            if !root.auto-preamp: LevelRow {
-                value: root.preamp;
-                lo: root.ranges.length > 3 ? root.ranges[2] : -20;
-                hi: root.ranges.length > 3 ? root.ranges[3] : 6;
-                enabled: root.on;
-                moved(v, last) => { root.level("eqPreamp", v, last); }
-            }
-            Rectangle { height: 1px; background: Theme.hairline; }
             LevelRow {
                 label: L10n.t("Balance");
                 shown: root.balance-label;
@@ -16873,7 +17058,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                         }
-                        Toggle {
+                        if !OnboardEq.on-device: Toggle {
                             y: (parent.height - self.height) / 2;
                             on: root.eq-on;
                             toggled(v) => { root.eq-set("eq", v ? "true" : "false"); }
@@ -16904,6 +17089,7 @@ export component AppWindow inherits Window {
                         ceiling: root.eq-ceiling;
                         ceiling-label: root.eq-ceiling-label;
                         bypass: root.eq-bypass;
+                        on-device: OnboardEq.on-device;
                         ranges: root.eq-ranges;
                         chosen <=> root.eq-chosen;
                         open-picker(panel) => { root.eq-picker = panel; }

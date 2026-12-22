@@ -248,6 +248,8 @@ pub enum Cmd {
     Device(String),
     /// A sound page came in sight (true) or left it (`Parts::sound_page`).
     SoundPage(SoundPage, bool),
+    /// The playing device's own equalizer (crate::onboard).
+    OnboardEq(crate::onboard::OnboardCmd),
     SearchTyped(String),
     SearchServer(String),
     /// The server's next page of the search's kind picked.
@@ -453,6 +455,7 @@ impl Cmd {
             Cmd::SupportMonthly { stop } => format!("support monthly stop {stop}"),
             Cmd::AnalyseDownloads => "analyse downloads".into(),
             Cmd::SoundPage(page, on) => format!("sound page {page:?} {on}"),
+            Cmd::OnboardEq(c) => format!("onboard eq {c:?}"),
             Cmd::Mouse(on) => format!("mouse {on}"),
             Cmd::Images(on) => format!("images {on}"),
             Cmd::Device(d) => format!("device {d}"),
@@ -2365,6 +2368,8 @@ pub enum Target {
     SupportMonthly,
     /// The sync server's address, as set now (empty for nori's own).
     SyncServer(String),
+    /// A line of the device's equalizer's picker (crate::onboard::menu).
+    OnboardEq,
     /// Metadata filter category picker for list `of`.
     FilterMenu { of: FilterOf },
     /// Metadata filter value picker for one facet of list `of`.
@@ -2483,7 +2488,7 @@ impl Target {
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
             Target::PluginCategory => Some(Cmd::Plugin(PluginCmd::ShowCategory(nori_plugins::Category::named(Some(&value))))),
-            Target::HomeFilter(_) | Target::PluginMenu => None,
+            Target::HomeFilter(_) | Target::PluginMenu | Target::OnboardEq => None,
             Target::Noise { device, modes } => value.parse::<usize>().ok().and_then(|i| modes.get(i).copied()).map(|n| Cmd::Plugin(PluginCmd::Noise(device, n))),
             Target::BackupFile { .. } => None,
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
@@ -2727,6 +2732,8 @@ pub struct App {
     pub sync_at: Option<Instant>,
     pub settings: SettingsView,
     pub eq_sel: Sel,
+    /// The playing device's own equalizer, as the session last said it (crate::onboard).
+    pub onboard: Option<nori_core::onboard_eq::controller::OnboardView>,
     /// The saved sound profiles, as last read.
     pub sound_profiles: Vec<nori_core::SoundProfile>,
     pub support: crate::support::Support,
@@ -3744,6 +3751,7 @@ impl App {
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
+            Msg::OnboardEq(view) => self.onboard = Some(view),
             // The seals are read again as the page is drawn; Favorites lists what is liked now, read again in
             // place (the list and the cursor stay while it comes), or once it is shown again.
             Msg::Starred if self.view == View::Favorites && self.library.favorites.ready().is_some() => self.cmds.push(Cmd::Load(Req::Favorites)),
@@ -5286,6 +5294,11 @@ impl App {
                                     }
                                     None
                                 }
+                                Target::OnboardEq => {
+                                    let (cmd, confirm) = crate::onboard::picked(&value, self.onboard.as_ref());
+                                    self.cmds.extend(cmd);
+                                    confirm
+                                }
                                 Target::PluginMenu => {
                                     let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
                                     self.cmds.extend(cmd);
@@ -5825,6 +5838,11 @@ impl App {
                         self.cmds.extend(cmds);
                     }
                     _ => {}
+                }
+            }
+            Action::OnboardEq if self.focus == Focus::Main && self.view == View::Equalizer => {
+                if let Some(menu) = crate::onboard::menu(self.onboard.as_ref()) {
+                    self.overlay = Some(menu);
                 }
             }
             Action::Remove if self.focus == Focus::Main && self.view == View::Equalizer => {

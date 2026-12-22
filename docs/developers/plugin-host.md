@@ -23,6 +23,7 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 | The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
+| A device's own equalizer | `crates/devices/src/onboard_eq` | Where the equalizer runs, the fit, the steps of a save and what every client shows |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
 | Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
@@ -429,12 +430,15 @@ enforces, whatever the plugin does:
 | Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
 | Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
 | Only reports that start as one of the filter's `reads`. The host logs and refuses any other. | `Bus::send` |
+| A report that changes the device, its filter's `writes` and `stores`, only in its step of [a save the listener confirmed](#a-devices-own-equalizer) | `Bus::send`, `Session::step` |
 | One device open at a time over every plugin, closed when the call that opened it ends | `Bus::let_go`, from `worker::attempt` |
 | At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
 | Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
 
-The host can't tell what a report does. It trusts the manifest that a report listed under `reads` changes
-nothing, so review those against the device's protocol. A device can also misbehave on a harmless report.
+A report belongs to one list only: installation fails when one could start as two of `reads`, `writes` and
+`stores`. The host can't tell what a report does. It trusts the manifest that a report listed under `reads`
+changes nothing, so review those against the device's protocol. A device can also misbehave on a harmless
+report.
 
 ### Let a Linux user open a DAC
 
@@ -448,6 +452,62 @@ sudo udevadm control --reload
 
 The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. The Flatpak build has no
 access to HID devices. Its only permission for them is `--device=all`, which opens every device.
+
+### Try a plugin without the device
+
+Build the desktop or terminal app with `--features fake-usb`. It then speaks to a program that simulates the
+device instead of the computer's USB, and takes the output you name for the one playing:
+
+```sh
+NORI_FAKE_USB=127.0.0.1:7070 NORI_FAKE_OUTPUT="USB: Example DAC" cargo run -p nori-cli --features fake-usb
+```
+
+`nori_plugins::testing::SocketUsb` documents the lines the program answers. The feature is off in releases.
+
+## A device's own equalizer
+
+A DAC or headphones can store an equalizer that plays whatever the source. A plugin extending `onboard-eq`
+speaks for such a device. It says which outputs it is, what it can hold and how its curve is read and stored.
+[`onboard_eq`](../../crates/devices/src/onboard_eq.rs) does the rest for every client:
+
+- `Plugins::onboard_eq` makes the one controller. The client tells it the playing output (`route`), draws the
+  `OnboardView` it hands back and passes on taps.
+- A plugin is known to speak for an output by the `equalizers` in its manifest. Its code starts once such an
+  output plays. With no such plugin, nothing shows and no device is asked.
+- While the equalizer runs on the device, `Layer::onboard_eq` leaves nori's own out of the engine's settings.
+  Other effects stay. A cast has nori's equalizer, as the device isn't playing.
+- The choice is kept per output with the plugin it was made with. It comes back with that plugin alone.
+- The device is read when it starts playing and when the equalizer opens. Nothing polls it.
+
+A save runs these steps in one session, which holds the device open:
+
+| Step | What nori does |
+| --- | --- |
+| Preview | Fits nori's curve within the device's limits, has the plugin round it (`rounded`) and shows the error. Nothing is sent. |
+| Confirm | Only the listener's confirmation starts a save. |
+| `read` | Stops if the device, its curve or its slot is another than the one previewed. |
+| `write` | Lets through the filter's `writes`, at most 64 reports. |
+| `read` | Stops unless every value and the slot read back as previewed. |
+| `store` | Lets through one report of the filter's `stores`. |
+| `read` | Says **Saved** only when the plugin reported success and the curve reads back the same. |
+
+Leaving the output, turning the plugin off or removing it ends the session before its next report. nori's own
+equalizer is back at once. A device whose `saving` says `restarts` may leave the bus as it stores. nori waits up
+to 15 s for it, plays on with its own equalizer meanwhile, and sends it nothing but reads afterwards.
+
+### What a plugin can still get wrong
+
+- **The read back is the plugin's.** nori compares what the plugin says before and after. A plugin that decodes
+  a reply wrongly in the same way both times passes the check.
+- **A listed write is a write.** A filter's `writes` can name a report that resets the device. nori limits when
+  and how many are sent, not what they do. Name the narrowest start the protocol allows.
+- **An update can add writes.** nori lists them on the plugin's page, and still asks before each save.
+- **Stored or only played.** A read can't tell the device's memory from its flash. nori takes the plugin's word
+  that the device acknowledged the store.
+- **Bluetooth isn't gated.** Over RFCOMM and GATT nori orders and checks the same steps, but it can't hold back
+  what the plugin sends.
+- **Other programs.** Another app or a button on the device can change it between two steps. The reads before and
+  after a store narrow that window without closing it.
 
 <a id="safe-mode-and-the-switch-over-every-plugin"></a>
 

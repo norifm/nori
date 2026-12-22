@@ -19,6 +19,19 @@ pub struct HidPort {
     open: Mutex<Option<HidDevice>>,
 }
 
+// It would let another program on the computer stand in for a device.
+#[cfg(all(feature = "fake-usb", not(debug_assertions)))]
+compile_error!("fake-usb is for trying plugins in a debug build, never for a release");
+
+/// The computer's USB, or a simulated device's in a build with `fake-usb`.
+pub(crate) fn port() -> std::sync::Arc<dyn UsbHid> {
+    #[cfg(feature = "fake-usb")]
+    if let Ok(at) = std::env::var("NORI_FAKE_USB") {
+        return std::sync::Arc::new(nori_plugins::testing::SocketUsb::new(at));
+    }
+    std::sync::Arc::new(HidPort::default())
+}
+
 fn failed(e: HidError) -> UsbFailure {
     match e {
         HidError::IoError { error } if error.kind() == std::io::ErrorKind::PermissionDenied => UsbFailure::Refused,
