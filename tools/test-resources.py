@@ -58,7 +58,7 @@ class Resources(unittest.TestCase):
             env.update(TMPDIR=tmp, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", **environment)
             done = subprocess.run([sys.executable, WRAPPER, "build", *command], env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(list(Path(tmp).glob("*/build-jobs")), [])
+            self.assertEqual(list(Path(tmp).glob("*/build-jobs*")), [])
             return done
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
@@ -90,6 +90,60 @@ class Resources(unittest.TestCase):
     def test_an_explicit_cap_wins(self):
         show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
+
+    def builds(self, memory):
+        """Start builds of worktrees by name, on a large machine where a second build needs `memory` free."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        text = Path(WRAPPER).read_text()
+        for line in ("SECOND_BUILD_CORES = 10\n", "SECOND_BUILD_MEMORY = 8 * 1024**3\n"):
+            self.assertIn(line, text)
+        text = text.replace("SECOND_BUILD_CORES = 10\n", "SECOND_BUILD_CORES = 1\n")
+        text = text.replace("SECOND_BUILD_MEMORY = 8 * 1024**3\n", f"SECOND_BUILD_MEMORY = {memory}\n")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NEXTEST_TEST_THREADS", "NORI_HELD_RESOURCES")}
+        env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0")
+        show = "import os,sys; print(os.nice(0), os.environ['NEXTEST_TEST_THREADS'], flush=True); sys.stdin.readline()"
+
+        def start(worktree):
+            script = Path(tmp.name) / worktree / "tools/with-resource.py"
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(text)
+            child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", show], env=env, text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.children.append(child)
+            return child
+        return start
+
+    def waits(self, child):
+        self.assertEqual(child.stderr.readline().strip(), "waiting for nori resource: build")
+        self.assertFalse(select.select([child.stdout], [], [], 2.5)[0], "ran beside the others")
+
+    def test_a_second_worktree_builds_on_the_spare_cores(self):
+        start = self.builds(memory=0)
+        nice = os.nice(0)
+        first = start("one")
+        self.assertEqual(self.read(first), f"{nice} {max(4, os.cpu_count() - 4)}")
+        same = start("one")
+        second = start("two")
+        self.assertEqual(self.read(second), f"{min(nice + 10, 19)} 4")
+        third = start("three")
+        self.waits(third)
+        self.waits(same)
+        # The third is in line for the machine; the second one's wait for it ended with its own place.
+        first.communicate("\n", timeout=5)
+        self.assertEqual(self.read(third), f"{nice} {max(4, os.cpu_count() - 4)}")
+        second.communicate("\n", timeout=5)
+        self.read(same)
+
+    def test_a_second_build_waits_for_memory(self):
+        start = self.builds(memory=1 << 60)
+        first = start("one")
+        self.read(first)
+        second = start("two")
+        self.waits(second)
+        first.communicate("\n", timeout=5)
+        self.read(second)
 
     @unittest.skipIf(os.name == "nt", "a shell script")
     def test_the_compiler_wrapper(self):

@@ -52,7 +52,7 @@ Mac, `brew install cargo-nextest bazelisk` installs both.
 ### Parallel jobs
 
 Cargo and Bazel use every core of a developer's machine. A build that goes through
-[the queue](#share-the-machine-with-other-worktrees) leaves four cores free and ignores `-j`. To cap a
+[the queue](#share-the-machine-with-other-worktrees) shares them with other worktrees and ignores `-j`. To cap a
 machine of your own, set `CARGO_BUILD_JOBS` in your environment. `gradle.properties` keeps four Gradle
 workers everywhere.
 
@@ -492,7 +492,7 @@ Use this table to check which APIs firmware can depend on.
 
 ## Share the machine with other worktrees
 
-Heavy commands go through one machine-wide queue, so worktrees and agents take turns:
+Heavy commands go through one machine-wide queue, which worktrees and agents share:
 
 | Command | Runs |
 | --- | --- |
@@ -506,7 +506,9 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
 
-One build runs at a time and gets all but four cores, through a job server that Cargo and rustc share.
+The first build gets all but four cores, through a job server that Cargo and rustc share. A build of another
+worktree can run beside it on those four, at a low priority, on a machine with at least ten cores and 8 GB of
+free memory. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
 alone, so switching between the two compiles the dependencies twice.
