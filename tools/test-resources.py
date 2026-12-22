@@ -131,11 +131,17 @@ class Resources(unittest.TestCase):
         third = start("three")
         self.waits(third)
         self.waits(same)
-        # The third is in line for the machine; the second one's wait for it ended with its own place.
+        # Either may get the machine next, one at a time. The second one's wait for it ended with its own place.
         first.communicate("\n", timeout=5)
-        self.assertEqual(self.read(third), f"{nice} {max(4, os.cpu_count() - 4)}")
-        second.communicate("\n", timeout=5)
-        self.read(same)
+        waiting = [same, third]
+        while waiting:
+            ran = select.select([child.stdout for child in waiting], [], [], 5)[0]
+            self.assertEqual(len(ran), 1)
+            child = next(child for child in waiting if child.stdout in ran)
+            self.assertEqual(self.read(child), f"{nice} {max(4, os.cpu_count() - 4)}")
+            child.communicate("\n", timeout=5)
+            waiting.remove(child)
+        self.assertIsNone(second.poll())
 
     def test_a_second_build_waits_for_memory(self):
         start = self.builds(memory=1 << 60)
