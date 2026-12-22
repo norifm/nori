@@ -302,17 +302,6 @@ export async function soundTo(line: () => Line) {
   sound = line;
 }
 
-/** Starts the player module when the browser is idle after the first page, unless data is to be saved
- * (then it starts on the first Play). */
-export function playerSoon() {
-  const save = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
-  facts.playerEarly = !save;
-  if (save) return;
-  const go = () => void playerUp().catch((e) => console.error("Could not load the player", e));
-  if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
-  else setTimeout(go, 200);
-}
-
 // ---- one tab ----
 
 const LOCK = "nori-databases";
@@ -368,4 +357,19 @@ export async function takeOver(): Promise<void> {
   tabs.postMessage("take");
   await navigator.locks.request(LOCK, () => {});
   location.reload();
+}
+
+// ---- a page left for another ----
+
+/** A browser may keep a page left for another frozen for Back, its connections open and nobody
+ * answering: a jam's guests would wait for a host that is not there. While `connected`, such a page ends
+ * as a closed tab does and starts again on Back. A frozen worker gets no turn to close them itself. */
+export function endWhenLeft(connected: () => boolean) {
+  let ended = false;
+  addEventListener("pagehide", (e) => {
+    if (!e.persisted || !connected()) return;
+    ended = true;
+    worker.terminate();
+  });
+  addEventListener("pageshow", () => ended && location.reload());
 }

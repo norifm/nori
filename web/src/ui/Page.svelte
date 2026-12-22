@@ -11,10 +11,12 @@
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
   import { tick, type Snippet } from "svelte";
-  import { ask } from "../rpc";
+  import { ask, Elsewhere, playerUp } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
-  import { library } from "../state/library.svelte";
+  import { library, shown } from "../state/library.svelte";
+  import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
+  import { remote } from "../state/remote.svelte";
   import type { Failure } from "../errors";
   import { W } from "../words";
   import { revealTab } from "./revealTab";
@@ -24,12 +26,31 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
+  const waiting = $derived(libraryPage || section ? remote.libraryWaits : null);
+  const starting = $derived(!!waiting && remote.needsPlayer && !player.onDemand);
+  $effect(() => {
+    // Albums starts its read inside the grid. While the owner is unavailable the grid
+    // stays unmounted, but drawing this page must still let the player start.
+    if (waiting) void shown();
+  });
+  let connecting = $state(false);
+  async function connect() {
+    connecting = true;
+    try {
+      await playerUp();
+    } catch (e) {
+      if (!(e instanceof Elsewhere)) ui.say(W.pageFailed(e));
+    } finally {
+      connecting = false;
+    }
+  }
+
   const sections = $derived(section ? offered : []);
   $effect(() => {
     void library.opened;
-    if (!section) return;
+    if (!section || waiting) return;
     let gone = false;
     void ask<string>("library_sections").then((s) => {
       if (!gone) offered = (JSON.parse(s) as string[]).filter((x) => x in sectionPage);
@@ -41,7 +62,7 @@
   // On wide screens Favorites sits in the top pill, so the Library header keeps the remaining places beside the title.
   const places = $derived(sections.filter((s) => PLACES.includes(s) && (!ui.wide || s !== "Favourites")));
   let expanded = $state(false);
-  const finding = $derived(!ui.wide && (expanded || !!find));
+  const finding = $derived(!waiting && !ui.wide && (expanded || !!find));
   let field = $state<HTMLInputElement>();
   let trigger = $state<HTMLButtonElement>();
   async function toggleFind(open: boolean) {
@@ -88,32 +109,34 @@
         {@render findControl()}
       {:else}
         <h1><span>{heading}</span></h1>
-        <div class="head-end">
-          {#if section && places.length}
-            <div class="places">
-              {#each places as p (p)}
-                {#if ui.wide}
-                  <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
-                {:else}
-                  <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-          {@render head?.()}
-          {#if section}
-            <div class="find-room">{@render findControl()}</div>
-          {:else}
-            {@render findControl()}
-          {/if}
-        </div>
+        {#if !waiting}
+          <div class="head-end">
+            {#if section && places.length}
+              <div class="places">
+                {#each places as p (p)}
+                  {#if ui.wide}
+                    <a class="chip list-action place" href={sectionPage[p][0]}><Icon name={sectionPage[p][1]} />{W.librarySections[p]}</a>
+                  {:else}
+                    <a class="glyph quiet" href={sectionPage[p][0]} aria-label={W.librarySections[p]} title={W.librarySections[p]}><Icon name={sectionPage[p][1]} /></a>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+            {@render head?.()}
+            {#if section}
+              <div class="find-room">{@render findControl()}</div>
+            {:else}
+              {@render findControl()}
+            {/if}
+          </div>
+        {/if}
       {/if}
       {#if !ui.wide && hostConfig.navidromeUi && !finding}
         <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
       {/if}
     </header>
   {/if}
-  {#if section && sections.length}
+  {#if section && !waiting && sections.length}
     <div class="library-rows">
       <div use:revealTab={section} use:underline={{ key: section, id: "library" }} class="chips library-chips" role="tablist" aria-label={W.library}>
         {#each chips as s (s)}<button class="chip" class:on={s === section} role="tab" aria-selected={s === section} data-section={s} onclick={() => location.replace(sectionPage[s][0])}>{W.librarySections[s]}</button>{/each}
@@ -125,12 +148,28 @@
 {/if}
 
 {#snippet body()}
-  <Reads ready={ready || !!error} reading={sketch} />
-  {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
-  {:else if ready}{@render children()}{/if}
+  <Reads ready={!starting && (!!waiting || ready || !!error)} reading={sketch} />
+  {#if waiting && !starting}
+    <div class="empty library-wait" role="status">
+      <Icon name={waiting === "Host" ? "community" : "computer"} />
+      {#if waiting === "Host"}
+        {W.jamNote({ kind: "Waiting" })}
+      {:else if remote.needsPlayer}
+        {W.loadPairedLibrary}
+        <button class="pill" onclick={connect} disabled={connecting}>{connecting ? W.connecting : W.welcomeConnect}</button>
+      {:else}
+        {W.waitingForFiles}
+        <a class="pill quiet" href="#/devices">{W.yourDevices}</a>
+      {/if}
+    </div>
+  {:else if !waiting && error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
+  {:else if !waiting && ready}{@render children()}{/if}
 {/snippet}
 
 <style>
+  .library-wait { max-width: 46ch; margin-inline: auto; }
+  .library-wait :is(a, button) { margin-top: 16px; }
+
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {
     padding: var(--top-h) var(--gutter) calc(var(--bar-h) + var(--gap-section));

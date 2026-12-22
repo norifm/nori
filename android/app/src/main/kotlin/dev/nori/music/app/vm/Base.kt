@@ -13,12 +13,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -93,8 +96,24 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     protected fun <T> eachOpening(read: () -> Flow<T>): Flow<T> = nori.opens.map { it.second }.distinctUntilChanged().flatMapLatest { read() }
 
-    /** Each time the profile in use opens anew after this view model began (a group's member added or removed). */
-    protected val reopened: Flow<Any> get() = nori.opens.map { it.second }.distinctUntilChanged().drop(1)
+    /** The library may stay subscribed during a brief outage, even as the owner edits its files. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    protected fun <T> Flow<T>.asLibraryLoad(): StateFlow<Load<T>> =
+        nori.library.readableVersion.flatMapLatest { this@asLibraryLoad }.asLoad()
+
+    /** Start paged lists over when the profile reopens or its owner returns. A hidden
+     * tab waits until it is shown, so a reconnect cannot fetch every list at once. */
+    protected fun resetPagesWhenReopened(items: MutableStateFlow<*>, reset: () -> Unit) {
+        viewModelScope.launch {
+            nori.opens.map { it.second }.distinctUntilChanged().drop(1).collect { reset() }
+        }
+        viewModelScope.launch {
+            nori.library.readableVersion.drop(1).collectLatest {
+                items.subscriptionCount.first { it > 0 }
+                reset()
+            }
+        }
+    }
 
     /**
      * [read] while the profile in use keeps an offline index (its rules, as they are once it is open and as

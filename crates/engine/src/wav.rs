@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use nori_time::{Duration, Instant};
+use nori_time::{monotonic, Duration};
 
-use crate::output::{AudioOutput, Feed, OutputFormat};
+use crate::output::{AudioOutput, Feed, Heard, OutputFormat};
 
 /// Frames per pull (a sound card's period).
 const PERIOD: usize = 1024;
@@ -21,6 +21,8 @@ struct Shared {
     playing: AtomicBool,
     closed: AtomicBool,
     frames: AtomicU64,
+    heard: Heard,
+    resume_ns: AtomicU64,
 }
 
 pub struct WavOutput {
@@ -168,21 +170,40 @@ impl Pacer {
 
 /// The device's thread: a period each period of real time while playing.
 fn play(path: Option<PathBuf>, pace: f64, float: bool, feed: Feed, shared: Arc<Shared>) -> io::Result<()> {
+    let silent = path.is_none() && pace == 1.0;
+    let rate = feed.format().rate;
+    if silent {
+        shared.heard.follow(feed.pulled());
+        shared.heard.pulled(0, 0, rate, feed.taken());
+    }
     let file = path.map(File::create).transpose()?;
     let mut pacer = Pacer::new(feed, file, float, pace)?;
-    let start = Instant::now();
-    let now_ns = || start.elapsed().as_nanos() as i64;
+    // Double-buffer the silent device like a sound card. One pull per period in steady
+    // state, with a period in reserve if the thread wakes a few milliseconds late.
+    let ahead = if silent { pacer.period_ns } else { 0 };
+    let now_ns = || monotonic().as_nanos() as i64;
     while !shared.closed.load(Ordering::Acquire) {
         if !shared.playing.load(Ordering::Acquire) {
             std::thread::park();
-            pacer.resume(now_ns());
             continue;
         }
-        let wait = pacer.due_ns() - now_ns();
-        if wait > 0 {
-            std::thread::sleep(Duration::from_nanos(wait as u64));
+        let resume = shared.resume_ns.swap(0, Ordering::AcqRel);
+        if resume != 0 {
+            pacer.resume(resume as i64);
         }
-        if pacer.pull()?.finished {
+        let due = pacer.due_ns();
+        let wait = due - ahead - now_ns();
+        if wait > 0 {
+            std::thread::park_timeout(Duration::from_nanos(wait as u64));
+            continue;
+        }
+        let before = pacer.feed.taken();
+        let pulled = pacer.pull()?;
+        if silent {
+            let taken = pacer.feed.taken();
+            shared.heard.pulled(due as u64 / 1000, (taken - before) as usize, rate, taken);
+        }
+        if pulled.finished {
             shared.playing.store(false, Ordering::Release);
         }
         shared.frames.store(pacer.frames(), Ordering::Relaxed);
@@ -207,9 +228,16 @@ impl AudioOutput for WavOutput {
 
     fn pause(&mut self) {
         self.shared.playing.store(false, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
     }
 
     fn resume(&mut self) {
+        if !self.shared.playing.load(Ordering::Acquire) {
+            // The silent device's clock runs from resume, including time waiting to be scheduled.
+            self.shared.resume_ns.store((monotonic().as_nanos() as u64).max(1), Ordering::Release);
+        }
         self.shared.playing.store(true, Ordering::Release);
         if let Some(t) = &self.thread {
             t.thread().unpark();
@@ -217,7 +245,13 @@ impl AudioOutput for WavOutput {
     }
 
     fn latency_us(&self) -> u64 {
-        0
+        // The feed counts a whole period at its start. Only its elapsed frames have played.
+        if self.path.is_some() || self.pace != 1.0 { return 0 }
+        self.shared.heard.left_us(monotonic().as_micros() as u64)
+    }
+
+    fn holding(&self) -> bool {
+        self.latency_us() > 0
     }
 
     fn takes_float(&mut self) -> bool {
@@ -238,6 +272,7 @@ impl AudioOutput for WavOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_time::Instant;
     use crate::output::RingTrack;
     use nori_player::pcm::{Encoding, Format};
     use nori_player::pipeline::Track;

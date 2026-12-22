@@ -59,8 +59,8 @@ let firstDrawn: () => void;
 /** The first page drew: the player module loads after it. */
 export const drawn = new Promise<void>((r) => (firstDrawn = r));
 
-/** Page `top` drew, with what it read or why it could not: for a check driving the page. */
-async function shown(top: string, error?: string) {
+/** A read finished or the page drew its waiting state before it could start a read. */
+export async function shown(top: string = route.top, error?: string) {
   await tick();
   firstDrawn();
   facts.page = top;

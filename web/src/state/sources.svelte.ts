@@ -8,6 +8,8 @@ type Sourced = { source?: string | null };
 
 class Sources {
   profiles = $state.raw<Profiles | null>(null);
+  /** This library needs the remote in the player worker, even just to read its albums. */
+  pairedFiles = $derived(this.profiles?.saved.some((p) => p.on && p.elsewhere) ?? false);
   private byId = $derived(new Map(this.profiles?.saved.map((p) => [p.id, p])));
 
   /** Reads the saved profiles again. */

@@ -1,5 +1,6 @@
-//! First-run setup: the questions asked once the first profile is in, and the settings each answer sets.
-//! The welcome page before it is the profile's own adding (`nori_core::providers::flow`).
+//! First-run setup: the questions asked once the first profile is in, and the settings each answer sets,
+//! then pairing with another device. The welcome page before it is the profile's own adding
+//! (`nori_core::providers::flow`).
 
 use crate::codec::Choice;
 use crate::settings::AutoMixMode;
@@ -17,6 +18,9 @@ pub enum SetupStep {
     Online,
     /// Appearance and season, each pick taken as it is made; no [`SetupAnswer`].
     Look,
+    /// Pairing with another device, which brings its profiles; under it the sync server's address and
+    /// switch. No [`SetupAnswer`].
+    Pair,
 }
 
 /// An answer to a [`SetupStep`].
@@ -45,10 +49,16 @@ pub struct SettingPick {
     pub value: String,
 }
 
-/// The questions a first run asks, in order; `mobile_data`: the device streams over a mobile network.
+/// The questions a first run asks, in order; `mobile_data`: the device streams over a mobile network;
+/// `pairs`: the client has a pairing screen and the device is in no group yet.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn setup_steps(mobile_data: bool) -> Vec<SetupStep> {
-    [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look].into_iter().filter(|s| mobile_data || *s != SetupStep::Data).collect()
+pub fn setup_steps(mobile_data: bool, pairs: bool) -> Vec<SetupStep> {
+    let asked = |s: &SetupStep| match s {
+        SetupStep::Data => mobile_data,
+        SetupStep::Pair => pairs,
+        _ => true,
+    };
+    [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look, SetupStep::Pair].into_iter().filter(asked).collect()
 }
 
 /// The answers `step` offers, in order.
@@ -58,7 +68,7 @@ pub fn setup_answers(step: SetupStep) -> Vec<SetupAnswer> {
     match step {
         SetupStep::Listening => vec![NoMixing, AutoMix, AutoMixDj],
         SetupStep::Data => vec![Original, High, SaveData],
-        SetupStep::Online | SetupStep::Look => Vec::new(),
+        SetupStep::Online | SetupStep::Look | SetupStep::Pair => Vec::new(),
     }
 }
 
@@ -71,14 +81,18 @@ pub fn setup_asks(step: SetupStep) -> Vec<String> {
         // The switches of every client's page (`SetupOnline`); a phone's and the desktop's add AutoEQ's.
         SetupStep::Online => &["lyricsOnline", "similarListenBrainz"],
         SetupStep::Look => &["theme", "season"],
+        // Pairing needs another device. A preset cannot complete it.
+        SetupStep::Pair => &[],
     };
     names.iter().map(|n| n.to_string()).collect()
 }
 
-/// The questions of `steps` still to ask once the settings named in `preset` are set beforehand: those
-/// with a setting left unset.
+/// Keep steps with an unset choice and steps that require an action on another device.
 pub fn setup_unset(steps: Vec<SetupStep>, preset: &[&str]) -> Vec<SetupStep> {
-    steps.into_iter().filter(|s| !setup_asks(*s).iter().all(|n| preset.contains(&n.as_str()))).collect()
+    steps.into_iter().filter(|s| {
+        let names = setup_asks(*s);
+        names.is_empty() || names.iter().any(|n| !preset.contains(&n.as_str()))
+    }).collect()
 }
 
 /// The settings `answer` sets, each to be changed by name.
@@ -134,29 +148,32 @@ mod tests {
 
     #[test]
     fn a_question_asks_what_its_answers_set() {
-        for step in setup_steps(true) {
+        for step in setup_steps(true, true) {
             for answer in setup_answers(step) {
                 assert!(setup_settings(answer).iter().all(|s| setup_asks(step).contains(&s.name)), "{answer:?} sets what {step:?} asks");
             }
         }
         let fresh = StoredPrefs::default();
-        for step in setup_steps(true) {
+        for step in setup_steps(true, true) {
             assert!(setup_asks(step).iter().all(|n| crate::settings_model::value_of(&fresh, n).is_some()), "{step:?} asks settings that exist");
         }
     }
 
     #[test]
     fn a_question_set_beforehand_is_not_asked() {
-        let steps = || setup_steps(false);
+        let steps = || setup_steps(false, false);
         assert_eq!(setup_unset(steps(), &[]), [SetupStep::Listening, SetupStep::Online, SetupStep::Look]);
         assert_eq!(setup_unset(steps(), &["autoMix", "lyricsOnline"]), [SetupStep::Online, SetupStep::Look], "ListenBrainz is still asked");
         assert_eq!(setup_unset(steps(), &["theme", "lyricsOnline", "similarListenBrainz"]), [SetupStep::Listening, SetupStep::Look], "the season is still asked");
-        assert!(setup_unset(steps(), &["autoMix", "lyricsOnline", "similarListenBrainz", "theme", "season"]).is_empty());
+        let all = ["autoMix", "lyricsOnline", "similarListenBrainz", "theme", "season"];
+        assert!(setup_unset(steps(), &all).is_empty());
+        assert_eq!(setup_unset(setup_steps(false, true), &all), [SetupStep::Pair]);
     }
 
     #[test]
-    fn data_is_asked_only_with_mobile_data() {
-        assert_eq!(setup_steps(true), [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look]);
-        assert_eq!(setup_steps(false), [SetupStep::Listening, SetupStep::Online, SetupStep::Look]);
+    fn data_is_asked_only_with_mobile_data_and_pairing_last_where_it_pairs() {
+        assert_eq!(setup_steps(true, true), [SetupStep::Listening, SetupStep::Data, SetupStep::Online, SetupStep::Look, SetupStep::Pair]);
+        assert_eq!(setup_steps(false, true), [SetupStep::Listening, SetupStep::Online, SetupStep::Look, SetupStep::Pair]);
+        assert_eq!(setup_steps(false, false), [SetupStep::Listening, SetupStep::Online, SetupStep::Look]);
     }
 }

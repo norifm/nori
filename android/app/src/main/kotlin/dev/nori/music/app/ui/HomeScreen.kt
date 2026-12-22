@@ -55,6 +55,22 @@ import dev.nori.music.ffi.model.Album
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.SettingsViewModel, vm: HomeViewModel = viewModel()) {
+    val nav = LocalNav.current
+    val title: @Composable () -> Unit = {
+        LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } })
+    }
+    val waits by actions.libraryWaits.collectAsStateWithLifecycle()
+    val prefs by settings.prefs.collectAsStateWithLifecycle()
+    val wait = waits
+    if (wait != null && !prefs.offlineMode) {
+        val frame = LocalFirstFrame.current
+        androidx.compose.runtime.SideEffect { frame.claim(true) }
+        LazyColumn(Modifier.pageToEdges().underStatusBar(), contentPadding = pagePadding(LocalChromeInset.current + Space.gutter, top = LocalStatusRoom.current)) {
+            item(key = "title") { title() }
+            item { LibraryWaiting(wait) }
+        }
+        return
+    }
     val load by vm.ui.collectAsStateWithLifecycle()
     // The first frame waits for the page, and for the colours its first screen wears (FirstFrame).
     val first = LocalFirstFrame.current
@@ -69,7 +85,6 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     }
     val whole = load !is dev.nori.music.app.vm.Load.Loading && (load !is dev.nori.music.app.vm.Load.Ready || dressed)
     androidx.compose.runtime.SideEffect { first.claim(whole) }
-    val nav = LocalNav.current
     // "For you" is the profile's where it has one (`ProfileRules.mixes`): a jam guest's Home is the host's shelves.
     val mixes = LocalRules.current.mixes
     val noLibrary = LocalRules.current.sections.isEmpty()
@@ -81,7 +96,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) { vm.lookForOffer(); onStopOrDispose {} }
     val sketch: @Composable () -> Unit = {
         PageSketch(dev.nori.music.ffi.library.Reading.HOME, Modifier.pageToEdges().underStatusBar(), pagePadding(0.dp, LocalStatusRoom.current)) {
-            LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } })
+            title()
         }
     }
     LoadBox(load, sketch = sketch) { ui ->
@@ -96,7 +111,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
         LazyColumn(Modifier.remoteRestores().pageToEdges().underStatusBar().graphicsLayer { translationY = pullGap(pull).toPx() }, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter, top = LocalStatusRoom.current)) {
             // The title and the profile in use, as Apple's has the account: shuffling the library lives in
             // Library, and which rows this page has in Settings, Appearance.
-            item(key = "title") { LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } }) }
+            item(key = "title") { title() }
             // Offline mode is a choice that lasts, made in the devices sheet or Settings: the page says why it holds
             // only downloads, and turns it off where it is seen.
             if (ui.offline) item(key = "offline") { OfflineStrip(itemMotion()) { settings.update { it.copy(offlineMode = false) } } }
