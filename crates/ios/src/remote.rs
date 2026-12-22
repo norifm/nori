@@ -138,8 +138,8 @@ fn device_json(d: &RemoteDevice, active: bool) -> Value {
 /// 2 the jam's host to let this guest in.
 #[no_mangle]
 pub extern "C" fn nori_ios_library_waits() -> i32 {
-    use nori_core::providers::LibraryWait;
     nori_core::door::door(|| {
+        use nori_core::providers::LibraryWait;
         with_session(|s| match s.core.library_waits() {
             None => 0,
             Some(LibraryWait::Owner) => 1,
