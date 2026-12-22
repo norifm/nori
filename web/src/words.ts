@@ -659,7 +659,7 @@ export const W = localized({
   } as Record<string, string>,
   // Settings, by the core's pages (their title and what they hold), sections and setting names.
   settingsPages: {
-    Playing: ["Playback", "Crossfade, Automix, queue"],
+    Playing: ["Playback", "Transitions, queue and autoplay"],
     Sound: ["Sound", "Equalizer, effects, volume"],
     Look: ["Appearance", "Season, theme, language"],
     Lyrics: ["Lyrics", "Display and sources"],
@@ -701,9 +701,9 @@ export const W = localized({
     Effects: "Effects",
     Volume: "Volume",
     Display: "Display",
-    Sources: "Sources",
+    Sources: "Online lyrics",
     History: "Listening history",
-    Online: "Online",
+    Online: "Online services",
     Devices: "Other devices",
     Theme: "Theme",
     Home: "Layout",
@@ -731,7 +731,7 @@ export const W = localized({
     crossfadeKeepAlbums: "Keep albums gapless",
     skipExplicit: "Skip explicit songs",
     autoFill: "When the queue ends",
-    autoFillBasis: "Chosen by",
+    autoFillBasis: "Choose by",
     autoFillRemote: "Include remote songs",
     autoFillLive: "Include live songs",
     similarListenBrainz: "Similar music from ListenBrainz",
@@ -751,6 +751,10 @@ export const W = localized({
     theme: "Appearance",
     language: "Language",
     motion: "Motion",
+  } as Record<string, string>,
+  /** The line under a setting, where it says what leaves this browser. */
+  settingLines: {
+    similarListenBrainz: "Shares artist and song names",
   } as Record<string, string>,
   /** A setting's value in words, by setting and value. */
   choices: {
