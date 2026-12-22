@@ -117,7 +117,7 @@ Each bench is an ignored test. Run it with `--release`, `--ignored` and `--nocap
 | Time stretch, the port against the C++ | `cargo test --release -p nori-stretch --test stretch perf:: -- --ignored --nocapture` |
 | A plugin decider, one call and a shuffle of 1000 songs | `cargo test --release -p nori-plugins --test plugins decider_calls_cost -- --ignored --nocapture` |
 | A plugin's audio stream | `cargo test --release -p nori-plugins --lib sink::tests::a_minute_sent -- --ignored --nocapture` |
-| Every call of the core that grows with the library | `SCALE=1000,10000 cargo test --release -p nori-core --lib scale:: -- --ignored --nocapture` |
+| Every call of the core that grows with the library | `NORI_SCALE=1000,10000 cargo test --release -p nori-core --lib scale:: -- --ignored --nocapture` |
 | Long lists on the desktop | `cargo test --release -p nori-desktop -- long_lists --ignored --nocapture` |
 | Long lists on the web | `node web/check/scale.mjs 10000`, over a [built web client](building.md#build-and-serve-it) |
 

@@ -4,7 +4,7 @@
 //! call that does not notice.
 //!
 //!   cargo test --release -p nori-core --lib scale:: -- --ignored --nocapture
-//!   SCALE=1000,30000 SCALE_ONLY=queue ...
+//!   NORI_SCALE=1000,30000 NORI_SCALE_ONLY=queue ...
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -322,8 +322,8 @@ fn run(t: &mut Table, n: usize) {
 #[test]
 #[ignore]
 fn scale() {
-    let sizes: Vec<usize> = std::env::var("SCALE").unwrap_or("1000,10000,100000".into()).split(',').map(|s| s.parse().unwrap()).collect();
-    let mut t = Table { rows: Vec::new(), only: std::env::var("SCALE_ONLY").ok(), size: 0 };
+    let sizes: Vec<usize> = std::env::var("NORI_SCALE").unwrap_or("1000,10000,100000".into()).split(',').map(|s| s.parse().unwrap()).collect();
+    let mut t = Table { rows: Vec::new(), only: std::env::var("NORI_SCALE_ONLY").ok(), size: 0 };
     for (i, &n) in sizes.iter().enumerate() {
         t.size = i;
         run(&mut t, n);

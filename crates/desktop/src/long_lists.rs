@@ -43,7 +43,7 @@ fn frame(ui: &AppWindow) {
 #[test]
 #[ignore = "a measurement"]
 fn long_lists() {
-    let sizes: Vec<usize> = std::env::var("SCALE").map_or(vec![100, 1000, 10_000], |s| s.split(',').map(|n| n.parse().unwrap()).collect());
+    let sizes: Vec<usize> = std::env::var("NORI_SCALE").map_or(vec![100, 1000, 10_000], |s| s.split(',').map(|n| n.parse().unwrap()).collect());
     type Show = fn(&AppWindow, usize);
     let lists: [(&str, Show); 6] = [
         ("playlist", |ui, n| {
