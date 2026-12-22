@@ -7,9 +7,11 @@ const EASE_S: f32 = 0.14;
 const SETTLED_PX: f32 = 2.0;
 /// Below this gap the bar does not move (absorbs position jitter).
 const STILL_PX: f32 = 0.5;
-const DRAW_PX: f32 = 0.25;
-/// The step under reduced motion: a quarter of the redraws, still moving (a pixel is under half a dp).
-const REDUCED_DRAW_PX: f32 = 1.0;
+/// How far the bar moves per redraw, in dp (1/160 inch): 0.08 mm, the least an eye tells apart at a phone's
+/// distance. Steps finer than this only cost redraws, the most of what an open player uses.
+const DRAW_DP: f32 = 0.5;
+/// The step under reduced motion.
+const REDUCED_DRAW_DP: f32 = 1.0;
 /// Wait bounds between draws while keeping up: one frame to one second.
 const MIN_WAIT_MS: i32 = 16;
 const MAX_WAIT_MS: i32 = 1000;
@@ -37,24 +39,22 @@ pub fn seek_step(bar: f32, target: f32, dt_s: f32, width_px: f32, speed: f32) ->
     (next, (((1.0 - ahead_px) * px_s * 1000.0) as i32).clamp(MIN_WAIT_MS, MAX_WAIT_MS))
 }
 
-/// How far a playing seek bar moves between draws: a quarter pixel keeps its rounded end moving without
-/// drawing every frame; a whole one under reduced motion.
-pub const fn step_px(reduced: bool) -> f32 {
-    if reduced {
-        REDUCED_DRAW_PX
-    } else {
-        DRAW_PX
-    }
+/// How far a playing seek bar moves between draws, on a screen of `density` pixels to the dp: at least a
+/// pixel of the screen's.
+pub fn step_px(reduced: bool, density: f32) -> f32 {
+    (density * if reduced { REDUCED_DRAW_DP } else { DRAW_DP }).max(1.0)
 }
 
-/// The wait before a seek bar `width_px` wide, the song playing at `rate`, next moves `step_px` on from
-/// where it was drawn (`ahead_px` past the song already), or its labels reach the next second; ms, one
-/// frame to one second.
-pub fn wait_ms(position_ms: i64, duration_ms: i64, width_px: f32, rate: f32, step_px: f32, ahead_px: f32) -> i32 {
-    let px_ms = if duration_ms > 0 { duration_ms as f32 / (width_px.max(1.0) * rate) } else { MAX_WAIT_MS as f32 };
-    let pixel = (step_px - ahead_px.clamp(0.0, step_px)) * px_ms;
-    let second = (1000 - position_ms.rem_euclid(1000)) as f32 / rate;
-    (pixel.min(second) as i32).clamp(MIN_WAIT_MS, MAX_WAIT_MS)
+/// The wait before a seek bar `width_px` wide, the song playing at `rate`, is next drawn; ms, one frame to
+/// one second. A second of the song is drawn in as many even steps as moves the bar about `step_px` each,
+/// so the labels' next second always falls on one of them and never takes a frame of its own.
+pub fn wait_ms(position_ms: i64, duration_ms: i64, width_px: f32, rate: f32, step_px: f32) -> i32 {
+    let px_s = if duration_ms > 0 { width_px.max(1.0) * 1000.0 / duration_ms as f32 } else { 0.0 };
+    let steps = (px_s / step_px).round().clamp(1.0, 1000.0 / MIN_WAIT_MS as f32);
+    let step_ms = 1000.0 / steps;
+    let into = position_ms.rem_euclid(1000) as f32 % step_ms;
+    // Just past the step: a timer firing on the dot, a fraction of a ms short of it, would need another.
+    (((step_ms - into) / rate) as i32 + 1).clamp(MIN_WAIT_MS, MAX_WAIT_MS)
 }
 
 /// Glide and cross-fade duration after a jump (new song, seek, crossfade handover).
@@ -71,7 +71,7 @@ fn ease(t: f32) -> f32 {
 }
 
 /// Seek bar position and time labels. During normal playback the bar tracks the song exactly, redrawn
-/// once per quarter pixel (a whole one under reduced motion) or label second. A jump glides the bar over [`GLIDE_S`] (chasing the moving target)
+/// about once per [`step_px`] ([`wait_ms`]). A jump glides the bar over [`GLIDE_S`] (chasing the moving target)
 /// and cross-fades the labels. Call [`SeekPace::sync`] when a page reappears so it does not glide from a
 /// stale position.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +86,7 @@ pub struct SeekPace {
     /// The labels fading out.
     fade: Option<Fade>,
     synced: bool,
-    /// How far the bar moves per redraw while it keeps up: [`DRAW_PX`], or [`REDUCED_DRAW_PX`].
+    /// How far the bar moves per redraw while it keeps up ([`step_px`]).
     step_px: f32,
 }
 
@@ -107,12 +107,6 @@ struct Fade {
     s: f32,
 }
 
-impl Default for SeekPace {
-    fn default() -> Self {
-        SeekPace::new()
-    }
-}
-
 /// The bar's share of a song of `duration_ms`; none of one whose length is unknown (0).
 fn fraction(position_ms: i64, duration_ms: i64) -> f32 {
     if duration_ms <= 0 {
@@ -128,19 +122,15 @@ fn times(position_ms: i64, duration_ms: i64) -> (i64, i64) {
 }
 
 impl SeekPace {
-    pub const fn new() -> Self {
-        SeekPace { bar: 0.0, glide: None, target: 0.0, at_ms: 0, duration_ms: 0, fade: None, synced: false, step_px: DRAW_PX }
-    }
-
-    /// A pace for reduced motion: the bar steps a whole pixel at a time.
-    pub const fn reduced() -> Self {
-        SeekPace { step_px: step_px(true), ..SeekPace::new() }
+    /// A bar stepping `step_px` at a time while it keeps up with the song.
+    pub const fn new(step_px: f32) -> Self {
+        SeekPace { bar: 0.0, glide: None, target: 0.0, at_ms: 0, duration_ms: 0, fade: None, synced: false, step_px }
     }
 
     /// Jumps straight to the song's position with no glide or fade.
     pub fn sync(&mut self, position_ms: i64, duration_ms: i64) {
         let bar = fraction(position_ms, duration_ms);
-        *self = SeekPace { bar, target: bar, at_ms: position_ms.max(0), duration_ms, synced: true, step_px: self.step_px, ..SeekPace::new() };
+        *self = SeekPace { bar, target: bar, at_ms: position_ms.max(0), duration_ms, synced: true, ..SeekPace::new(self.step_px) };
     }
 
     /// Holds the bar at `bar` (0..1), e.g. where a released scrub left it.
@@ -198,7 +188,7 @@ impl SeekPace {
                 self.bar = from + (target - from) * ease(t);
                 return 0;
             }
-        } else if gap_px.abs() >= self.step_px / 2.0 {
+        } else if gap_px.abs() >= self.step_px / 4.0 {
             self.bar = target;
         }
         if self.fade.is_some() {
@@ -207,7 +197,7 @@ impl SeekPace {
         if rate <= 0.0 {
             return -1;
         }
-        wait_ms(position_ms, duration_ms, width, rate, self.step_px, (target - self.bar) * width)
+        wait_ms(position_ms, duration_ms, width, rate, self.step_px)
     }
 
     /// Drawn bar position, 0..1.
@@ -296,41 +286,44 @@ mod tests {
     /// A song of unknown length (0) still counts its elapsed time.
     #[test]
     fn unknown_length_counts_up() {
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(1_000, 0);
         p.step(65_400, 0, 0.016, 1000.0, 1.0);
         assert_eq!((p.times(), p.bar()), ((65, 0), 0.0));
     }
 
-    /// Reduced motion steps the bar a whole pixel at a time: a quarter of the redraws.
+    /// The bar steps half a dp at a time however dense the screen, a whole one under reduced motion, and never
+    /// less than a pixel.
     #[test]
-    fn reduced_motion_steps_whole_pixels() {
-        // 100 s over 1000 px is 10 px/s: in 10 s about 400 quarter-pixel draws, or 100 whole ones.
-        for (mut p, draws) in [(SeekPace::new(), 380..=420), (SeekPace::reduced(), 95..=105)] {
+    fn steps_by_the_dp() {
+        assert_eq!((step_px(false, 1.0), step_px(true, 1.0), step_px(false, 2.625)), (1.0, 1.0, 1.3125));
+        // 100 s over 1000 px is 10 px/s: in 10 s 100 px, or 50 dp at two pixels each. The seconds' labels
+        // change on those steps, never between them.
+        for (step, draws) in [(0.5, 190..=210), (step_px(false, 2.0), 95..=105), (step_px(true, 2.0), 45..=55)] {
+            let mut p = SeekPace::new(step);
             p.sync(10_000, 100_000);
-            let (mut at, mut dt, mut moved) = (10_000i64, 0.0f32, 0);
+            let (mut at, mut dt, mut draws_made) = (10_000i64, 0.0f32, 0);
             while at < 20_000 {
-                let before = p.bar();
                 let wait = p.step(at, 100_000, dt, 1000.0, 1.0);
-                if p.bar() != before {
-                    moved += 1;
-                }
+                assert_eq!(p.times().0, at / 1000);
+                draws_made += 1;
                 at += wait as i64;
                 dt = wait as f32 / 1000.0;
             }
-            assert!(draws.contains(&moved), "{moved} draws");
+            assert!(draws.contains(&draws_made), "{draws_made} draws");
         }
     }
 
     #[test]
     fn playback_moves_between_pixels() {
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(60_000, 360_000);
         let mut at = 60_000;
         let mut dt = 0.0;
         for _ in 0..20 {
             let wait = p.step(at, 360_000, dt, 400.0, 1.0);
-            assert!((16..=225).contains(&wait), "visible playback waited {wait}ms");
+            // 1.1 px a second in four even steps, the second's own among them.
+            assert!((16..=251).contains(&wait), "visible playback waited {wait}ms");
             assert!(((fraction(at, 360_000) - p.bar()) * 400.0).abs() <= 0.26);
             at += wait as i64;
             dt = wait as f32 / 1000.0;
@@ -341,7 +334,7 @@ mod tests {
 
     #[test]
     fn playback_and_labels() {
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(100_000, 200_000);
         // Stepped with the returned waits: never more than a pixel behind.
         let (mut t, mut dt) = (0.0f32, 0.016f32);
@@ -357,15 +350,15 @@ mod tests {
         assert_eq!(p.times(), (120, 79));
 
         // Wait ends at next label second.
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(10_000, 3_600_000);
         // An hour over 100 px is 36 s per pixel; the labels still tick each second.
-        assert_eq!(p.step(10_250, 3_600_000, 0.25, 100.0, 1.0), 750);
+        assert_eq!(p.step(10_250, 3_600_000, 0.25, 100.0, 1.0), 751);
     }
 
     #[test]
     fn new_song_glide() {
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(150_000, 200_000);
         let bars = frames(&mut p, 0.6, 180_000, |t| (t * 1000.0) as i64);
         let mut last = 0.75f32;
@@ -380,7 +373,7 @@ mod tests {
         assert_eq!(p.times(), (0, 179));
 
         // Labels fade from old times.
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(63_000, 395_000);
         assert_eq!(p.step(0, 259_000, 0.016, 1000.0, 1.0), 0);
         let ((old_at, old_left), f) = p.fading().unwrap();
@@ -392,7 +385,7 @@ mod tests {
         assert_eq!(p.fade(), 1.0);
 
         // Sync skips glide.
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(150_000, 200_000);
         p.sync(4_000, 180_000);
         assert_eq!(p.bar(), fraction(4_000, 180_000));
@@ -403,7 +396,7 @@ mod tests {
 
     #[test]
     fn seeks_glide() {
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(150_000, 200_000);
         frames(&mut p, 0.1, 200_000, |_| 0);
         let mid = p.bar();
@@ -413,7 +406,7 @@ mod tests {
         assert_eq!(p.bar(), 0.9);
 
         // Paused seek glides then stops.
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(50_000, 200_000);
         assert_eq!(p.step(50_000, 200_000, 0.016, 1000.0, 0.0), -1);
         let mut waits = Vec::new();
@@ -425,7 +418,7 @@ mod tests {
         assert_eq!(p.bar(), 0.5);
 
         // Small seek does not glide.
-        let mut p = SeekPace::new();
+        let mut p = SeekPace::new(0.25);
         p.sync(100_000, 200_000);
         // +0.5 s over 1000 px is 2.5 px, under the jump threshold.
         p.step(100_516, 200_000, 0.016, 1000.0, 1.0);

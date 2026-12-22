@@ -289,10 +289,7 @@ final class PlayerCard: UIViewController {
         play.accessibilityLabel = playing ? Say.pause : Say.play
         paintTime()
         if now.playing && view.window != nil && !covered && UIApplication.shared.applicationState == .active {
-            if ticker == nil {
-                ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.paintTime() }
-                ticker?.tolerance = 0.1
-            }
+            tick()
         } else {
             stopTicking()
         }
@@ -323,6 +320,19 @@ final class PlayerCard: UIViewController {
         output.setTitle(words, for: .normal)
         output.tintColor = colour
         output.setTitleColor(colour, for: .normal)
+    }
+
+    /// Paints the times again as the song's next second begins: once a second, where a timer of its own
+    /// rhythm would need two to be on time.
+    private func tick() {
+        ticker?.invalidate()
+        let now = Core.shared.now
+        let left = now.buffering || now.pace <= 0 ? 1 : Double(1000 - now.position % 1000) / 1000 / now.pace + 0.02
+        ticker = Timer.scheduledTimer(withTimeInterval: left, repeats: false) { [weak self] _ in
+            self?.paintTime()
+            self?.tick()
+        }
+        ticker?.tolerance = 0.05
     }
 
     private func paintTime() {

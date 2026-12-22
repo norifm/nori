@@ -47,7 +47,7 @@
   </div>
   <div class="middle">
     <Controls />
-    {#if s}<Seek inline times={!ui.full} />{/if}
+    {#if s}<Seek inline covered={ui.full} />{/if}
   </div>
   <div class="right">
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
