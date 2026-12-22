@@ -1030,7 +1030,7 @@ impl Nori {
     /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest, tv }`) words the
     /// kinds that tell devices of one name apart.
     pub fn devices(&self, kinds: String) -> String {
-        let words = kind_words(&kinds);
+        let words = crate::sync::kind_words(&kinds);
         self.with(|h| {
             let waiting = h.core.waiting_for_files();
             let remote = h.remote().filter(|_| !h.guest);
@@ -1054,22 +1054,6 @@ impl Nori {
             r.pick((!id.is_empty()).then_some(id));
         }
     }
-}
-
-/// The page's words for the kinds of device, from its JSON.
-pub(crate) fn kind_words(json: &str) -> nori_core::remote::KindWords {
-    let k: Kinds = serde_json::from_str(json).unwrap_or_default();
-    nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv }
-}
-
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct Kinds {
-    phone: String,
-    desktop: String,
-    terminal: String,
-    guest: String,
-    tv: String,
 }
 
 /// Whether line `active` of `pick` has word times to light up as they are sung.

@@ -179,6 +179,22 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
     syncing
 }
 
+/// The page's words for the kinds of device, from its JSON.
+pub(crate) fn kind_words(json: &str) -> nori_core::remote::KindWords {
+    let k: Kinds = serde_json::from_str(json).unwrap_or_default();
+    nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Kinds {
+    phone: String,
+    desktop: String,
+    terminal: String,
+    guest: String,
+    tv: String,
+}
+
 /// Where sync stands, as the page reads it: `{ paired, on, server, state, refused?, retryMs?, pairing,
 /// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
 /// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the

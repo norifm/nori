@@ -1598,7 +1598,7 @@ mod tests {
 
     impl nori_core::sync::SyncClient for Synced {
         fn here(&self) -> nori_core::sync::Here {
-            nori_core::providers::Kinds::builtin().sync_here(DeviceKind::Phone)
+            nori_core::providers::Kinds::builtin().sync_here(nori_core::remote::wire::DeviceKind::Phone)
         }
         fn profiles(&self, _: nori_core::sync::ProfilesSynced) {}
         fn event(&self, _: nori_core::sync::SyncEvent) {}

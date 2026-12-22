@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("A device tried this code, but it didn’t match. Still waiting.".into()) }, "the code stays while it waits on");
         assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code ran out.".into()));
         assert_eq!(stage(Role::Take, &PairingView::Idle, None), Stage::Taking(None));
-        assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn't a nori pairing code.".into())), "the link stays to fix, under its refusal");
+        assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn’t a nori pairing code.".into())), "the link stays to fix, under its refusal");
         assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::Expired }, None), Stage::Taking(Some("This code ran out. Make a new one on the other device.".into())));
         assert_eq!(stage(Role::Take, &PairingView::Sent, None), Stage::Done);
     }
