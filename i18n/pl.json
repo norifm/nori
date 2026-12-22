@@ -932,6 +932,7 @@
     "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.": "Nie udało się odłączyć urządzenia. Sprawdź połączenie i zaktualizuj nori na pozostałych urządzeniach. Jeśli masz własny serwer synchronizacji, też go zaktualizuj.",
     "Couldn’t update the Jam.": "Nie udało się zaktualizować sesji Jam.",
     "Couldn’t update the favorite.": "Nie udało się zmienić ulubionych.",
+    "Couldn’t use the preset.": "Nie udało się użyć presetu.",
     "Cover": "Okładka",
     "Covers": "Okładki",
     "Covers off": "Okładki wyłączone",

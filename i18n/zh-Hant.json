@@ -776,6 +776,7 @@
     "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.": "無法取消配對。請檢查網路連線，並更新其他裝置上的 nori。如果你自行架設同步伺服器，也請更新它。",
     "Couldn’t update the Jam.": "無法更新 Jam。",
     "Couldn’t update the favorite.": "無法變更收藏。",
+    "Couldn’t use the preset.": "無法使用該預設。",
     "Cover": "封面",
     "Covers": "封面",
     "Covers off": "封面已關閉",
