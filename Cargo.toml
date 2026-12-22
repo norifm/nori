@@ -31,6 +31,30 @@ codegen-units = 32
 [profile.dev.package.nori-desktop]
 codegen-units = 32
 
+# The generated interface. An edit renumbers its elements, so incremental state (2.4 GB a profile) made the
+# next build slower: rustc's parallel front end (tools/sccache.sh) gains more.
+[profile.dev.package.nori-desktop-ui]
+incremental = false
+
+# Slint's compiler, which runs on every edit of the interface: 3 s instead of 18.
+[profile.dev.package.i-slint-compiler]
+opt-level = 2
+
+[profile.dev.package.slint-build]
+opt-level = 2
+
+[profile.dev.package."smol_str:0.3"]
+opt-level = 2
+
+[profile.dev.package.proc-macro2]
+opt-level = 2
+
+[profile.dev.package.quote]
+opt-level = 2
+
+[profile.dev.package.unicode-ident]
+opt-level = 2
+
 # Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
 # stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
 # profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.

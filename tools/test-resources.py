@@ -91,6 +91,26 @@ class Resources(unittest.TestCase):
         show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
+    @unittest.skipIf(os.name == "nt", "a shell script")
+    def test_only_the_generated_interface_compiles_with_the_unstable_front_end(self):
+        wrapper = str(Path(__file__).with_name("sccache.sh"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool, says in (("rustc", "rustc"), ("sccache", "sccache $*;")):
+                path = Path(tmp) / tool
+                path.write_text(f'#!/bin/sh\necho "{says} $RUSTC_BOOTSTRAP $*"\n')
+                path.chmod(0o755)
+
+            def compile(crate, path=tmp + ":/usr/bin:/bin"):
+                env = {k: v for k, v in os.environ.items() if k != "RUSTC_BOOTSTRAP"}
+                return subprocess.check_output([wrapper, f"{tmp}/rustc", "--crate-name", crate, "src/lib.rs"],
+                                               env=dict(env, PATH=path), text=True)
+
+            self.assertIn("sccache", compile("nori_core"))
+            (Path(tmp) / "sccache").unlink()
+            self.assertEqual(compile("nori_core", "/usr/bin:/bin"), "rustc  --crate-name nori_core src/lib.rs\n")
+            self.assertEqual(compile("nori_desktop_ui", "/usr/bin:/bin"),
+                             "rustc 1 --crate-name nori_desktop_ui src/lib.rs -Zthreads=0\n")
+
     def test_nested_resource_does_not_deadlock(self):
         child = self.start(self.resource, [sys.executable, WRAPPER, self.resource,
                                           sys.executable, '-c', 'print("nested")'])

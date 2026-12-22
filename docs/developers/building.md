@@ -14,8 +14,9 @@ repository root.
 Every build needs these tools:
 
 - Rust stable, installed with rustup.
-- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it, so
-  Cargo fails without it. To build without it, set `RUSTC_WRAPPER=` (empty), as CI does.
+- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it where it is
+  installed (`tools/sccache.sh`). Windows can't run that script: set `RUSTC_WRAPPER=sccache` there, or leave
+  it empty to build without.
 - FFmpeg 8 or newer on the `PATH`, for the Rust tests and the local server.
 
 Each client needs more. Install only what you build:
@@ -537,8 +538,11 @@ removes superseded sessions, drops entries over 14 days old, and evicts the olde
 times a day it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
 has built, and the wrapper keeps the last two and anything from the past day. Busy profiles wait for a later
 cleanup. Removing the worktree removes its data with it.
-The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
-rebuilds the debug desktop app in about 35 seconds.
+
+The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
+no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core
+instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). To rule the flag out
+while chasing a compiler error, build with `RUSTC_WRAPPER=` (empty).
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
