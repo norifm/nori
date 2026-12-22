@@ -1,0 +1,26 @@
+[
+    {
+        "relation": [
+            "delegate_permission/common.handle_all_urls"
+        ],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "dev.nori.music",
+            "sha256_cert_fingerprints": [
+                "2A:2F:52:E4:36:01:09:05:62:B2:20:B3:72:B4:DD:99:7D:CA:0C:A4:FA:01:C1:E6:8B:66:56:19:34:8E:11:CA"
+            ]
+        }
+    },
+    {
+        "relation": [
+            "delegate_permission/common.handle_all_urls"
+        ],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "dev.nori.music.nightly",
+            "sha256_cert_fingerprints": [
+                "2A:2F:52:E4:36:01:09:05:62:B2:20:B3:72:B4:DD:99:7D:CA:0C:A4:FA:01:C1:E6:8B:66:56:19:34:8E:11:CA"
+            ]
+        }
+    }
+]

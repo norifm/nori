@@ -19,6 +19,7 @@ These pages describe the code on `master`.
 
 | I want to… | Start here |
 |---|---|
+| Pair devices, sync profiles or host a jam | [Sync](sync.md) and [Jam shares](jam-share.md) |
 | Change playback, the queue or storage | [Architecture](architecture.md) |
 | Connect a client to the Rust session or add a setting | [Writing a client](writing-a-client.md) |
 | Change a screen or interaction | [Nori Seasons](design.md) |

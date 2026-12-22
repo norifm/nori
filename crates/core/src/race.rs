@@ -261,8 +261,9 @@ impl Client {
             }
         };
         let ended = match select(Box::pin(lookup), Box::pin(elsewhere)).await {
-            Either::Left((Ok(()), elsewhere)) => elsewhere.await,
-            Either::Left((Err(e), _)) => Err(e),
+            Either::Left((Err(e), _)) if screen.own => Err(e),
+            // A follower's lookup is a fallback. The device playing the song may still send lyrics.
+            Either::Left((_, elsewhere)) => elsewhere.await,
             Either::Right((never, _)) => never,
         };
         ended

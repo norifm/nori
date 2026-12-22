@@ -144,8 +144,12 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 /** What the session's lyrics view shows for the song heard (`LyricsNow`): looked up, failed, found. */
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
+/** Who waits for this browser to decide in its jam (the core's `JamCall`): someone at the door, or a song
+ * asked for. `request`: the one accepted right from the message. */
+export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number | null };
+
 export type Jam = {
-  start: "Offered" | "Starting" | "Hosting" | "Unsupported" | "Unavailable";
+  start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;
   link: string | null;
@@ -158,10 +162,30 @@ export type Jam = {
   remoteSongs: boolean;
   autoAccept: boolean;
   listening: string | null;
+  audio: "Muted" | "Listening" | "Paused" | "HostPaused" | null;
+  /** The network does not bring the Jam's song here: tried again until it does. */
+  musicWaits: boolean;
   asks: boolean;
+  /** What this guest can do now, as decided by the core. No controls until the host answers. */
+  controls: { playPause: boolean; skip: boolean; seek: boolean; reorder: boolean; volume: boolean } | null;
+  askFirst: boolean;
+  /** Who knocks under Ask me first, for the host and its admins. */
+  knocking: { id: string; name: string }[];
+  /** Who waits for this browser to decide, the first of them. */
+  call: JamCall | null;
+  /** This guest waits to be let in. */
+  waiting: boolean;
+  /** Who joined is known: a guest hears it once it is in. */
+  listsPeople: boolean;
+  /** The line under the jam's header (the core's `JamNote`). */
+  note: { kind: "Waiting" | "HostGone" | "Paused" | "NeedsPlugin" | "RequestsOnly" | "Unreachable"; host?: string; plugin?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" | "SameNetworkOnly" | "NoPlugin" } | null;
+  /** The host's songs this guest can't get, by id: skipped here. */
+  unplayable: string[];
+  /** The server's address, when it works only on a home network. */
+  homeOnly: string | null;
 };
 
-export type Devices = { on: boolean; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
+export type Devices = { on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
 
 export type SettingRow = {
   item:
@@ -213,8 +237,9 @@ export type Equalizer = {
 export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think" | "Picture";
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
  * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
- * shown or not, `on` the one open. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+ * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
+ * `syncOff` when Sync this profile is off for it, `elsewhere` for files held by another device. */
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

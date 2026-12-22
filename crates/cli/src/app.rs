@@ -12,7 +12,7 @@ use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
-use nori_core::providers::{AfterAdding, FirstStep};
+use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
 use nori_core::model::HistoryEntry;
@@ -70,6 +70,11 @@ pub enum View {
 pub const GO: [View; 9] = [View::Home, View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites, View::Downloads, View::Equalizer, View::Settings];
 
 impl View {
+    pub fn needs_library(self, offline: bool) -> bool {
+        (self == View::Home && !offline)
+            || matches!(self, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Favorites | View::Genres)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             View::Search => tr("Search"),
@@ -232,8 +237,10 @@ pub enum Cmd {
     DownloadStopAll,
     /// Every failed download queued again.
     DownloadRetryFailed,
-    /// A share link made as the share sheet set it (`Client::share_link`).
-    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, lasts: nori_core::share::ShareLasts, downloads: bool },
+    /// A link made as the share sheet set it (`Client::share`).
+    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, name: String, lasts: nori_core::share::ShareLasts, downloads: bool, in_nori: bool },
+    /// Finds where this nori link to a song, album or playlist leads (`Client::shared_at`).
+    OpenShared(String),
     Mouse(bool),
     Images(bool),
     Paint(bool),
@@ -302,17 +309,56 @@ pub enum Cmd {
     StopReminding,
     /// The user closed the repair notice (`Settings::repair_said`).
     RepairSaid,
-    Pair(String),
-    /// Forgets the paired device with this id.
-    Forget(String),
     LeaveJam,
     /// A jam guest listens along (plays the host's music here, in step), or only watches.
     Listen(bool),
     JamAlong(bool),
     JamRemoteSongs(bool),
+    /// Who joins waits until the host or an admin lets them in.
+    JamAskFirst(bool),
+    /// Shows the hosted jam to people nearby, or stops.
+    JamNearby(bool),
+    /// Lets the member waiting by this id into the jam (true), or refuses it.
+    JamAdmit(String, bool),
     JamAutoAccept(bool),
     Plugin(PluginCmd),
+    /// Pairing and profile sync.
+    Sync(SyncCmd),
     Quit,
+}
+
+/// What the runner asks of sync (the core's `Syncing`); each reads where sync stands again after.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncCmd {
+    /// Shows this computer's code, to join a group.
+    Show,
+    /// Takes another device's code: pasted, or a device waiting nearby's.
+    Take { link: String, nearby: bool },
+    /// Yes to the confirmation; `keep` answers the first pairing's question.
+    Confirm { keep: bool },
+    /// Yes to joining the group of the device that took this computer's code.
+    Join,
+    /// Stops the pairing under way, or forgets how the last one ended.
+    Cancel,
+    /// A pairing sheet opened or closed: devices waiting nearby are looked for while it is open.
+    Look(bool),
+    /// Asks before Reset pairing, with what it does.
+    AskReset,
+    RemoveDevice(String),
+    Reset,
+    KeepCopy(bool),
+    Merge(nori_core::sync::MergeOffer),
+    KeepApart(nori_core::sync::MergeOffer),
+    /// Sync this profile on or off for profile `id`; off with `elsewhere`, the other devices remove it too.
+    Profile { id: String, on: bool, elsewhere: bool },
+    /// The sync server's address; blank for nori's own.
+    Server(String),
+    /// The plugins synced profiles need, each from its repo.
+    InstallNeeded,
+    /// The side of synced profile `.0` that a conflict or a removal set aside, in place of what is here.
+    UseOther(String),
+    /// The user closed the notice that another device unpaired this computer.
+    UnpairedSeen,
 }
 
 /// What the runner does with the plugins (Settings › Plugins); each reads them again after.
@@ -422,14 +468,18 @@ impl Cmd {
             Cmd::SignOut => "sign out".into(),
             Cmd::StopReminding => "stop the sign-in reminder".into(),
             Cmd::RepairSaid => "repair said".into(),
-            Cmd::Pair(_) => "pair a device".into(),
-            Cmd::Forget(_) => "forget a paired device".into(),
             Cmd::LeaveJam => "leave the jam".into(),
             Cmd::JamAlong(on) => format!("room listening along {on}"),
             Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
+            Cmd::JamAskFirst(on) => format!("room ask first {on}"),
+            Cmd::JamNearby(on) => format!("room nearby {on}"),
+            Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
             Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
+            Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
+            Cmd::Sync(c) => format!("sync {c:?}"),
+            Cmd::RemoveProfile(_) => "remove a profile".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
             Cmd::Plugin(c) => format!("plugin {c:?}"),
             _ => "an edit".into(),
@@ -1327,6 +1377,8 @@ impl Home {
 }
 
 pub struct Library {
+    /// A library change arrived behind the player or a detail page.
+    refresh_on_return: bool,
     /// Its Albums, Artists and Songs lists.
     pub lists: Lists,
     /// The albums' order.
@@ -1375,6 +1427,7 @@ impl Library {
 impl Default for Library {
     fn default() -> Self {
         Library {
+            refresh_on_return: false,
             lists: Lists::default(),
             album_order: AlbumOrder::saved(Default::default(), false),
             find: Filter::default(),
@@ -1814,16 +1867,14 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    /// Why the open profile's library can't be read yet.
+    pub library_waits: Option<LibraryWait>,
     /// Offline mode is available outside a guest session.
     pub show_offline: bool,
     /// Remote control or jams are switched on.
     pub on: bool,
     /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
     pub jam_start: Option<JamStart>,
-    /// This computer's pairing code, where its profile pairs device by device.
-    pub pairing: Option<String>,
-    /// The devices paired with this one.
-    pub paired: Vec<nori_core::remote::PairedDevice>,
     /// The account's other devices.
     pub list: Vec<RemoteDevice>,
     pub sel: Sel,
@@ -1833,6 +1884,8 @@ pub struct Devices {
     pub hearts: HashMap<nori_core::ItemKey, bool>,
     /// The jam this computer hosts, or is a guest in.
     pub jam: Option<JamView>,
+    /// The profile's server is octo-fiesta: the jam's settings offer remote songs.
+    pub remote_songs_offered: bool,
     /// Who asked for each song that came in through the jam, by song id.
     pub added: HashMap<String, String>,
     /// A jam guest's controls by its role: what its keys reach, and what the player says.
@@ -1864,12 +1917,12 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     lines.extend(turns_on.then(|| crate::text::installed_on().to_string()));
     let title = crate::text::install_version(&c.name, &c.version);
     let install = if c.any_host.is_some() { Cmd::AskAnyHost(Box::new(p)) } else { Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p))) };
-    Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::install().into(), cmd: Box::new(install) }
+    Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: crate::text::install().into(), cmd: Box::new(install) }
 }
 
 /// The sheet after [`preview_sheet`] for a plugin asking to connect to any website: `cmd` once allowed.
 pub fn any_host_sheet(name: &str, cmd: Cmd) -> Overlay {
-    Overlay::Confirm { scroll: 0, link: None, title: crate::text::allow_any_host(name), lines: vec![crate::text::any_host_reach().into()], yes: tr("Allow").into(), cmd: Box::new(cmd) }
+    Overlay::Confirm { other: None, scroll: 0, link: None, title: crate::text::allow_any_host(name), lines: vec![crate::text::any_host_reach().into()], yes: tr("Allow").into(), cmd: Box::new(cmd) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -1919,12 +1972,8 @@ pub enum DeviceRow {
     Jam,
     /// Joins someone's jam.
     Join,
-    /// The title over the paired devices.
-    PairedTitle,
-    /// Index into [`Devices::paired`].
-    Paired(usize),
-    /// Shows this computer's pairing code, and takes the other device's.
     Pair,
+    Manage,
     /// The way on to a controlled device's settings: its plugin's page.
     Settings(usize),
     /// A device a plugin controls, with its battery: index into [`Devices::controlled`].
@@ -1943,6 +1992,21 @@ impl Devices {
     pub fn destination(&self, guest: bool) -> nori_core::destination::Destination {
         let hosting = self.jam.as_ref().is_some_and(|j| j.hosting);
         nori_core::destination::destination_of(guest, self.active.as_ref().map(|(_, name)| name.clone()), self.cast.as_ref().map(Into::into), hosting)
+    }
+
+    /// A row across two reads of the open panel. Device names need not be unique.
+    fn identity(&self, row: DeviceRow) -> (std::mem::Discriminant<DeviceRow>, &str, &str) {
+        use DeviceRow::*;
+        let (source, id): (&str, &str) = match row {
+            Device(i) | Playing(i) => ("", &self.list[i].id),
+            Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
+            Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
+            Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            PluginName(i) => (&self.plugins[i].id, ""),
+            Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
+            Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
+        };
+        (std::mem::discriminant(&row), source, id)
     }
 
     /// The panel's rows, the plugins' last.
@@ -1967,15 +2031,11 @@ impl Devices {
         if self.on {
             rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
             rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
+            rows.extend([DeviceRow::Pair, DeviceRow::Manage]);
             if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
                 rows.push(DeviceRow::Jam);
             }
             rows.push(DeviceRow::Join);
-            if self.pairing.is_some() {
-                rows.push(DeviceRow::PairedTitle);
-                rows.extend((0..self.paired.len()).map(DeviceRow::Paired));
-                rows.push(DeviceRow::Pair);
-            }
         }
         for (c, card) in self.plugins.iter().enumerate() {
             rows.push(DeviceRow::PluginName(c));
@@ -1997,7 +2057,7 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..) | DeviceRow::PairedTitle);
+        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..));
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -2040,14 +2100,27 @@ impl Devices {
         self.jam.as_ref().map_or("", JamView::host)
     }
 
-    /// The jam as the player bar and the queue say it: "Jam · 2 listening", a guest's with its host.
+    /// The jam as the player bar and the devices say it: who waits for this device to decide, while someone
+    /// does; else [`Self::jam_strip`].
+    pub fn jam_news(&self) -> Option<String> {
+        self.jam.as_ref().and_then(JamView::call).map(|c| crate::text::jam_called(&c)).or_else(|| self.jam_strip())
+    }
+
+    /// The jam as the queue's head says it: "Jam · 2 joined", a guest's with its host.
     pub fn jam_strip(&self) -> Option<String> {
         let j = self.jam.as_ref()?;
         let n = self.listeners().len();
         if self.controls.is_some_and(|c| c.paused_here) {
             return Some(crate::text::jam_paused_here().to_string());
         }
-        Some(if j.hosting { crate::text::jam_strip(n) } else { crate::text::jam_guest_strip(self.host(), n) })
+        if self.controls.is_some_and(|c| c.waiting) {
+            return Some(crate::text::waiting_for_server().to_string());
+        }
+        Some(match () {
+            _ if j.hosting => crate::text::jam_strip(n),
+            _ if j.lists_people() => crate::text::jam_guest_strip(self.host(), n),
+            _ => crate::text::jam_outside(j.waiting),
+        })
     }
 
     /// The requests the queue lists ([`JamView::asks`]).
@@ -2059,6 +2132,11 @@ impl Devices {
     pub fn asked(&self) -> HashSet<&str> {
         let guest = self.jam.as_ref().is_some_and(|j| !j.hosting);
         self.asks().into_iter().filter(|_| guest).map(|p| p.song.id.as_str()).collect()
+    }
+
+    /// Whether this device lets guests in: the host and its admins.
+    pub fn admits(&self) -> bool {
+        self.jam.as_ref().is_some_and(|j| j.admits())
     }
 
     /// How this guest listens along; Watching while hosting or in no jam.
@@ -2077,6 +2155,10 @@ pub enum QueueRow {
     Listen,
     /// A line of why a guest who asked to listen along does not.
     AlongNote(usize),
+    /// A line of the jam's note ([`crate::text::jam_note`]).
+    JamNote(usize),
+    /// Who waits to be let in, by index into [`JamView::knocking`], for the host and its admins.
+    Knock(usize),
     /// A guest's heading over its requests.
     Asking,
     /// A request, by index into [`Devices::asks`].
@@ -2106,15 +2188,19 @@ pub enum Overlay {
     Picker { title: String, options: Vec<(String, String)>, sel: Sel, target: Target },
     /// A text field whose text goes to `target`.
     Input { title: String, text: String, secret: bool, target: Target },
-    /// A question before `cmd` is carried out: what it is about, and the word for going ahead.
-    /// `scroll`: the rows of its text scrolled past.
-    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize },
+    /// A question before `cmd` is carried out: what it is about, and the word for going ahead; `other`, a
+    /// second answer and what it carries out, taken by its first letter. `scroll`: the rows of its text
+    /// scrolled past.
+    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize, other: Option<(String, Box<Cmd>)> },
     /// What the selection's menu offers, the song's less used actions `folded` under More until it opens.
     Menu { title: String, item: Box<Item>, lines: Vec<crate::menu::MenuLine>, folded: Vec<crate::menu::MenuLine>, sel: Sel },
     /// A new playlist's name, for `songs`.
     NewPlaylist { text: String, songs: Vec<Song> },
     /// The jam's invite: its link and QR code.
     Invite { link: String },
+    /// Pair a device, in `role`: the link typed or pasted, the nearby device picked (`at`), whether to keep
+    /// an encrypted copy at a first pairing, and the code shown last.
+    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<crate::pairing::ShownCode> },
     /// The share sheet: how long its link works and whether whoever opens it may download.
     Share(Box<ShareDraft>),
     /// A share link made: its QR code and the link.
@@ -2122,13 +2208,11 @@ pub enum Overlay {
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
     JamSettings,
-    /// An invite link pasted to join someone's jam, and why joining failed.
-    Join { text: String, error: Option<String>, busy: bool },
+    /// An invite link pasted to join someone's jam, the jam nearby picked (`at`), and why joining failed.
+    Join { text: String, at: usize, error: Option<String>, busy: bool },
     /// A plugin repo's address typed under the warning that it isn't nori's, while it is looked for
     /// (`busy`), and why it wasn't added.
     AddRepo { text: String, problem: Option<nori_plugins::RepoProblem>, busy: bool },
-    /// This computer's pairing code, the other device's pasted under it, and why pairing failed.
-    Pair { text: String, error: Option<String>, busy: bool },
     /// The login form's proxy, as its popup has it.
     Proxy(ProxyDraft),
     /// The login form's client certificate, as its popup has it.
@@ -2279,6 +2363,8 @@ pub enum Target {
     SupportCurrency,
     /// What to do with the monthly payment: its card and receipts, stopping it or keeping it going.
     SupportMonthly,
+    /// The sync server's address, as set now (empty for nori's own).
+    SyncServer(String),
     /// Metadata filter category picker for list `of`.
     FilterMenu { of: FilterOf },
     /// Metadata filter value picker for one facet of list `of`.
@@ -2371,6 +2457,7 @@ impl Target {
             }
             Target::ScrobblerKind(_) => None,
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
+            Target::SyncServer(_) => Some(Cmd::Sync(SyncCmd::Server(value))),
             // The Support page and library filters keep these themselves.
             Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
             Target::Level(l) => value.parse().ok().map(|v| Cmd::Level(l, v)),
@@ -2515,6 +2602,10 @@ pub enum Button {
     LoginPlugins,
     /// The welcome's Restore a backup.
     WelcomeRestore,
+    /// The welcome's and the first run's last page's Pair a device.
+    WelcomePair,
+    /// The Pair a device sheet's two roles: this computer's code, or pasting another's.
+    PairRole(nori_core::sync::PairSide),
     WelcomeContinue,
     SetupBack,
     SetupSkip,
@@ -2531,8 +2622,8 @@ pub enum Button {
     /// The listening stats' choices: whose plays, how far back (by index into their `ALL`).
     StatsSource(u8),
     StatsPeriod(u8),
-    /// Closes the repair notice.
-    CloseRepair,
+    /// Closes the standing notice.
+    CloseNotice,
     /// A genre's or a decade's page by album or as songs.
     SongsView(SongsView),
 }
@@ -2702,12 +2793,17 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// The synced profile whose set-aside side the last sync note offers: `O` takes it.
+    pub sync_other: Option<String>,
     /// The crash of the run before offered for a report, until `B` opens it.
     crash: Option<String>,
     /// `c` was pressed once on History: the next key clears it if it is `c` again.
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
     pub repair: Option<nori_core::db::repair::Repair>,
+    /// The device that unpaired this computer (`Syncing::unpaired_by`): over every screen, once the repair
+    /// notice is closed, until the user closes it or pairs again.
+    pub unpaired: Option<String>,
     pub hits: Vec<(Rect, Hit)>,
     pub cmds: Vec<Cmd>,
     pub dirty: bool,
@@ -2767,10 +2863,13 @@ impl App {
         self.cmds.push(Cmd::SetDownloadLocation { parent, move_existing });
     }
 
-    /// Takes the repair notice down; the runner marks it said.
-    fn close_repair(&mut self) {
-        self.repair = None;
-        self.cmds.push(Cmd::RepairSaid);
+    /// Takes the standing notice down, the repair's first; the runner marks it said.
+    fn close_notice(&mut self) {
+        if self.repair.take().is_some() {
+            self.cmds.push(Cmd::RepairSaid);
+        } else if self.unpaired.take().is_some() {
+            self.cmds.push(Cmd::Sync(SyncCmd::UnpairedSeen));
+        }
     }
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
@@ -2985,6 +3084,7 @@ impl App {
             self.library.all = Load::Idle;
         }
         self.view = view;
+        self.library.refresh_on_return = false;
         if view != View::Settings {
             self.sync_at = None;
         }
@@ -3006,8 +3106,28 @@ impl App {
         self.read_view(view);
     }
 
+    /// The waiting notice replaces the list, including its menu and keyboard shortcuts.
+    pub fn library_waits(&self) -> Option<LibraryWait> {
+        self.devices.library_waits.filter(|_| self.pages.is_empty() && self.view.needs_library(self.home.offline))
+    }
+
+    /// A library's first read can wait for its owner, or for a jam's host. No timer is needed.
+    pub fn library_waits_changed(&mut self, waits: Option<LibraryWait>) {
+        if self.devices.library_waits == waits {
+            return;
+        }
+        self.devices.library_waits = waits;
+        if waits.is_none() {
+            self.library_changed();
+        }
+        self.dirty = true;
+    }
+
     /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
     fn read_view(&mut self, view: View) {
+        if view.needs_library(self.home.offline) && self.devices.library_waits.is_some() {
+            return;
+        }
         let l = &mut self.library;
         match view {
             View::Home => {
@@ -3299,6 +3419,24 @@ impl App {
         self.back();
     }
 
+    /// What a nori link names is shown: its album or playlist where the open profile's library has it,
+    /// else the public link it carries, in the browser.
+    fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
+        use nori_core::share::{ShareKind, SharedAt};
+        match at {
+            SharedAt::Here { source, kind: ShareKind::Playlist, id, name } => {
+                let known = nori_core::Playlist { id, source, name, ..Default::default() };
+                self.open_page(Page::playlist(known, Sel::default(), &self.prefs.list_prefs));
+            }
+            SharedAt::Here { source, id, .. } => self.open_album(id, source),
+            SharedAt::Elsewhere { name, public: Some(public) } => {
+                self.cmds.push(Cmd::OpenLink(public));
+                self.say(crate::text::shared_in_browser(&name), false);
+            }
+            SharedAt::Elsewhere { name, public: None } => self.say(crate::text::shared_elsewhere(&name), false),
+        }
+    }
+
     /// Album `id` of `source` (None: the profile's own).
     pub fn open_album(&mut self, id: String, source: Option<String>) {
         self.open_page(Page::Album { id, source, known: None, detail: Load::Loading, sel: Sel::default() });
@@ -3352,6 +3490,30 @@ impl App {
         self.pages.last_mut()
     }
 
+    /// A device arriving between Down and Enter must not turn Pair into a cast or a transfer.
+    pub fn update_devices(&mut self, update: impl FnOnce(&mut Devices)) {
+        let d = &mut self.devices;
+        if !self.full || self.panel != Panel::Devices {
+            return update(d);
+        }
+        let selected = d.rows().get(d.sel.at).map(|&row| {
+            let (kind, source, id) = d.identity(row);
+            (kind, source.to_owned(), id.to_owned())
+        });
+        update(d);
+        if let Some((kind, source, id)) = selected {
+            let rows = d.rows();
+            let at = rows.iter().position(|&r| d.identity(r) == (kind, source.as_str(), id.as_str()));
+            if let Some(at) = at {
+                d.sel.across = (at, d.sel.across());
+                d.sel.at = at;
+            } else {
+                d.sel = Sel::on(rows.iter().position(|&r| r == DeviceRow::Here).unwrap_or(0));
+                d.settle(true);
+            }
+        }
+    }
+
     /// Opens the full player on panel `p`; the same again closes it. The queue, lyrics and devices take
     /// the keys.
     pub fn set_panel(&mut self, p: Panel) {
@@ -3397,6 +3559,15 @@ impl App {
     fn close_full(&mut self) {
         self.full = false;
         self.focus = Focus::Main;
+        self.reveal_library();
+    }
+
+    /// The owner may have returned under the player or a detail page.
+    /// Read the list marked idle by library_changed only when it is visible.
+    fn reveal_library(&mut self) {
+        if self.pages.is_empty() && std::mem::take(&mut self.library.refresh_on_return) {
+            self.read_view(self.view);
+        }
     }
 
     fn toggle_full(&mut self) {
@@ -3511,7 +3682,7 @@ impl App {
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
-            Msg::Cast(c) => self.devices.cast = c,
+            Msg::Cast(c) => self.update_devices(|d| d.cast = c),
             Msg::PlaylistDeleted(req) => {
                 if self.page().and_then(Page::req).as_ref() == Some(&req) {
                     self.back();
@@ -3588,11 +3759,11 @@ impl App {
             }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
-                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
+                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads), other: None });
             }
             Msg::DownloadAsk(ask) => {
                 let (title, note) = crate::text::download_ask(&ask);
-                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
             }
             Msg::DownloadLocationChecked(result) => {
                 self.download_location_work = None;
@@ -3617,6 +3788,7 @@ impl App {
                     self.say(said, true);
                 }
             }
+            Msg::SharedAt(at) => self.shared_opened(at),
             Msg::Shared(link) => match (link, &mut self.overlay) {
                 (Some(link), Some(Overlay::Share(_))) => self.overlay = Some(Overlay::ShareLink { link }),
                 (None, Some(Overlay::Share(d))) => {
@@ -3632,19 +3804,6 @@ impl App {
                 self.invite();
             }
             Msg::Jam(Err(e)) => self.say(crate::text::jam_failed(&e, true), true),
-            Msg::Paired(Ok(name)) => {
-                if matches!(self.overlay, Some(Overlay::Pair { .. })) {
-                    self.overlay = None;
-                }
-                self.say(crate::text::paired_with(&name), false);
-            }
-            Msg::Paired(Err(e)) => match &mut self.overlay {
-                Some(Overlay::Pair { error, busy, .. }) => {
-                    *error = Some(e.clone());
-                    *busy = false;
-                }
-                _ => self.say(e.clone(), true),
-            },
             Msg::RepoAdded(added) => match (&mut self.overlay, added) {
                 (Some(Overlay::AddRepo { .. }), nori_plugins::RepoAdd::Added { .. }) => {
                     self.overlay = None;
@@ -3739,7 +3898,7 @@ impl App {
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => {}
-            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) => {}
+            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::ProfilesSynced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::Moved(_) | Msg::OtherAccount(_) => {}
         }
     }
 
@@ -4173,11 +4332,10 @@ impl App {
         }
         match self.focus {
             Focus::Panel if self.panel == Panel::Queue => &[Scope::Edit, Scope::List, Scope::Global],
-            // A paired device is forgotten as a song is taken out.
-            Focus::Panel if self.panel == Panel::Devices && matches!(self.devices.rows().get(self.devices.sel.at), Some(DeviceRow::Paired(_))) => &[Scope::Edit, Scope::List, Scope::Global],
             // A plugin's row changes its value as a setting does.
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
+            Focus::Main if self.library_waits().is_some() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
             Focus::Main => match self.view {
                 View::Downloads | View::Home => &[Scope::Edit, Scope::List, Scope::Global],
@@ -4205,9 +4363,9 @@ impl App {
             self.overlay_key(k);
             return;
         }
-        // Over the screen, the repair notice takes Esc first.
-        if k.code == KeyCode::Esc && self.repair.is_some() {
-            return self.close_repair();
+        // Over the screen, the standing notice takes Esc first.
+        if k.code == KeyCode::Esc && (self.repair.is_some() || self.unpaired.is_some()) {
+            return self.close_notice();
         }
         if self.setup.is_some() {
             self.setup_key(k);
@@ -4247,7 +4405,7 @@ impl App {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
+        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
             t.push_str(&text);
         } else if let Some(Overlay::PlaylistEditor { name, picture, choosing, .. }) = &mut self.overlay {
             picture.as_mut().filter(|_| *choosing).unwrap_or(name).push_str(&text);
@@ -4262,11 +4420,15 @@ impl App {
                 }
             }
         } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair, a Spotify
-            // playlist's or album's link to import it.
-            self.overlay = Some(Overlay::Join { text, error: None, busy: false });
-        } else if nori_core::remote::pairing_valid(text.clone()) {
-            self.overlay = Some(Overlay::Pair { text, error: None, busy: false });
+            // An invite pasted anywhere offers to join its jam, a pairing code to pair; a nori link to a
+            // song, album or playlist opens it.
+            self.overlay = Some(Overlay::Join { text, at: 0, error: None, busy: false });
+        } else if nori_core::share::is_share_link(&text) && self.overlay.is_none() {
+            self.cmds.push(Cmd::OpenShared(text.trim().to_string()));
+        } else if nori_core::sync::is_pairing_code(text.trim().to_string()) && self.overlay.is_none() {
+            self.pair_open();
+            self.pair_role(nori_core::sync::PairSide::Take);
+            self.pair_take(text.trim().to_string(), false);
         } else if nori_core::spotify::link(&text).is_some() {
             self.overlay = Some(link_import(text));
         } else {
@@ -4330,7 +4492,7 @@ impl App {
     /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), a
     /// genre's or a decade's, or the library's.
     pub fn filter_mut(&mut self) -> Option<&mut Filter> {
-        if self.full || self.focus != Focus::Main || self.overlay.is_some() {
+        if self.full || self.focus != Focus::Main || self.overlay.is_some() || self.library_waits().is_some() {
             return None;
         }
         if !self.pages.is_empty() {
@@ -4601,7 +4763,7 @@ impl App {
         let title = crate::text::remove_asked(&named);
         let lines = vec![tr("What nori keeps for it on this computer goes with it.").into()];
         let emptied = groups.into_iter().map(|g| g.id).collect();
-        Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
+        Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
     }
 
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
@@ -4702,6 +4864,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') => self.welcome_line(at),
             KeyCode::Char('c') => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Char('r') if !signing => self.overlay = Some(crate::settings_view::backup_asked(true)),
+            KeyCode::Char('d') if !signing => self.pair_open(),
             KeyCode::Char('p') if !signing => self.plugins_alone(Alone::Plugins),
             KeyCode::Esc if signing => self.welcome_on(WelcomeEvent::Back),
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
@@ -4890,7 +5053,8 @@ impl App {
     /// The first run's questions, once the install's first profile is in; this computer streams over no
     /// mobile network.
     pub fn setup_start(&mut self) {
-        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false), at: 0, answers: Vec::new(), line: 0 });
+        let pairs = !self.settings.own.sync.paired;
+        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false, pairs), at: 0, answers: Vec::new(), line: 0 });
         self.setup_to(0);
     }
 
@@ -4899,8 +5063,29 @@ impl App {
         match self.setup.as_ref().map(|s| s.step()) {
             Some(SetupStep::Look) => crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now()),
             Some(SetupStep::Online) => crate::settings_view::setup_online(&self.prefs, &self.settings.own, self.rules.clone(), crate::art::Day::now()),
+            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs),
             _ => Vec::new(),
         }
+    }
+
+    /// The pills under the first run's look or pairing page: Start listening on the last page, Continue
+    /// before it; Pair a device over Start listening on the pairing page.
+    pub fn setup_ends(&self) -> Vec<(&'static str, Button)> {
+        let Some(s) = &self.setup else { return Vec::new() };
+        match s.step() {
+            SetupStep::Pair => vec![(crate::text::pair_a_device(), Button::WelcomePair), (crate::text::setup_start(), Button::SetupStart)],
+            _ if s.at + 1 < s.steps.len() => vec![(crate::text::setup_continue(), Button::SetupContinue)],
+            _ => vec![(crate::text::setup_start(), Button::SetupStart)],
+        }
+    }
+
+    /// Pair a device on the welcome or the first run's last page: the run is over, and the sheet opens.
+    fn setup_pair(&mut self) {
+        if !self.prefs.sync {
+            return self.dirty = false;
+        }
+        self.setup = None;
+        self.pair_open();
     }
 
     /// The run's page `at`, the keys on the answer given there before.
@@ -4936,9 +5121,9 @@ impl App {
         self.cmds.extend(nori_core::setup::setup_settings(answer).into_iter().map(|p| Cmd::Setting(p.name, p.value)));
     }
 
-    /// Continue: the next page, once the question shown is answered; a page with nothing to answer goes on.
+    /// Continue: the next page, once the question shown is answered; a page that asks none goes on.
     fn setup_continue(&mut self) {
-        if self.setup.as_ref().is_some_and(|s| s.step() == SetupStep::Online || s.answered(s.step()).is_some()) {
+        if self.setup.as_ref().is_some_and(|s| s.answered(s.step()).is_some() || nori_core::setup::setup_answers(s.step()).is_empty()) {
             self.setup_next();
         }
     }
@@ -4946,7 +5131,7 @@ impl App {
     fn setup_key(&mut self, k: KeyEvent) {
         let Some(s) = &mut self.setup else { return };
         let step = s.step();
-        if matches!(step, SetupStep::Online | SetupStep::Look) {
+        if matches!(step, SetupStep::Online | SetupStep::Look | SetupStep::Pair) {
             return self.rows_key(k);
         }
         let answers = nori_core::setup::setup_answers(step);
@@ -4968,16 +5153,20 @@ impl App {
     /// listening on the look); ← → and enter as Settings has them, each change taken at once.
     fn rows_key(&mut self, k: KeyEvent) {
         let rows: Vec<crate::settings_view::Row> = self.setup_rows().into_iter().flat_map(|s| s.rows).collect();
+        let ends = self.setup_ends();
         let Some(s) = &mut self.setup else { return };
-        let look = s.step() == SetupStep::Look;
         let row = rows.get(s.line).cloned();
+        let end = s.line.checked_sub(rows.len()).and_then(|i| ends.get(i)).map(|e| e.1);
         match (k.code, row) {
             (KeyCode::Up | KeyCode::Char('k'), _) => s.line = s.line.saturating_sub(1),
-            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1).min(rows.len()),
+            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1).min(rows.len() + ends.len().saturating_sub(1)),
             (KeyCode::Left | KeyCode::Char('h'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, false, &mut Sel::on(s.line))),
             (KeyCode::Right | KeyCode::Char('l'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, true, &mut Sel::on(s.line))),
-            (KeyCode::Enter | KeyCode::Char(' '), None) if look => self.setup = None,
-            (KeyCode::Enter | KeyCode::Char(' '), None) | (KeyCode::Char('s'), _) if !look => self.setup_next(),
+            (KeyCode::Enter | KeyCode::Char(' '), None) => match end {
+                Some(b) => self.button(b),
+                None => self.dirty = false,
+            },
+            (KeyCode::Char('s'), _) if s.step() == SetupStep::Online => self.setup_next(),
             (KeyCode::Enter | KeyCode::Char(' '), Some(row)) => match crate::settings_view::open_row(row, 0) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),
@@ -5156,9 +5345,10 @@ impl App {
                 KeyCode::Left | KeyCode::Char('h') if !d.busy => d.lasts = d.lasts.saturating_sub(1),
                 KeyCode::Right | KeyCode::Char('l') if !d.busy => d.lasts = (d.lasts + 1).min(nori_core::share::ShareLasts::ALL.len() - 1),
                 KeyCode::Char(' ') | KeyCode::Char('d') if !d.busy => d.downloads = !d.downloads,
+                KeyCode::Char('n') if !d.busy => d.in_nori = !d.in_nori,
                 KeyCode::Enter if !d.busy => {
                     d.busy = true;
-                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), lasts: d.lasts(), downloads: d.downloads };
+                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), name: d.title.clone(), lasts: d.lasts(), downloads: d.downloads, in_nori: d.in_nori };
                     self.cmds.push(cmd);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
@@ -5173,17 +5363,23 @@ impl App {
                 KeyCode::Char('l') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
                 }
-                KeyCode::Char('r') => {
-                    if let Some(j) = self.devices.jam.as_ref().filter(|j| j.remote_songs_offered) { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
+                KeyCode::Char('r') if self.devices.remote_songs_offered => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
                 }
                 KeyCode::Char('a') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAutoAccept(!j.auto_accept)); }
+                }
+                KeyCode::Char('f') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAskFirst(!j.ask_first)); }
+                }
+                KeyCode::Char('n') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamNearby(!j.nearby)); }
                 }
                 KeyCode::Esc | KeyCode::Char('h') => self.invite(),
                 KeyCode::Char('q') => self.overlay = None,
                 _ => {}
             },
-            Overlay::Join { busy: true, .. } | Overlay::Pair { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
+            Overlay::Join { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if flow.busy() && k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if matches!(flow.shown, SignInShown::Code { .. }) => match k.code {
                 KeyCode::Enter if !flow.checks_code() => self.sign_in_with_code(),
@@ -5251,26 +5447,6 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
                 _ => {}
             },
-            Overlay::Pair { text, error, busy } => match k.code {
-                KeyCode::Enter if nori_core::remote::pairing_valid(text.clone()) => {
-                    *busy = true;
-                    *error = None;
-                    self.cmds.push(Cmd::Pair(text.trim().to_string()));
-                }
-                KeyCode::Enter => *error = Some(crate::text::pair_failed(nori_core::remote::PairError::NotACode, None)),
-                KeyCode::Esc => self.overlay = None,
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-                _ => self.dirty = false,
-            },
-            Overlay::Join { text, .. } if k.code == KeyCode::Enter && nori_core::remote::pairing_valid(text.clone()) => {
-                let text = text.trim().to_string();
-                self.cmds.push(Cmd::Pair(text.clone()));
-                self.overlay = Some(Overlay::Pair { text, error: None, busy: true });
-            }
             Overlay::AddRepo { text, problem, busy } => match k.code {
                 KeyCode::Enter if !text.trim().is_empty() => {
                     *busy = true;
@@ -5285,12 +5461,27 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Join { text, error, busy } => match k.code {
+            Overlay::Join { text, at, error, busy } => match k.code {
+                KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Down => *at = (*at + 1).min(self.settings.own.sync.jams.len().saturating_sub(1)),
+                KeyCode::Enter if text.trim().is_empty() && !self.settings.own.sync.jams.is_empty() => {
+                    let jams = &self.settings.own.sync.jams;
+                    let link = jams[(*at).min(jams.len() - 1)].link.clone();
+                    *busy = true;
+                    *error = None;
+                    self.cmds.push(Cmd::JoinJam(link));
+                }
                 KeyCode::Enter if nori_core::remote::is_invite(text) => {
                     *busy = true;
                     *error = None;
                     let link = text.trim().to_string();
                     self.cmds.push(Cmd::JoinJam(link));
+                }
+                // The field takes any link nori opens: one to a song, album or playlist opens it.
+                KeyCode::Enter if nori_core::share::is_share_link(text) => {
+                    let link = text.trim().to_string();
+                    self.overlay = None;
+                    self.cmds.push(Cmd::OpenShared(link));
                 }
                 KeyCode::Enter => *error = Some(crate::text::not_an_invite().into()),
                 KeyCode::Esc => self.overlay = None,
@@ -5369,7 +5560,13 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Confirm { cmd, link, scroll, .. } => match k.code {
+            Overlay::Confirm { cmd, link, scroll, other, .. } => match k.code {
+                // The second answer's letter comes before the keys that scroll or take the link.
+                KeyCode::Char(c) if k.modifiers.is_empty() && other.as_ref().is_some_and(|(word, _)| crate::text::answer_key(word) == c) => {
+                    let then = other.as_ref().map(|(_, cmd)| (**cmd).clone()).expect("checked");
+                    self.cmds.push(then);
+                    self.overlay = None;
+                }
                 KeyCode::Char('o') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::OpenSignInLink)),
                 KeyCode::Char('l') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::CopyLink)),
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
@@ -5394,6 +5591,7 @@ impl App {
                 }
                 _ => self.dirty = false,
             },
+            Overlay::Pair { .. } => self.pair_key(k),
             Overlay::Input { text, target, .. } => match k.code {
                 KeyCode::Enter => {
                     let (target, typed) = (target.clone(), text.clone());
@@ -5491,6 +5689,11 @@ impl App {
             Action::Import if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(import_from()),
             Action::Import => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::UseOther => {
+                if let Some(id) = self.sync_other.take() {
+                    self.cmds.push(Cmd::Sync(SyncCmd::UseOther(id)));
+                }
+            }
             Action::ReportCrash => self.cmds.extend(self.crash.take().map(Cmd::ReportCrash)),
             Action::Mouse => {
                 self.mouse = !self.mouse;
@@ -5663,6 +5866,10 @@ impl App {
                     self.dirty = false
                 }
                 Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
+                Some(QueueRow::Knock(k)) => match self.knocking(k) {
+                    Some(m) => self.cmds.push(Cmd::JamAdmit(m, false)),
+                    None => self.dirty = false,
+                },
                 Some(row) => match row.ask().and_then(|k| self.ask_request(k)) {
                     Some(request) => self.cmds.push(Cmd::JamDecide(request, false)),
                     None => self.dirty = false,
@@ -5670,10 +5877,6 @@ impl App {
                 None => self.dirty = false,
             },
             Action::Remove if self.home_line() == Some(HomeLine::Offer) => self.take_offer(false),
-            Action::Remove if self.focus == Focus::Panel && self.panel == Panel::Devices => match self.devices.rows().get(self.devices.sel.at).copied() {
-                Some(DeviceRow::Paired(i)) => self.forget_asked(i),
-                _ => self.dirty = false,
-            },
             Action::Remove => self.dirty = false,
             Action::Jam => match self.on_settings().then(|| self.settings.icon_menu()).flatten() {
                 Some(o) => self.overlay = Some(o),
@@ -5812,6 +6015,7 @@ impl App {
             self.dirty = false;
         } else {
             self.end_sketch();
+            self.reveal_library();
         }
     }
 
@@ -5840,6 +6044,7 @@ impl App {
     pub(crate) fn library_changed(&mut self) {
         // The list open is read again in place, keeping its cursor and filter; the others when next shown.
         let open = (self.pages.is_empty() && !self.full).then_some(self.view);
+        self.library.refresh_on_return = open.is_none() && self.view.needs_library(false);
         let shown = |view| open == Some(view);
         if !shown(View::Home) {
             self.home.shelves = Load::Idle;
@@ -5878,6 +6083,9 @@ impl App {
     fn refresh(&mut self) {
         if self.lyrics_focused() {
             return self.cmds.push(Cmd::LyricsRefresh);
+        }
+        if self.library_waits().is_some() {
+            return;
         }
         if self.view == View::Support && self.pages.is_empty() {
             return self.cmds.push(Cmd::SupportRefresh);
@@ -6063,6 +6271,9 @@ impl App {
             };
             return q.songs.get(i).cloned().map(|s| Item::Song(vec![s], 0));
         }
+        if self.library_waits().is_some() {
+            return None;
+        }
         if let Some(p) = self.page() {
             return match p {
                 // The songs as shown, from the row: the menu's edits find its own row through `places`.
@@ -6151,6 +6362,12 @@ impl App {
                         Some(QueueRow::Song(i)) => Some(i),
                         Some(QueueRow::Jam | QueueRow::Listeners) => return self.invite(),
                         Some(QueueRow::Listen | QueueRow::AlongNote(_)) => return self.cmds.push(Cmd::Listen(self.devices.listening() == Listening::Watching)),
+                        Some(QueueRow::Knock(k)) => {
+                            if let Some(m) = self.knocking(k) {
+                                self.cmds.push(Cmd::JamAdmit(m, true));
+                            }
+                            return;
+                        }
                         Some(QueueRow::End) if self.guest() => return self.cmds.push(Cmd::LeaveJam),
                         Some(QueueRow::End) => return self.cmds.push(Cmd::JamEnd),
                         Some(row) => {
@@ -7055,8 +7272,12 @@ impl App {
         let mut rows = Vec::new();
         if let Some(j) = &self.devices.jam {
             rows.push(QueueRow::Jam);
-            if !self.devices.listeners().is_empty() {
+            if j.lists_people() && !self.devices.listeners().is_empty() {
                 rows.push(QueueRow::Listeners);
+            }
+            rows.extend((0..self.jam_note().len()).map(QueueRow::JamNote));
+            if self.devices.admits() {
+                rows.extend((0..j.knocking.len()).map(QueueRow::Knock));
             }
             let asks = self.devices.asks();
             if !j.hosting {
@@ -7082,6 +7303,17 @@ impl App {
     /// The note under a provider's song asked for, in the lines the queue panel has room for.
     pub fn downloads_note(&self) -> Vec<String> {
         crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The jam's note, in the lines the queue panel has room for.
+    pub fn jam_note(&self) -> Vec<String> {
+        let Some(note) = self.devices.jam.as_ref().and_then(|j| j.note()) else { return Vec::new() };
+        crate::ui::wrap(&crate::text::jam_note(&note), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The member waiting to be let in on queue row `k`.
+    fn knocking(&self, k: usize) -> Option<String> {
+        self.devices.jam.as_ref().filter(|_| self.devices.admits())?.knocking.get(k).map(|m| m.id.clone())
     }
 
     /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.
@@ -7147,21 +7379,8 @@ impl App {
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
             Some(DeviceRow::Join) => self.join(),
-            Some(DeviceRow::Pair) => self.overlay = Some(Overlay::Pair { text: String::new(), error: None, busy: false }),
-            // Picked as a device above while it answers; `d` forgets it.
-            Some(DeviceRow::Paired(i)) => match d.paired.get(i) {
-                Some(p) if p.reach == nori_core::remote::PairedReach::Answers => {
-                    if d.cast.is_some() {
-                        self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
-                    }
-                    self.cmds.push(Cmd::Pick(Some(p.id.clone())));
-                }
-                Some(p) => {
-                    let said = crate::text::cant_reach(&p.name);
-                    self.say(said, true);
-                }
-                None => self.dirty = false,
-            },
+            Some(DeviceRow::Pair) if self.prefs.sync => self.pair_open(),
+            Some(DeviceRow::Pair | DeviceRow::Manage) => self.open_over_player(crate::settings_view::PluginPage::YourDevices),
             Some(DeviceRow::Plugin(c, r)) => match self.devices.plugin_row(c, r).and_then(|row| crate::settings_view::open_row(row, self.devices.sel.across())) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),
@@ -7179,15 +7398,8 @@ impl App {
                     self.cmds.push(Cmd::Plugin(PluginCmd::Noise(c.id.clone(), next)));
                 }
             }
-            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..) | DeviceRow::PairedTitle) | None => self.dirty = false,
+            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..)) | None => self.dirty = false,
         }
-    }
-
-    /// Asks before forgetting paired device `i`.
-    fn forget_asked(&mut self, i: usize) {
-        let Some(d) = self.devices.paired.get(i) else { return };
-        let lines = vec![crate::text::forget_how().into()];
-        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::forget().into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
     }
 
     /// The account sheet's code step: a new code asked for, to be shown and checked.
@@ -7228,7 +7440,7 @@ impl App {
             self.dirty = false;
         } else if nori_core::menus::stop_all_asks(unfinished) {
             let (title, note) = crate::text::stop_all(unfinished);
-            self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![note], yes: crate::text::stop_all_button().into(), cmd: Box::new(Cmd::DownloadStopAll) });
+            self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: title.into(), lines: vec![note], yes: crate::text::stop_all_button().into(), cmd: Box::new(Cmd::DownloadStopAll) });
         } else {
             self.cmds.push(Cmd::DownloadStopAll);
         }
@@ -7245,12 +7457,12 @@ impl App {
             Page::DownloadedPlaylist { id, source, mixed: false, detail, .. } => (ShareKind::Playlist, source.clone(), id.clone(), playlist(detail)),
             _ => return None,
         };
-        Some(ShareDraft::new(kind, source, id, title, line))
+        Some(ShareDraft::new(kind, source, id, title, line, self.prefs.share_in_nori))
     }
 
     /// Asks for an invite link, to join someone's jam.
     fn join(&mut self) {
-        self.overlay = Some(Overlay::Join { text: String::new(), error: None, busy: false });
+        self.overlay = Some(Overlay::Join { text: String::new(), at: 0, error: None, busy: false });
     }
 
     /// Starts a jam; the one hosted shows its invite instead, and where jams cannot start, why. A guest
@@ -7322,11 +7534,128 @@ impl App {
             Some(Opened::View(v)) => self.go(v),
             Some(Opened::Own(switch)) => self.own_toggle(switch),
             Some(Opened::Plugins(page)) => self.plugin_page(page),
+            Some(Opened::Pair) => self.pair_open(),
             Some(Opened::Login) => {
                 self.login = Login::default();
                 self.choose_provider();
             }
             None => self.dirty = false,
+        }
+    }
+
+    // ---- pairing ----
+
+    /// What sync shows now, as the runner read it. The Pair a device sheet closes once the pairing is
+    /// over: the device that sent the key hears the core's one notice of the new device, the new device
+    /// says it is paired.
+    pub fn sync_shown(&mut self, shown: crate::pairing::SyncShown) {
+        if let Some(Overlay::Pair { role, shown: code, .. }) = &mut self.overlay {
+            if let nori_core::sync::PairingView::Code { link, short } = &shown.pairing {
+                *code = Some((link.clone(), short.clone()));
+            }
+            if crate::pairing::stage(*role, &shown.pairing, code.as_ref()) == crate::pairing::Stage::Done {
+                if shown.pairing == nori_core::sync::PairingView::Paired {
+                    self.say(crate::text::paired(), false);
+                }
+                self.pair_close();
+            }
+        }
+        self.settings.own.sync = shown;
+        self.settings.invalidate();
+        self.dirty = true;
+    }
+
+    /// Opens Pair a device on the side this computer takes: in no group, its code shows at once.
+    pub fn pair_open(&mut self) {
+        let role = nori_core::sync::pair_side(self.settings.own.sync.pairing.clone(), self.settings.own.sync.paired, self.prefs.servers.len() as u32);
+        self.overlay = Some(Overlay::Pair { role, text: String::new(), at: 0, keep: true, shown: None });
+        self.cmds.push(Cmd::Sync(SyncCmd::Look(true)));
+        let under_way = !matches!(self.settings.own.sync.pairing, nori_core::sync::PairingView::Idle | nori_core::sync::PairingView::Refused { .. } | nori_core::sync::PairingView::Sent | nori_core::sync::PairingView::Paired);
+        if !under_way {
+            self.cmds.push(Cmd::Sync(if role == nori_core::sync::PairSide::Show { SyncCmd::Show } else { SyncCmd::Cancel }));
+        }
+    }
+
+    /// The sheet's other role: showing this computer's code starts one; pasting a code stops it. A
+    /// computer with no profiles has nothing to give, so only shows its code.
+    fn pair_role(&mut self, to: nori_core::sync::PairSide) {
+        let gives = !self.prefs.servers.is_empty();
+        let Some(Overlay::Pair { role, text, shown, .. }) = &mut self.overlay else { return };
+        if *role == to || (to == nori_core::sync::PairSide::Take && !gives) {
+            return self.dirty = false;
+        }
+        *role = to;
+        text.clear();
+        *shown = None;
+        self.cmds.push(Cmd::Sync(if to == nori_core::sync::PairSide::Show { SyncCmd::Show } else { SyncCmd::Cancel }));
+    }
+
+    /// Takes the other device's code, as typed or pasted (`nearby`: a device waiting nearby's).
+    fn pair_take(&mut self, link: String, nearby: bool) {
+        if let Some(Overlay::Pair { keep, .. }) = &mut self.overlay {
+            *keep = true;
+        }
+        if !link.trim().is_empty() {
+            self.cmds.push(Cmd::Sync(SyncCmd::Take { link: link.trim().to_string(), nearby }));
+        }
+    }
+
+    /// Closes the sheet: a pairing under way stops.
+    fn pair_close(&mut self) {
+        self.overlay = None;
+        self.cmds.push(Cmd::Sync(SyncCmd::Cancel));
+        self.cmds.push(Cmd::Sync(SyncCmd::Look(false)));
+    }
+
+    /// A key on the Pair a device sheet: on the question, enter pairs and space switches the copy; on this
+    /// computer's code, y copies its link and enter makes a new one once it stopped; while taking a code,
+    /// typing fills the link, ↑ ↓ pick a device waiting nearby and enter pairs; tab changes sides.
+    fn pair_key(&mut self, k: KeyEvent) {
+        use crate::pairing::{stage, Stage};
+        use nori_core::sync::PairSide as Role;
+        let Some(Overlay::Pair { role, text, at, keep, shown }) = &mut self.overlay else { return };
+        let sync = &self.settings.own.sync;
+        let now = stage(*role, &sync.pairing, shown.as_ref());
+        let control = k.modifiers.contains(KeyModifiers::CONTROL);
+        match (now, k.code) {
+            (_, KeyCode::Esc) => self.pair_close(),
+            (Stage::Confirm { .. }, KeyCode::Enter) => {
+                let keep = *keep;
+                self.cmds.push(Cmd::Sync(SyncCmd::Confirm { keep }));
+            }
+            (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
+            (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_), _) => self.dirty = false,
+            (_, KeyCode::Tab | KeyCode::BackTab) => {
+                let to = if *role == Role::Show { Role::Take } else { Role::Show };
+                self.pair_role(to);
+            }
+            (Stage::Code { link, .. }, KeyCode::Char('y')) => {
+                self.cmds.push(Cmd::CopyLink(link));
+            }
+            (Stage::Stopped(_), KeyCode::Enter) => {
+                *shown = None;
+                self.cmds.push(Cmd::Sync(SyncCmd::Show));
+            }
+            (Stage::Taking(_) | Stage::Waiting, _) if *role == Role::Take => match k.code {
+                KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Down => *at = (*at + 1).min(sync.nearby.len().saturating_sub(1)),
+                KeyCode::Enter if text.trim().is_empty() => match sync.nearby.get(*at).map(|d| d.link.clone()) {
+                    Some(link) => self.pair_take(link, true),
+                    None => self.dirty = false,
+                },
+                KeyCode::Enter => {
+                    let link = text.clone();
+                    self.pair_take(link, false);
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char('u') if control => text.clear(),
+                KeyCode::Char(c) if !control => text.push(c),
+                _ => self.dirty = false,
+            },
+            _ => self.dirty = false,
         }
     }
 
@@ -7357,7 +7686,7 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
-        let plugins = page != crate::settings_view::PluginPage::HomeRows;
+        let plugins = !matches!(page, crate::settings_view::PluginPage::HomeRows | crate::settings_view::PluginPage::YourDevices);
         self.settings.enter(page, &self.prefs);
         if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));
@@ -7370,7 +7699,7 @@ impl App {
             Switch::Mouse => self.do_action(Action::Mouse),
             Switch::Images => self.do_action(Action::Images),
             Switch::Transparent => self.cmds.push(Cmd::Paint(!self.paint)),
-            Switch::Setting(_) | Switch::Stores(..) | Switch::Plugin { .. } | Switch::Turn(_) | Switch::Hold(_) | Switch::AllOff => {}
+            Switch::Setting(_) | Switch::Stores(..) | Switch::Plugin { .. } | Switch::Turn(_) | Switch::Hold(_) | Switch::AllOff | Switch::KeepCopy | Switch::SyncProfile { .. } => {}
         }
         self.settings.invalidate();
     }
@@ -7761,6 +8090,8 @@ impl App {
             Button::LoginGuest => self.connect(AfterAdding::Guest),
             Button::LoginPlugins => self.plugins_alone(Alone::Plugins),
             Button::WelcomeRestore => self.overlay = Some(crate::settings_view::backup_asked(true)),
+            Button::WelcomePair => self.setup_pair(),
+            Button::PairRole(role) => self.pair_role(role),
             Button::WelcomeContinue => self.welcome_on(WelcomeEvent::Continue),
             Button::SetupBack => self.setup_back(),
             Button::SetupSkip => self.setup_next(),
@@ -7768,7 +8099,7 @@ impl App {
             Button::SetupStart => self.setup = None,
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
-            Button::CloseRepair => self.close_repair(),
+            Button::CloseNotice => self.close_notice(),
             Button::SongsView(v) => self.songs_view_pick(v),
         }
     }
@@ -7929,8 +8260,8 @@ const WORK_EVERY: Duration = Duration::from_secs(1);
 pub const FLASH: Duration = Duration::from_millis(230);
 
 /// The share sheet's item and choices: what it shares (its kind, source and id), named `title` over
-/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `busy` while the
-/// server makes the link.
+/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `in_nori` for a link
+/// that opens in nori; `busy` while the link is made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareDraft {
     pub kind: nori_core::share::ShareKind,
@@ -7940,15 +8271,17 @@ pub struct ShareDraft {
     pub line: String,
     pub lasts: usize,
     pub downloads: bool,
+    pub in_nori: bool,
     pub busy: bool,
 }
 
 impl ShareDraft {
-    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default.
-    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String) -> ShareDraft {
+    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default; `in_nori` as the
+    /// sheet was last left (`StoredPrefs::share_in_nori`).
+    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String, in_nori: bool) -> ShareDraft {
         use nori_core::share::ShareLasts;
         let lasts = ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0);
-        ShareDraft { kind, source, id, title, line, lasts, downloads: false, busy: false }
+        ShareDraft { kind, source, id, title, line, lasts, downloads: false, in_nori, busy: false }
     }
 
     pub fn lasts(&self) -> nori_core::share::ShareLasts {
