@@ -86,7 +86,10 @@ jobs:
         run: |
           rustup update stable --no-self-update && rustup default stable
           # Checks the generated interface on every core; Windows cannot run a shell script as a wrapper.
-          if [[ $RUNNER_OS != Windows ]]; then
+          if [[ $RUNNER_OS == Windows ]]; then
+            rustc -O release-tooling/tools/host-release/rustc-wrapper.rs -o "$RUNNER_TEMP/rustc-wrapper.exe"
+            echo "RUSTC_WRAPPER=$RUNNER_TEMP/rustc-wrapper.exe" >> "$GITHUB_ENV"
+          else
             echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
           fi
       - name: Stamp the version
