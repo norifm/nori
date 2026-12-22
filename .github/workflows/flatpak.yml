@@ -40,4 +40,4 @@ jobs:
       - name: Lint
         run: python3 tools/flatpak.py --lint
       - name: Build
-        run: tools/flatpak-source-build.sh "$RUNNER_TEMP/flatpak"
+        run: dbus-run-session -- tools/flatpak-source-build.sh "$RUNNER_TEMP/flatpak"
